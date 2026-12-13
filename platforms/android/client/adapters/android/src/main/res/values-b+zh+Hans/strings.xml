@@ -9,4 +9,5 @@
     <string name="audio_import_stage_saving">正在保存音频</string>
     <string name="audio_import_notification_completed">转写已完成</string>
     <string name="audio_import_notification_failed">音频转写失败</string>
+    <string name="audio_import_notification_audio_only">音频已保存，未生成文稿。点按可重新转写。</string>
 </resources>

@@ -1010,6 +1010,9 @@ private fun SettingsDetailPane(
                     StorageSettingsPane(
                         state = diagnosticsState,
                         onShown = diagVm::refresh,
+                        onPreviewAudio = diagVm::previewAudioCleanup,
+                        onConfirmAudio = diagVm::confirmAudioCleanup,
+                        onDismissAudio = diagVm::dismissAudioPreview,
                         onClearTempCaches = diagVm::clearTemporaryCaches,
                         onDismissNotice = diagVm::dismissNotice,
                         extraBottomPadding = extraBottomPadding,

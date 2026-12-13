@@ -1,6 +1,7 @@
 package com.sona.android.app.feature.library
 
 import com.sona.android.application.data.TranscriptExportFormat
+import com.sona.android.application.data.transcriptFileName
 import java.util.Locale
 import java.util.TimeZone
 import org.junit.Assert.assertEquals

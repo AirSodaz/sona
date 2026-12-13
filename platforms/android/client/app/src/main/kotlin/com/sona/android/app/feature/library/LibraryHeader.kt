@@ -1,5 +1,11 @@
 package com.sona.android.app.feature.library
 
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.activity.BackEventCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -106,10 +112,14 @@ internal fun LibraryHeader(
     onRunSync: () -> Unit,
     onOpenSyncSettings: () -> Unit,
     onClearSelection: () -> Unit,
+    onSelectAllMatching: () -> Unit,
+    selectionBusy: Boolean,
     onRestoreSelected: () -> Unit,
     onOpenPurgeConfirmation: () -> Unit,
     onOpenProjectMoveSheet: () -> Unit,
     onTrashSelected: () -> Unit,
+    onExportSelected: () -> Unit,
+    onRetranscribeSelected: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isSelecting = selectedIds.isNotEmpty()
@@ -264,11 +274,14 @@ internal fun LibraryHeader(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
+                        IconButton(onClick = onSelectAllMatching, enabled = !selectionBusy) {
+                            Icon(Icons.Rounded.SelectAll, stringResource(R.string.history_select_matching))
+                        }
                         if (scope == HistoryScope.Trash) {
-                            IconButton(onClick = onRestoreSelected) {
+                            IconButton(onClick = onRestoreSelected, enabled = !selectionBusy) {
                                 Icon(Icons.Rounded.Restore, stringResource(R.string.history_restore))
                             }
-                            IconButton(onClick = onOpenPurgeConfirmation) {
+                            IconButton(onClick = onOpenPurgeConfirmation, enabled = !selectionBusy) {
                                 Icon(
                                     Icons.Rounded.DeleteForever,
                                     stringResource(R.string.history_delete_forever),
@@ -276,14 +289,31 @@ internal fun LibraryHeader(
                                 )
                             }
                         } else {
-                            IconButton(onClick = onOpenProjectMoveSheet) {
-                                Icon(
-                                    Icons.Rounded.FolderOpen,
-                                    stringResource(R.string.history_manage_selected_project),
-                                )
+                            IconButton(onClick = onOpenProjectMoveSheet, enabled = !selectionBusy) {
+                                Icon(Icons.Rounded.FolderOpen, stringResource(R.string.history_manage_selected_project))
                             }
-                            IconButton(onClick = onTrashSelected) {
-                                Icon(Icons.Rounded.Delete, stringResource(R.string.history_move_to_trash))
+                            Box {
+                                var expanded by remember { mutableStateOf(false) }
+                                IconButton(onClick = { expanded = true }, enabled = !selectionBusy) {
+                                    Icon(Icons.Rounded.MoreVert, stringResource(R.string.action_more_options))
+                                }
+                                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.history_export_selected)) },
+                                        leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
+                                        onClick = { expanded = false; onExportSelected() },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_transcribe_current_engine)) },
+                                        leadingIcon = { Icon(Icons.Rounded.Replay, null) },
+                                        onClick = { expanded = false; onRetranscribeSelected() },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.history_move_to_trash)) },
+                                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                                        onClick = { expanded = false; onTrashSelected() },
+                                    )
+                                }
                             }
                         }
                     }
@@ -320,6 +350,7 @@ internal fun LibraryHeader(
                 val selected = scope == HistoryScope.Project(project.id)
                 LiquidChip(
                     label = project.name,
+                    leadingIcon = { ProjectVisual(project) },
                     count = if (selected && hasActiveFilter) {
                         workspaceCount
                     } else {

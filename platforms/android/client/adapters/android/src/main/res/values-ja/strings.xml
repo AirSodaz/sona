@@ -9,4 +9,5 @@
     <string name="audio_import_stage_saving">音声を保存しています</string>
     <string name="audio_import_notification_completed">文字起こしが完了しました</string>
     <string name="audio_import_notification_failed">音声文字起こしに失敗しました</string>
+    <string name="audio_import_notification_audio_only">音声のみ保存しました。開いて再度文字起こしできます。</string>
 </resources>

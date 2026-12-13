@@ -6,6 +6,7 @@ import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
 import com.sona.android.application.settings.AppUpdateChannel
+import com.sona.android.application.settings.AudioCleanupReport
 import com.sona.android.application.settings.DiagnosticsModelCheck
 import com.sona.android.application.settings.DiagnosticsPort
 import com.sona.android.application.settings.DiagnosticsSummary
@@ -105,6 +106,43 @@ class GeneralDiagnosticsViewModelTest {
         assertEquals(GeneralDiagnosticsNotice.LOGS_EXPORTED, vm.state.value.notice)
     }
 
+    @Test
+    fun `cleanup requires a fresh preview and protects newly active recordings`() = runTest {
+        val storage = InMemoryStoragePort()
+        var protected = setOf("playing")
+        var refreshes = 0
+        val vm = GeneralDiagnosticsViewModel(
+            generalSettings = InMemoryGeneralSettingsPort(), storageUsage = storage,
+            diagnostics = DiagnosticsPort { _, _ -> error("unexpected diagnostics") },
+            appLogs = InMemoryAppLogPort(), fileTransfers = InMemoryFileTransferPort(),
+            permissionChecker = { false to false }, deferInitialLoad = true,
+            protectedHistoryIds = { protected }, onAudioCleaned = { refreshes++ },
+        )
+        vm.previewAudioCleanup(0)
+        vm.confirmAudioCleanup()
+        assertEquals(0, storage.previews)
+        vm.previewAudioCleanup(30)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(2L, vm.state.value.audioPreview?.report?.removedCount)
+        vm.dismissAudioPreview()
+        vm.confirmAudioCleanup()
+        assertTrue(storage.removals.isEmpty())
+        vm.previewAudioCleanup(30)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        protected = setOf("queued")
+        vm.confirmAudioCleanup()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertTrue(storage.removals.isEmpty())
+        assertEquals(1L, vm.state.value.audioPreview?.report?.removedCount)
+        vm.confirmAudioCleanup()
+        vm.confirmAudioCleanup()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(listOf(30 to setOf("playing", "queued")), storage.removals)
+        assertEquals(1, refreshes)
+        assertEquals(null, vm.state.value.audioPreview)
+        assertEquals(1L, vm.state.value.audioCleanupResult?.removedCount)
+    }
+
     private class InMemoryGeneralSettingsPort : GeneralSettingsPort {
         private val flow = MutableStateFlow(GeneralSettings())
         override val settings: Flow<GeneralSettings> = flow
@@ -136,6 +174,16 @@ class GeneralDiagnosticsViewModelTest {
     }
 
     private class InMemoryStoragePort : StorageUsagePort {
+        var previews = 0
+        val removals = mutableListOf<Pair<Int, Set<String>>>()
+        override suspend fun previewAudioCleanup(days: Int, excluded: Set<String>): AudioCleanupReport {
+            previews++
+            return AudioCleanupReport(3, 3L - excluded.size, 100, 0, 0, excluded.size.toLong())
+        }
+        override suspend fun cleanupAudio(days: Int, excluded: Set<String>): AudioCleanupReport {
+            removals += days to excluded
+            return previewAudioCleanup(days, excluded)
+        }
         private var cacheBytes = 4096L
         override suspend fun loadSummary(): StorageUsageSummary = StorageUsageSummary(
             totalAppBytes = 10_000L + cacheBytes,

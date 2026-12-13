@@ -252,6 +252,8 @@ fun interface LlmTaskObserver {
 }
 
 interface LlmHistorySummaryPort {
+    suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>): String
+    suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>): Boolean
     suspend fun loadSummary(historyId: String): LlmSummary?
     suspend fun saveSummary(historyId: String, summary: LlmSummary)
     suspend fun deleteSummary(historyId: String)

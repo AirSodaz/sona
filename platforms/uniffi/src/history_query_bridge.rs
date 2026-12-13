@@ -394,6 +394,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn audio_cleanup_previews_skips_active_and_keeps_transcript_and_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (id, snapshot) = create_fixture(dir.path());
+        let app = app_data_dir(&dir);
+        let db = Database::open(dir.path()).unwrap();
+        db.with_write_connection(|conn| {
+            conn.execute(
+                "UPDATE history_items SET timestamp = 1 WHERE id = ?1",
+                [&id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            crate::cleanup_history_audio_v1(app.clone(), 0, vec![])
+                .await
+                .is_err()
+        );
+        let preview = crate::preview_history_audio_cleanup_v1(app.clone(), 30, vec![])
+            .await
+            .unwrap();
+        assert_eq!((preview.removed_count, preview.removed_bytes), (1, 3));
+        let skipped = crate::cleanup_history_audio_v1(app.clone(), 30, vec![id.clone()])
+            .await
+            .unwrap();
+        assert_eq!(
+            (skipped.skipped_active_count, skipped.removed_count),
+            (1, 0)
+        );
+        assert!(
+            super::resolve_history_audio_source_v1(app.clone(), id.clone())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let removed = crate::cleanup_history_audio_v1(app.clone(), 30, vec![])
+            .await
+            .unwrap();
+        assert_eq!(preview, removed);
+        assert!(
+            super::resolve_history_audio_source_v1(app.clone(), id.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let segments = super::load_history_transcript_v1(app.clone(), id.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(segments[0].text, "Hello mobile history");
+        assert!(
+            super::load_history_transcript_snapshot_v1(app, id, snapshot)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_android_summary_hash_matches_only_unchanged_transcript_text() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let (id, _) = create_fixture(dir.path());
+        let segments = super::load_history_transcript_v1(app_data_dir(&dir), id)
+            .await
+            .unwrap()
+            .unwrap();
+        let legacy = hex::encode(Sha256::digest(b"segment-1:Hello mobile history"));
+        assert!(!crate::is_summary_stale_v1(legacy.clone(), segments.clone()).unwrap());
+        let mut edited = segments;
+        edited[0].text.push('!');
+        assert!(crate::is_summary_stale_v1(legacy, edited).unwrap());
+    }
+
+    #[tokio::test]
     async fn all_history_query_bindings_return_canonical_persisted_state() {
         let dir = tempfile::tempdir().unwrap();
         let (history_id, snapshot_id) = create_fixture(dir.path());

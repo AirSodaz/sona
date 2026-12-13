@@ -705,6 +705,34 @@ impl SonaContext {
         history_query_bridge::load_history_transcript_v1(self.source(), history_id).await
     }
 
+    pub async fn preview_history_audio_cleanup_v1(
+        &self,
+        retention_days: u64,
+        exclude_history_ids: Vec<String>,
+    ) -> SonaCoreBindingResult<FfiHistoryAudioCleanupReportV1> {
+        history_mutation_bridge::history_audio_cleanup_v1(
+            self.source(),
+            retention_days,
+            exclude_history_ids,
+            false,
+        )
+        .await
+    }
+
+    pub async fn cleanup_history_audio_v1(
+        &self,
+        retention_days: u64,
+        exclude_history_ids: Vec<String>,
+    ) -> SonaCoreBindingResult<FfiHistoryAudioCleanupReportV1> {
+        history_mutation_bridge::history_audio_cleanup_v1(
+            self.source(),
+            retention_days,
+            exclude_history_ids,
+            true,
+        )
+        .await
+    }
+
     pub async fn resolve_history_audio_source_v1(
         &self,
         history_id: String,

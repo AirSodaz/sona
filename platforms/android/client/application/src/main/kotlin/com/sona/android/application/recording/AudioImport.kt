@@ -60,6 +60,7 @@ enum class AudioImportFailure {
     TRANSCODING,
     TRANSCRIPTION,
     PERSISTENCE,
+    TRANSCRIPT_CONFLICT,
 }
 
 sealed interface AudioImportJobState {
@@ -95,6 +96,7 @@ data class AudioImportTask(
     val attemptCount: Int = 0,
     val failure: AudioImportFailure? = null,
     val retryable: Boolean = false,
+    val canRetryManually: Boolean = false,
     val transcriptionWarning: Boolean = false,
 )
 
@@ -119,7 +121,11 @@ interface AudioImportJobPort {
         get() = state.map { legacyState -> legacyState.toQueueState() }
 
     suspend fun enqueue(job: AudioImportJob)
+    suspend fun retryFailedImport(jobId: String): Boolean
     suspend fun cancel(jobId: String)
+
+    /** Cleanup must see newly enqueued work, not just the last UI poll. */
+    suspend fun currentQueue(): AudioImportQueueState = queueState.first()
 }
 
 data class PreparedImportedAudio(
@@ -199,15 +205,8 @@ class ScheduleAudioImport(
         sources: List<AudioImportSource>,
         projectId: String? = null,
         projectName: String? = null,
-    ): List<ScheduleAudioImportOutcome> = scheduleTargets(
-        sources.distinct().map { AudioImportTarget.NewImport(it) }, projectId, projectName,
-    )
-
-    internal suspend fun scheduleTargets(
-        targets: List<AudioImportTarget>,
-        projectId: String?,
-        projectName: String?,
     ): List<ScheduleAudioImportOutcome> {
+        val targets = sources.distinct().map { AudioImportTarget.NewImport(it) }
         if (targets.isEmpty()) return emptyList()
         val engine = try {
             resolveEngine()
@@ -217,29 +216,36 @@ class ScheduleAudioImport(
             return targets.map { ScheduleAudioImportOutcome.Failed }
         }
         return targets.map { target ->
-            if (target is AudioImportTarget.NewImport && target.source.locator.isBlank()) {
+            if (target.source.locator.isBlank()) {
                 return@map ScheduleAudioImportOutcome.Failed
             }
             if (engine == null) return@map ScheduleAudioImportOutcome.NeedsConfiguration
-            try {
-                val job = AudioImportJob(
-                    id = recordingIds.nextRecordingId(),
-                    target = target,
-                    engine = engine,
-                    projectId = projectId?.trim()?.takeIf(String::isNotEmpty),
-                    projectName = projectName?.trim()?.takeIf(String::isNotEmpty),
-                )
-                jobs.enqueue(job)
-                ScheduleAudioImportOutcome.Scheduled(job.id)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                ScheduleAudioImportOutcome.Failed
-            }
+            enqueue(target, engine, projectId, projectName)
         }
     }
 
-    private suspend fun resolveEngine(): AudioImportEngine? {
+    internal suspend fun enqueue(
+        target: AudioImportTarget,
+        engine: AudioImportEngine,
+        projectId: String?,
+        projectName: String?,
+    ): ScheduleAudioImportOutcome = try {
+        val job = AudioImportJob(
+            id = recordingIds.nextRecordingId(),
+            target = target,
+            engine = engine,
+            projectId = projectId?.trim()?.takeIf(String::isNotEmpty),
+            projectName = projectName?.trim()?.takeIf(String::isNotEmpty),
+        )
+        jobs.enqueue(job)
+        ScheduleAudioImportOutcome.Scheduled(job.id)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        ScheduleAudioImportOutcome.Failed
+    }
+
+    internal suspend fun resolveEngine(): AudioImportEngine? {
         val settings = recognitionSettings.load()
         return when (val selection = settings.batchSelection) {
             is AsrModelSelection.Local -> settings.installedModels.firstOrNull {
@@ -252,21 +258,6 @@ class ScheduleAudioImport(
             }
             null -> null
         }
-    }
-}
-
-class ScheduleAudioRetranscription(private val scheduler: ScheduleAudioImport) {
-    suspend operator fun invoke(
-        historyId: String,
-        audioPath: String,
-        displayName: String,
-        durationMillis: Long,
-        projectId: String? = null,
-        projectName: String? = null,
-    ): ScheduleAudioImportOutcome {
-        if (historyId.isBlank() || audioPath.isBlank()) return ScheduleAudioImportOutcome.Failed
-        val target = AudioImportTarget.ExistingRecording(historyId, audioPath, displayName, durationMillis)
-        return scheduler.scheduleTargets(listOf(target), projectId, projectName).single()
     }
 }
 
@@ -304,7 +295,14 @@ class RunAudioImport(
         val target = job.target
         if (target is AudioImportTarget.NewImport && history.contains(job.id)) {
             transcoder.cleanup(job.id)
-            return RunAudioImportOutcome.Completed(job.id, transcriptionWarning = false)
+            val audioOnly = try {
+                history.loadTranscript(job.id).none { it.text.isNotBlank() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return RunAudioImportOutcome.RetryableFailure(AudioImportFailure.PERSISTENCE)
+            }
+            return RunAudioImportOutcome.Completed(job.id, transcriptionWarning = audioOnly)
         }
 
         val baseline = if (target is AudioImportTarget.ExistingRecording) {
@@ -333,16 +331,19 @@ class RunAudioImport(
                 transcoder.cleanup(job.id)
                 return RunAudioImportOutcome.TerminalFailure(AudioImportFailure.TRANSCODING)
             }
-            is AudioImportTarget.ExistingRecording -> PreparedImportedAudio(
-                sourcePath = target.audioPath,
-                normalizedWavPath = target.audioPath,
-                displayName = target.displayName,
-                durationMillis = target.durationMillis,
-            )
+            is AudioImportTarget.ExistingRecording -> {
+                val source = history.retainedAudioPath(target.historyId)
+                    ?: return RunAudioImportOutcome.TerminalFailure(AudioImportFailure.INVALID_SOURCE)
+                PreparedImportedAudio(
+                    sourcePath = source,
+                    normalizedWavPath = source,
+                    displayName = target.displayName,
+                    durationMillis = target.durationMillis,
+                )
+            }
         }
 
         progress.onProgress(AudioImportStage.TRANSCRIBING, null)
-        var warning = false
         val rawSegments = try {
             when (val engine = job.engine) {
                 is AudioImportEngine.Local -> transcribeLocal(job, engine, prepared)
@@ -354,7 +355,6 @@ class RunAudioImport(
         } catch (error: AudioImportPortException) {
             if (target is AudioImportTarget.ExistingRecording) return error.toOutcome()
             if (!allowTranscriptionWarning && error.retryable) return error.toOutcome()
-            warning = true
             emptyList()
         } catch (_: Exception) {
             if (target is AudioImportTarget.ExistingRecording) {
@@ -363,7 +363,6 @@ class RunAudioImport(
             if (!allowTranscriptionWarning) {
                 return RunAudioImportOutcome.RetryableFailure(AudioImportFailure.TRANSCRIPTION)
             }
-            warning = true
             emptyList()
         }
         val segments = if (rawSegments.isNotEmpty() && vocabularyConfig != null) {
@@ -383,7 +382,8 @@ class RunAudioImport(
         }
 
         // A different ASR engine can legitimately change both segmentation and IDs.
-        if (target is AudioImportTarget.ExistingRecording && segments.none { it.text.isNotBlank() }) {
+        val audioOnly = segments.none { it.text.isNotBlank() }
+        if (target is AudioImportTarget.ExistingRecording && audioOnly) {
             return RunAudioImportOutcome.RetryableFailure(AudioImportFailure.TRANSCRIPTION)
         }
 
@@ -400,7 +400,7 @@ class RunAudioImport(
                             displayName = resolvedDisplayName,
                             normalizedWavPath = prepared.normalizedWavPath,
                             durationMillis = prepared.durationMillis,
-                            segments = segments,
+                            segments = if (audioOnly) emptyList() else segments,
                             projectId = job.projectId,
                         ),
                     )
@@ -413,12 +413,12 @@ class RunAudioImport(
                     )
                     if (result is CommitTranscriptEditResult.Conflict) {
                         // Retrying against a newer baseline would overwrite the intervening edit.
-                        return RunAudioImportOutcome.TerminalFailure(AudioImportFailure.PERSISTENCE)
+                        return RunAudioImportOutcome.TerminalFailure(AudioImportFailure.TRANSCRIPT_CONFLICT)
                     }
                     target.historyId
                 }
             }
-            RunAudioImportOutcome.Completed(historyId, warning)
+            RunAudioImportOutcome.Completed(historyId, audioOnly)
         } catch (error: CancellationException) {
             cleanupNewImport(job)
             throw error

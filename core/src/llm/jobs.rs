@@ -95,3 +95,38 @@ pub fn compute_summary_source_fingerprint(segments: &[TranscriptSegment]) -> Str
         .collect::<Vec<_>>()
         .join("|")
 }
+
+/// Compare against the same source fields used when generating a summary. Legacy
+/// desktop records omitted speaker fields or included an optional confidence score.
+/// Match the known current row first: text itself can contain `:` and `|`.
+pub fn is_summary_stale(fingerprint: &str, segments: &[TranscriptSegment]) -> bool {
+    let mut remaining = fingerprint;
+    for (index, segment) in segments.iter().enumerate() {
+        if index != 0 {
+            let Some(rest) = remaining.strip_prefix('|') else {
+                return true;
+            };
+            remaining = rest;
+        }
+        let row = compute_summary_source_fingerprint(std::slice::from_ref(segment));
+        if let Some(rest) = remaining.strip_prefix(&row) {
+            remaining = rest;
+            if let Some(scored) = remaining.strip_prefix(':') {
+                let score = scored.split('|').next().unwrap_or_default();
+                if !score.is_empty() && !score.parse::<f64>().is_ok_and(f64::is_finite) {
+                    return true;
+                }
+                remaining = &scored[score.len()..];
+            }
+        } else if segment.speaker.is_none()
+            && let Some(rest) = row
+                .strip_suffix(":::")
+                .and_then(|old| remaining.strip_prefix(old))
+        {
+            remaining = rest;
+        } else {
+            return true;
+        }
+    }
+    !remaining.is_empty()
+}

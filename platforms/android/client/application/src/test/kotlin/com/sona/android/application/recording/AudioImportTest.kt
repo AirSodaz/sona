@@ -1,6 +1,10 @@
 package com.sona.android.application.recording
 
 import com.sona.android.application.library.CommitTranscriptEditResult
+import com.sona.android.application.library.HistoryItem
+import com.sona.android.application.library.HistoryItemKind
+import com.sona.android.application.library.HistoryItemStatus
+import com.sona.android.application.library.HistoryMediaSource
 import com.sona.android.application.library.TranscriptSnapshotReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +36,60 @@ class AudioImportTest {
         ), outcomes)
         assertEquals(listOf("one", "three"), jobs.enqueued.map { (it.target as AudioImportTarget.NewImport).source.locator })
         assertTrue(jobs.enqueued.all { it.projectId == "project" && it.projectName == "Meeting" && it.engine == AudioImportEngine.Local("local") })
+    }
+
+    @Test
+    fun `batch retranscription rechecks the engine and each recording without losing project context`() = runTest {
+        val model = localModel("local")
+        val original = RecognitionSettings(
+            batchSelection = AsrModelSelection.Local(model.id), installedModels = listOf(model),
+        )
+        val settings = FakeRecognitionSettings(original)
+        val jobs = FakeJobs().apply { rejectId = "job-2" }
+        var next = 0
+        val scheduler = ScheduleAudioRetranscription(
+            ScheduleAudioImport(settings, FakeBatchSettings(), RecordingIdPort { "job-${++next}" }, jobs),
+        )
+        fun recording(id: String, project: String? = null) = HistoryItem(
+            id, "Title $id", 0L, 100L, "", HistoryItemStatus.COMPLETE, HistoryItemKind.RECORDING,
+            projectId = project, audioPath = "recordings/$id.wav", audioAvailable = true,
+        )
+        val items = listOf(
+            recording("a", "one"), recording("rejected"), recording("b", "two"), recording("busy"),
+            recording("moved"), recording("changed"), recording("started"), recording("gone"),
+            recording("draft").copy(status = HistoryItemStatus.DRAFT),
+            recording("trash").copy(deletedAtEpochMillis = 1L), recording("silent").copy(audioAvailable = false),
+        ).associateBy(HistoryItem::historyId).toMutableMap()
+        val plan = scheduler.preview({ items[it] }, items.keys + "missing", setOf("busy"))
+        assertEquals(5, plan.skipped)
+        assertEquals(AudioImportEngine.Local("local"), plan.engine)
+        assertTrue(jobs.enqueued.isEmpty())
+        settings.settings.value = original.copy(batchSelection = null)
+        assertTrue(runCatching { scheduler.submit(plan, { items[it] }, emptySet(), emptyMap()) }.isFailure)
+        assertTrue(jobs.enqueued.isEmpty())
+        settings.settings.value = original
+        items["moved"] = recording("moved", "other")
+        items["changed"] = recording("changed").copy(audioPath = "different.wav")
+        items.remove("gone")
+        val result = scheduler.submit(plan, { items[it] }, setOf("started"), mapOf("one" to "First", "two" to "Second"))
+        assertEquals(RetranscriptionResult(queued = 2, skipped = 9, failed = 1), result)
+        assertEquals(listOf("a", "b"), jobs.enqueued.map { (it.target as AudioImportTarget.ExistingRecording).historyId })
+        assertEquals(listOf("one" to "First", "two" to "Second"), jobs.enqueued.map { it.projectId to it.projectName })
+        assertTrue(jobs.enqueued.all { it.engine == plan.engine })
+    }
+
+    @Test
+    fun `empty and blank results save audio only and retain the warning on recovery`() = runTest {
+        val job = newJob(AudioImportEngine.Local("model-a"))
+        for (segments in listOf(emptyList(), listOf(segment("   ")))) {
+            val fixture = Fixture().apply { localResult = segments }
+            val expected = RunAudioImportOutcome.Completed("import-1", true)
+            assertEquals(expected, fixture.run(job, allowWarning = false))
+            assertTrue(fixture.history.saved.single().segments.isEmpty())
+            fixture.history.existing = true
+            assertEquals(expected, fixture.run(job, allowWarning = false))
+            assertEquals(1, fixture.localRequests.size)
+        }
     }
 
     @Test
@@ -134,6 +192,7 @@ class AudioImportTest {
     fun `existing deterministic history completes without repeating import`() = runTest {
         val fixture = Fixture()
         fixture.history.existing = true
+        fixture.history.baseline = listOf(segment("already saved"))
 
         val outcome = fixture.run(
             job = newJob(AudioImportEngine.Local("model-a")),
@@ -245,7 +304,7 @@ class AudioImportTest {
             id = "retry-1",
             target = AudioImportTarget.ExistingRecording(
                 historyId = "history-1",
-                audioPath = "/history/audio.wav",
+                audioPath = "history-relative.wav",
                 displayName = "Meeting",
                 durationMillis = 4_000,
             ),
@@ -258,8 +317,13 @@ class AudioImportTest {
         assertTrue(fixture.history.saved.isEmpty())
         assertEquals("history-1", fixture.history.updated.single().first)
         assertEquals(listOf(segment("replacement")), fixture.history.updated.single().second)
+        assertEquals("/recordings/history-1.wav", fixture.onlineRequests.single().audioPath)
+        fixture.history.retainedAudio = null
+        assertEquals(RunAudioImportOutcome.TerminalFailure(AudioImportFailure.INVALID_SOURCE), fixture.run(job, allowWarning = false))
+        assertEquals(1, fixture.onlineRequests.size)
+        fixture.history.retainedAudio = HistoryMediaSource("/recordings/history-1.wav")
         fixture.history.conflict = true
-        assertEquals(RunAudioImportOutcome.TerminalFailure(AudioImportFailure.PERSISTENCE), fixture.run(job, allowWarning = false))
+        assertEquals(RunAudioImportOutcome.TerminalFailure(AudioImportFailure.TRANSCRIPT_CONFLICT), fixture.run(job, allowWarning = false))
         assertEquals(1, fixture.history.updated.size)
         assertTrue(fixture.transcoder.cleaned.isEmpty())
     }
@@ -364,6 +428,8 @@ class AudioImportTest {
 
         var baseline = emptyList<TranscriptSegment>()
         var conflict = false
+        var retainedAudio: HistoryMediaSource? = HistoryMediaSource("/recordings/history-1.wav")
+        override suspend fun resolve(historyId: String) = retainedAudio
         override suspend fun loadTranscript(historyId: String) = baseline
         override suspend fun commitTranscriptChange(
             historyId: String,
@@ -387,6 +453,7 @@ class AudioImportTest {
             check(job.id != rejectId)
             enqueued += job
         }
+        override suspend fun retryFailedImport(jobId: String) = false
         override suspend fun cancel(jobId: String) = Unit
     }
 
@@ -398,11 +465,11 @@ class AudioImportTest {
     }
 
     private class FakeRecognitionSettings(
-        private val value: RecognitionSettings,
+        value: RecognitionSettings,
     ) : RecognitionSettingsPort {
         override val settings = MutableStateFlow(value)
         var loads = 0
-        override suspend fun load() = value.also { loads++ }
+        override suspend fun load() = settings.value.also { loads++ }
         override suspend fun selectModel(slot: AsrSelectionSlot, selection: AsrModelSelection?) = Unit
         override suspend fun downloadLocalModel(
             model: LocalAsrCatalogModel,

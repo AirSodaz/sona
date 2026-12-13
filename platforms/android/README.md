@@ -227,16 +227,20 @@ Selecting a row opens a transcript detail destination that loads the canonical
 persisted segments and presents a localized loading, empty, or retry state
 without exposing binding or database error text.
 
-A recording detail can be re-transcribed through the current batch model slot.
-The recording's persisted audio file is sent to the selected online provider or
-the selected installed local batch model,
-and the returned transcript replaces the stored one: a draft is completed with
-the provider-reported audio duration, while an already saved recording keeps its
-duration and only exchanges its transcript. The action is offered only when the
-history record still reports an available audio file. An empty provider result
-never overwrites an existing transcript, and every failure — missing key,
-missing audio, provider error, empty result, failed write — is reported as a
-localized category without provider, binding, or database error text.
+The file transcription action works from recording details (including empty
+transcripts) and a cross-page library selection. Both show the selected local
+model or the online provider that will receive audio before enqueueing. Android
+checks the engine again at confirmation and revalidates each recording, retained
+audio path and project. Drafts, trashed or missing records, unavailable audio,
+and work already in progress are skipped. Each queued recording keeps its own
+project context. Failure to queue one item does not cancel the rest. The detail
+page shows task progress, cancellation and failures.
+
+An empty result on a new import saves the audio and reports that no transcript
+was produced, including when recovering an already saved import. Empty ASR
+results never replace an existing transcript. The separate cloud action can
+also complete drafts with the provider-reported duration. A complete recording
+keeps its original duration and commits transcript changes with a snapshot.
 
 ### Shared transcript changes and project context
 
@@ -256,16 +260,52 @@ edit causes a conflict and preserves the newer transcript. Retranscription can
 change segment IDs and segmentation, and an empty result cannot replace an
 existing transcript.
 
+Inline original/translation edits send one segment to Core per edit; merge,
+split and delete use the same edit API on the full transcript. Library can also
+reapply the current project's dictionary to an existing transcript. The shared
+replacement processor proposes the changes; the same Core diff and row-selection
+operations used for snapshot restore preview them without writing. Confirming
+selected rows or the full proposal commits one MANUAL_EDIT undo point.
+
+Summary input, speaker-aware source fingerprints, and translation/polish merges
+come from Core. The Android binding recognizes legacy Android hashes and the
+Core comparison accepts older desktop fingerprints. Users can write a summary
+without an AI provider or edit, delete and export an existing one as Markdown.
+Manual saves use the current transcript's Core fingerprint. Before saving or
+deleting a summary, Android checks whether the stored copy has changed and
+shows a conflict if it differs. This is a preflight check,
+not a transactional compare-and-swap. Transcript edits can mark a summary stale.
+
 The file picker accepts multiple audio documents. A selection is deduplicated
 in its original order, resolves its batch engine once, and enqueues each file
 independently. An enqueue failure leaves the remaining files eligible for
-processing, with the failed count and category shown in Library.
+processing, with the failed count and category shown in Library. The queue
+can retry a failed new import only when its own staged private source still
+exists. Retries reuse the original job ID, recognition engine, and project.
+Existing-recording conflicts must not silently rebase and retry.
 
 Imports and live recordings capture the selected project when they start.
 Project IDs flow into the shared history mutations, while project IDs and names
 scope vocabulary hotwords and replacement rules. Later navigation does not
 change a running task's project. Project management also supports moving a
-project up or down using the shared project ordering mutation.
+project up or down using the shared project ordering mutation. Project edits
+send only changed metadata (name, description, icon, color). Creating a project
+from detail also assigns that transcript to the newly created project.
+
+### Library export and retained audio
+
+Select all uses the current paged workspace query, excluding unfinished drafts.
+Single and ZIP exports use the same Rust transcript exporter. Android stages one
+transcript at a time. The user can cancel during staging without losing the
+selection. The completed ZIP is then published through the system picker.
+Playback, audio export and both retranscription paths resolve retained media by
+history ID instead of treating database-relative audio paths as native paths.
+
+Storage settings offer manual age-based cleanup with preview and confirmation.
+The client supplies playing, editing and transcribing IDs (including queued
+work) to the same SQLite preview and cleanup operations as desktop. It previews
+again before deleting and asks again if the report changed. Cleanup leaves
+transcripts and snapshots intact; there is no background deletion schedule.
 
 Cloud batch credentials are stored per provider. Volcengine Doubao, Groq
 Whisper, and Mistral Voxtral each own an Android Keystore AES-256-GCM key alias

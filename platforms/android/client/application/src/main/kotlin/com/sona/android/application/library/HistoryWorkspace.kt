@@ -2,6 +2,8 @@ package com.sona.android.application.library
 
 import com.sona.android.application.recording.TranscriptSegment
 
+const val MAX_LIBRARY_PAGE_SIZE = 200
+
 enum class HistoryItemStatus { DRAFT, COMPLETE }
 enum class HistoryItemKind { RECORDING, BATCH }
 enum class HistoryFilterType { ALL, RECORDING, BATCH }
@@ -95,4 +97,25 @@ interface HistoryWorkspacePort : TranscriptChangePort {
     suspend fun purge(ids: List<String>)
     suspend fun listSnapshots(historyId: String): List<TranscriptSnapshot>
     suspend fun loadSnapshot(historyId: String, snapshotId: String): TranscriptSnapshotDetail?
+}
+
+/** Page through the shared workspace query, never a separately filtered Android list.
+ * Do not publish a partial selection if rows moved between pages during sync.
+ */
+suspend fun HistoryWorkspacePort.selectMatchingIds(query: HistoryWorkspaceQuery): Set<String> {
+    val seen = mutableSetOf<String>()
+    val selected = linkedSetOf<String>()
+    var total: Long? = null
+    do {
+        val page = this.query(query.copy(offset = seen.size, limit = MAX_LIBRARY_PAGE_SIZE))
+        if (total == null) total = page.filteredItemCount
+        check(total == page.filteredItemCount && (!page.hasMore || page.items.isNotEmpty()))
+        for (item in page.items) {
+            check(item.historyId.isNotBlank() && seen.add(item.historyId))
+            if (item.status == HistoryItemStatus.COMPLETE) selected.add(item.historyId)
+        }
+        check(seen.size.toLong() <= page.filteredItemCount)
+    } while (page.hasMore)
+    check(seen.size.toLong() == total)
+    return selected
 }

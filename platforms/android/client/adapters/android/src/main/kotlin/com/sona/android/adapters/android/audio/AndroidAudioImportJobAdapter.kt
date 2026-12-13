@@ -5,9 +5,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
-import android.content.pm.ServiceInfo
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -26,27 +26,28 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.sona.android.adapters.android.R
+import com.sona.android.adapters.android.data.isFileWithinRoot
+import com.sona.android.adapters.android.recovery.RecoveryCoordinator
 import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.recording.AudioImportFailure
 import com.sona.android.application.recording.AudioImportJob
 import com.sona.android.application.recording.AudioImportJobPort
 import com.sona.android.application.recording.AudioImportJobState
-import com.sona.android.application.recording.AudioImportQueueState
-import com.sona.android.application.recording.AudioImportTask
-import com.sona.android.application.recording.AudioImportTaskStatus
 import com.sona.android.application.recording.AudioImportProgressListener
+import com.sona.android.application.recording.AudioImportQueueState
 import com.sona.android.application.recording.AudioImportSource
 import com.sona.android.application.recording.AudioImportStage
 import com.sona.android.application.recording.AudioImportTarget
+import com.sona.android.application.recording.AudioImportTask
+import com.sona.android.application.recording.AudioImportTaskStatus
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RunAudioImport
 import com.sona.android.application.recording.RunAudioImportOutcome
+import com.sona.android.application.recovery.RecoveryItem
 import com.sona.android.application.recovery.RecoveryItemInput
 import com.sona.android.application.recovery.RecoveryResolution
 import com.sona.android.application.recovery.RecoverySource
 import com.sona.android.application.recovery.RecoveryStage
-import com.sona.android.adapters.android.recovery.RecoveryCoordinator
-import com.sona.android.adapters.android.data.isFileWithinRoot
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -54,6 +55,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -61,7 +63,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -93,7 +94,7 @@ class AndroidAudioImportJobAdapter private constructor(
 
     override val queueState: Flow<AudioImportQueueState> = flow {
         while (currentCoroutineContext().isActive) {
-            val current = withContext(Dispatchers.IO) { buildQueueState() }
+            val current = currentQueue()
             emit(current)
             val pollIntervalMs = if (current.activeCount > 0) 500L else 2_500L
             withTimeoutOrNull(pollIntervalMs) { refreshSignal.first() }
@@ -108,46 +109,86 @@ class AndroidAudioImportJobAdapter private constructor(
 
     override suspend fun enqueue(job: AudioImportJob) = withContext(Dispatchers.IO) {
         mutex.withLock {
-        var persistedJob = job
-        val displayName = when (val target = job.target) {
-            is AudioImportTarget.NewImport -> {
-                val uri = Uri.parse(target.source.locator)
-                if (uri.scheme == "content") {
-                    runCatching {
-                        context.contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                        )
-                    }
-                    val name = target.displayName?.takeIf(String::isNotBlank)
-                        ?: displayName(uri)
-                        ?: "Imported audio"
-                    val staged = stageRecoverySource(job.id, uri, name)
-                    persistedJob = job.copy(
-                        target = AudioImportTarget.NewImport(
-                            source = AudioImportSource(staged.absolutePath),
-                            displayName = name,
-                        ),
-                    )
-                    name
-                } else {
-                    val resolvedName = target.displayName?.takeIf(String::isNotBlank)
-                        ?: File(target.source.locator).name.takeIf(String::isNotBlank)
-                    if (target.displayName.isNullOrBlank() && resolvedName != null) {
+            var persistedJob = job
+            val displayName = when (val target = job.target) {
+                is AudioImportTarget.NewImport -> {
+                    val uri = Uri.parse(target.source.locator)
+                    if (uri.scheme == "content") {
+                        runCatching {
+                            context.contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                            )
+                        }
+                        val name = target.displayName?.takeIf(String::isNotBlank)
+                            ?: displayName(uri)
+                            ?: "Imported audio"
+                        val staged = stageRecoverySource(job.id, uri, name)
                         persistedJob = job.copy(
-                            target = target.copy(displayName = resolvedName),
+                            target = AudioImportTarget.NewImport(
+                                source = AudioImportSource(staged.absolutePath),
+                                displayName = name,
+                            ),
                         )
+                        name
+                    } else {
+                        val resolvedName = target.displayName?.takeIf(String::isNotBlank)
+                            ?: File(target.source.locator).name.takeIf(String::isNotBlank)
+                        if (target.displayName.isNullOrBlank() && resolvedName != null) {
+                            persistedJob = job.copy(
+                                target = target.copy(displayName = resolvedName),
+                            )
+                        }
+                        resolvedName
                     }
-                    resolvedName
+                }
+                is AudioImportTarget.ExistingRecording -> {
+                    check(recovery.load().items.none { it.blocksRetranscription(target.historyId) }) {
+                        "Recording already queued for transcription."
+                    }
+                    target.displayName
                 }
             }
-            is AudioImportTarget.ExistingRecording -> target.displayName
-        }
-        recovery.upsert(persistedJob.toRecoveryInput(displayName, RecoveryStage.QUEUED, 0.0))
-        reconcileAndScheduleLocked()
+            recovery.upsert(persistedJob.toRecoveryInput(displayName, RecoveryStage.QUEUED, 0.0))
+            reconcileAndScheduleLocked()
         }
         refreshSignal.tryEmit(Unit)
         Unit
+    }
+
+    override suspend fun currentQueue(): AudioImportQueueState = withContext(Dispatchers.IO) {
+        mutex.withLock { buildQueueState() }
+    }
+
+    override suspend fun retryFailedImport(jobId: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val item = recovery.load().items.firstOrNull { it.id == jobId } ?: return@withLock false
+            val job = item.manualRetryJob(context.filesDir) ?: return@withLock false
+            if (workManager.value.getWorkInfosByTag(jobId).get().any { !it.state.isFinished }) {
+                return@withLock false
+            }
+            // Reuse the id, staged source, project and original engine. Never turn a stale
+            // retranscription into a fresh write against a new transcript baseline.
+            val queued = job.toRecoveryInput(item.filename)
+            recovery.upsert(queued)
+            try {
+                reconcileAndScheduleLocked()
+            } catch (error: Exception) {
+                // An enqueue can succeed before another slot fails. Never overwrite worker progress.
+                withContext(NonCancellable) {
+                    if (workManager.value.getWorkInfosByTag(jobId).get().none { !it.state.isFinished } &&
+                        recovery.load().items.any { it.id == jobId && it.resolution == RecoveryResolution.PENDING &&
+                            it.lastError == null && it.stage == RecoveryStage.QUEUED }
+                    ) {
+                        recovery.upsert(queued.copy(lastError = item.lastError, attemptCount = item.attemptCount))
+                    }
+                }
+                throw error
+            } finally {
+                refreshSignal.tryEmit(Unit)
+            }
+            true
+        }
     }
 
     override suspend fun cancel(jobId: String) {
@@ -196,9 +237,10 @@ class AndroidAudioImportJobAdapter private constructor(
             .filter { it.resolution == RecoveryResolution.PENDING }
             .filter { it.id !in activeJobIds && (it.lastError == null || it.retryable) }
             .sortedBy { it.updatedAtEpochMillis }
+            .asSequence()
+            .mapNotNull { item -> item.matchingImportJob()?.let { item to it } }
             .take((SLOT_WORK_NAMES.size - active.size).coerceAtLeast(0))
-            .forEach { item ->
-                val job = item.payload?.let(::recoveryPayloadToJob) ?: return@forEach
+            .forEach { (item, job) ->
                 val slot = SLOT_WORK_NAMES.firstOrNull { name ->
                     workManager.value.getWorkInfosForUniqueWork(name).get().none { !it.state.isFinished }
                 } ?: return@forEach
@@ -223,17 +265,19 @@ class AndroidAudioImportJobAdapter private constructor(
     private suspend fun buildQueueState(): AudioImportQueueState {
         val snapshot = recovery.load()
         val infos = SLOT_WORK_NAMES.flatMap { workManager.value.getWorkInfosForUniqueWork(it).get() }
+        val pending = snapshot.items.filter {
+            it.source == RecoverySource.BATCH_IMPORT && it.resolution == RecoveryResolution.PENDING
+        }.associateBy { it.id }
+        // A completed WorkInfo may outlive dismissal or retry. Only active work and
+        // successes come from WorkManager; the recovery record owns terminal failures.
         val workTasks = infos
-            .filter { !it.state.isFinished || it.state == WorkInfo.State.SUCCEEDED || it.state == WorkInfo.State.FAILED }
-            .map { info -> info.toAudioImportTask(snapshot.items.firstOrNull { it.id == info.jobId() }) }
+            .filter { !it.state.isFinished || it.state == WorkInfo.State.SUCCEEDED }
+            .sortedBy { it.state.isFinished }
+            .map { info -> info.toAudioImportTask(pending[info.jobId()]) }
         val known = workTasks.map { it.jobId }.toSet()
-        val recoveryTasks = snapshot.items
-            .filter {
-                it.source == RecoverySource.BATCH_IMPORT &&
-                    it.resolution == RecoveryResolution.PENDING &&
-                    it.id !in known
-            }
-            .map { it.toAudioImportTask() }
+        val recoveryTasks = pending.values.filter { it.id !in known }.map {
+            it.toAudioImportTask().copy(canRetryManually = it.manualRetryJob(context.filesDir) != null)
+        }
         return AudioImportQueueState((workTasks + recoveryTasks).distinctBy(AudioImportTask::jobId))
     }
 
@@ -338,7 +382,7 @@ class AudioImportWorker internal constructor(
                     recovery.resolve(job.id).item?.filePath?.let {
                         deleteRecoverySource(applicationContext, it)
                     }
-                    showCompletionNotification(displayName, outcome.historyId)
+                    showCompletionNotification(displayName, outcome.historyId, outcome.transcriptionWarning)
                     Result.success(workDataOf(
                         KEY_JOB_ID to job.id,
                         KEY_HISTORY_ID to outcome.historyId,
@@ -462,7 +506,7 @@ class AudioImportWorker internal constructor(
         }
     }
 
-    private fun showCompletionNotification(displayName: String?, historyId: String) {
+    private fun showCompletionNotification(displayName: String?, historyId: String, warning: Boolean) {
         if (!NotificationManagerCompat.from(applicationContext).areNotificationsEnabled()) return
         createNotificationChannel()
         val launchIntent = applicationContext.packageManager
@@ -483,7 +527,9 @@ class AudioImportWorker internal constructor(
         val notification = NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setContentTitle(title)
-            .setContentText(applicationContext.getString(R.string.audio_import_notification_completed))
+            .setContentText(applicationContext.getString(
+                if (warning) R.string.audio_import_notification_audio_only else R.string.audio_import_notification_completed,
+            ))
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
@@ -781,11 +827,37 @@ private fun WorkInfo.toAudioImportTask(recovery: com.sona.android.application.re
     )
 }
 
-private fun com.sona.android.application.recovery.RecoveryItem.toAudioImportTask() = AudioImportTask(
+internal fun RecoveryItem.blocksRetranscription(id: String): Boolean =
+    source == RecoverySource.BATCH_IMPORT && resolution == RecoveryResolution.PENDING &&
+        historyId == id && (lastError == null || retryable)
+
+internal fun RecoveryItem.matchingImportJob(): AudioImportJob? {
+    val job = payload?.let(::recoveryPayloadToJob)?.takeIf { it.id == id } ?: return null
+    val matches = when (val target = job.target) {
+        is AudioImportTarget.NewImport -> historyId == null && target.source.locator == filePath
+        is AudioImportTarget.ExistingRecording -> target.historyId == historyId && target.audioPath == filePath
+    }
+    return job.takeIf { matches }
+}
+
+internal fun RecoveryItem.manualRetryJob(filesDir: File): AudioImportJob? {
+    if (source != RecoverySource.BATCH_IMPORT || resolution != RecoveryResolution.PENDING ||
+        historyId != null || retryable || lastError == null || !id.matches(Regex("[A-Za-z0-9-]{1,64}"))
+    ) return null
+    val job = matchingImportJob() ?: return null
+    if (job.target !is AudioImportTarget.NewImport) return null
+    val file = File(filePath)
+    val root = File(filesDir, "recovery/import-sources/$id")
+    return job.takeIf {
+        runCatching { isFileWithinRoot(file, root) && file.isFile && file.length() > 0 }.getOrDefault(false)
+    }
+}
+
+private fun RecoveryItem.toAudioImportTask() = AudioImportTask(
     jobId = id,
     displayName = historyTitle ?: filename,
     historyId = historyId,
-    status = AudioImportTaskStatus.FAILED.takeIf { lastError != null }
+    status = AudioImportTaskStatus.FAILED.takeIf { lastError != null && !retryable }
         ?: AudioImportTaskStatus.QUEUED,
     stage = when (stage) {
         RecoveryStage.QUEUED -> AudioImportStage.QUEUED

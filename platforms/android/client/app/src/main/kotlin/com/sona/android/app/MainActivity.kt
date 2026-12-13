@@ -135,6 +135,8 @@ class MainActivity : AppCompatActivity() {
             val generalDiagnosticsViewModel: GeneralDiagnosticsViewModel = viewModel(
                 factory = GeneralDiagnosticsViewModel.factory(
                     generalSettings = container.generalSettings,
+                    protectedHistoryIds = libraryViewModel::protectedAudioHistoryIds,
+                    onAudioCleaned = libraryViewModel::refresh,
                     storageUsage = container.storageUsage,
                     diagnostics = container.diagnostics,
                     appLogs = container.appLogs,

@@ -13,6 +13,7 @@ enum class CloudTranscriptionFailure {
     TRANSCRIPTION_FAILED,
     EMPTY_TRANSCRIPT,
     PERSISTENCE_FAILED,
+    TRANSCRIPT_CONFLICT,
 }
 
 data class CloudTranscriptionRequest(
@@ -60,6 +61,8 @@ class TranscribeRecordingWithCloud(
             return request.failed(CloudTranscriptionFailure.MISSING_AUDIO)
         }
 
+        val source = history.retainedAudioPath(request.historyId)
+            ?: return request.failed(CloudTranscriptionFailure.MISSING_AUDIO)
         val batchSelection = try {
             recognitionSettings?.load()?.batchSelection as? AsrModelSelection.Online
         } catch (error: CancellationException) {
@@ -117,7 +120,7 @@ class TranscribeRecordingWithCloud(
         val result = try {
             transcription.transcribe(
                 OnlineBatchTranscriptionRequest(
-                    audioPath = request.audioPath,
+                    audioPath = source,
                     providerId = active.providerId,
                     credential = active.credential,
                     language = language,
@@ -151,6 +154,9 @@ class TranscribeRecordingWithCloud(
             result.segments
         }
 
+        if (processedSegments.none { it.text.isNotBlank() }) {
+            return request.failed(CloudTranscriptionFailure.EMPTY_TRANSCRIPT)
+        }
         try {
             if (request.isDraft) {
                 history.completeLiveDraft(
@@ -161,14 +167,11 @@ class TranscribeRecordingWithCloud(
                     ),
                 )
             } else {
-                if (processedSegments.none { it.text.isNotBlank() }) {
-                    return request.failed(CloudTranscriptionFailure.EMPTY_TRANSCRIPT)
-                }
                 val commit = history.commitTranscriptChange(
                     request.historyId, TranscriptSnapshotReason.RETRANSCRIBE, checkNotNull(baseline), processedSegments,
                 )
                 if (commit is CommitTranscriptEditResult.Conflict) {
-                    return request.failed(CloudTranscriptionFailure.PERSISTENCE_FAILED)
+                    return request.failed(CloudTranscriptionFailure.TRANSCRIPT_CONFLICT)
                 }
             }
         } catch (error: CancellationException) {

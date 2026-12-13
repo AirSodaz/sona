@@ -1,5 +1,7 @@
 package com.sona.android.adapters.uniffi.llm
 
+import com.sona.android.adapters.uniffi.recording.toApplication
+import com.sona.android.adapters.uniffi.recording.toFfi
 import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
 import com.sona.android.application.llm.DEFAULT_LLM_TIMEOUT_SECONDS
 import com.sona.android.application.llm.LlmConfig
@@ -15,8 +17,9 @@ import com.sona.android.application.llm.LlmTaskPort
 import com.sona.android.application.llm.currentUtcIsoTimestamp
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.vocabulary.TextReplacementSet
-import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -33,18 +36,33 @@ import uniffi.sona_uniffi_bind.FfiLlmTaskText
 import uniffi.sona_uniffi_bind.FfiLlmTaskType
 import uniffi.sona_uniffi_bind.FfiPolishMode
 import uniffi.sona_uniffi_bind.FfiPolishSegmentsRequest
+import uniffi.sona_uniffi_bind.FfiPolishedSegment
 import uniffi.sona_uniffi_bind.FfiSecret
 import uniffi.sona_uniffi_bind.FfiSummarizeTranscriptRequest
 import uniffi.sona_uniffi_bind.FfiSummarySegmentInput
 import uniffi.sona_uniffi_bind.FfiSummaryTemplateConfig
+import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 import uniffi.sona_uniffi_bind.FfiTranslateSegmentsRequest
+import uniffi.sona_uniffi_bind.FfiTranslatedSegment
 import uniffi.sona_uniffi_bind.SonaCoreBindingException
 import uniffi.sona_uniffi_bind.llmProviders
+import uniffi.sona_uniffi_bind.llmSegmentInputsFromTranscriptV1
+import uniffi.sona_uniffi_bind.mergePolishedItemsIntoTranscriptV1
+import uniffi.sona_uniffi_bind.mergeTranslatedItemsIntoTranscriptV1
 import uniffi.sona_uniffi_bind.runLlmPolishV1
 import uniffi.sona_uniffi_bind.runLlmSummaryV1
 import uniffi.sona_uniffi_bind.runLlmTranslateV1
+import uniffi.sona_uniffi_bind.summarySegmentInputsFromTranscriptV1
+import uniffi.sona_uniffi_bind.summarySourceFingerprintFromTranscriptV1
+
+internal data class SummarySource(val inputs: List<FfiSummarySegmentInput>, val fingerprint: String)
 
 internal interface UniffiLlmBindings {
+    fun segmentInputs(segments: List<TranscriptSegment>): List<FfiLlmSegmentInput>
+    fun mergeTranslation(segments: List<TranscriptSegment>, items: List<FfiTranslatedSegment>): List<TranscriptSegment>
+    fun mergePolish(segments: List<TranscriptSegment>, items: List<FfiPolishedSegment>): List<TranscriptSegment>
+    fun summarySource(segments: List<TranscriptSegment>): SummarySource
+
     suspend fun runSummary(
         request: FfiSummarizeTranscriptRequest,
         observer: FfiLlmTaskObserver,
@@ -62,6 +80,22 @@ internal interface UniffiLlmBindings {
 }
 
 internal object GeneratedUniffiLlmBindings : UniffiLlmBindings {
+    override fun segmentInputs(segments: List<TranscriptSegment>) =
+        llmSegmentInputsFromTranscriptV1(segments.map(TranscriptSegment::toFfi))
+
+    override fun mergeTranslation(segments: List<TranscriptSegment>, items: List<FfiTranslatedSegment>) =
+        mergeTranslatedItemsIntoTranscriptV1(segments.map(TranscriptSegment::toFfi), items)
+            .map(FfiTranscriptSegment::toApplication)
+
+    override fun mergePolish(segments: List<TranscriptSegment>, items: List<FfiPolishedSegment>) =
+        mergePolishedItemsIntoTranscriptV1(segments.map(TranscriptSegment::toFfi), items)
+            .map(FfiTranscriptSegment::toApplication)
+
+    override fun summarySource(segments: List<TranscriptSegment>): SummarySource {
+        val source = segments.map(TranscriptSegment::toFfi)
+        return SummarySource(summarySegmentInputsFromTranscriptV1(source), summarySourceFingerprintFromTranscriptV1(source))
+    }
+
     override suspend fun runSummary(
         request: FfiSummarizeTranscriptRequest,
         observer: FfiLlmTaskObserver,
@@ -112,15 +146,14 @@ class UniffiLlmAdapter internal constructor(
     ): LlmSummary {
         val taskId = "android-summary-$historyId"
         return try {
+            val source = callLlm { withContext(Dispatchers.Default) { bindings.summarySource(segments) } }
             val ffiConfig = resolveFfiConfig(LlmFeatureSlot.SUMMARY)
             val request = try {
                 FfiSummarizeTranscriptRequest(
                     taskId = taskId,
                     config = ffiConfig,
                     template = FfiSummaryTemplateConfig(template.id, template.name, template.instructions),
-                    segments = segments.map {
-                        FfiSummarySegmentInput(it.id, it.text, it.startSeconds.toFloat(), it.endSeconds.toFloat(), it.isFinal)
-                    },
+                    segments = source.inputs,
                     chunkCharBudget = 1200uL,
                 )
             } catch (error: Throwable) {
@@ -138,9 +171,7 @@ class UniffiLlmAdapter internal constructor(
                     ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
                 val generatedAt = payload["generatedAt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                     ?: currentUtcIsoTimestamp()
-                val sourceFingerprint = payload["sourceFingerprint"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    ?: sha256(segments.joinToString("\n") { "${it.id}:${it.text}" })
-                LlmSummary(template.id, content, generatedAt, sourceFingerprint)
+                LlmSummary(template.id, content, generatedAt, source.fingerprint)
             }
         } catch (error: LlmTaskException) {
             observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.SUMMARY, error.category))
@@ -161,6 +192,7 @@ class UniffiLlmAdapter internal constructor(
     ): List<TranscriptSegment> {
         val taskId = "android-translate-$historyId"
         return try {
+            val inputs = callLlm { withContext(Dispatchers.Default) { bindings.segmentInputs(segments) } }
             val ffiConfig = resolveFfiConfig(LlmFeatureSlot.TRANSLATION)
             val replacementsJson = try {
                 replacementSets
@@ -174,7 +206,7 @@ class UniffiLlmAdapter internal constructor(
                 FfiTranslateSegmentsRequest(
                     taskId = taskId,
                     config = ffiConfig,
-                    segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
+                    segments = inputs,
                     chunkSize = 80uL,
                     targetLanguage = targetLanguage,
                     targetLanguageName = targetLanguageName,
@@ -192,16 +224,9 @@ class UniffiLlmAdapter internal constructor(
             } finally {
                 request.destroy()
             }
-            val byId = parseJsonOrThrowInvalidResponse {
-                json.parseToJsonElement(final.resultJson).jsonArray.associate {
-                    val item = it.jsonObject
-                    item.getValue("id").jsonPrimitive.content to item.getValue("translation").jsonPrimitive.content
-                }
-            }
-            segments.map { segment ->
-                val translated = byId[segment.id]?.takeIf { it.isNotBlank() }
-                    ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-                segment.copy(translation = translated)
+            withContext(Dispatchers.Default) {
+                val items = parseItems(final.resultJson, inputs, "translation", ::FfiTranslatedSegment)
+                callLlm { bindings.mergeTranslation(segments, items) }
             }
         } catch (error: LlmTaskException) {
             observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.TRANSLATE, error.category))
@@ -219,12 +244,13 @@ class UniffiLlmAdapter internal constructor(
     ): List<TranscriptSegment> {
         val taskId = "android-polish-$historyId"
         return try {
+            val inputs = callLlm { withContext(Dispatchers.Default) { bindings.segmentInputs(segments) } }
             val ffiConfig = resolveFfiConfig(LlmFeatureSlot.POLISH)
             val request = try {
                 FfiPolishSegmentsRequest(
                     taskId = taskId,
                     config = ffiConfig,
-                    segments = segments.map { FfiLlmSegmentInput(it.id, it.text) },
+                    segments = inputs,
                     chunkSize = 80uL,
                     context = context?.trim()?.takeIf { it.isNotEmpty() },
                     keywords = keywords?.trim()?.takeIf { it.isNotEmpty() },
@@ -239,21 +265,33 @@ class UniffiLlmAdapter internal constructor(
             } finally {
                 request.destroy()
             }
-            val byId = parseJsonOrThrowInvalidResponse {
-                json.parseToJsonElement(final.resultJson).jsonArray.associate {
-                    val item = it.jsonObject
-                    item.getValue("id").jsonPrimitive.content to item.getValue("text").jsonPrimitive.content
-                }
-            }
-            segments.map { segment ->
-                val polished = byId[segment.id]?.takeIf { it.isNotBlank() }
-                    ?: throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-                segment.copy(text = polished)
+            withContext(Dispatchers.Default) {
+                val items = parseItems(final.resultJson, inputs, "text", ::FfiPolishedSegment)
+                callLlm { bindings.mergePolish(segments, items) }
             }
         } catch (error: LlmTaskException) {
             observer.onState(com.sona.android.application.llm.LlmTaskState.Failed(com.sona.android.application.llm.LlmTaskKind.POLISH, error.category))
             throw error
         }
+    }
+
+    // Core also supports partial merges. A completed whole-transcript task must cover every
+    // input exactly once, even when the original already contained text or a translation.
+    private fun <T> parseItems(
+        result: String,
+        inputs: List<FfiLlmSegmentInput>,
+        field: String,
+        create: (String, String) -> T,
+    ): List<T> = parseJsonOrThrowInvalidResponse {
+        val remaining = inputs.mapTo(mutableSetOf()) { it.id }
+        require(remaining.isNotEmpty() && remaining.size == inputs.size)
+        json.parseToJsonElement(result).jsonArray.map { element ->
+            val item = element.jsonObject
+            val id = item.getValue("id").jsonPrimitive
+            val value = item.getValue(field).jsonPrimitive
+            require(id.isString && remaining.remove(id.content) && value.isString && value.content.isNotBlank())
+            create(id.content, value.content)
+        }.also { require(remaining.isEmpty()) }
     }
 
     private suspend fun resolveFfiConfig(slot: LlmFeatureSlot): FfiLlmConfig {
@@ -335,9 +373,6 @@ class UniffiLlmAdapter internal constructor(
             FfiLlmTaskType.SUMMARY -> com.sona.android.application.llm.LlmTaskKind.SUMMARY
         }
 
-        fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
-            .digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
     }
 }
 

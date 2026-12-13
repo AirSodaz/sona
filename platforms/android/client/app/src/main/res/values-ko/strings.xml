@@ -925,7 +925,7 @@
     <string name="history_restore_rows">선택 항목 복원 (%1$d)</string>
     <string name="history_restore_all">전체 스냅샷 복원</string>
     <string name="history_snapshot_confirm">복원하기 전에 현재 전사 내용을 스냅샷으로 저장합니다.</string>
-    <string name="history_snapshot_conflict">전사 내용이 변경되어 복원하지 않고 최신 버전을 불러왔습니다.</string>
+    <string name="history_transcript_conflict">전사 내용이 변경되어 최신 버전을 덮어쓰지 않았습니다.</string>
     <string name="history_select_all">모두 선택</string>
     <string name="history_diff_current">현재</string>
     <string name="history_diff_snapshot">스냅샷</string>
@@ -935,4 +935,49 @@
     <string name="library_import_not_queued">대기열에 추가하지 못한 파일: %1$d개. %2$s</string>
     <string name="project_move_earlier">앞으로 이동</string>
     <string name="project_move_later">뒤로 이동</string>
+    <string name="llm_summary_stale">전사 내용이 변경되었습니다. 요약을 다시 생성해 업데이트하세요.</string>
+    <string name="llm_summary_delete">요약 삭제</string>
+    <string name="llm_summary_delete_hint">요약을 삭제할까요? 전사 내용과 오디오는 유지됩니다.</string>
+    <string name="history_export_selected">전사 일괄 내보내기(ZIP)</string>
+    <string name="history_export_audio">오디오를 다른 이름으로 저장…</string>
+    <string name="history_export_summary">요약 내보내기(Markdown)</string>
+    <string name="history_export_progress">내보내는 중 %1$d / %2$d</string>
+    <string name="history_export_result">내보냄: %1$d개, 건너뜀: %2$d개.</string>
+    <string name="audio_cleanup_heading">오래된 오디오 정리</string>
+    <string name="audio_cleanup_hint">기간을 선택해 미리 확인하세요. 휴지통을 포함해 완료된 항목의 오디오만 삭제되며 전사, 요약, 버전은 유지됩니다.</string>
+    <plurals name="audio_cleanup_days">
+        <item quantity="other">%1$d일</item>
+    </plurals>
+    <string name="audio_cleanup_review">정리 미리보기</string>
+    <plurals name="audio_cleanup_preview">
+        <item quantity="other">%1$s 이상 지난 오디오: %2$d개(%3$s). 사용 중으로 제외: %4$d개.</item>
+    </plurals>
+    <string name="audio_cleanup_confirm">이 오디오 파일을 영구 삭제할까요? 되돌릴 수 없습니다.</string>
+    <plurals name="audio_cleanup_result">
+        <item quantity="other">오디오 %1$d개 삭제, %2$s 확보. 실패: %3$d개.</item>
+    </plurals>
+    <string name="history_project_description">프로젝트 설명</string>
+    <string name="history_create_and_assign">만들고 이동</string>
+    <string name="project_icon_folder">폴더</string>
+    <string name="project_icon_mic">마이크</string>
+    <string name="project_icon_file">문서</string>
+    <string name="project_icon_code">코드</string>
+    <string name="history_select_matching">조건에 맞는 완료된 전사 모두 선택</string>
+    <string name="library_import_queue">가져오기 대기열: %1$d개 · 실패: %2$d개</string>
+    <string name="history_apply_dictionary">사전 치환 규칙 적용</string>
+    <string name="history_replace_rows">선택 항목 적용(%1$d)</string>
+    <string name="history_replace_all">모두 치환</string>
+    <string name="history_replacement_preview">치환 결과 미리보기</string>
+    <string name="history_after_replacement">치환 후</string>
+    <string name="history_no_replacements">현재 사전에 적용할 치환 규칙이 없습니다.</string>
+    <string name="history_retranscription_conflict">전사 중 내용이 변경되어 최신 버전을 유지했습니다.</string>
+    <string name="history_engine_local">기기 내 처리: %1$s</string>
+    <string name="history_engine_cloud">클라우드 전사를 위해 음성이 %1$s에 전송됩니다.</string>
+    <string name="history_retranscribe_none">다시 전사할 녹음이 없습니다. 초안, 처리 중인 항목 및 음성이 없는 항목은 제외됩니다.</string>
+    <plurals name="history_retranscribe_confirm">
+        <item quantity="other">녹음 %1$d개를 대기열에 추가하고 %2$d개를 건너뜁니다. %3$s 성공 시 이전 버전을 저장한 후 교체합니다.</item>
+    </plurals>
+    <string name="history_retranscribe_result">대기 중: %1$d개 · 건너뜀: %2$d개 · 실패: %3$d개</string>
+    <string name="llm_summary_write">요약 직접 작성</string>
+    <string name="llm_summary_conflict">저장된 요약이 변경되어 작업을 적용하지 않았습니다. 최신 내용을 확인한 후 다시 저장하세요.</string>
 </resources>

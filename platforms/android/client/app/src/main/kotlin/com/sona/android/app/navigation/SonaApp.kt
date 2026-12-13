@@ -77,6 +77,7 @@ import com.sona.android.app.composition.withoutHighFrequencyTicks
 import com.sona.android.app.composition.withoutPlaybackTicks
 import com.sona.android.app.feature.library.LibraryDetailScreen
 import com.sona.android.app.feature.library.LibraryScreen
+import com.sona.android.app.feature.library.RetranscriptionSheet
 import com.sona.android.app.feature.recording.RecordScreen
 import com.sona.android.app.feature.recording.RecordingCompletedToast
 import com.sona.android.app.feature.settings.AboutUpdateStatus
@@ -87,6 +88,7 @@ import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.theme.SonaTheme
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.AudioImportTaskStatus
 import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.TranscriptSegment
@@ -357,6 +359,12 @@ internal fun SonaApp(
                     else -> SettingsSection.ONLINE_MODELS
                 }
                 navigateToSettingsSection(targetSection, false, null)
+            }
+            val onConfigureFileRecognition = {
+                val selection = viewModels.recognitionSettingsViewModel.uiState.value.batchSelection
+                val section = if (selection is AsrModelSelection.Local) SettingsSection.LOCAL_MODELS else SettingsSection.ONLINE_MODELS
+                val provider = (selection as? AsrModelSelection.Online)?.providerId
+                navigateToSettingsSection(section, provider != null, provider)
             }
             val onConfigureLlm = {
                 navigateToSettingsSection(SettingsSection.LLM, false, null)
@@ -788,7 +796,7 @@ internal fun SonaApp(
                                                     onOpenItem = { historyId ->
                                                         navController.navigate(libraryDetailRoute(historyId))
                                                     },
-                                                    onConfigureRecognition = onConfigureRecognition,
+                                                    onConfigureRecognition = onConfigureFileRecognition,
                                                     onOpenAppUpdate = {
                                                         navigateToSettingsSection(SettingsSection.ABOUT, false)
                                                     },
@@ -859,6 +867,7 @@ internal fun SonaApp(
                                             historyId = historyId,
                                             viewModels = viewModels,
                                             onConfigureLlm = onConfigureLlm,
+                                            onConfigureFileRecognition = onConfigureFileRecognition,
                                             exitRequestToken = detailExitRequestToken,
                                             onExitRequestConsumed = { detailExitRequestToken = 0 },
                                             onExitCancelled = { pendingDetailDestination = null },
@@ -1173,16 +1182,25 @@ private fun LibraryTabRoute(
         onSortChanged = libraryVm::setSortOrder,
         onToggleSelection = libraryVm::toggleSelection,
         onClearSelection = libraryVm::clearSelection,
+        onSelectAllMatching = libraryVm::selectAllMatching,
+        onPreviewRetranscription = libraryVm::previewRetranscription,
+        onConfirmRetranscription = libraryVm::confirmRetranscription,
+        onDismissRetranscription = libraryVm::dismissRetranscription,
+        onPrepareArchive = libraryVm::prepareArchive,
+        onFinishArchive = libraryVm::finishArchive,
+        onCancelArchive = libraryVm::cancelArchive,
+        onDismissExport = libraryVm::dismissExportResult,
         onTrashSelected = libraryVm::trashSelected,
         onRestoreSelected = libraryVm::restoreSelected,
         onPurgeSelected = libraryVm::purgeSelected,
         onTrashItem = libraryVm::trashItem,
         onRestoreItem = libraryVm::restoreItem,
         onMoveSelectedToProject = libraryVm::setProjectForSelected,
-        onCreateProject = libraryVm::createProject,
-        onRenameProject = libraryVm::renameProject,
+        onCreateProject = { libraryVm.createProject(it) },
+        onUpdateProject = libraryVm::updateProject,
         onMoveProject = libraryVm::moveProject,
         onDeleteProject = libraryVm::deleteProject,
+        onRetryAudioImportJob = libraryVm::retryAudioImport,
         onCancelAudioImportJob = libraryVm::cancelAudioImportJob,
         onDismissFailedImport = libraryVm::dismissAudioImportFailure,
         onConfigureRecognition = onConfigureRecognition,
@@ -1211,6 +1229,7 @@ private fun LibraryDetailRoute(
     historyId: String,
     viewModels: SonaAppViewModels,
     onConfigureLlm: () -> Unit,
+    onConfigureFileRecognition: () -> Unit,
     exitRequestToken: Int,
     onExitRequestConsumed: () -> Unit,
     onExitCancelled: () -> Unit,
@@ -1236,24 +1255,29 @@ private fun LibraryDetailRoute(
 
     val resolvedItem = libraryState.items.firstOrNull { it.historyId == historyId }
         ?: libraryState.detailItem?.takeIf { it.historyId == historyId }
-    val retranscribeInProgress = libraryState.audioImportQueue.tasks.any { task ->
-        task.historyId == historyId &&
-            (task.status == com.sona.android.application.recording.AudioImportTaskStatus.QUEUED ||
-                task.status == com.sona.android.application.recording.AudioImportTaskStatus.RUNNING)
+    val task = libraryState.activeTranscription(historyId) ?: libraryState.audioImportQueue.tasks.firstOrNull {
+        it.historyId == historyId && it.status == AudioImportTaskStatus.FAILED
     }
+    RetranscriptionSheet(
+        libraryState, historyId, onConfigureFileRecognition, libraryVm::confirmRetranscription, libraryVm::dismissRetranscription,
+    )
 
     LibraryDetailScreen(
         historyId = historyId,
         item = resolvedItem,
         detail = libraryState.detail,
         cloudTranscription = libraryState.cloudTranscription,
-        retranscribeInProgress = retranscribeInProgress,
+        transcriptionTask = task,
+        onDismissTask = libraryVm::dismissAudioImportFailure,
+        onCancelTask = libraryVm::cancelAudioImportJob,
+        onConfigureFileRecognition = onConfigureFileRecognition,
         projects = libraryState.projects,
         snapshots = libraryState.snapshots,
         snapshotPreview = libraryState.snapshotPreview,
-        canRestoreSnapshot = libraryState.canRestoreSnapshot,
-        snapshotConflict = libraryState.snapshotConflict,
-        onRestoreSnapshot = libraryVm::restoreSnapshot,
+        canApplyTranscriptChange = libraryState.canApplyTranscriptChange,
+        transcriptConflict = libraryState.transcriptConflict,
+        onApplyPreview = libraryVm::applyPreview,
+        onPreviewReplacements = { libraryVm.previewReplacements(historyId) },
         operationInProgress = libraryState.operationInProgress,
         operationError = libraryState.operationError,
         onRetry = { libraryVm.loadTranscript(historyId) },
@@ -1261,10 +1285,12 @@ private fun LibraryDetailRoute(
         onTranscribeWithCurrentEngine = libraryVm::transcribeWithCurrentEngine,
         onUpdateTitle = { title -> libraryVm.updateTitle(historyId, title) },
         onUpdateProject = { projectId -> libraryVm.updateItemProject(historyId, projectId) },
-        onCreateProject = libraryVm::createProject,
+        onCreateProject = { libraryVm.createProject(it, assignTo = historyId) },
         onLoadSnapshot = { snapshotId -> libraryVm.loadSnapshot(historyId, snapshotId) },
         onCloseSnapshot = libraryVm::closeSnapshot,
         onExportTranscript = libraryVm::exportTranscript,
+        onExportAudio = libraryVm::exportAudio,
+        onExportSummary = libraryVm::exportSummary,
         playbackHistoryId = playbackHistoryId,
         playbackFlow = viewModels.libraryPlaybackFlow,
         editor = libraryState.editor,

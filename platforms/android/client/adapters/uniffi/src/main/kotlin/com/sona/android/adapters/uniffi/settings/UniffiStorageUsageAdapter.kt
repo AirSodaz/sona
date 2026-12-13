@@ -1,17 +1,36 @@
 package com.sona.android.adapters.uniffi.settings
 
 import android.os.StatFs
+import com.sona.android.application.settings.AudioCleanupReport
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.sona_uniffi_bind.FfiHistoryAudioCleanupReportV1
+import uniffi.sona_uniffi_bind.cleanupHistoryAudioV1
 import uniffi.sona_uniffi_bind.loadStorageUsageSnapshotV1
+import uniffi.sona_uniffi_bind.previewHistoryAudioCleanupV1
 
 class UniffiStorageUsageAdapter(
     private val appDataDir: String,
     private val cacheDir: File,
 ) : StorageUsagePort {
+    override suspend fun previewAudioCleanup(days: Int, excluded: Set<String>): AudioCleanupReport {
+        require(days > 0)
+        return previewHistoryAudioCleanupV1(appDataDir, days.toULong(), excluded.toList()).toReport()
+    }
+
+    override suspend fun cleanupAudio(days: Int, excluded: Set<String>): AudioCleanupReport {
+        require(days > 0)
+        return cleanupHistoryAudioV1(appDataDir, days.toULong(), excluded.toList()).toReport()
+    }
+
+    private fun FfiHistoryAudioCleanupReportV1.toReport() = AudioCleanupReport(
+        eligibleCount.toLongSaturated(), removedCount.toLongSaturated(), removedBytes.toLongSaturated(),
+        missingMarkedCount.toLongSaturated(), failedCount.toLongSaturated(), skippedActiveCount.toLongSaturated(),
+    )
+
     override suspend fun loadSummary(): StorageUsageSummary = withContext(Dispatchers.IO) {
         val snapshot = loadStorageUsageSnapshotV1(appDataDir)
         val updateCacheBytes = directorySizeBytes(File(cacheDir, "updates"))

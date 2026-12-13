@@ -940,7 +940,7 @@
     <string name="history_restore_rows">Restore selected (%1$d)</string>
     <string name="history_restore_all">Restore entire snapshot</string>
     <string name="history_snapshot_confirm">The current transcript will be saved as a snapshot before the changes are applied.</string>
-    <string name="history_snapshot_conflict">The transcript changed. The latest version was loaded instead of restoring.</string>
+    <string name="history_transcript_conflict">The transcript changed. Your operation did not overwrite the newer version.</string>
     <string name="history_select_all">Select all</string>
     <string name="history_diff_current">Current</string>
     <string name="history_diff_snapshot">Snapshot</string>
@@ -950,4 +950,53 @@
     <string name="library_import_not_queued">Files not queued: %1$d. %2$s</string>
     <string name="project_move_earlier">Move earlier</string>
     <string name="project_move_later">Move later</string>
+    <string name="llm_summary_stale">The transcript has changed since this summary was written. Generate it again to update it.</string>
+    <string name="llm_summary_delete">Delete summary</string>
+    <string name="llm_summary_delete_hint">Delete this summary? The transcript and audio will be kept.</string>
+    <string name="history_export_selected">Export transcripts (ZIP)</string>
+    <string name="history_export_audio">Save audio as…</string>
+    <string name="history_export_summary">Export summary (Markdown)</string>
+    <string name="history_export_progress">Exporting %1$d of %2$d</string>
+    <string name="history_export_result">Exported: %1$d. Skipped: %2$d.</string>
+    <string name="audio_cleanup_heading">Clean up older audio</string>
+    <string name="audio_cleanup_hint">Choose an age to review. Only audio from completed items is removed, including items in Trash. Transcripts, summaries and versions are kept.</string>
+    <plurals name="audio_cleanup_days">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <string name="audio_cleanup_review">Preview cleanup</string>
+    <plurals name="audio_cleanup_preview">
+        <item quantity="one">At least %1$s old: %2$d audio file (%3$s). In use and skipped: %4$d.</item>
+        <item quantity="other">At least %1$s old: %2$d audio files (%3$s). In use and skipped: %4$d.</item>
+    </plurals>
+    <string name="audio_cleanup_confirm">Permanently delete these audio files? This cannot be undone.</string>
+    <plurals name="audio_cleanup_result">
+        <item quantity="one">Deleted %1$d audio file, freed %2$s. Failed: %3$d.</item>
+        <item quantity="other">Deleted %1$d audio files, freed %2$s. Failed: %3$d.</item>
+    </plurals>
+    <string name="history_project_description">Project description</string>
+    <string name="history_create_and_assign">Create and move here</string>
+    <string name="project_icon_folder">Folder</string>
+    <string name="project_icon_mic">Microphone</string>
+    <string name="project_icon_file">Document</string>
+    <string name="project_icon_code">Code</string>
+    <string name="history_select_matching">Select all matching completed transcripts</string>
+    <string name="library_import_queue">Import queue: %1$d · Failed: %2$d</string>
+    <string name="history_apply_dictionary">Apply dictionary replacements</string>
+    <string name="history_replace_rows">Apply selected (%1$d)</string>
+    <string name="history_replace_all">Apply all replacements</string>
+    <string name="history_replacement_preview">Preview result</string>
+    <string name="history_after_replacement">After replacement</string>
+    <string name="history_no_replacements">No matching changes for the current dictionary.</string>
+    <string name="history_retranscription_conflict">Transcript changed during transcription. The newer version was kept.</string>
+    <string name="history_engine_local">On device: %1$s</string>
+    <string name="history_engine_cloud">Audio will be sent to %1$s for cloud transcription.</string>
+    <string name="history_retranscribe_none">No eligible recordings. Drafts, active tasks and recordings without retained audio are skipped.</string>
+    <plurals name="history_retranscribe_confirm">
+        <item quantity="one">Queue %1$d recording and skip %2$d? %3$s A successful transcription saves the previous version before replacing it.</item>
+        <item quantity="other">Queue %1$d recordings and skip %2$d? %3$s A successful transcription saves the previous version before replacing it.</item>
+    </plurals>
+    <string name="history_retranscribe_result">Queued: %1$d · Skipped: %2$d · Failed: %3$d</string>
+    <string name="llm_summary_write">Write a summary</string>
+    <string name="llm_summary_conflict">The saved summary changed. Your changes were not applied. Review the latest version before saving again.</string>
 </resources>

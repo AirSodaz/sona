@@ -110,11 +110,15 @@ import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.application.data.TranscriptExportFormat
 import com.sona.android.application.data.TranscriptExportMode
+import com.sona.android.application.data.transcriptFileName
 import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.HistoryItemStatus
+import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.media.AudioPlaybackState
+import com.sona.android.application.recording.AudioImportTask
+import com.sona.android.application.recording.AudioImportTaskStatus
 import com.sona.android.application.recording.CloudTranscriptionFailure
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.settings.ReadingPreferences
@@ -137,13 +141,17 @@ internal fun LibraryDetailScreen(
     item: HistoryItem?,
     detail: LibraryDetailUiState,
     cloudTranscription: CloudTranscriptionUiState,
-    retranscribeInProgress: Boolean = false,
+    transcriptionTask: AudioImportTask?,
+    onDismissTask: (String) -> Unit,
+    onCancelTask: (String) -> Unit,
+    onConfigureFileRecognition: () -> Unit,
     projects: List<ProjectRecord>,
     snapshots: List<TranscriptSnapshot>,
-    snapshotPreview: SnapshotPreview?,
-    canRestoreSnapshot: Boolean,
-    snapshotConflict: Boolean,
-    onRestoreSnapshot: (Set<String>?) -> Unit,
+    snapshotPreview: TranscriptChangePreview?,
+    canApplyTranscriptChange: Boolean,
+    transcriptConflict: Boolean,
+    onApplyPreview: (Set<String>?) -> Unit,
+    onPreviewReplacements: () -> Unit,
     operationInProgress: Boolean,
     operationError: Boolean,
     onRetry: () -> Unit,
@@ -151,10 +159,12 @@ internal fun LibraryDetailScreen(
     onTranscribeWithCurrentEngine: (HistoryItem) -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateProject: (String?) -> Unit,
-    onCreateProject: (String) -> Unit,
+    onCreateProject: (ProjectFields) -> Unit,
     onLoadSnapshot: (String) -> Unit,
     onCloseSnapshot: () -> Unit,
     onExportTranscript: (String, TranscriptExportFormat, TranscriptExportMode) -> Unit,
+    onExportAudio: (String, String) -> Unit,
+    onExportSummary: (String, String) -> Unit,
     playbackHistoryId: String?,
     playbackFlow: Flow<AudioPlaybackState>,
     editor: TranscriptEditorUiState,
@@ -195,6 +205,8 @@ internal fun LibraryDetailScreen(
     onUpdateReadingPreferences: ((ReadingPreferences) -> ReadingPreferences) -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
+    val retranscribing = transcriptionTask?.status == AudioImportTaskStatus.RUNNING ||
+        transcriptionTask?.status == AudioImportTaskStatus.QUEUED
     val resolvedDetail = detail.forHistory(historyId)
     val fallbackTitle = stringResource(R.string.library_detail_heading)
     val context = LocalContext.current
@@ -211,13 +223,11 @@ internal fun LibraryDetailScreen(
         item?.title,
     ) { mutableStateOf(item?.title.orEmpty()) }
     var projectCreatorVisible by rememberSaveable { mutableStateOf(false) }
-    var projectNameInput by rememberSaveable { mutableStateOf("") }
     var exportSheetVisible by rememberSaveable { mutableStateOf(false) }
     var exportFormat by rememberSaveable { mutableStateOf(TranscriptExportFormat.TXT) }
     var exportMode by rememberSaveable { mutableStateOf(TranscriptExportMode.ORIGINAL) }
-    var pendingExport by remember {
-        mutableStateOf<Pair<TranscriptExportFormat, TranscriptExportMode>?>(null)
-    }
+    var pendingExport by rememberSaveable { mutableStateOf<DetailExportTarget?>(null) }
+    var pendingHistoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var exitPending by rememberSaveable { mutableStateOf(false) }
 
     var searchOpen by rememberSaveable(historyId) { mutableStateOf(false) }
@@ -264,7 +274,7 @@ internal fun LibraryDetailScreen(
     val wordCount = remember(currentSegments, effectiveDisplayMode) {
         countReadingUnits(currentSegments, effectiveDisplayMode)
     }
-    val canEditItem = resolvedDetail is LibraryDetailUiState.Ready &&
+    val canEditItem = resolvedDetail is LibraryDetailUiState.Ready && !retranscribing &&
         item != null &&
         item.status == HistoryItemStatus.COMPLETE &&
         item.deletedAtEpochMillis == null
@@ -423,20 +433,28 @@ internal fun LibraryDetailScreen(
         },
     ) { uri ->
         val selection = pendingExport
+        val sourceId = pendingHistoryId
+        pendingHistoryId = null
         pendingExport = null
-        if (uri != null && selection != null) {
-            onExportTranscript(uri.toString(), selection.first, selection.second)
+        if (uri != null && sourceId == historyId && resolvedDetail is LibraryDetailUiState.Ready) {
+            when (selection) {
+                DetailExportTarget.AUDIO -> onExportAudio(historyId, uri.toString())
+                DetailExportTarget.SUMMARY -> onExportSummary(historyId, uri.toString())
+                DetailExportTarget.TRANSCRIPT -> onExportTranscript(uri.toString(), exportFormat, exportMode)
+                null -> Unit
+            }
         }
     }
 
     if (moreActionsSheetVisible) {
         DetailMoreActionsSheet(
             item = item,
+            isTranscriptLoaded = resolvedDetail is LibraryDetailUiState.Ready,
             isTranscriptReady = resolvedDetail is LibraryDetailUiState.Ready && currentSegments.isNotEmpty(),
             operationInProgress = operationInProgress,
-            editorDirty = editor.dirty,
+            editorDirty = editor.active,
             cloudRunning = cloudTranscription is CloudTranscriptionUiState.Running,
-            retranscribeRunning = retranscribeInProgress,
+            retranscribeRunning = retranscribing,
             canEditTranscript = canEditItem && !isEditingThis,
             onEditTranscript = {
                 selectedTab = DetailWorkspaceTab.TRANSCRIPT
@@ -470,8 +488,20 @@ internal fun LibraryDetailScreen(
                 )
             },
             onExport = { exportSheetVisible = true },
+            onExportAudio = {
+                pendingExport = DetailExportTarget.AUDIO
+                pendingHistoryId = historyId
+                exportLauncher.launch(audioDocument(item?.title, item?.audioPath.orEmpty()))
+            },
+            onExportSummary = if (llm.summary?.content.isNullOrBlank()) null else ({
+                pendingExport = DetailExportTarget.SUMMARY
+                pendingHistoryId = historyId
+                val name = transcriptFileName(item?.title, TranscriptExportFormat.MARKDOWN).removeSuffix(".md")
+                exportLauncher.launch("text/markdown" to "$name-summary.md")
+            }),
             onOpenProjects = { projectSheetVisible = true },
             onOpenSnapshots = { snapshotsSheetVisible = true },
+            onPreviewReplacements = onPreviewReplacements.takeIf { canApplyTranscriptChange },
             onRetranscribeCurrent = { item?.let(onTranscribeWithCurrentEngine) },
             onCloudTranscribe = { item?.let(onTranscribeWithCloud) },
             onDismiss = { moreActionsSheetVisible = false },
@@ -550,19 +580,15 @@ internal fun LibraryDetailScreen(
     }
 
     if (projectCreatorVisible) {
-        DetailCreateProjectFormSheet(
-            value = projectNameInput,
-            onValueChange = { projectNameInput = it },
-            confirmEnabled = projectNameInput.isNotBlank() && !operationInProgress,
+        LibraryProjectFormSheet(
+            title = stringResource(R.string.history_create_project),
+            confirmText = stringResource(R.string.history_create_and_assign),
+            confirmEnabled = !operationInProgress,
             onConfirm = {
-                onCreateProject(projectNameInput.trim())
-                projectNameInput = ""
+                onCreateProject(it)
                 projectCreatorVisible = false
             },
-            onDismiss = {
-                projectNameInput = ""
-                projectCreatorVisible = false
-            },
+            onDismiss = { projectCreatorVisible = false },
         )
     }
 
@@ -574,7 +600,6 @@ internal fun LibraryDetailScreen(
             onSelectProject = onUpdateProject,
             onCreateProject = {
                 projectSheetVisible = false
-                projectNameInput = ""
                 projectCreatorVisible = true
             },
             onDismiss = { projectSheetVisible = false },
@@ -598,7 +623,8 @@ internal fun LibraryDetailScreen(
             onModeChanged = { exportMode = it },
             onDismiss = { exportSheetVisible = false },
             onExport = {
-                pendingExport = exportFormat to exportMode
+                pendingHistoryId = historyId
+                pendingExport = DetailExportTarget.TRANSCRIPT
                 exportLauncher.launch(
                     transcriptExportMimeType(exportFormat) to transcriptFileName(item?.title, exportFormat),
                 )
@@ -616,13 +642,13 @@ internal fun LibraryDetailScreen(
         )
     }
 
-    snapshotPreview?.takeIf { it.snapshot.metadata.historyId == historyId }?.let { preview ->
+    snapshotPreview?.takeIf { it.historyId == historyId }?.let { preview ->
         DetailSnapshotPreviewSheet(
             preview = preview,
-            canRestore = canRestoreSnapshot,
+            canRestore = canApplyTranscriptChange,
             busy = operationInProgress,
             failed = operationError,
-            onRestore = onRestoreSnapshot,
+            onRestore = onApplyPreview,
             readingPreferences = readingPreferences,
             onDismiss = onCloseSnapshot,
         )
@@ -843,6 +869,7 @@ internal fun LibraryDetailScreen(
                                 if (assignedProject != null) {
                                     LiquidChip(
                                         label = assignedProject.name,
+                                        leadingIcon = { ProjectVisual(assignedProject) },
                                         selected = true,
                                         onClick = { projectSheetVisible = true },
                                         role = Role.Button,
@@ -888,11 +915,20 @@ internal fun LibraryDetailScreen(
                             }
                         }
 
+                        if (transcriptionTask != null) {
+                            AudioImportTaskCard(
+                                task = transcriptionTask,
+                                onCancel = { onCancelTask(transcriptionTask.jobId) },
+                                onRetry = { item?.let(onTranscribeWithCurrentEngine) },
+                                onDismiss = { onDismissTask(transcriptionTask.jobId) },
+                                onConfigure = onConfigureFileRecognition,
+                            )
+                        }
                         CloudTranscriptionStatus(historyId = historyId, state = cloudTranscription)
 
-                        if (operationError || snapshotConflict) {
+                        if (operationError || transcriptConflict) {
                             Text(
-                                text = stringResource(if (snapshotConflict) R.string.history_snapshot_conflict else R.string.history_operation_failed),
+                                text = stringResource(if (transcriptConflict) R.string.history_transcript_conflict else R.string.history_operation_failed),
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -951,7 +987,11 @@ internal fun LibraryDetailScreen(
                                 AiWorkspacePane(
                                     llm = llm,
                                     hasSegments = hasSegments,
-                                    editorDirty = editor.dirty,
+                                    historyId = historyId,
+                                    canWrite = resolvedDetail is LibraryDetailUiState.Ready && item != null &&
+                                        item.deletedAtEpochMillis == null && !editor.active && !retranscribing &&
+                                        !operationInProgress && cloudTranscription !is CloudTranscriptionUiState.Running,
+                                    operationError = operationError,
                                     appLanguage = appLanguage,
                                     onSummarize = onSummarize,
                                     onTranslate = onTranslate,
@@ -973,7 +1013,23 @@ internal fun LibraryDetailScreen(
                                         modifier = Modifier.fillMaxSize(),
                                     )
 
-                                    is LibraryDetailUiState.Ready -> TranscriptStream(
+                                    is LibraryDetailUiState.Ready -> if (
+                                        resolvedDetail.segments.isEmpty() && !isEditingThis && item?.audioAvailable == true &&
+                                        item.status == HistoryItemStatus.COMPLETE && item.deletedAtEpochMillis == null
+                                    ) {
+                                        Column(
+                                            Modifier.fillMaxSize().padding(bottom = contentBottomPadding),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                                        ) {
+                                            Text(stringResource(R.string.library_transcript_empty))
+                                            FilledTonalButton(
+                                                enabled = !operationInProgress && !retranscribing &&
+                                                    cloudTranscription !is CloudTranscriptionUiState.Running,
+                                                onClick = { onTranscribeWithCurrentEngine(item) },
+                                            ) { Text(stringResource(R.string.action_transcribe_current_engine)) }
+                                        }
+                                    } else TranscriptStream(
                                         segments = if (editor.historyId == historyId) editor.draftSegments else resolvedDetail.segments,
                                         listState = transcriptListState,
                                         editor = editor.takeIf { it.historyId == historyId },
@@ -1058,22 +1114,22 @@ internal fun LibraryDetailScreen(
     }
 }
 
-internal fun transcriptFileName(title: String?, format: TranscriptExportFormat): String {
-    val sanitized = title.orEmpty()
-        .trim()
-        .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
-        .replace(Regex("\\s+"), " ")
-        .trim('.', ' ')
-        .take(120)
-    val stem = sanitized.ifBlank { "sona-transcript" }
-    val extension = when (format) {
-        TranscriptExportFormat.JSON -> "json"
-        TranscriptExportFormat.TXT -> "txt"
-        TranscriptExportFormat.SRT -> "srt"
-        TranscriptExportFormat.VTT -> "vtt"
-        TranscriptExportFormat.MARKDOWN -> "md"
+private enum class DetailExportTarget { TRANSCRIPT, SUMMARY, AUDIO }
+
+internal fun audioDocument(title: String?, path: String): Pair<String, String> {
+    val extension = path.substringAfterLast('.', "").lowercase()
+        .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "bin"
+    val type = when (extension) {
+        "wav" -> "audio/wav"
+        "mp3" -> "audio/mpeg"
+        "m4a", "mp4" -> "audio/mp4"
+        "ogg", "opus" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "aac" -> "audio/aac"
+        else -> "application/octet-stream"
     }
-    return "$stem.$extension"
+    val stem = transcriptFileName(title, TranscriptExportFormat.TXT).removeSuffix(".txt")
+    return type to if (stem.endsWith(".$extension", ignoreCase = true)) stem else "$stem.$extension"
 }
 
 internal fun transcriptExportMimeType(format: TranscriptExportFormat): String = when (format) {
@@ -1143,6 +1199,7 @@ private val CloudTranscriptionFailure.messageRes: Int
         CloudTranscriptionFailure.MISSING_AUDIO -> R.string.cloud_transcription_missing_audio
         CloudTranscriptionFailure.TRANSCRIPTION_FAILED -> R.string.cloud_transcription_failed
         CloudTranscriptionFailure.EMPTY_TRANSCRIPT -> R.string.cloud_transcription_empty
+        CloudTranscriptionFailure.TRANSCRIPT_CONFLICT -> R.string.history_retranscription_conflict
         CloudTranscriptionFailure.PERSISTENCE_FAILED ->
             R.string.cloud_transcription_persist_failed
     }

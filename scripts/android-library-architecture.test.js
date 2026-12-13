@@ -23,6 +23,25 @@ function sourceFiles(root) {
   });
 }
 
+test('Android project defaults and system identifiers match the desktop picker', () => {
+  const appearance = clientSource(
+    'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'library', 'ProjectAppearance.kt',
+  );
+  const colors = read('platforms', 'desktop', 'frontend', 'src', 'constants', 'colors.ts');
+  const icons = read('platforms', 'desktop', 'frontend', 'src', 'components', 'IconPicker.tsx');
+  const presets = colors.match(/COLOR_PRESETS = \[([^\]]+)\]/u)[1].match(/#[0-9A-F]{6}/gu);
+  const projectColors = appearance.match(/projectColors = listOf\(([^)]+)\)/u)[1];
+  assert.deepEqual(projectColors.match(/#[0-9A-F]{6}/gu), presets);
+  assert.equal(
+    appearance.match(/DEFAULT_COLOR = "(#[0-9A-F]{6})"/u)[1],
+    colors.match(/DEFAULT_PROJECT_COLOR = '(#[0-9A-F]{6})'/u)[1],
+  );
+  assert.deepEqual(
+    [...appearance.matchAll(/"(system:\w+)" to R\.string/gu)].map((m) => m[1]).sort(),
+    [...icons.matchAll(/id: '(system:\w+)'/gu)].map((m) => m[1]).sort(),
+  );
+});
+
 test('Android library reads history through an application port and UniFFI adapter', () => {
   const rustBindings = read('platforms', 'uniffi', 'src', 'lib.rs');
   const port = clientSource(
@@ -62,6 +81,29 @@ test('Android library reads history through an application port and UniFFI adapt
       `missing Tokio-backed UniFFI export: ${functionName}`,
     );
   }
+});
+
+test('Android reuses Core transcript transformations, summary identity and retained audio operations', () => {
+  const adapter = (folder, file) => clientSource(
+    path.join('adapters', 'uniffi'),
+    'kotlin', 'com', 'sona', 'android', 'adapters', 'uniffi', folder, file,
+  );
+  const llm = adapter('llm', 'UniffiLlmAdapter.kt');
+  for (const operation of [
+    'summarySegmentInputsFromTranscriptV1', 'summarySourceFingerprintFromTranscriptV1',
+    'llmSegmentInputsFromTranscriptV1', 'mergePolishedItemsIntoTranscriptV1',
+    'mergeTranslatedItemsIntoTranscriptV1',
+  ]) {
+    assert.ok(llm.includes(operation + '('), 'expected shared transformation: ' + operation);
+  }
+  assert.doesNotMatch(llm, /MessageDigest|segment\.copy\(/u);
+  const history = adapter('recording', 'UniffiRecordingHistoryAdapter.kt');
+  assert.match(history, /isSummaryStaleV1\(/u);
+  assert.match(history, /summarySourceFingerprintFromTranscriptV1\(/u);
+  assert.match(history, /resolveHistoryAudioSourceV1\(/u);
+  const storage = adapter('settings', 'UniffiStorageUsageAdapter.kt');
+  assert.match(storage, /previewHistoryAudioCleanupV1\(/u);
+  assert.match(storage, /cleanupHistoryAudioV1\(/u);
 });
 
 test('Android composition owns library loading and detail navigation', () => {

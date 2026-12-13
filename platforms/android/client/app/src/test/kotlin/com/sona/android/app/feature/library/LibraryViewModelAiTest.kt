@@ -1,23 +1,25 @@
 package com.sona.android.app.feature.library
 
-import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.app.MainDispatcherRule
-import com.sona.android.application.data.FileTransferPort
+import com.sona.android.application.data.ArchiveWriter
+import com.sona.android.application.data.LibraryFileTransferPort
 import com.sona.android.application.data.TranscriptExportFormat
 import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.data.TranscriptExportPort
 import com.sona.android.application.data.TranscriptExportRequest
 import com.sona.android.application.data.TranscriptExportResult
-import com.sona.android.application.library.CreateProjectRequest
+import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.HistoryItemKind
 import com.sona.android.application.library.HistoryItemStatus
+import com.sona.android.application.library.HistoryMediaSource
 import com.sona.android.application.library.HistoryScope
 import com.sona.android.application.library.HistoryWorkspaceCounts
 import com.sona.android.application.library.HistoryWorkspacePage
 import com.sona.android.application.library.HistoryWorkspacePort
 import com.sona.android.application.library.HistoryWorkspaceQuery
 import com.sona.android.application.library.HistoryWorkspaceSummary
+import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
 import com.sona.android.application.library.TranscriptSnapshot
@@ -78,6 +80,7 @@ class LibraryViewModelAiTest {
     fun `executes summary templates translation options polish modes and summary editing`() =
         runTest(mainDispatcherRule.dispatcher) {
             val segments = listOf(TranscriptSegment("s1", "raw sona", 0.0, 1.0, true))
+            val published = mutableListOf<Pair<String, String>>()
             val historyWorkspace = FakeHistoryWorkspace(segments)
             val llmTasks = RecordingLlmTaskPort()
             val llmHistory = FakeLlmHistoryPort()
@@ -95,6 +98,7 @@ class LibraryViewModelAiTest {
                         OnlineBatchTranscriptionResult(emptyList(), 0.0, 0uL, "")
                     },
                     history = object : RecordingHistoryPort {
+                        override suspend fun resolve(historyId: String) = HistoryMediaSource("/recordings/$historyId.wav")
                         override suspend fun loadTranscript(historyId: String) = emptyList<TranscriptSegment>()
                         override suspend fun commitTranscriptChange(
                             historyId: String,
@@ -112,21 +116,23 @@ class LibraryViewModelAiTest {
                 ),
                 projects = object : ProjectWorkspacePort {
                     override suspend fun listProjects(): List<ProjectRecord> = emptyList()
-                    override suspend fun createProject(request: CreateProjectRequest): ProjectRecord =
+                    override suspend fun createProject(request: ProjectFields): ProjectRecord =
                         throw UnsupportedOperationException()
-                    override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+                    override suspend fun updateProject(original: ProjectRecord, request: ProjectFields): ProjectRecord? = null
                     override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> = error("Unexpected reorder")
                     override suspend fun deleteProject(projectId: String) {}
                 },
                 exporter = TranscriptExportPort { request ->
                     TranscriptExportResult(request.outputPath, 0L)
                 },
-                files = object : FileTransferPort {
+                files = object : LibraryFileTransferPort {
+                    override suspend fun publishAudio(source: HistoryMediaSource, destinationUri: String) = error("Unexpected audio export")
+                    override suspend fun publishArchive(destinationUri: String, write: suspend (ArchiveWriter) -> Unit) = error("Unexpected archive export")
                     override suspend fun stageImport(sourceUri: String) = ""
                     override suspend fun publishExport(stagedPath: String, destinationUri: String) {}
                     override suspend fun createExportStagingPath(fileName: String) = fileName
                     override suspend fun cleanup(path: String) {}
-                    override suspend fun publishText(text: String, destinationUri: String) {}
+                    override suspend fun publishText(text: String, destinationUri: String) { published += text to destinationUri }
                 },
                 llmTasks = llmTasks,
                 llmHistory = llmHistory,
@@ -147,6 +153,17 @@ class LibraryViewModelAiTest {
             assertTrue(vm.state.value.llm.needsConfiguration)
             vm.clearLlmConfigurationPrompt()
 
+            // Creating notes never needs a provider, and does not invoke an AI task.
+            vm.updateSummaryContent("   ")
+            advanceUntilIdle()
+            assertEquals(null, llmHistory.savedSummary)
+            vm.updateSummaryContent("My notes")
+            advanceUntilIdle()
+            assertEquals("My notes", llmHistory.savedSummary?.content)
+            assertEquals("raw sona", llmHistory.savedSummary?.sourceFingerprint)
+            assertEquals(null, llmTasks.lastSummaryTemplate)
+            assertFalse(vm.state.value.llm.summaryStale)
+
             // Enable summary & polish slots
             llmConfig.enableSummaryAndPolish()
             advanceUntilIdle()
@@ -166,6 +183,12 @@ class LibraryViewModelAiTest {
             assertEquals("Edited summary text", vm.state.value.llm.summary?.content)
             assertEquals("Edited summary text", llmHistory.savedSummary?.content)
 
+            vm.exportSummary("h-2", "content://wrong")
+            advanceUntilIdle()
+            vm.exportSummary("h-1", "content://summary.md")
+            advanceUntilIdle()
+            assertEquals(listOf("Edited summary text" to "content://summary.md"), published)
+
             // Select source language & translate (uses dictionary hotwords, not polish context/keywords)
             vm.selectSourceLanguage("en")
             vm.selectPolishPreset("p-custom")
@@ -177,6 +200,8 @@ class LibraryViewModelAiTest {
             assertEquals("Sona", llmTasks.lastTranslateKeywords)
             assertEquals(1, llmTasks.lastTranslateReplacements.size)
 
+            assertFalse(vm.state.value.llm.summaryStale)
+
             // Select formal preset & polish
             vm.selectPolishPreset("formal")
             vm.polishCurrent()
@@ -184,6 +209,31 @@ class LibraryViewModelAiTest {
             assertEquals(LlmPolishMode.FORMAL, llmTasks.lastPolishMode)
             assertEquals("UniFFI", llmTasks.lastPolishKeywords)
             assertEquals(listOf(TranscriptSnapshotReason.TRANSLATE, TranscriptSnapshotReason.POLISH), historyWorkspace.reasons)
+
+            assertTrue(vm.state.value.llm.summaryStale)
+            vm.updateSummaryContent("Revised notes")
+            advanceUntilIdle()
+            assertFalse(vm.state.value.llm.summaryStale)
+            assertEquals("Polished Sona", llmHistory.savedSummary?.sourceFingerprint)
+            llmHistory.rejectDeletion = true
+            vm.deleteSummary()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.operationError)
+            assertEquals("Revised notes", vm.state.value.llm.summary?.content)
+            llmHistory.rejectDeletion = false
+            val synced = checkNotNull(llmHistory.savedSummary).copy(content = "Updated on desktop")
+            llmHistory.savedSummary = synced
+            vm.updateSummaryContent("Older local draft")
+            advanceUntilIdle()
+            assertTrue(vm.state.value.llm.summaryConflict)
+            assertEquals(synced, vm.state.value.llm.summary)
+            assertEquals(synced, llmHistory.savedSummary)
+            vm.aiWorkspaceOptionsActions().onDeleteSummary()
+            advanceUntilIdle()
+            assertEquals(null, llmHistory.savedSummary)
+            assertEquals(null, vm.state.value.llm.summary)
+            assertFalse(vm.state.value.llm.summaryStale)
+            assertFalse(vm.state.value.llm.summarySaving)
 
             // AI Workspace selections persist back to VocabularyConfigPort, and external updates propagate
             assertEquals("tpl-custom", vocabConfig.settingsFlow.value.summaryTemplateId)
@@ -204,12 +254,20 @@ class LibraryViewModelAiTest {
             vm.translateCurrent("ja", "Japanese")
             advanceUntilIdle()
             assertEquals("proj-remote", vocabConfig.lastResolvedProjectId)
+
+            historyWorkspace.conflict = true
+            vm.polishCurrent()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.transcriptConflict)
+            assertEquals(com.sona.android.application.llm.LlmTaskState.Idle, vm.state.value.llm.task)
+            assertEquals(segments, (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
         }
 }
 
 private class FakeHistoryWorkspace(
     private val segments: List<TranscriptSegment>,
 ) : HistoryWorkspacePort {
+    var conflict = false
     val reasons = mutableListOf<TranscriptSnapshotReason>()
     override suspend fun commitTranscriptChange(
             historyId: String,
@@ -217,6 +275,7 @@ private class FakeHistoryWorkspace(
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
         ): CommitTranscriptEditResult {
+        if (conflict) return CommitTranscriptEditResult.Conflict(baseSegments)
         reasons += reason
         return CommitTranscriptEditResult.Committed(TranscriptSnapshot("id", historyId, reason, 1, baseSegments.size.toLong()))
     }
@@ -271,11 +330,16 @@ private class FakeHistoryWorkspace(
 
 private class FakeLlmHistoryPort : LlmHistorySummaryPort {
     var savedSummary: LlmSummary? = null
+    override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>) = segments.single().text
+    override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>) =
+        segments.single().text != fingerprint
     override suspend fun loadSummary(historyId: String): LlmSummary? = savedSummary
     override suspend fun saveSummary(historyId: String, summary: LlmSummary) {
         savedSummary = summary
     }
+    var rejectDeletion = false
     override suspend fun deleteSummary(historyId: String) {
+        check(!rejectDeletion)
         savedSummary = null
     }
 }
@@ -319,7 +383,7 @@ private class FakeFeatureLlmConfigurationPort : LlmConfigurationPort {
     override suspend fun clear() {}
 }
 
-private class FakeVocabPort : VocabularyConfigPort {
+internal class FakeVocabPort : VocabularyConfigPort {
     val settingsFlow = MutableStateFlow(
         VocabularySettingsSnapshot(
             polishPresetId = "clean",
@@ -372,7 +436,12 @@ private class FakeVocabPort : VocabularyConfigPort {
         )
     }
     override suspend fun testTextReplacements(text: String, projectId: String?, projectName: String?) = text
-    override suspend fun applyTextReplacementsToSegments(segments: List<TranscriptSegment>, projectId: String?, projectName: String?) = segments
+    override suspend fun applyTextReplacementsToSegments(
+        segments: List<TranscriptSegment>, projectId: String?, projectName: String?,
+    ): List<TranscriptSegment> {
+        lastResolvedProjectId = projectId
+        return segments.map { it.copy(text = it.text.replace("sona", "Sona")) }
+    }
 }
 
 private class RecordingLlmTaskPort : LlmTaskPort {
@@ -392,7 +461,7 @@ private class RecordingLlmTaskPort : LlmTaskPort {
         observer: LlmTaskObserver,
     ): LlmSummary {
         lastSummaryTemplate = template
-        return LlmSummary(template.id, "Generated", "2026-12-07T00:00:00Z", "fp")
+        return LlmSummary(template.id, "Generated", "2026-12-07T00:00:00Z", segments.single().text)
     }
 
     override suspend fun translate(

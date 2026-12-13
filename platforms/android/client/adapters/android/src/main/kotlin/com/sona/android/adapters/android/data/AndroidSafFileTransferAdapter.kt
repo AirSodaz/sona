@@ -3,11 +3,15 @@ package com.sona.android.adapters.android.data
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
-import com.sona.android.application.data.FileTransferPort
+import com.sona.android.application.data.ArchiveWriter
+import com.sona.android.application.data.LibraryFileTransferPort
+import com.sona.android.application.library.HistoryMediaSource
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -15,7 +19,7 @@ import kotlinx.coroutines.withContext
 
 class AndroidSafFileTransferAdapter private constructor(
     private val context: Context,
-) : FileTransferPort {
+) : LibraryFileTransferPort {
     private val importDir = File(context.cacheDir, "backup-imports")
     private val exportDir = File(context.cacheDir, "exports")
 
@@ -49,6 +53,36 @@ class AndroidSafFileTransferAdapter private constructor(
             Unit
         }
 
+    override suspend fun publishAudio(source: HistoryMediaSource, destinationUri: String) =
+        withContext(Dispatchers.IO) {
+            val file = File(source.nativePath).canonicalFile
+            val history = File(context.filesDir, "history").canonicalFile
+            require(isFileWithinRoot(file, history) && file.isFile && file.length() > 0L)
+            file.inputStream().use { input ->
+                openTruncatedOutputStream(requireContentUri(destinationUri))?.use { output ->
+                    copyWithCancellation(input, output)
+                } ?: throw IOException("Unable to open audio destination.")
+            }
+        }
+
+    override suspend fun publishArchive(destinationUri: String, write: suspend (ArchiveWriter) -> Unit) =
+        withContext(Dispatchers.IO) {
+            val archive = managedFile(createExportStagingPath("transcripts.zip"))
+            try {
+                ZipOutputStream(archive.outputStream().buffered()).use { output ->
+                    write { name, path ->
+                        val source = managedFile(path)
+                        require(isFileWithinRoot(source, exportDir.canonicalFile))
+                        appendTranscript(output, name, source)
+                    }
+                }
+                coroutineContext.ensureActive()
+                publishExport(archive.absolutePath, destinationUri)
+            } finally {
+                archive.delete()
+            }
+        }
+
     override suspend fun createExportStagingPath(fileName: String): String =
         withContext(Dispatchers.IO) {
             exportDir.mkdirs()
@@ -77,18 +111,6 @@ class AndroidSafFileTransferAdapter private constructor(
         context.contentResolver.openOutputStream(uri, "w")
     }
 
-    private suspend fun copyWithCancellation(input: InputStream, output: OutputStream) {
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            coroutineContext.ensureActive()
-            val read = input.read(buffer)
-            if (read < 0) break
-            if (read > 0) {
-                output.write(buffer, 0, read)
-            }
-        }
-    }
-
     private fun managedFile(path: String): File {
         val file = File(path).canonicalFile
         val allowed = listOf(importDir.canonicalFile, exportDir.canonicalFile)
@@ -104,5 +126,24 @@ class AndroidSafFileTransferAdapter private constructor(
     companion object {
         fun create(context: Context): AndroidSafFileTransferAdapter =
             AndroidSafFileTransferAdapter(context.applicationContext)
+    }
+}
+
+internal suspend fun appendTranscript(output: ZipOutputStream, name: String, source: File) {
+    require(name.isNotBlank() && name !in setOf(".", "..") && '/' !in name && '\\' !in name)
+    output.putNextEntry(ZipEntry(name))
+    source.inputStream().use { input -> copyWithCancellation(input, output) }
+    output.closeEntry()
+}
+
+private suspend fun copyWithCancellation(input: InputStream, output: OutputStream) {
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        coroutineContext.ensureActive()
+        val read = input.read(buffer)
+        if (read < 0) break
+        if (read > 0) {
+            output.write(buffer, 0, read)
+        }
     }
 }

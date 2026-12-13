@@ -1,9 +1,10 @@
 package com.sona.android.application.recording
 
 import com.sona.android.application.library.CommitTranscriptEditResult
+import com.sona.android.application.library.HistoryMediaSource
 import com.sona.android.application.library.TranscriptSnapshotReason
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
@@ -65,6 +66,8 @@ class RecordingFakes {
     class FakeRecordingHistory(
         private val calls: MutableList<String>,
     ) : RecordingHistoryPort {
+        var retainedAudio: HistoryMediaSource? = HistoryMediaSource("/recordings/history-1.wav")
+        override suspend fun resolve(historyId: String) = retainedAudio
         override suspend fun loadTranscript(historyId: String) = emptyList<TranscriptSegment>()
         override suspend fun commitTranscriptChange(
             historyId: String,

@@ -10,7 +10,18 @@ data class StorageUsageSummary(
     val availableDeviceBytes: Long,
 )
 
+data class AudioCleanupReport(
+    val eligibleCount: Long,
+    val removedCount: Long,
+    val removedBytes: Long,
+    val missingMarkedCount: Long,
+    val failedCount: Long,
+    val skippedActiveCount: Long,
+)
+
 interface StorageUsagePort {
+    suspend fun previewAudioCleanup(days: Int, excluded: Set<String>): AudioCleanupReport
+    suspend fun cleanupAudio(days: Int, excluded: Set<String>): AudioCleanupReport
     suspend fun loadSummary(): StorageUsageSummary
     suspend fun clearTempCaches(): Long = 0L
 }

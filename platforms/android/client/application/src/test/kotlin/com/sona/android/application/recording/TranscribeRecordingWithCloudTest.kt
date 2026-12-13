@@ -92,7 +92,7 @@ class TranscribeRecordingWithCloudTest {
             history = RecordingFakes.FakeRecordingHistory(mutableListOf()),
         )
 
-        transcribe(request())
+        transcribe(request(audioPath = "relative-history-path.wav"))
 
         assertEquals(
             OnlineBatchTranscriptionRequest(
@@ -114,6 +114,12 @@ class TranscribeRecordingWithCloudTest {
             history = RecordingFakes.FakeRecordingHistory(calls),
         )
 
+        val missing = TranscribeRecordingWithCloud(
+            credentials = { error("must not resolve a credential") },
+            transcription = { error("must not transcribe") },
+            history = RecordingFakes.FakeRecordingHistory(calls).apply { retainedAudio = null },
+        )
+        assertEquals(failed(CloudTranscriptionFailure.MISSING_AUDIO), missing(request()))
         val missingFlag = transcribe(request(audioAvailable = false))
         val blankPath = transcribe(request(audioPath = "  "))
 

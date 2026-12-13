@@ -925,7 +925,7 @@
     <string name="history_restore_rows">恢复所选（%1$d）</string>
     <string name="history_restore_all">恢复整个快照</string>
     <string name="history_snapshot_confirm">恢复前会自动保存当前文稿的快照，之后可以从版本列表还原。</string>
-    <string name="history_snapshot_conflict">文稿已变更，未执行恢复。已重新加载最新版本。</string>
+    <string name="history_transcript_conflict">文稿已变更，本次操作未覆盖较新的版本。</string>
     <string name="history_select_all">全选</string>
     <string name="history_diff_current">当前</string>
     <string name="history_diff_snapshot">快照</string>
@@ -935,4 +935,49 @@
     <string name="library_import_not_queued">%1$d 个文件未加入队列。%2$s</string>
     <string name="project_move_earlier">向前移动</string>
     <string name="project_move_later">向后移动</string>
+    <string name="llm_summary_stale">文稿已修改，当前摘要可能过期。可重新生成摘要。</string>
+    <string name="llm_summary_delete">删除摘要</string>
+    <string name="llm_summary_delete_hint">确定删除这份摘要？文稿和音频将保留。</string>
+    <string name="history_export_selected">批量导出文稿（ZIP）</string>
+    <string name="history_export_audio">音频另存为…</string>
+    <string name="history_export_summary">导出摘要（Markdown）</string>
+    <string name="history_export_progress">正在导出 %1$d / %2$d</string>
+    <string name="history_export_result">已导出 %1$d 份，跳过 %2$d 份。</string>
+    <string name="audio_cleanup_heading">清理旧音频</string>
+    <string name="audio_cleanup_hint">选择时间范围后预览。仅清理已完成记录的音频，包含回收站内的记录。文稿、摘要和历史版本都会保留。</string>
+    <plurals name="audio_cleanup_days">
+        <item quantity="other">%1$d 天</item>
+    </plurals>
+    <string name="audio_cleanup_review">预览清理范围</string>
+    <plurals name="audio_cleanup_preview">
+        <item quantity="other">至少 %1$s前的音频：%2$d 个（%3$s）。已跳过 %4$d 个使用中的文件。</item>
+    </plurals>
+    <string name="audio_cleanup_confirm">永久删除这些音频文件？此操作无法撤销。</string>
+    <plurals name="audio_cleanup_result">
+        <item quantity="other">已删除 %1$d 个音频，释放 %2$s，失败 %3$d 个。</item>
+    </plurals>
+    <string name="history_project_description">项目描述</string>
+    <string name="history_create_and_assign">创建并移入</string>
+    <string name="project_icon_folder">文件夹</string>
+    <string name="project_icon_mic">麦克风</string>
+    <string name="project_icon_file">文档</string>
+    <string name="project_icon_code">代码</string>
+    <string name="history_select_matching">全选符合筛选条件的已完成文稿</string>
+    <string name="library_import_queue">导入队列：%1$d 项 · 失败 %2$d 项</string>
+    <string name="history_apply_dictionary">应用词典替换规则</string>
+    <string name="history_replace_rows">应用选中项（%1$d）</string>
+    <string name="history_replace_all">应用全部替换</string>
+    <string name="history_replacement_preview">预览替换结果</string>
+    <string name="history_after_replacement">替换后</string>
+    <string name="history_no_replacements">当前词典没有可应用的替换。</string>
+    <string name="history_retranscription_conflict">转写期间文稿已变更，已保留较新的版本。</string>
+    <string name="history_engine_local">本地引擎：%1$s</string>
+    <string name="history_engine_cloud">音频将发送至 %1$s 进行云端转写。</string>
+    <string name="history_retranscribe_none">没有可重新转写的录音。已跳过草稿、正在处理或没有保留音频的文稿。</string>
+    <plurals name="history_retranscribe_confirm">
+        <item quantity="other">将 %1$d 条录音加入队列，跳过 %2$d 条。%3$s 转写成功后会保留原文稿快照，再写入新版本。</item>
+    </plurals>
+    <string name="history_retranscribe_result">已排队 %1$d 条 · 跳过 %2$d 条 · 失败 %3$d 条</string>
+    <string name="llm_summary_write">手写摘要</string>
+    <string name="llm_summary_conflict">已保存的摘要发生变化，本次未写入。请核对最新内容后再保存。</string>
 </resources>

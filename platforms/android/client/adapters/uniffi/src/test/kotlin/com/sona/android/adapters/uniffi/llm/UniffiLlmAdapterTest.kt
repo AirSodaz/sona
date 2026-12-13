@@ -12,7 +12,6 @@ import com.sona.android.application.llm.LlmTaskState
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.vocabulary.TextReplacementRule
 import com.sona.android.application.vocabulary.TextReplacementSet
-import uniffi.sona_uniffi_bind.FfiPolishMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -20,22 +19,36 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import uniffi.sona_uniffi_bind.FfiLlmSegmentInput
 import uniffi.sona_uniffi_bind.FfiLlmTaskChunk
 import uniffi.sona_uniffi_bind.FfiLlmTaskFinal
 import uniffi.sona_uniffi_bind.FfiLlmTaskObserver
 import uniffi.sona_uniffi_bind.FfiLlmTaskProgress
 import uniffi.sona_uniffi_bind.FfiLlmTaskText
 import uniffi.sona_uniffi_bind.FfiLlmTaskType
+import uniffi.sona_uniffi_bind.FfiPolishMode
 import uniffi.sona_uniffi_bind.FfiPolishSegmentsRequest
+import uniffi.sona_uniffi_bind.FfiPolishedSegment
 import uniffi.sona_uniffi_bind.FfiSecret
 import uniffi.sona_uniffi_bind.FfiSummarizeTranscriptRequest
+import uniffi.sona_uniffi_bind.FfiSummarySegmentInput
 import uniffi.sona_uniffi_bind.FfiTranslateSegmentsRequest
+import uniffi.sona_uniffi_bind.FfiTranslatedSegment
 import uniffi.sona_uniffi_bind.NoHandle
 import uniffi.sona_uniffi_bind.SonaCoreBindingException
 
 class UniffiLlmAdapterTest {
 
     private class FakeUniffiLlmBindings : UniffiLlmBindings {
+        override fun segmentInputs(segments: List<TranscriptSegment>) = segments.map { FfiLlmSegmentInput(it.id, it.text) }
+        override fun mergeTranslation(segments: List<TranscriptSegment>, items: List<FfiTranslatedSegment>) =
+            segments.map { segment -> segment.copy(translation = items.single { it.id == segment.id }.translation) }
+        override fun mergePolish(segments: List<TranscriptSegment>, items: List<FfiPolishedSegment>) =
+            segments.map { segment -> segment.copy(text = items.single { it.id == segment.id }.text) }
+        override fun summarySource(segments: List<TranscriptSegment>) = SummarySource(
+            segments.map { FfiSummarySegmentInput(it.id, "Alice: " + it.text, it.startSeconds.toFloat(), it.endSeconds.toFloat(), it.isFinal) },
+            "core-fingerprint",
+        )
         var summaryRequest: FfiSummarizeTranscriptRequest? = null
         var translateRequest: FfiTranslateSegmentsRequest? = null
         var polishRequest: FfiPolishSegmentsRequest? = null
@@ -143,7 +156,7 @@ class UniffiLlmAdapterTest {
         assertEquals("tpl-meeting", result.templateId)
         assertEquals("Summary result content", result.content)
         assertEquals("2026-09-13T15:30:00Z", result.generatedAt)
-        assertEquals("sha_abc", result.sourceFingerprint)
+        assertEquals("core-fingerprint", result.sourceFingerprint)
 
         val req = checkNotNull(bindings.summaryRequest)
         assertEquals("android-summary-rec-100", req.taskId)
@@ -152,6 +165,7 @@ class UniffiLlmAdapterTest {
         assertEquals("Format as bullet points", req.template.instructions)
         assertEquals(1, req.segments.size)
         assertEquals("seg-1", req.segments[0].id)
+        assertEquals("Alice: Hello world", req.segments[0].text)
 
         assertEquals(4, recordedStates.size)
         assertEquals(LlmTaskState.Running(LlmTaskKind.SUMMARY, LlmTaskProgress(1, 4)), recordedStates[0])
@@ -180,7 +194,7 @@ class UniffiLlmAdapterTest {
 
         assertEquals("Only content provided", result.content)
         assertTrue(result.generatedAt.isNotBlank())
-        assertTrue(result.sourceFingerprint.isNotBlank())
+        assertEquals("core-fingerprint", result.sourceFingerprint)
     }
 
     @Test
@@ -308,6 +322,24 @@ class UniffiLlmAdapterTest {
             fail("Expected LlmTaskException for blank translation")
         } catch (e: LlmTaskException) {
             assertEquals(LlmFailureCategory.INVALID_RESPONSE, e.category)
+        }
+    }
+
+    @Test
+    fun `whole transcript responses reject duplicates foreign ids and non-string values before merging`() = runTest {
+        val bindings = FakeUniffiLlmBindings()
+        val adapter = createAdapter(bindings)
+        val segments = listOf(sampleSegment("s1", "Original").copy(translation = "Existing"))
+        for (payload in listOf(
+            """[{"id":"s1","translation":"One"},{"id":"s1","translation":"Two"}]""",
+            """[{"id":"s1","translation":"One"},{"id":"s2","translation":"Extra"}]""",
+            """[{"id":"s1","translation":null}]""",
+            """[{"id":"s1","translation":123}]""",
+            "[]",
+        )) {
+            bindings.translateResponse = { FfiLlmTaskFinal("t", FfiLlmTaskType.TRANSLATE, payload) }
+            val error = runCatching { adapter.translate("rec", segments, "es", null, observer = {}) }.exceptionOrNull()
+            assertEquals(LlmFailureCategory.INVALID_RESPONSE, (error as? LlmTaskException)?.category)
         }
     }
 

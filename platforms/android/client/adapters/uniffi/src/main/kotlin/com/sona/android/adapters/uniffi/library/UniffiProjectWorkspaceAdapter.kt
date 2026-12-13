@@ -1,7 +1,6 @@
 package com.sona.android.adapters.uniffi.library
 
-import uniffi.sona_uniffi_bind.reorderProjectsV1
-import com.sona.android.application.library.CreateProjectRequest
+import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
 import kotlinx.coroutines.CoroutineDispatcher
@@ -13,6 +12,7 @@ import uniffi.sona_uniffi_bind.FfiProjectUpdateInputV1
 import uniffi.sona_uniffi_bind.createProjectV1
 import uniffi.sona_uniffi_bind.deleteProjectV1
 import uniffi.sona_uniffi_bind.loadProjectRepositoryV1
+import uniffi.sona_uniffi_bind.reorderProjectsV1
 import uniffi.sona_uniffi_bind.updateProjectV1
 
 class UniffiProjectWorkspaceAdapter(
@@ -26,7 +26,7 @@ class UniffiProjectWorkspaceAdapter(
         loadProjectRepositoryV1(appDataDir).projects.map(FfiProjectRecordV1::toApplication)
     }
 
-    override suspend fun createProject(request: CreateProjectRequest): ProjectRecord {
+    override suspend fun createProject(request: ProjectFields): ProjectRecord {
         require(request.name.isNotBlank()) { "Project name must not be blank." }
         return withContext(ioDispatcher) {
             createProjectV1(
@@ -36,13 +36,13 @@ class UniffiProjectWorkspaceAdapter(
         }.also { onLocalChange() }
     }
 
-    override suspend fun renameProject(projectId: String, name: String): ProjectRecord? {
-        require(projectId.isNotBlank() && name.isNotBlank()) { "Project ID and name must not be blank." }
+    override suspend fun updateProject(original: ProjectRecord, request: ProjectFields): ProjectRecord? {
+        require(original.id.isNotBlank() && request.name.isNotBlank()) { "Project ID and name must not be blank." }
         return withContext(ioDispatcher) {
             updateProjectV1(
                 appDataDir,
-                projectId,
-                FfiProjectUpdateInputV1(name.trim(), null, null, null),
+                original.id,
+                request.changesFrom(original),
             )?.toApplication()
         }?.also { onLocalChange() }
     }
@@ -60,6 +60,15 @@ class UniffiProjectWorkspaceAdapter(
         onLocalChange()
     }
 }
+
+// A null field means “leave unchanged” in the shared repository. Preserve desktop-only
+// values and concurrent edits; an explicit empty description still clears it.
+internal fun ProjectFields.changesFrom(original: ProjectRecord) = FfiProjectUpdateInputV1(
+    name = name.trim().takeUnless { it == original.name },
+    description = description?.takeUnless { it == original.description },
+    icon = icon?.takeUnless { it == original.icon },
+    color = color?.takeUnless { it == original.color },
+)
 
 internal fun FfiProjectRecordV1.toApplication() = ProjectRecord(
     id, name, description, icon, color,

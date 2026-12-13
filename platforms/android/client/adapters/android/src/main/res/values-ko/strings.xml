@@ -9,4 +9,5 @@
     <string name="audio_import_stage_saving">오디오 저장 중</string>
     <string name="audio_import_notification_completed">받아쓰기가 완료되었습니다</string>
     <string name="audio_import_notification_failed">오디오 받아쓰기 실패</string>
+    <string name="audio_import_notification_audio_only">음성만 저장했습니다. 열어서 다시 전사하세요.</string>
 </resources>
