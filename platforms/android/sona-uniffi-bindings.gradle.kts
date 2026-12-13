@@ -1,6 +1,7 @@
 import com.android.build.api.dsl.LibraryExtension
 import java.io.File
 import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.Sync
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 val sonaRepoRoot = providers.gradleProperty("SONA_REPO_ROOT")
@@ -87,7 +88,21 @@ val buildSonaUniffiAndroidLibraries = tasks.register<Exec>("buildSonaUniffiAndro
     commandLine(command)
 }
 
-val generateSonaUniffiKotlin = tasks.register<Exec>("generateSonaUniffiKotlin") {
+// PR CI supplies the verified source from the preceding sample build in this checkout.
+// Only Kotlin is ABI-independent; JNI libraries still use this module's ABI selection.
+val verifiedKotlinDir = providers.gradleProperty("SONA_VERIFIED_UNIFFI_KOTLIN_DIR").orNull
+val generateSonaUniffiKotlin = if (verifiedKotlinDir != null) {
+    tasks.register<Sync>("generateSonaUniffiKotlin") {
+        val sourceDir = file(verifiedKotlinDir)
+        // Sync skips empty sources before validating task inputs.
+        require(sourceDir.resolve("uniffi/sona_uniffi_bind/sona_uniffi_bind.kt").isFile) {
+            "Missing verified UniFFI Kotlin bindings in $sourceDir"
+        }
+        from(sourceDir)
+        into(generatedKotlinDir)
+        doFirst { logger.quiet("Reusing verified UniFFI Kotlin bindings from $sourceDir") }
+    }
+} else tasks.register<Exec>("generateSonaUniffiKotlin") {
     val repoRoot = sonaRepoRoot.get()
     val outDir = generatedKotlinDir.get().asFile
 

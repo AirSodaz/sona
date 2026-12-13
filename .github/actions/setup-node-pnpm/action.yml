@@ -21,7 +21,8 @@ runs:
       uses: actions/setup-node@v7
       with:
         node-version: ${{ inputs.node-version }}
-        cache: 'pnpm'
+        cache: ${{ inputs.install == 'true' && 'pnpm' || '' }}
+        package-manager-cache: false
         cache-dependency-path: pnpm-lock.yaml
 
     - name: Install frontend dependencies

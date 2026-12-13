@@ -69,7 +69,8 @@ function gradleCommand() {
 }
 
 function runGradleTasks(gradleArgs, gradleEnv) {
-  const gradle = gradleCommand();
+  // The Gradle-backed smoke and the client should use the same pinned distribution.
+  const gradle = downloadGradle ? null : gradleCommand();
   if (gradle) {
     run(gradle, gradleArgs, {
       cwd: sampleProjectDir,
@@ -192,9 +193,9 @@ function verifyClassPrefix(classEntries, classPrefix, archiveLabel) {
   }
 }
 
-function verifyGenericStreamingFactory() {
+function verifyGenericStreamingFactory(kotlinDir) {
   const generatedBindings = fs.readFileSync(path.join(
-    generatedKotlinSmokeDir,
+    kotlinDir,
     'uniffi',
     'sona_uniffi_bind',
     'sona_uniffi_bind.kt',
@@ -400,16 +401,6 @@ function verifyAndroidSampleMavenPublication() {
 }
 
 run('node', [
-  path.join(repoRoot, 'scripts', 'generate-uniffi-kotlin.js'),
-  '--profile',
-  'debug',
-  '--out-dir',
-  generatedKotlinSmokeDir,
-]);
-
-verifyGenericStreamingFactory();
-
-run('node', [
   path.join(repoRoot, 'scripts', 'build-uniffi-android-libs.js'),
   '--dry-run',
   '--abis',
@@ -418,24 +409,30 @@ run('node', [
   path.join(repoRoot, 'target', 'uniffi-android-sample-jni-smoke'),
 ]);
 
-if (!skipGradle) {
-  const sampleGradleArgs = [
-    ':sample-library:assembleDebug',
-    ':sample-library:publishDebugPublicationToSonaAndroidSampleRepository',
-    '--quiet',
-  ];
-  const gradleEnv = {
-    SONA_ANDROID_ABIS: process.env.SONA_ANDROID_ABIS ?? defaultAndroidAbi,
-  };
-  if (runGradleTasks(sampleGradleArgs, gradleEnv)) {
-    verifyAndroidSampleAar();
-    verifyAndroidSampleMavenPublication();
-    runGradleTasks([
-      ':consumer-library:assembleDebug',
-      '--quiet',
-    ], gradleEnv);
-    verifyAndroidConsumerAar();
-  }
+const gradleEnv = {
+  SONA_ANDROID_ABIS: process.env.SONA_ANDROID_ABIS ?? defaultAndroidAbi,
+};
+if (!skipGradle && runGradleTasks([
+  ':sample-library:assembleDebug',
+  ':sample-library:publishDebugPublicationToSonaAndroidSampleRepository',
+  '--quiet',
+], gradleEnv)) {
+  verifyGenericStreamingFactory(path.join(
+    sampleProjectDir, 'sample-library', 'build', 'generated', 'source', 'uniffi', 'main', 'kotlin',
+  ));
+  verifyAndroidSampleAar();
+  verifyAndroidSampleMavenPublication();
+  runGradleTasks([':consumer-library:assembleDebug', '--quiet'], gradleEnv);
+  verifyAndroidConsumerAar();
+} else {
+  run('node', [
+    path.join(repoRoot, 'scripts', 'generate-uniffi-kotlin.js'),
+    '--profile',
+    'debug',
+    '--out-dir',
+    generatedKotlinSmokeDir,
+  ]);
+  verifyGenericStreamingFactory(generatedKotlinSmokeDir);
 }
 
 console.log('Verified Sona UniFFI Android sample integration');
