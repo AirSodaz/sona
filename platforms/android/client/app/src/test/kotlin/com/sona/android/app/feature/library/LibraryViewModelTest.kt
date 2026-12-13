@@ -1,5 +1,8 @@
 package com.sona.android.app.feature.library
 
+import com.sona.android.application.library.TranscriptSnapshotDetail
+import com.sona.android.application.library.TranscriptDiffRow
+import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.app.MainDispatcherRule
 import com.sona.android.application.data.FileTransferPort
 import com.sona.android.application.data.TranscriptExportPort
@@ -82,6 +85,105 @@ import kotlin.coroutines.suspendCoroutine
 class LibraryViewModelTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @Test
+    fun `project moves persist order and preserve recording project selection`() = runTest {
+        fun project(id: String) = ProjectRecord(id, "Project $id", "", "", "", 0, 1, 1)
+        var storedProjects = listOf(project("a"), project("b"), project("c"))
+        val reorderRequests = mutableListOf<List<String>>()
+        val projects = object : ProjectWorkspacePort {
+            override suspend fun listProjects() = storedProjects
+            override suspend fun createProject(request: CreateProjectRequest) = error("Unexpected create")
+            override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+            override suspend fun deleteProject(projectId: String) = Unit
+            override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> {
+                reorderRequests += projectIds
+                storedProjects = projectIds.map { id -> storedProjects.single { it.id == id } }
+                return storedProjects
+            }
+        }
+        val port = FakeLibraryPort().apply { repeat(6) { pages += page(emptyList(), false) } }
+        val vm = libraryViewModel(port, projects = projects)
+        vm.refresh()
+        advanceUntilIdle()
+        vm.setScope(HistoryScope.Project("b"))
+        advanceUntilIdle()
+        assertEquals("b", vm.state.value.recordingProject?.id)
+        assertEquals("Project b", vm.state.value.recordingProject?.name)
+
+        vm.moveProject("a", -1)
+        vm.moveProject("c", 1)
+        vm.moveProject("missing", 1)
+        vm.moveProject("b", 2)
+        advanceUntilIdle()
+        assertTrue(reorderRequests.isEmpty())
+
+        vm.moveProject("b", -1)
+        advanceUntilIdle()
+        assertEquals(listOf("b", "a", "c"), reorderRequests.single())
+        assertEquals(listOf("b", "a", "c"), vm.state.value.projects.map { it.id })
+        assertEquals("b", vm.state.value.recordingProject?.id)
+        assertFalse(vm.state.value.operationError)
+    }
+
+    @Test
+    fun `snapshot restores only selected rows or the whole version and reloads persisted state`() = runTest {
+        val current = listOf(segment("a"), segment("b"))
+        val past = listOf(segment("a").copy(text = "Before"))
+        val port = FakeLibraryPort().apply {
+            loadedItems["h"] = item("h")
+            transcripts["h"] = current
+            snapshot = TranscriptSnapshotDetail(TranscriptSnapshot("s", "h", TranscriptSnapshotReason.POLISH, 1, 1), past)
+            repeat(2) { pages += page(listOf(item("h")), false) }
+        }
+        val vm = libraryViewModel(port, editor = FakeTranscriptEditor())
+        vm.loadTranscript("h")
+        advanceUntilIdle()
+        vm.loadSnapshot("h", "s")
+        advanceUntilIdle()
+        assertEquals("row-a", vm.state.value.snapshotPreview?.changes?.single()?.id)
+        vm.restoreSnapshot(emptySet())
+        vm.restoreSnapshot(setOf("stale"))
+        advanceUntilIdle()
+        assertEquals(0, port.changes)
+        vm.restoreSnapshot(setOf("row-a"))
+        advanceUntilIdle()
+        assertEquals(past + current.last(), (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
+        assertEquals(null, vm.state.value.snapshotPreview)
+        vm.loadSnapshot("h", "s")
+        advanceUntilIdle()
+        vm.restoreSnapshot(null)
+        advanceUntilIdle()
+        assertEquals(2, port.changes)
+        assertEquals(past, (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
+    }
+
+    @Test
+    fun `restore protects edits and reloads on conflict without overwriting the document`() = runTest {
+        val current = listOf(segment("a"))
+        val port = FakeLibraryPort().apply {
+            loadedItems["h"] = item("h")
+            transcripts["h"] = current
+            snapshot = TranscriptSnapshotDetail(TranscriptSnapshot("s", "h", TranscriptSnapshotReason.POLISH, 1, 1), listOf(segment("old")))
+            conflict = true
+            pages += page(listOf(item("h")), false)
+        }
+        val vm = libraryViewModel(port, editor = FakeTranscriptEditor())
+        vm.loadTranscript("h")
+        advanceUntilIdle()
+        vm.loadSnapshot("h", "s")
+        advanceUntilIdle()
+        vm.startEditing("h")
+        vm.restoreSnapshot(null)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.snapshotConflict)
+        vm.discardEdit()
+        vm.restoreSnapshot(null)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.snapshotConflict)
+        assertEquals(0, port.changes)
+        assertEquals(current, (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
+    }
 
     @Test
     fun `edit draft debounces recovery supports undo and commits explicitly`() = runTest {
@@ -843,12 +945,6 @@ class LibraryViewModelTest {
             override suspend fun loadSummary(historyId: String): LlmSummary? = null
             override suspend fun saveSummary(historyId: String, summary: LlmSummary) = Unit
             override suspend fun deleteSummary(historyId: String) = Unit
-            override suspend fun createSnapshot(historyId: String, reason: TranscriptSnapshotReason) = Unit
-            override suspend fun commitTranscript(
-                historyId: String,
-                baseSegments: List<TranscriptSegment>,
-                segments: List<TranscriptSegment>,
-            ) = Unit
         }
         val viewModel = libraryViewModel(
             port = port,
@@ -892,10 +988,11 @@ class LibraryViewModelTest {
         llmTasks: LlmTaskPort? = null,
         llmHistory: LlmHistorySummaryPort? = null,
         llmConfiguration: LlmConfigurationPort? = null,
+        projects: ProjectWorkspacePort = FakeProjectWorkspace,
     ) = LibraryViewModel(
         library = port,
         transcribeRecordingWithCloud = transcribe,
-        projects = FakeProjectWorkspace,
+        projects = projects,
         exporter = exporter,
         files = files,
         editor = editor,
@@ -947,6 +1044,22 @@ class LibraryViewModelTest {
         val queries = mutableListOf<HistoryWorkspaceQuery>()
         val transcripts = mutableMapOf<String, List<TranscriptSegment>>()
         val loadedItems = mutableMapOf<String, HistoryItem>()
+        var snapshot: TranscriptSnapshotDetail? = null
+        var changes = 0
+        var conflict = false
+        override suspend fun commitTranscriptChange(
+            historyId: String,
+            reason: TranscriptSnapshotReason,
+            baseSegments: List<TranscriptSegment>,
+            segments: List<TranscriptSegment>,
+        ): CommitTranscriptEditResult {
+            assertEquals(TranscriptSnapshotReason.RESTORE, reason)
+            assertEquals(transcripts[historyId], baseSegments)
+            if (conflict) return CommitTranscriptEditResult.Conflict(baseSegments)
+            changes++
+            transcripts[historyId] = segments
+            return CommitTranscriptEditResult.Committed(TranscriptSnapshot("undo", historyId, reason, 2, baseSegments.size.toLong()))
+        }
         val pendingTranscripts = mutableMapOf<String, PendingResult<List<TranscriptSegment>>>()
         val transcriptRequests = mutableListOf<String>()
         var pageFailure: Throwable? = null
@@ -979,7 +1092,7 @@ class LibraryViewModelTest {
         override suspend fun restore(ids: List<String>) = Unit
         override suspend fun purge(ids: List<String>) = Unit
         override suspend fun listSnapshots(historyId: String) = emptyList<TranscriptSnapshot>()
-        override suspend fun loadSnapshot(historyId: String, snapshotId: String) = null
+        override suspend fun loadSnapshot(historyId: String, snapshotId: String) = snapshot
     }
 
     private object FakeProjectWorkspace : ProjectWorkspacePort {
@@ -987,6 +1100,7 @@ class LibraryViewModelTest {
         override suspend fun createProject(request: CreateProjectRequest) =
             error("must not create a project")
         override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+        override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> = error("Unexpected reorder")
         override suspend fun deleteProject(projectId: String) = Unit
     }
 
@@ -1038,6 +1152,17 @@ class LibraryViewModelTest {
     }
 
     private class FakeHistoryPort : RecordingHistoryPort {
+        override suspend fun loadTranscript(historyId: String) = emptyList<TranscriptSegment>()
+        override suspend fun commitTranscriptChange(
+            historyId: String,
+            reason: TranscriptSnapshotReason,
+            baseSegments: List<TranscriptSegment>,
+            segments: List<TranscriptSegment>,
+        ): CommitTranscriptEditResult {
+            assertEquals(TranscriptSnapshotReason.RETRANSCRIBE, reason)
+            checkpointedHistoryIds += historyId
+            return CommitTranscriptEditResult.Unchanged
+        }
         val checkpointedHistoryIds = mutableListOf<String>()
         val completedDrafts = mutableListOf<Pair<String, Long>>()
 
@@ -1094,6 +1219,16 @@ class LibraryViewModelTest {
     }
 
     private class FakeTranscriptEditor : TranscriptEditorPort {
+        override suspend fun compare(snapshot: List<TranscriptSegment>, current: List<TranscriptSegment>) =
+            listOf(TranscriptDiffRow("row-a", TranscriptDiffStatus.MODIFIED, snapshot.first(), current.first()))
+
+        override suspend fun restoreRows(
+            snapshot: List<TranscriptSegment>, current: List<TranscriptSegment>, selectedRowIds: Set<String>,
+        ): List<TranscriptSegment> {
+            assertEquals(setOf("row-a"), selectedRowIds)
+            return listOf(snapshot.first()) + current.drop(1)
+        }
+
         var committed: CommitTranscriptEditRequest? = null
         val commits = mutableListOf<CommitTranscriptEditRequest>()
 

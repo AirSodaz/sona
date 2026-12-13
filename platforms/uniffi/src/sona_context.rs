@@ -917,6 +917,23 @@ impl SonaContext {
         history_mutation_bridge::create_history_transcript_snapshot_v1(self.source(), request).await
     }
 
+    pub async fn commit_history_transcript_change_v1(
+        &self,
+        history_id: String,
+        reason: FfiTranscriptSnapshotReasonV1,
+        base_segments: Vec<FfiTranscriptSegment>,
+        edited_segments: Vec<FfiTranscriptSegment>,
+    ) -> SonaCoreBindingResult<FfiHistoryCommitTranscriptEditResultV1> {
+        history_mutation_bridge::commit_history_transcript_change_v1(
+            self.source(),
+            history_id,
+            reason,
+            base_segments,
+            edited_segments,
+        )
+        .await
+    }
+
     pub async fn commit_history_transcript_edit_v1(
         &self,
         request: FfiHistoryCommitTranscriptEditRequestV1,

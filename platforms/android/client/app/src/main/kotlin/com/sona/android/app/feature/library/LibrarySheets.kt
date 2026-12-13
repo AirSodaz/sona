@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.library
 
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -171,6 +172,8 @@ internal fun LibraryProjectFormSheet(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     onRequestDelete: (() -> Unit)? = null,
+    onMoveEarlier: (() -> Unit)? = null,
+    onMoveLater: (() -> Unit)? = null,
 ) {
     var pendingDeleteAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
     SonaFormSheet(
@@ -189,6 +192,16 @@ internal fun LibraryProjectFormSheet(
         },
         extraContent = onRequestDelete?.let { deleteAction ->
             { dismissWithAnimation ->
+                if (onMoveEarlier != null || onMoveLater != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        TextButton(enabled = onMoveEarlier != null, onClick = { onMoveEarlier?.invoke() }) {
+                            Text(stringResource(R.string.project_move_earlier))
+                        }
+                        TextButton(enabled = onMoveLater != null, onClick = { onMoveLater?.invoke() }) {
+                            Text(stringResource(R.string.project_move_later))
+                        }
+                    }
+                }
                 TextButton(
                     enabled = pendingDeleteAfterDismiss == null,
                     onClick = {

@@ -223,5 +223,6 @@ private class FakeProjectWorkspacePort(
     override suspend fun listProjects(): List<ProjectRecord> = items
     override suspend fun createProject(request: CreateProjectRequest): ProjectRecord = items.first()
     override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+    override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> = error("Unexpected reorder")
     override suspend fun deleteProject(projectId: String) {}
 }

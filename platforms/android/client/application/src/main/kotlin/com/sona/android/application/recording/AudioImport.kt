@@ -1,5 +1,7 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.library.CommitTranscriptEditResult
+import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -169,11 +171,9 @@ data class SaveImportedRecordingRequest(
     val projectId: String? = null,
 )
 
-interface ImportedRecordingHistoryPort {
+interface ImportedRecordingHistoryPort : RetranscriptionHistoryPort {
     suspend fun contains(historyId: String): Boolean
-    suspend fun loadTranscript(historyId: String): List<TranscriptSegment> = emptyList()
     suspend fun saveImported(request: SaveImportedRecordingRequest): HistoryRecordingSummary
-    suspend fun updateTranscript(historyId: String, segments: List<TranscriptSegment>)
 }
 
 sealed interface ScheduleAudioImportOutcome {
@@ -192,49 +192,70 @@ class ScheduleAudioImport(
         source: AudioImportSource,
         projectId: String? = null,
         projectName: String? = null,
-    ): ScheduleAudioImportOutcome {
-        if (source.locator.isBlank()) return ScheduleAudioImportOutcome.Failed
-        return try {
-            val settings = recognitionSettings.load()
-            val engine = when (val selection = settings.batchSelection) {
-                is AsrModelSelection.Local -> {
-                    val model = settings.installedModels.firstOrNull { it.id == selection.modelId }
-                        ?.takeIf { it.supports(AsrMode.BATCH) }
-                        ?: return ScheduleAudioImportOutcome.NeedsConfiguration
-                    AudioImportEngine.Local(model.id)
-                }
-                is AsrModelSelection.Online -> {
-                    val configuration = batchCredentials.configuration.first()
-                    if (configuration.statusFor(selection.providerId) != CredentialStatus.CONFIGURED) {
-                        return ScheduleAudioImportOutcome.NeedsConfiguration
-                    }
-                    AudioImportEngine.Online(selection.providerId, selection.modelId)
-                }
-                null -> return ScheduleAudioImportOutcome.NeedsConfiguration
-            }
-            val job = AudioImportJob(
-                id = recordingIds.nextRecordingId(),
-                target = AudioImportTarget.NewImport(source),
-                engine = engine,
-                projectId = projectId?.trim()?.takeIf(String::isNotEmpty),
-                projectName = projectName?.trim()?.takeIf(String::isNotEmpty),
-            )
-            jobs.enqueue(job)
-            ScheduleAudioImportOutcome.Scheduled(job.id)
+    ): ScheduleAudioImportOutcome = scheduleAll(listOf(source), projectId, projectName).single()
+
+    /** Resolve the engine once per selection, but stage each file independently and in picker order. */
+    suspend fun scheduleAll(
+        sources: List<AudioImportSource>,
+        projectId: String? = null,
+        projectName: String? = null,
+    ): List<ScheduleAudioImportOutcome> = scheduleTargets(
+        sources.distinct().map { AudioImportTarget.NewImport(it) }, projectId, projectName,
+    )
+
+    internal suspend fun scheduleTargets(
+        targets: List<AudioImportTarget>,
+        projectId: String?,
+        projectName: String?,
+    ): List<ScheduleAudioImportOutcome> {
+        if (targets.isEmpty()) return emptyList()
+        val engine = try {
+            resolveEngine()
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            ScheduleAudioImportOutcome.Failed
+            return targets.map { ScheduleAudioImportOutcome.Failed }
+        }
+        return targets.map { target ->
+            if (target is AudioImportTarget.NewImport && target.source.locator.isBlank()) {
+                return@map ScheduleAudioImportOutcome.Failed
+            }
+            if (engine == null) return@map ScheduleAudioImportOutcome.NeedsConfiguration
+            try {
+                val job = AudioImportJob(
+                    id = recordingIds.nextRecordingId(),
+                    target = target,
+                    engine = engine,
+                    projectId = projectId?.trim()?.takeIf(String::isNotEmpty),
+                    projectName = projectName?.trim()?.takeIf(String::isNotEmpty),
+                )
+                jobs.enqueue(job)
+                ScheduleAudioImportOutcome.Scheduled(job.id)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                ScheduleAudioImportOutcome.Failed
+            }
+        }
+    }
+
+    private suspend fun resolveEngine(): AudioImportEngine? {
+        val settings = recognitionSettings.load()
+        return when (val selection = settings.batchSelection) {
+            is AsrModelSelection.Local -> settings.installedModels.firstOrNull {
+                it.id == selection.modelId && it.supports(AsrMode.BATCH)
+            }?.let { AudioImportEngine.Local(it.id) }
+            is AsrModelSelection.Online -> {
+                val configuration = batchCredentials.configuration.first()
+                if (configuration.statusFor(selection.providerId) != CredentialStatus.CONFIGURED) return null
+                AudioImportEngine.Online(selection.providerId, selection.modelId)
+            }
+            null -> null
         }
     }
 }
 
-class ScheduleAudioRetranscription(
-    private val recognitionSettings: RecognitionSettingsPort,
-    private val batchCredentials: BatchCredentialSettingsPort,
-    private val recordingIds: RecordingIdPort,
-    private val jobs: AudioImportJobPort,
-) {
+class ScheduleAudioRetranscription(private val scheduler: ScheduleAudioImport) {
     suspend operator fun invoke(
         historyId: String,
         audioPath: String,
@@ -244,43 +265,8 @@ class ScheduleAudioRetranscription(
         projectName: String? = null,
     ): ScheduleAudioImportOutcome {
         if (historyId.isBlank() || audioPath.isBlank()) return ScheduleAudioImportOutcome.Failed
-        return try {
-            val settings = recognitionSettings.load()
-            val engine = when (val selection = settings.batchSelection) {
-                is AsrModelSelection.Local -> {
-                    val model = settings.installedModels.firstOrNull { it.id == selection.modelId }
-                        ?.takeIf { it.supports(AsrMode.BATCH) }
-                        ?: return ScheduleAudioImportOutcome.NeedsConfiguration
-                    AudioImportEngine.Local(model.id)
-                }
-                is AsrModelSelection.Online -> {
-                    val configuration = batchCredentials.configuration.first()
-                    if (configuration.statusFor(selection.providerId) != CredentialStatus.CONFIGURED) {
-                        return ScheduleAudioImportOutcome.NeedsConfiguration
-                    }
-                    AudioImportEngine.Online(selection.providerId, selection.modelId)
-                }
-                null -> return ScheduleAudioImportOutcome.NeedsConfiguration
-            }
-            val job = AudioImportJob(
-                id = recordingIds.nextRecordingId(),
-                target = AudioImportTarget.ExistingRecording(
-                    historyId = historyId,
-                    audioPath = audioPath,
-                    displayName = displayName,
-                    durationMillis = durationMillis,
-                ),
-                engine = engine,
-                projectId = projectId?.trim()?.takeIf(String::isNotEmpty),
-                projectName = projectName?.trim()?.takeIf(String::isNotEmpty),
-            )
-            jobs.enqueue(job)
-            ScheduleAudioImportOutcome.Scheduled(job.id)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            ScheduleAudioImportOutcome.Failed
-        }
+        val target = AudioImportTarget.ExistingRecording(historyId, audioPath, displayName, durationMillis)
+        return scheduler.scheduleTargets(listOf(target), projectId, projectName).single()
     }
 }
 
@@ -320,6 +306,16 @@ class RunAudioImport(
             transcoder.cleanup(job.id)
             return RunAudioImportOutcome.Completed(job.id, transcriptionWarning = false)
         }
+
+        val baseline = if (target is AudioImportTarget.ExistingRecording) {
+            try {
+                history.loadTranscript(target.historyId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return RunAudioImportOutcome.TerminalFailure(AudioImportFailure.PERSISTENCE)
+            }
+        } else null
 
         val prepared = when (target) {
             is AudioImportTarget.NewImport -> try {
@@ -386,11 +382,9 @@ class RunAudioImport(
             rawSegments
         }
 
-        if (target is AudioImportTarget.ExistingRecording) {
-            val original = history.loadTranscript(target.historyId)
-            if (segments.isEmpty() || (original.isNotEmpty() && !segments.isCompleteReplacementFor(original))) {
-                return RunAudioImportOutcome.RetryableFailure(AudioImportFailure.TRANSCRIPTION)
-            }
+        // A different ASR engine can legitimately change both segmentation and IDs.
+        if (target is AudioImportTarget.ExistingRecording && segments.none { it.text.isNotBlank() }) {
+            return RunAudioImportOutcome.RetryableFailure(AudioImportFailure.TRANSCRIPTION)
         }
 
         return try {
@@ -414,7 +408,13 @@ class RunAudioImport(
                     job.id
                 }
                 is AudioImportTarget.ExistingRecording -> {
-                    history.updateTranscript(target.historyId, segments)
+                    val result = history.commitTranscriptChange(
+                        target.historyId, TranscriptSnapshotReason.RETRANSCRIBE, checkNotNull(baseline), segments,
+                    )
+                    if (result is CommitTranscriptEditResult.Conflict) {
+                        // Retrying against a newer baseline would overwrite the intervening edit.
+                        return RunAudioImportOutcome.TerminalFailure(AudioImportFailure.PERSISTENCE)
+                    }
                     target.historyId
                 }
             }
@@ -512,12 +512,6 @@ class RunAudioImport(
             ),
         ).segments
     }
-}
-
-private fun List<TranscriptSegment>.isCompleteReplacementFor(original: List<TranscriptSegment>): Boolean {
-    if (isEmpty() || size != original.size) return false
-    val originalIds = original.map { it.id }.toSet()
-    return size == originalIds.size && map { it.id }.toSet() == originalIds
 }
 
 private fun AudioImportJobState.toQueueState(): AudioImportQueueState = when (this) {

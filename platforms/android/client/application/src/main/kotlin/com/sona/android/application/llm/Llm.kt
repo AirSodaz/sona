@@ -255,8 +255,6 @@ interface LlmHistorySummaryPort {
     suspend fun loadSummary(historyId: String): LlmSummary?
     suspend fun saveSummary(historyId: String, summary: LlmSummary)
     suspend fun deleteSummary(historyId: String)
-    suspend fun createSnapshot(historyId: String, reason: com.sona.android.application.library.TranscriptSnapshotReason)
-    suspend fun commitTranscript(historyId: String, baseSegments: List<TranscriptSegment>, segments: List<TranscriptSegment>)
 }
 
 fun currentUtcIsoTimestamp(): String =

@@ -123,7 +123,7 @@ test('Android app launches into library with global floating capture dock and fi
   assert.doesNotMatch(destination, /HOME\(/u);
   assert.doesNotMatch(destination, /RECORD\(/u);
   assert.match(navigation, /startDestination = SonaDestination\.LIBRARY\.route/u);
-  assert.match(navigation, /ActivityResultContracts\.OpenDocument/u);
+  assert.match(navigation, /ActivityResultContracts\.OpenMultipleDocuments/u);
   assert.match(navigation, /onImportAudio/u);
   assert.match(navigation, /SonaCreateMenuOverlay/u);
   assert.match(navigation, /onStartLiveRecording/u);

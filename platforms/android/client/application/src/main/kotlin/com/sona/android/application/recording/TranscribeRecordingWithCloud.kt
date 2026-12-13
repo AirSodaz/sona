@@ -1,5 +1,7 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.library.CommitTranscriptEditResult
+import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.vocabulary.VocabularyConfigPort
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlin.math.roundToLong
@@ -105,6 +107,13 @@ class TranscribeRecordingWithCloud(
             ?.joinToString("\n")
             ?.takeIf(String::isNotBlank)
 
+        val baseline = if (request.isDraft) null else try {
+            history.loadTranscript(request.historyId)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return request.failed(CloudTranscriptionFailure.PERSISTENCE_FAILED)
+        }
         val result = try {
             transcription.transcribe(
                 OnlineBatchTranscriptionRequest(
@@ -152,7 +161,15 @@ class TranscribeRecordingWithCloud(
                     ),
                 )
             } else {
-                history.checkpointTranscript(request.historyId, processedSegments)
+                if (processedSegments.none { it.text.isNotBlank() }) {
+                    return request.failed(CloudTranscriptionFailure.EMPTY_TRANSCRIPT)
+                }
+                val commit = history.commitTranscriptChange(
+                    request.historyId, TranscriptSnapshotReason.RETRANSCRIBE, checkNotNull(baseline), processedSegments,
+                )
+                if (commit is CommitTranscriptEditResult.Conflict) {
+                    return request.failed(CloudTranscriptionFailure.PERSISTENCE_FAILED)
+                }
             }
         } catch (error: CancellationException) {
             throw error

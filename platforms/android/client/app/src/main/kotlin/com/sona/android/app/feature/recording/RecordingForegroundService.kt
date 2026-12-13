@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.recording
 
+import com.sona.android.application.recording.RecordingProject
 import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.PendingIntent
@@ -80,7 +81,11 @@ class RecordingForegroundService : Service() {
         }
         try {
             when (intent?.action) {
-                ACTION_START -> session.start()
+                ACTION_START -> session.start(
+                    intent.getStringExtra(EXTRA_PROJECT_ID)?.let { id ->
+                        RecordingProject(id, intent.getStringExtra(EXTRA_PROJECT_NAME))
+                    },
+                )
                 ACTION_STOP -> session.stop()
                 ACTION_PAUSE -> session.pause()
                 ACTION_RESUME -> session.resume()
@@ -393,6 +398,17 @@ class RecordingForegroundService : Service() {
         private const val STOP_RECORDING_REQUEST_CODE = 1002
         private const val PAUSE_RECORDING_REQUEST_CODE = 1003
         private const val RESUME_RECORDING_REQUEST_CODE = 1004
+
+        private const val EXTRA_PROJECT_ID = "recordingProjectId"
+        private const val EXTRA_PROJECT_NAME = "recordingProjectName"
+
+        internal fun startIntent(context: Context, project: RecordingProject?): Intent =
+            intent(context, ACTION_START).apply {
+                if (project != null) {
+                    putExtra(EXTRA_PROJECT_ID, project.id)
+                    putExtra(EXTRA_PROJECT_NAME, project.name)
+                }
+            }
 
         internal fun intent(context: Context, action: String): Intent =
             Intent(context, RecordingForegroundService::class.java).setAction(action)

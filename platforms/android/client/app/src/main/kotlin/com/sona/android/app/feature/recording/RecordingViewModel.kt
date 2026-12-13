@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.recording
 
+import com.sona.android.application.recording.RecordingProject
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,8 +12,8 @@ class RecordingViewModel(
 ) : ViewModel() {
     val state = controller.state
 
-    fun startRecording() {
-        viewModelScope.launch { controller.start() }
+    fun startRecording(project: RecordingProject? = null) {
+        viewModelScope.launch { controller.start(project) }
     }
 
     fun stopRecording() {

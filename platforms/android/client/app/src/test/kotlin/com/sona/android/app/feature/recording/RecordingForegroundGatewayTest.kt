@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.recording
 
+import com.sona.android.application.recording.RecordingProject
 import com.sona.android.application.recording.AudioInputStatus
 import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.recording.RecordingFailureCategory
@@ -19,8 +20,10 @@ class RecordingForegroundGatewayTest {
         val launcher = FakeRecordingServiceCommandLauncher()
         val gateway = RecordingForegroundGateway(launcher, backgroundScope)
 
-        gateway.start()
+        val project = RecordingProject("p", "Meetings")
+        gateway.start(project)
         gateway.stop()
+        assertEquals(project, launcher.project)
 
         assertEquals(1, launcher.startCalls)
         assertEquals(1, launcher.stopCalls)
@@ -94,7 +97,9 @@ private class FakeRecordingServiceCommandLauncher(
     var resumeCalls = 0
         private set
 
-    override fun startRecording() {
+    var project: RecordingProject? = null
+    override fun startRecording(project: RecordingProject?) {
+        this.project = project
         startCalls += 1
         if (failStart) error("service launch rejected")
     }

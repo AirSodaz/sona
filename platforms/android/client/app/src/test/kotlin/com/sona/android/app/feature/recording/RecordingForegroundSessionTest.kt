@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.recording
 
+import com.sona.android.application.recording.RecordingProject
 import com.sona.android.application.recording.AudioInputStatus
 import com.sona.android.application.recording.LiveRecordingController
 import com.sona.android.application.recording.LiveRecordingState
@@ -48,9 +49,11 @@ class RecordingForegroundSessionTest {
         }
         val session = createSession(controller)
 
-        session.start()
+        val project = RecordingProject("p", "Meetings")
+        session.start(project)
         session.start()
         runCurrent()
+        assertEquals(project, controller.project)
 
         assertEquals(1, controller.startCalls)
     }
@@ -198,7 +201,9 @@ private class FakeSessionController(
     var pauseAction: suspend () -> Unit = {}
     var resumeAction: suspend () -> Unit = {}
 
-    override suspend fun start() {
+    var project: RecordingProject? = null
+    override suspend fun start(project: RecordingProject?) {
+        this.project = project
         startCalls += 1
         startAction()
     }

@@ -1,8 +1,11 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.library.TranscriptChangePort
+
 data class CreateLiveDraftRequest(
     val recordingId: String,
     val audioExtension: String,
+    val projectId: String? = null,
 )
 
 data class RecordingDraft(
@@ -20,7 +23,11 @@ data class HistoryRecordingSummary(
     val historyId: String,
 )
 
-interface RecordingHistoryPort {
+interface RetranscriptionHistoryPort : TranscriptChangePort {
+    suspend fun loadTranscript(historyId: String): List<TranscriptSegment>
+}
+
+interface RecordingHistoryPort : RetranscriptionHistoryPort {
     suspend fun createLiveDraft(request: CreateLiveDraftRequest): RecordingDraft
 
     suspend fun checkpointTranscript(

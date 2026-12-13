@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.recording
 
+import com.sona.android.application.recording.RecordingProject
 import com.sona.android.application.recording.LiveRecordingController
 import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.recording.StreamingStatus
@@ -37,7 +38,7 @@ internal class RecordingForegroundSession(
         }
     }
 
-    fun start() {
+    fun start(project: RecordingProject? = null) {
         if (finished || startRequested) return
         startRequested = true
         commandReceived = true
@@ -48,7 +49,7 @@ internal class RecordingForegroundSession(
         }
 
         publish(RecordingNotificationPhase.PREPARING)
-        runCommand(controller::start)
+        runCommand { controller.start(project) }
     }
 
     fun pause() {

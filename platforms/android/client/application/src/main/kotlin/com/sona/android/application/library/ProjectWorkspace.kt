@@ -22,5 +22,6 @@ interface ProjectWorkspacePort {
     suspend fun listProjects(): List<ProjectRecord>
     suspend fun createProject(request: CreateProjectRequest): ProjectRecord
     suspend fun renameProject(projectId: String, name: String): ProjectRecord?
+    suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord>
     suspend fun deleteProject(projectId: String)
 }

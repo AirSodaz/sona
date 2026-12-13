@@ -106,7 +106,7 @@ class AndroidAudioImportJobAdapter private constructor(
 
     override val state: Flow<AudioImportJobState> = queueState.map { it.toLegacyState() }
 
-    override suspend fun enqueue(job: AudioImportJob) {
+    override suspend fun enqueue(job: AudioImportJob) = withContext(Dispatchers.IO) {
         mutex.withLock {
         var persistedJob = job
         val displayName = when (val target = job.target) {
@@ -147,6 +147,7 @@ class AndroidAudioImportJobAdapter private constructor(
         reconcileAndScheduleLocked()
         }
         refreshSignal.tryEmit(Unit)
+        Unit
     }
 
     override suspend fun cancel(jobId: String) {
@@ -155,7 +156,7 @@ class AndroidAudioImportJobAdapter private constructor(
                 val isRunning = SLOT_WORK_NAMES
                     .flatMap { workManager.value.getWorkInfosForUniqueWork(it).get() }
                     .any { it.state == WorkInfo.State.RUNNING && it.jobId() == jobId }
-                workManager.value.cancelAllWorkByTag(jobId)
+                workManager.value.cancelAllWorkByTag(jobId).result.get()
                 recovery.resolve(jobId).item?.filePath?.let { path ->
                     if (!isRunning) {
                         deleteRecoverySource(context, path)
@@ -169,7 +170,7 @@ class AndroidAudioImportJobAdapter private constructor(
     }
 
     suspend fun reconcileAndSchedule() {
-        mutex.withLock { reconcileAndScheduleLocked() }
+        withContext(Dispatchers.IO) { mutex.withLock { reconcileAndScheduleLocked() } }
         refreshSignal.tryEmit(Unit)
     }
 
@@ -216,7 +217,7 @@ class AndroidAudioImportJobAdapter private constructor(
             .addTag(job.id)
             .addTag("$ENQUEUED_AT_TAG_PREFIX${System.currentTimeMillis()}")
             .build()
-        workManager.value.enqueueUniqueWork(slot, ExistingWorkPolicy.KEEP, request)
+        workManager.value.enqueueUniqueWork(slot, ExistingWorkPolicy.KEEP, request).result.get()
     }
 
     private suspend fun buildQueueState(): AudioImportQueueState {

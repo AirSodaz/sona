@@ -1,5 +1,7 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.library.CommitTranscriptEditResult
+import com.sona.android.application.library.TranscriptSnapshotReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +13,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AudioImportTest {
+    @Test
+    fun `batch import uses one configuration keeps order and continues past a staging failure`() = runTest {
+        val model = localModel("local")
+        val settings = FakeRecognitionSettings(RecognitionSettings(
+            batchSelection = AsrModelSelection.Local(model.id), installedModels = listOf(model),
+        ))
+        val jobs = FakeJobs().apply { rejectId = "job-2" }
+        var next = 0
+        val scheduler = ScheduleAudioImport(settings, FakeBatchSettings(), RecordingIdPort { "job-${++next}" }, jobs)
+        val outcomes = scheduler.scheduleAll(
+            listOf("one", "two", "one", "three").map(::AudioImportSource), "project", "Meeting",
+        )
+        assertEquals(1, settings.loads)
+        assertEquals(listOf(
+            ScheduleAudioImportOutcome.Scheduled("job-1"), ScheduleAudioImportOutcome.Failed,
+            ScheduleAudioImportOutcome.Scheduled("job-3"),
+        ), outcomes)
+        assertEquals(listOf("one", "three"), jobs.enqueued.map { (it.target as AudioImportTarget.NewImport).source.locator })
+        assertTrue(jobs.enqueued.all { it.projectId == "project" && it.projectName == "Meeting" && it.engine == AudioImportEngine.Local("local") })
+    }
+
     @Test
     fun `schedule snapshots selected local model`() = runTest {
         val model = localModel("model-a")
@@ -216,6 +239,7 @@ class AudioImportTest {
     @Test
     fun `existing recording retranscription updates transcript without copying audio`() = runTest {
         val fixture = Fixture()
+        fixture.history.baseline = listOf(segment("initial").copy(id = "old"), segment("second").copy(id = "old2"))
         fixture.onlineResult = listOf(segment("replacement"))
         val job = AudioImportJob(
             id = "retry-1",
@@ -234,6 +258,9 @@ class AudioImportTest {
         assertTrue(fixture.history.saved.isEmpty())
         assertEquals("history-1", fixture.history.updated.single().first)
         assertEquals(listOf(segment("replacement")), fixture.history.updated.single().second)
+        fixture.history.conflict = true
+        assertEquals(RunAudioImportOutcome.TerminalFailure(AudioImportFailure.PERSISTENCE), fixture.run(job, allowWarning = false))
+        assertEquals(1, fixture.history.updated.size)
         assertTrue(fixture.transcoder.cleaned.isEmpty())
     }
 
@@ -335,18 +362,31 @@ class AudioImportTest {
             return HistoryRecordingSummary(request.historyId)
         }
 
-        override suspend fun updateTranscript(
+        var baseline = emptyList<TranscriptSegment>()
+        var conflict = false
+        override suspend fun loadTranscript(historyId: String) = baseline
+        override suspend fun commitTranscriptChange(
             historyId: String,
+            reason: TranscriptSnapshotReason,
+            baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
-        ) {
+        ): CommitTranscriptEditResult {
+            assertEquals(TranscriptSnapshotReason.RETRANSCRIBE, reason)
+            assertEquals(baseline, baseSegments)
+            if (conflict) return CommitTranscriptEditResult.Conflict(baseline)
             updated += historyId to segments
+            return CommitTranscriptEditResult.Unchanged
         }
     }
 
     private class FakeJobs : AudioImportJobPort {
         override val state = flowOf<AudioImportJobState>(AudioImportJobState.Idle)
         val enqueued = mutableListOf<AudioImportJob>()
-        override suspend fun enqueue(job: AudioImportJob) { enqueued += job }
+        var rejectId: String? = null
+        override suspend fun enqueue(job: AudioImportJob) {
+            check(job.id != rejectId)
+            enqueued += job
+        }
         override suspend fun cancel(jobId: String) = Unit
     }
 
@@ -361,7 +401,8 @@ class AudioImportTest {
         private val value: RecognitionSettings,
     ) : RecognitionSettingsPort {
         override val settings = MutableStateFlow(value)
-        override suspend fun load() = value
+        var loads = 0
+        override suspend fun load() = value.also { loads++ }
         override suspend fun selectModel(slot: AsrSelectionSlot, selection: AsrModelSelection?) = Unit
         override suspend fun downloadLocalModel(
             model: LocalAsrCatalogModel,

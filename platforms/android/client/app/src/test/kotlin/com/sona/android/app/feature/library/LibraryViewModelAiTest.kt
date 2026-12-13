@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.library
 
+import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.app.MainDispatcherRule
 import com.sona.android.application.data.FileTransferPort
 import com.sona.android.application.data.TranscriptExportFormat
@@ -94,6 +95,13 @@ class LibraryViewModelAiTest {
                         OnlineBatchTranscriptionResult(emptyList(), 0.0, 0uL, "")
                     },
                     history = object : RecordingHistoryPort {
+                        override suspend fun loadTranscript(historyId: String) = emptyList<TranscriptSegment>()
+                        override suspend fun commitTranscriptChange(
+                            historyId: String,
+                            reason: TranscriptSnapshotReason,
+                            baseSegments: List<TranscriptSegment>,
+                            segments: List<TranscriptSegment>,
+                        ): CommitTranscriptEditResult = error("Unexpected transcription")
                         override suspend fun createLiveDraft(request: CreateLiveDraftRequest) =
                             RecordingDraft("", RecordingDestination(""))
                         override suspend fun checkpointTranscript(historyId: String, segments: List<TranscriptSegment>) {}
@@ -107,6 +115,7 @@ class LibraryViewModelAiTest {
                     override suspend fun createProject(request: CreateProjectRequest): ProjectRecord =
                         throw UnsupportedOperationException()
                     override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+                    override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> = error("Unexpected reorder")
                     override suspend fun deleteProject(projectId: String) {}
                 },
                 exporter = TranscriptExportPort { request ->
@@ -174,6 +183,7 @@ class LibraryViewModelAiTest {
             advanceUntilIdle()
             assertEquals(LlmPolishMode.FORMAL, llmTasks.lastPolishMode)
             assertEquals("UniFFI", llmTasks.lastPolishKeywords)
+            assertEquals(listOf(TranscriptSnapshotReason.TRANSLATE, TranscriptSnapshotReason.POLISH), historyWorkspace.reasons)
 
             // AI Workspace selections persist back to VocabularyConfigPort, and external updates propagate
             assertEquals("tpl-custom", vocabConfig.settingsFlow.value.summaryTemplateId)
@@ -200,6 +210,16 @@ class LibraryViewModelAiTest {
 private class FakeHistoryWorkspace(
     private val segments: List<TranscriptSegment>,
 ) : HistoryWorkspacePort {
+    val reasons = mutableListOf<TranscriptSnapshotReason>()
+    override suspend fun commitTranscriptChange(
+            historyId: String,
+            reason: TranscriptSnapshotReason,
+            baseSegments: List<TranscriptSegment>,
+            segments: List<TranscriptSegment>,
+        ): CommitTranscriptEditResult {
+        reasons += reason
+        return CommitTranscriptEditResult.Committed(TranscriptSnapshot("id", historyId, reason, 1, baseSegments.size.toLong()))
+    }
     override suspend fun query(request: HistoryWorkspaceQuery): HistoryWorkspacePage {
         val item = HistoryItem(
             historyId = "h-1",
@@ -258,12 +278,6 @@ private class FakeLlmHistoryPort : LlmHistorySummaryPort {
     override suspend fun deleteSummary(historyId: String) {
         savedSummary = null
     }
-    override suspend fun createSnapshot(historyId: String, reason: TranscriptSnapshotReason) {}
-    override suspend fun commitTranscript(
-        historyId: String,
-        baseSegments: List<TranscriptSegment>,
-        segments: List<TranscriptSegment>,
-    ) {}
 }
 
 private class FakeFeatureLlmConfigurationPort : LlmConfigurationPort {
