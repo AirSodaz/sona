@@ -1,3 +1,5 @@
+mod checkpoint;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
@@ -20,8 +22,7 @@ use crate::{
     },
     device_head_object_key, open_device_head, open_json, open_json_with_limit,
     protocol::{device_profile_object_key, vault_manifest_object_key},
-    seal_device_head, seal_json, seal_json_with_limit, segment_object_key,
-    should_publish_checkpoint,
+    seal_device_head, seal_json, segment_object_key, should_publish_checkpoint,
 };
 
 const SEGMENT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
@@ -747,30 +748,25 @@ impl<'a> SyncRuntime<'a> {
             }
             let aad_key =
                 checkpoint_aad_key_parts(&state.vault_id, &parsed.device_id, parsed.sequence)?;
-            let checkpoint: SyncCheckpointV1 = open_json_with_limit(
+            let json = crate::crypto::open_plaintext(
                 self.vault_key,
                 aad_key.as_str().as_bytes(),
                 &object.bytes,
                 MAX_CHECKPOINT_PLAINTEXT_BYTES,
             )?;
-            checkpoint.validate()?;
+            let mut checkpoint = checkpoint::index(&json)?;
             validate_remote_checkpoint(&checkpoint, &parsed, &state.vault_id)?;
-            let remote = SyncRemoteSegment {
-                device_id: device_id.clone(),
+            let cursor = SyncDeviceCursor {
                 sequence: checkpoint.sequence,
                 cipher_hash: checkpoint.covered_segment_cipher_hash.clone(),
-                operations: checkpoint.operations,
             };
-            let applied = self
-                .local
-                .apply_remote_segment_with_scope(&state.scope, &remote)?;
-            state.remote_cursors.insert(
-                device_id,
-                SyncDeviceCursor {
-                    sequence: remote.sequence,
-                    cipher_hash: remote.cipher_hash,
-                },
-            );
+            let applied = self.local.apply_remote_checkpoint(
+                &state.scope,
+                &device_id,
+                &cursor,
+                &mut checkpoint,
+            )?;
+            state.remote_cursors.insert(device_id, cursor);
             result.pulled_checkpoint_count += 1;
             result.applied_operation_count += applied.applied_operation_count;
             result.conflict_count += applied.conflict_count;
@@ -1102,7 +1098,6 @@ impl<'a> SyncRuntime<'a> {
         let covered_segment_cipher_hash = state.previous_cipher_hash.clone().ok_or_else(|| {
             protocol_error("Checkpoint is missing its covered segment cipher hash.")
         })?;
-        let operations = self.local.load_checkpoint_operations()?;
         let checkpoint = SyncCheckpointV1 {
             protocol_version: sona_core::sync::SYNC_PROTOCOL_VERSION,
             vault_id: state.vault_id.clone(),
@@ -1117,9 +1112,9 @@ impl<'a> SyncRuntime<'a> {
                     .map(|(device_id, cursor)| (device_id.clone(), cursor.sequence))
                     .collect(),
             },
-            operations,
+            operations: (),
         };
-        checkpoint.validate()?;
+        checkpoint.validate_header()?;
         let local_objects = self
             .ensure_local_device_objects(
                 state,
@@ -1142,12 +1137,13 @@ impl<'a> SyncRuntime<'a> {
             result.checkpoint_published = true;
             return Ok(());
         }
-        let aad_key = checkpoint_aad_key(&checkpoint)?;
-        let sealed = Bytes::from(seal_json_with_limit(
+        let aad_key =
+            checkpoint_aad_key_parts(&checkpoint.vault_id, &checkpoint.device_id, sequence)?;
+        let sealed = Bytes::from(checkpoint::seal(
             self.vault_key,
             aad_key.as_str().as_bytes(),
-            &checkpoint,
-            MAX_CHECKPOINT_PLAINTEXT_BYTES,
+            checkpoint,
+            self.local,
         )?);
         if sealed.len() > MAX_REMOTE_OBJECT_BYTES {
             return Err(protocol_error(format!(
@@ -1157,12 +1153,7 @@ impl<'a> SyncRuntime<'a> {
             )));
         }
         let hash = cipher_hash(&sealed);
-        let key = checkpoint_object_key(
-            &checkpoint.vault_id,
-            &checkpoint.device_id,
-            checkpoint.sequence,
-            &hash,
-        )?;
+        let key = checkpoint_object_key(&state.vault_id, &state.device_id, sequence, &hash)?;
         match self.remote.put_if_absent(&key, sealed.clone()).await? {
             SyncPutResult::Created { .. } => {}
             SyncPutResult::AlreadyExists { .. } => {
@@ -1390,7 +1381,7 @@ impl<'a> SyncRuntime<'a> {
 
     async fn find_existing_checkpoint(
         &self,
-        intended: &SyncCheckpointV1,
+        intended: &SyncCheckpointV1<()>,
         device_objects: &[SyncObjectMetadata],
     ) -> Result<Option<(String, u64, u64)>, SyncError> {
         let mut candidates = Vec::new();
@@ -1418,13 +1409,16 @@ impl<'a> SyncRuntime<'a> {
                 &intended.device_id,
                 intended.sequence,
             )?;
-            let existing: SyncCheckpointV1 = open_json_with_limit(
+            let json = crate::crypto::open_plaintext(
                 self.vault_key,
                 aad_key.as_str().as_bytes(),
                 &object.bytes,
                 MAX_CHECKPOINT_PLAINTEXT_BYTES,
             )?;
-            existing.validate()?;
+            let mut existing = checkpoint::index(&json)?;
+            for page in &mut existing {
+                page?;
+            }
             if existing.vault_id != intended.vault_id
                 || existing.device_id != intended.device_id
                 || existing.sequence != intended.sequence
@@ -1761,8 +1755,8 @@ fn validate_remote_segment(
     Ok(())
 }
 
-fn validate_remote_checkpoint(
-    checkpoint: &SyncCheckpointV1,
+fn validate_remote_checkpoint<Operations>(
+    checkpoint: &SyncCheckpointV1<Operations>,
     parsed: &ParsedCheckpointKey,
     expected_vault_id: &str,
 ) -> Result<(), SyncError> {
@@ -1806,14 +1800,6 @@ fn segment_aad_key_parts(
         device_id,
         sequence
     ))
-}
-
-fn checkpoint_aad_key(checkpoint: &SyncCheckpointV1) -> Result<SyncObjectKey, SyncError> {
-    checkpoint_aad_key_parts(
-        &checkpoint.vault_id,
-        &checkpoint.device_id,
-        checkpoint.sequence,
-    )
 }
 
 fn checkpoint_aad_key_parts(

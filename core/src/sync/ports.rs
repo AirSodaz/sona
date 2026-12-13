@@ -291,6 +291,18 @@ pub trait SyncLocalRepository: Send + Sync {
 
     fn load_checkpoint_operations(&self) -> Result<Vec<SyncOperation>, SyncError>;
 
+    /// Visit published fields in replay order from a single consistent view.
+    /// Stop on the first error. Visitors must not call back into the repository
+    /// or perform network I/O while a read snapshot may be held.
+    fn visit_checkpoint_operations(
+        &self,
+        visit: &mut dyn FnMut(SyncOperation) -> Result<(), SyncError>,
+    ) -> Result<(), SyncError> {
+        self.load_checkpoint_operations()?
+            .into_iter()
+            .try_for_each(visit)
+    }
+
     fn mark_checkpoint_published(
         &self,
         checkpoint: &SyncPublishedCheckpoint,
@@ -307,6 +319,31 @@ pub trait SyncLocalRepository: Send + Sync {
         segment: &SyncRemoteSegment,
     ) -> Result<SyncRemoteApplyResult, SyncError> {
         self.apply_remote_segment(segment)
+    }
+
+    /// Replay dependency-ordered pages as one atomic checkpoint. Pages never
+    /// split a transcript edit group. The iterator is local and synchronous;
+    /// a failed page must not advance clocks, cursors, or any domain state.
+    fn apply_remote_checkpoint(
+        &self,
+        scope: &SyncScopeConfig,
+        device_id: &str,
+        cursor: &SyncDeviceCursor,
+        pages: &mut dyn Iterator<Item = Result<Vec<SyncOperation>, SyncError>>,
+    ) -> Result<SyncRemoteApplyResult, SyncError> {
+        let mut operations = Vec::new();
+        for page in pages {
+            operations.extend(page?);
+        }
+        self.apply_remote_segment_with_scope(
+            scope,
+            &SyncRemoteSegment {
+                device_id: device_id.to_owned(),
+                sequence: cursor.sequence,
+                cipher_hash: cursor.cipher_hash.clone(),
+                operations,
+            },
+        )
     }
 
     fn apply_remote_segments_batch(

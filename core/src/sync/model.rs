@@ -563,6 +563,48 @@ pub struct SyncOperation {
     pub kind: SyncOperationKind,
 }
 
+/// Stable replay order: apply parent entities and setting dependencies first.
+/// Operations with the same rank must retain their original wire order.
+impl SyncEntityKey {
+    pub fn replay_rank(&self) -> (u8, u8) {
+        (
+            entity_dependency_rank(self.kind),
+            setting_dependency_rank(self.kind, &self.id),
+        )
+    }
+}
+
+pub fn entity_dependency_rank(kind: SyncEntityKind) -> u8 {
+    match kind {
+        SyncEntityKind::Project
+        | SyncEntityKind::SummaryTemplate
+        | SyncEntityKind::PolishPreset
+        | SyncEntityKind::VocabularySet
+        | SyncEntityKind::SpeakerProfile
+        | SyncEntityKind::Setting
+        | SyncEntityKind::CredentialProfile
+        | SyncEntityKind::AutomationProfile => 0,
+        SyncEntityKind::HistoryItem
+        | SyncEntityKind::VocabularyRule
+        | SyncEntityKind::AutomationRule => 1,
+        SyncEntityKind::HistoryTranscript
+        | SyncEntityKind::HistorySummary
+        | SyncEntityKind::TranscriptSnapshot => 2,
+        SyncEntityKind::TranscriptSegment => 3,
+    }
+}
+
+pub fn setting_dependency_rank(kind: SyncEntityKind, id: &str) -> u8 {
+    if kind != SyncEntityKind::Setting {
+        return 0;
+    }
+    match id {
+        "app-config::mediaServers" => 0,
+        "app-config::activeMediaServerId" => 2,
+        _ => 1,
+    }
+}
+
 impl SyncOperation {
     pub fn observes(&self, other: &Self) -> bool {
         if self.source_device_id == other.source_device_id {

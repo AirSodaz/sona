@@ -484,6 +484,160 @@ async fn runtime_publishes_the_initial_checkpoint_below_the_regular_threshold() 
 }
 
 #[tokio::test]
+async fn checkpoint_stream_rejects_late_causal_errors_before_publication_and_round_trips() {
+    let store = MemoryStore::default();
+    let device = FakeLocalRepository::new("device-a", Vec::new());
+    let first = operation_with("first", "device-a", 1, &"a".repeat(70_000));
+    let second = operation_with("second", "device-a", 2, "second");
+    {
+        let mut inner = device.inner.lock().unwrap();
+        inner.runtime.next_sequence = 2;
+        inner.runtime.previous_cipher_hash = Some("hash-1".to_owned());
+        inner.runtime.checkpoint_required = true;
+        inner.checkpoint_operations = vec![first.clone(), second.clone()];
+    }
+    let key = [8; 32];
+    let runtime = SyncRuntime::new(&device, &store, &key);
+    for invalid in [second, operation_with("other", "unseen", 1, "other")] {
+        device.inner.lock().unwrap().checkpoint_operations[1] = invalid;
+        assert!(
+            matches!(runtime.run_at(100).await, Err(SyncError::Protocol(msg)) if msg.contains("causal context"))
+        );
+        assert_eq!(store.object_count(), 0);
+        assert_eq!(device.published_checkpoint_count(), 0);
+    }
+    let last = operation_with("last", "device-a", 1, "last");
+    device.inner.lock().unwrap().checkpoint_operations[1] = last.clone();
+    assert!(runtime.run_at(200).await.unwrap().checkpoint_published);
+    let (_, bytes) = store.object_with_path_fragment("/checkpoints/");
+    let decoded: sona_sync::SyncCheckpointV1 = sona_sync::open_json(
+        &key,
+        b"sona-sync/v2/vault-a/devices/device-a/checkpoints/00000000000000000001",
+        &bytes,
+    )
+    .unwrap();
+    decoded.validate().unwrap();
+    assert_eq!(decoded.operations, [first, last]);
+    assert_eq!(decoded.created_at_ms, 200);
+    assert_eq!(decoded.covered_segment_cipher_hash, "hash-1");
+}
+
+#[tokio::test]
+async fn legacy_checkpoint_replay_orders_parents_and_rolls_back_late_invalid_json_and_causality() {
+    use sha2::{Digest, Sha256};
+    use sona_core::sync::SYNC_PROTOCOL_VERSION;
+    use sona_sqlite::{Database, SqliteSyncRepository};
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let repo = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(CheckpointClock),
+        "vault-a",
+        "device-b",
+        SyncPresetV1::Content,
+    )
+    .unwrap();
+    let op = |id: &str, kind, entity: &str, field: &str| {
+        let mut op = operation_with(id, "device-a", 1, id);
+        op.entity = SyncEntityKey {
+            kind,
+            id: entity.to_owned(),
+        };
+        op.kind = SyncOperationKind::SetField {
+            field: field.to_owned(),
+            value: json!(id),
+        };
+        op
+    };
+    let checkpoint = sona_sync::SyncCheckpointV1 {
+        protocol_version: SYNC_PROTOCOL_VERSION,
+        vault_id: "vault-a".into(),
+        device_id: "device-a".into(),
+        sequence: 1,
+        covered_segment_cipher_hash: "hash-1".into(),
+        created_at_ms: 100,
+        causal_context: SyncCausalContext::default(),
+        operations: vec![
+            op("first", SyncEntityKind::TranscriptSegment, "h::a", "text"),
+            op(
+                "second",
+                SyncEntityKind::TranscriptSegment,
+                "other::b",
+                "text",
+            ),
+            op("third", SyncEntityKind::TranscriptSegment, "h::c", "text"),
+            op("parent", SyncEntityKind::HistoryItem, "h", "title"),
+            op(
+                "other-parent",
+                SyncEntityKind::HistoryItem,
+                "other",
+                "title",
+            ),
+        ],
+    };
+    let key = [9; 32];
+    for case in ["malformed", "unobserved", "valid"] {
+        let mut wire = json!(checkpoint);
+        match case {
+            "malformed" => wire["operations"][2]["version"] = json!(false),
+            "unobserved" => wire["operations"][2]["sourceSequence"] = json!(2),
+            _ => {}
+        }
+        let bytes = sona_sync::seal_json(
+            &key,
+            b"sona-sync/v2/vault-a/devices/device-a/checkpoints/00000000000000000001",
+            &wire,
+        )
+        .unwrap();
+        let object = sona_sync::checkpoint_object_key(
+            "vault-a",
+            "device-a",
+            1,
+            &hex::encode(Sha256::digest(&bytes)),
+        )
+        .unwrap();
+        let store = MemoryStore::default();
+        store.put_if_absent(&object, bytes.into()).await.unwrap();
+        let result = SyncRuntime::new(&repo, &store, &key)
+            .run_pull_only_at(200)
+            .await;
+        match case {
+            "malformed" => assert!(matches!(result, Err(SyncError::Crypto(_))), "{result:?}"),
+            "unobserved" => assert!(matches!(result, Err(SyncError::Protocol(_))), "{result:?}"),
+            _ => assert_eq!(result.unwrap().applied_operation_count, 5),
+        }
+        let count = db
+            .with_connection(|conn| {
+                Ok(
+                    conn.query_row("SELECT COUNT(*) FROM history_items", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap();
+        if case != "valid" {
+            assert_eq!(count, 0);
+            assert!(repo.load_runtime_state().unwrap().remote_cursors.is_empty());
+        } else {
+            assert_eq!(count, 2);
+            let search = db
+                .with_connection(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT search_content FROM history_items WHERE id='h'",
+                        [],
+                        |r| r.get::<_, String>(0),
+                    )?)
+                })
+                .unwrap();
+            assert_eq!(search, "first third");
+            assert_eq!(
+                repo.load_runtime_state().unwrap().remote_cursors["device-a"].sequence,
+                1
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn retry_after_an_ambiguous_upload_reuses_the_same_immutable_object() {
     let created = test_created_vault();
     let store = MemoryStore::default();
@@ -1271,4 +1425,112 @@ async fn manifest_fast_path_checkpoint_discovers_non_manifest_peers_before_pruni
             && observed.contains_key("device-c"),
         "fast-path pruning must discover peers absent from manifest.sync: {observed:?}"
     );
+}
+
+#[tokio::test]
+#[ignore = "manual disk-backed checkpoint publication, including compression but no network"]
+async fn measure_sqlite_checkpoint_publication() {
+    measure_checkpoint(false).await;
+}
+
+#[tokio::test]
+#[ignore = "manual disk-backed checkpoint replay, including decompression but no network"]
+async fn measure_sqlite_checkpoint_pull() {
+    measure_checkpoint(true).await;
+}
+
+struct CheckpointClock;
+impl sona_core::ports::time::ClockPort for CheckpointClock {
+    fn now_ms(&self) -> Result<u64, sona_core::ports::time::ClockError> {
+        Ok(1_000)
+    }
+}
+
+async fn measure_checkpoint(pull: bool) {
+    use sona_sqlite::{Database, SqliteSyncRepository};
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(dir.path()).unwrap());
+    let repo = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(CheckpointClock),
+        "vault-a",
+        "device-a",
+        SyncPresetV1::Content,
+    )
+    .unwrap();
+    let mut bytes = 0;
+    db.with_rw_transaction(|tx| {
+        tx.execute_batch("DELETE FROM sync_outbox; DELETE FROM sync_entity_versions;
+            UPDATE sync_state SET next_sequence=2, previous_cipher_hash='hash-1', checkpoint_required=1;")?;
+        let mut insert = tx.prepare("INSERT INTO sync_entity_versions(entity_kind,entity_id,field_name,operation_json,published) VALUES (?1,?2,?3,?4,1)")?;
+        let mut emit = |kind, id: &str, field: &str, value| -> Result<(), sona_sqlite::DatabaseError> {
+            let mut op = operation_with(&format!("{id}-{field}"), "device-a", 1, "");
+            op.entity = SyncEntityKey { kind, id: id.to_owned() };
+            op.kind = SyncOperationKind::SetField { field: field.to_owned(), value };
+            let json = serde_json::to_string(&op)?;
+            bytes += json.len();
+            insert.execute([serde_json::to_string(&kind)?.as_str(),id,field,&json])?;
+            Ok(())
+        };
+        for i in 0..64 {
+            let history = format!("h{i}");
+            let mut segments = Vec::new();
+            for j in 0..200 {
+                let id = format!("{history}::s{j}");
+                let text = format!("Meeting {i} item {j}: a sample about speech recognition.");
+                let timing = json!({"start":j,"end":j+1,"isFinal":true,
+                    "tokens":["Meeting","sample","about","speech","recognition"],
+                    "timestamps":[j,j,j,j,j],"timing":{"level":"token","source":"model",
+                    "units":(0..6).map(|k|json!({"text":format!("word{k}"),"start":j,"end":j+1})).collect::<Vec<_>>()}});
+                let mut segment = timing.clone();
+                segment["text"] = json!(text);
+                segment["id"] = json!(format!("s{j}"));
+                segments.push(segment);
+                emit(SyncEntityKind::TranscriptSegment,&id,"timing",timing)?;
+                emit(SyncEntityKind::TranscriptSegment,&id,"text",json!(text))?;
+            }
+            emit(SyncEntityKind::HistoryItem,&history,"title",json!(history))?;
+            for k in 0..2 {
+                emit(SyncEntityKind::TranscriptSnapshot,&format!("{history}::rev{k}"),"document",json!(segments))?;
+            }
+        }
+        Ok(())
+    }).unwrap();
+    let store = MemoryStore::default();
+    let start = std::time::Instant::now();
+    let result = SyncRuntime::new(&repo, &store, &[7; 32])
+        .run_at(2_000)
+        .await
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert!(result.checkpoint_published);
+    let (_, envelope) = store.object_with_path_fragment("/checkpoints/");
+    println!(
+        "operations={} json_bytes={bytes} sealed_bytes={} publish={elapsed:?}",
+        64 * 403,
+        envelope.len()
+    );
+    if pull {
+        let target = tempfile::tempdir().unwrap();
+        let receiver = SqliteSyncRepository::initialize(
+            Arc::new(Database::open(target.path()).unwrap()),
+            Arc::new(CheckpointClock),
+            "vault-a",
+            "device-b",
+            SyncPresetV1::Content,
+        )
+        .unwrap();
+        let start = std::time::Instant::now();
+        let result = SyncRuntime::new(&receiver, &store, &[7; 32])
+            .run_pull_only_at(3_000)
+            .await
+            .unwrap();
+        println!(
+            "pull={:?} applied={}",
+            start.elapsed(),
+            result.applied_operation_count
+        );
+        assert_eq!(result.pulled_checkpoint_count, 1);
+        assert_eq!(result.applied_operation_count, 64 * 403);
+    }
 }

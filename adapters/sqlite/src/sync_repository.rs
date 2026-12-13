@@ -1,5 +1,8 @@
+mod checkpoint;
+mod replay;
 mod transcript_batch;
 
+use replay::apply_remote_segments_in_transaction;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use transcript_batch::TranscriptBatch;
@@ -9,13 +12,13 @@ use serde_json::Value;
 use sona_core::history::transcript_payload::normalize_history_transcript_segments;
 use sona_core::ports::time::ClockPort;
 use sona_core::sync::{
-    HybridLogicalClock, MAX_HLC_FUTURE_DRIFT_MS, StoredCredentialEnvelope,
-    SyncApplicationRepository, SyncCausalContext, SyncConflict, SyncConflictDetail,
-    SyncConflictResolution, SyncConflictSummary, SyncDeviceCursor, SyncEntityKey, SyncEntityKind,
-    SyncError, SyncJoinPreview, SyncLocalRepository, SyncLocalRuntimeState, SyncOperation,
-    SyncOperationKind, SyncPresetV1, SyncPublishedCheckpoint, SyncPublishedSegment,
-    SyncRemoteApplyResult, SyncRemoteSegment, SyncRepositoryFactory, SyncScopeConfig, SyncVersion,
-    merge_operations,
+    HybridLogicalClock, StoredCredentialEnvelope, SyncApplicationRepository, SyncCausalContext,
+    SyncConflict, SyncConflictDetail, SyncConflictResolution, SyncConflictSummary,
+    SyncDeviceCursor, SyncEntityKey, SyncEntityKind, SyncError, SyncJoinPreview,
+    SyncLocalRepository, SyncLocalRuntimeState, SyncOperation, SyncOperationKind, SyncPresetV1,
+    SyncPublishedCheckpoint, SyncPublishedSegment, SyncRemoteApplyResult, SyncRemoteSegment,
+    SyncRepositoryFactory, SyncScopeConfig, SyncVersion, entity_dependency_rank, merge_operations,
+    setting_dependency_rank,
 };
 use sona_core::transcription::transcript::TranscriptSegment;
 
@@ -2354,24 +2357,26 @@ impl SyncLocalRepository for SqliteSyncRepository {
     }
 
     fn load_checkpoint_operations(&self) -> Result<Vec<SyncOperation>, SyncError> {
+        let mut operations = Vec::new();
+        self.visit_checkpoint_operations(&mut |op| {
+            operations.push(op);
+            Ok(())
+        })?;
+        Ok(operations)
+    }
+
+    fn visit_checkpoint_operations(
+        &self,
+        visit: &mut dyn FnMut(SyncOperation) -> Result<(), SyncError>,
+    ) -> Result<(), SyncError> {
         self.db
-            .with_connection(|connection| {
-                let (preset_str, scope_json): (String, Option<String>) = connection.query_row(
-                    "SELECT preset, scope_json FROM sync_state WHERE id = 1",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                let scope = parse_scope_or_preset(preset_str, scope_json)?;
-                scoped_versions(
-                    &mut connection.prepare_cached(
-                        "SELECT entity_kind, entity_id, field_name, operation_json
-                         FROM sync_entity_versions WHERE published = 1",
-                    )?,
-                    &scope,
-                    |_| true,
-                )
+            .with_read_connection(|connection| {
+                let tx = connection.unchecked_transaction()?;
+                let result = checkpoint::visit_published(&tx, visit)?;
+                tx.commit()?;
+                Ok(result)
             })
-            .map_err(sync_database_error)
+            .map_err(sync_database_error)?
     }
 
     fn mark_checkpoint_published(
@@ -2423,6 +2428,17 @@ impl SyncLocalRepository for SqliteSyncRepository {
         segment: &SyncRemoteSegment,
     ) -> Result<SyncRemoteApplyResult, SyncError> {
         self.apply_remote_segments_batch(scope, std::slice::from_ref(segment))
+    }
+
+    fn apply_remote_checkpoint(
+        &self,
+        scope: &SyncScopeConfig,
+        device_id: &str,
+        cursor: &SyncDeviceCursor,
+        pages: &mut dyn Iterator<Item = Result<Vec<SyncOperation>, SyncError>>,
+    ) -> Result<SyncRemoteApplyResult, SyncError> {
+        let now_ms = self.clock.now_ms()?;
+        replay::apply_checkpoint(&self.db, scope, device_id, cursor, pages, now_ms)
     }
 
     fn apply_remote_segments_batch(
@@ -2785,217 +2801,6 @@ fn reconcile_dictionary_after_remote_apply(
         }
     }
 
-    Ok(())
-}
-
-fn apply_remote_segments_in_transaction(
-    transaction: &Transaction<'_>,
-    explicit_scope: Option<&SyncScopeConfig>,
-    segments: &[SyncRemoteSegment],
-    now_ms: u64,
-) -> Result<SyncRemoteApplyResult, DatabaseError> {
-    // Cursors and clocks advance per segment, but document writes only need to
-    // precede dependent operations or the end of this atomic transaction.
-    let mut tracker = DictionaryReconcileTracker::default();
-    let mut transcripts = TranscriptBatch::default();
-    let mut total = SyncRemoteApplyResult::default();
-    for segment in segments {
-        let applied = apply_remote_segment_in_transaction(
-            transaction,
-            explicit_scope,
-            segment,
-            now_ms,
-            &mut tracker,
-            &mut transcripts,
-        )?;
-        total.applied_operation_count += applied.applied_operation_count;
-        total.conflict_count += applied.conflict_count;
-    }
-    transcripts.flush(transaction)?;
-    reconcile_dictionary_after_remote_apply(transaction, &tracker, now_ms, false)?;
-    Ok(total)
-}
-
-fn apply_remote_segment_in_transaction<'a>(
-    transaction: &Transaction<'_>,
-    explicit_scope: Option<&SyncScopeConfig>,
-    segment: &'a SyncRemoteSegment,
-    local_now_ms: u64,
-    tracker: &mut DictionaryReconcileTracker,
-    transcripts: &mut TranscriptBatch<'a>,
-) -> Result<SyncRemoteApplyResult, DatabaseError> {
-    let (preset_str, scope_json): (String, Option<String>) = transaction.query_row(
-        "SELECT preset, scope_json FROM sync_state WHERE id = 1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    let configured_preset = parse_preset(preset_str.clone())?;
-    let configured_scope = match explicit_scope {
-        Some(scope) => *scope,
-        None => parse_scope_or_preset(preset_str, scope_json)?,
-    };
-    let existing_cursor = transaction
-        .query_row(
-            "SELECT sequence FROM sync_device_cursors WHERE device_id = ?1",
-            [&segment.device_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()?;
-    if existing_cursor
-        .map(|sequence| i64_to_u64(sequence, "remote cursor sequence"))
-        .transpose()?
-        .is_some_and(|sequence| sequence >= segment.sequence)
-    {
-        return Ok(SyncRemoteApplyResult::default());
-    }
-
-    let mut ordered_operations = segment.operations.iter().collect::<Vec<_>>();
-    ordered_operations.sort_by_key(|operation| {
-        (
-            entity_dependency_rank(operation.entity.kind),
-            setting_dependency_rank(operation),
-        )
-    });
-
-    let mut result = SyncRemoteApplyResult::default();
-    for operation in ordered_operations {
-        if operation.entity.kind != SyncEntityKind::TranscriptSegment {
-            // Even an excluded order change can mutate the stored order version.
-            transcripts.flush(transaction)?;
-        }
-        if operation.source_sequence == 0 {
-            return Err(DatabaseError::Internal(
-                "Invalid sync operation: remote source sequence must be positive.".to_string(),
-            ));
-        }
-        validate_operation(operation)
-            .map_err(|error| DatabaseError::Internal(error.to_string()))?;
-
-        let is_banned_local_field = matches!(
-            (operation.entity.kind, operation.kind.field()),
-            (SyncEntityKind::HistoryItem, Some("audioPath"))
-                | (SyncEntityKind::AutomationRule, Some("watchDirectory"))
-        );
-        if is_banned_local_field {
-            return Err(DatabaseError::Internal(format!(
-                "Sync operation targets a forbidden local-only field: {:?} {}.",
-                operation.entity.kind,
-                operation_field(&operation.kind),
-            )));
-        }
-
-        if explicit_scope.is_none()
-            && !operation_allowed_incoming(configured_preset, operation)
-            && !(operation.entity.kind == SyncEntityKind::CredentialProfile
-                && operation.kind.field() == Some("envelope"))
-            && !matches!(operation.kind, SyncOperationKind::DeleteEntity)
-        {
-            return Err(DatabaseError::Internal(format!(
-                "Sync operation targets an excluded or unsupported field: {:?} {}.",
-                operation.entity.kind,
-                operation_field(&operation.kind),
-            )));
-        }
-
-        let supported_known_field = operation_allowed_incoming(SyncPresetV1::Full, operation)
-            || (operation.entity.kind == SyncEntityKind::CredentialProfile
-                && operation.kind.field() == Some("envelope"));
-        if !supported_known_field && !matches!(operation.kind, SyncOperationKind::DeleteEntity) {
-            // Protocol v3 forward compatibility: skip unknown fields without blocking cursor.
-            log::debug!(
-                "[Sync] Skipping unknown remote sync field {:?} {}",
-                operation.entity.kind,
-                operation_field(&operation.kind)
-            );
-            continue;
-        }
-
-        let apply_to_domain = if explicit_scope.is_some() {
-            operation_allowed_for_scope(&configured_scope, operation)
-        } else {
-            operation_allowed_incoming(configured_preset, operation)
-                || (matches!(operation.kind, SyncOperationKind::DeleteEntity)
-                    && preset_allows(configured_preset, operation.entity.kind))
-        };
-
-        let entity_kind = entity_kind_json(operation.entity.kind)?;
-        let domain_changed = apply_merged_remote_operation(
-            transaction,
-            operation,
-            &entity_kind,
-            apply_to_domain,
-            &mut result,
-            transcripts,
-        )?;
-        if domain_changed {
-            result.applied_operation_count += 1;
-            tracker.record(operation);
-        }
-    }
-    observe_remote_clocks(transaction, &segment.operations, local_now_ms)?;
-    transaction.execute(
-        "INSERT INTO sync_device_cursors (device_id, sequence, cipher_hash)
-         VALUES (?1, ?2, ?3)
-         ON CONFLICT(device_id) DO UPDATE SET
-            sequence = excluded.sequence,
-            cipher_hash = excluded.cipher_hash",
-        params![
-            segment.device_id,
-            u64_to_i64(segment.sequence, "remote segment sequence")?,
-            segment.cipher_hash,
-        ],
-    )?;
-    Ok(result)
-}
-
-fn observe_remote_clocks(
-    transaction: &Transaction<'_>,
-    operations: &[SyncOperation],
-    local_now_ms: u64,
-) -> Result<(), DatabaseError> {
-    let Some(remote_clock) = operations
-        .iter()
-        .map(|operation| operation.version.clock)
-        .max()
-    else {
-        return Ok(());
-    };
-    let (physical_ms, logical) = transaction.query_row(
-        "SELECT hlc_physical, hlc_logical FROM sync_state WHERE id = 1",
-        [],
-        |row| {
-            Ok((
-                i64_to_u64(row.get(0)?, "HLC physical time")?,
-                u32::try_from(row.get::<_, i64>(1)?).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        rusqlite::types::Type::Integer,
-                        Box::new(error),
-                    )
-                })?,
-            ))
-        },
-    )?;
-    let (observed, clamped) = HybridLogicalClock {
-        physical_ms,
-        logical,
-    }
-    .observe_bounded(remote_clock, local_now_ms, MAX_HLC_FUTURE_DRIFT_MS);
-    if clamped {
-        log::warn!(
-            "[Sync] Clamped remote HLC future drift (remote_ms={}, local_now_ms={}, clamped_ms={})",
-            remote_clock.physical_ms,
-            local_now_ms,
-            observed.physical_ms
-        );
-    }
-    transaction.execute(
-        "UPDATE sync_state SET hlc_physical = ?1, hlc_logical = ?2 WHERE id = 1",
-        params![
-            u64_to_i64(observed.physical_ms, "HLC physical time")?,
-            i64::from(observed.logical),
-        ],
-    )?;
     Ok(())
 }
 
@@ -3682,7 +3487,7 @@ fn scoped_versions(
     fn key(op: &SyncOperation) -> (u8, u8, SyncEntityKind, &str, &str) {
         (
             entity_dependency_rank(op.entity.kind),
-            setting_dependency_rank(op),
+            setting_dependency_rank(op.entity.kind, &op.entity.id),
             op.entity.kind,
             &op.entity.id,
             operation_field(&op.kind),
@@ -3690,37 +3495,6 @@ fn scoped_versions(
     }
     operations.sort_by(|left, right| key(left).cmp(&key(right)));
     Ok(operations)
-}
-
-fn entity_dependency_rank(kind: SyncEntityKind) -> u8 {
-    match kind {
-        SyncEntityKind::Project
-        | SyncEntityKind::SummaryTemplate
-        | SyncEntityKind::PolishPreset
-        | SyncEntityKind::VocabularySet
-        | SyncEntityKind::SpeakerProfile
-        | SyncEntityKind::Setting
-        | SyncEntityKind::CredentialProfile
-        | SyncEntityKind::AutomationProfile => 0,
-        SyncEntityKind::HistoryItem
-        | SyncEntityKind::VocabularyRule
-        | SyncEntityKind::AutomationRule => 1,
-        SyncEntityKind::HistoryTranscript
-        | SyncEntityKind::HistorySummary
-        | SyncEntityKind::TranscriptSnapshot => 2,
-        SyncEntityKind::TranscriptSegment => 3,
-    }
-}
-
-fn setting_dependency_rank(operation: &SyncOperation) -> u8 {
-    if operation.entity.kind != SyncEntityKind::Setting {
-        return 0;
-    }
-    match operation.entity.id.as_str() {
-        "app-config::mediaServers" => 0,
-        "app-config::activeMediaServerId" => 2,
-        _ => 1,
-    }
 }
 
 fn operation_allowed_for_scope(scope: &SyncScopeConfig, operation: &SyncOperation) -> bool {

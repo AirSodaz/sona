@@ -2891,6 +2891,71 @@ fn unpublished_outbox_never_leaks_to_checkpoint_and_scope_shrink_prunes_outbox()
 }
 
 #[test]
+fn checkpoint_stream_uses_one_snapshot_and_stops_on_the_original_visitor_error() {
+    use sona_core::sync::SyncError;
+    let root = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(root.path()).unwrap());
+    let sync =
+        SqliteSyncRepository::initialize(Arc::clone(&db), "vault", "local", SyncPresetV1::Content)
+            .unwrap();
+    let keys = [
+        (SyncEntityKind::HistoryItem, "h", "title"),
+        (SyncEntityKind::TranscriptSegment, "h::b", "text"),
+        (SyncEntityKind::TranscriptSegment, "h::a", "timing"),
+        (SyncEntityKind::TranscriptSegment, "h::a", "text"),
+        (SyncEntityKind::Project, "p", "name"),
+    ];
+    db.with_rw_transaction(|tx| {
+        for (i, (kind, id, field)) in keys.into_iter().enumerate() {
+            let op = field_operation(&i.to_string(), "local", 1, kind, id, field, json!(i));
+            tx.execute("INSERT INTO sync_entity_versions(entity_kind,entity_id,field_name,operation_json,published) VALUES(?1,?2,?3,?4,1)",
+                rusqlite::params![serde_json::to_string(&kind)?,id,field,serde_json::to_string(&op)?])?;
+        }
+        Ok(())
+    }).unwrap();
+    let mut seen = Vec::new();
+    sync.visit_checkpoint_operations(&mut |op| {
+        if seen.is_empty() {
+            // A concurrent writer can commit without changing this snapshot.
+            db.with_rw_transaction(|tx| {
+                tx.execute(
+                    "DELETE FROM sync_entity_versions WHERE entity_id='h::b'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        seen.push(op.operation_id);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, ["4", "0", "3", "2", "1"]);
+    assert_eq!(sync.load_checkpoint_operations().unwrap().len(), 4);
+    let error = SyncError::Protocol("abort".into());
+    let mut calls = 0;
+    assert_eq!(
+        sync.visit_checkpoint_operations(&mut |_| {
+            calls += 1;
+            Err(error.clone())
+        }),
+        Err(error)
+    );
+    assert_eq!(calls, 1);
+    db.with_rw_transaction(|tx| {
+        tx.execute(
+            "UPDATE sync_entity_versions SET entity_id = 'unexpected' WHERE entity_id='p'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        matches!(sync.load_checkpoint_operations(), Err(SyncError::LocalRepository(message)) if message.contains("version key"))
+    );
+}
+
+#[test]
 fn checkpoint_checks_payload_scope_even_when_the_stored_key_is_allowed() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let sync =
@@ -5324,6 +5389,81 @@ fn remote_document(db: &Database) -> (String, String) {
         "SELECT t.segments, h.search_content FROM history_items h JOIN history_transcripts t ON t.history_id=h.id WHERE h.id='h'",
         [], |row| Ok((row.get(0)?,row.get(1)?)),
     )?)).unwrap()
+}
+
+#[test]
+fn checkpoint_pages_share_a_cursor_clock_and_rollback_boundary() {
+    use sona_core::sync::{SyncDeviceCursor, SyncError};
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let (db, repo) = remote_edit_fixture(4);
+    let (reference, single) = remote_edit_fixture(4);
+    let clock = |db: &Database| {
+        db.with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT hlc_physical, hlc_logical FROM sync_state",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?)
+        })
+        .unwrap()
+    };
+    let cursor = SyncDeviceCursor {
+        sequence: 2,
+        cipher_hash: "hash-2".into(),
+    };
+    let edits = remote_edit_pages(1, 4).remove(0).operations;
+    let mut unknown = field_operation(
+        "future",
+        "remote",
+        2,
+        SyncEntityKind::HistoryItem,
+        "h",
+        "unknownField",
+        json!(1),
+    );
+    unknown.version.clock.physical_ms = 6_000;
+    let failure = SyncError::Protocol("late causal error".into());
+    let mut invalid = [Ok(edits.clone()), Err(failure.clone())].into_iter();
+    assert_eq!(
+        repo.apply_remote_checkpoint(&scope, "remote", &cursor, &mut invalid),
+        Err(failure)
+    );
+    assert_eq!(remote_document(&db), remote_document(&reference));
+    assert_eq!(
+        repo.load_checkpoint_operations().unwrap(),
+        single.load_checkpoint_operations().unwrap()
+    );
+    assert_eq!(
+        repo.load_runtime_state().unwrap().remote_cursors["remote"].sequence,
+        1
+    );
+    assert_eq!(clock(&db), clock(&reference));
+
+    let mut valid = [Ok(vec![unknown.clone()]), Ok(edits.clone())].into_iter();
+    let applied = repo
+        .apply_remote_checkpoint(&scope, "remote", &cursor, &mut valid)
+        .unwrap();
+    let expected = single
+        .apply_remote_segment_with_scope(
+            &scope,
+            &remote_edits(2, std::iter::once(unknown).chain(edits).collect()),
+        )
+        .unwrap();
+    assert_eq!(applied, expected);
+    assert_eq!(remote_document(&db), remote_document(&reference));
+    assert_eq!(clock(&db), clock(&reference));
+    assert_eq!(clock(&db).0, 6_000);
+    assert_eq!(
+        repo.load_runtime_state().unwrap().remote_cursors["remote"],
+        cursor
+    );
+    let mut duplicate = std::iter::from_fn(|| panic!("already committed checkpoint was decoded"));
+    assert_eq!(
+        repo.apply_remote_checkpoint(&scope, "remote", &cursor, &mut duplicate)
+            .unwrap()
+            .applied_operation_count,
+        0
+    );
 }
 
 #[test]
