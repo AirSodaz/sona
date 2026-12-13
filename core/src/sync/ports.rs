@@ -321,6 +321,31 @@ pub trait SyncLocalRepository: Send + Sync {
         self.apply_remote_segment(segment)
     }
 
+    /// Replay dependency-ordered pages as one atomic checkpoint. Pages never
+    /// split a transcript edit group. The iterator is local and synchronous;
+    /// a failed page must not advance clocks, cursors, or any domain state.
+    fn apply_remote_checkpoint(
+        &self,
+        scope: &SyncScopeConfig,
+        device_id: &str,
+        cursor: &SyncDeviceCursor,
+        pages: &mut dyn Iterator<Item = Result<Vec<SyncOperation>, SyncError>>,
+    ) -> Result<SyncRemoteApplyResult, SyncError> {
+        let mut operations = Vec::new();
+        for page in pages {
+            operations.extend(page?);
+        }
+        self.apply_remote_segment_with_scope(
+            scope,
+            &SyncRemoteSegment {
+                device_id: device_id.to_owned(),
+                sequence: cursor.sequence,
+                cipher_hash: cursor.cipher_hash.clone(),
+                operations,
+            },
+        )
+    }
+
     fn apply_remote_segments_batch(
         &self,
         scope: &SyncScopeConfig,

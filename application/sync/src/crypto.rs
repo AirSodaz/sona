@@ -307,6 +307,17 @@ pub fn open_json_with_limit<T: DeserializeOwned>(
     envelope: &[u8],
     max_plaintext_bytes: usize,
 ) -> Result<T, SyncError> {
+    let json = open_plaintext(vault_key, aad, envelope, max_plaintext_bytes)?;
+    serde_json::from_slice(&json)
+        .map_err(|error| crypto_error(format!("Sync JSON decoding failed: {error}")))
+}
+
+pub(crate) fn open_plaintext(
+    vault_key: &[u8],
+    aad: &[u8],
+    envelope: &[u8],
+    max_plaintext_bytes: usize,
+) -> Result<Vec<u8>, SyncError> {
     require_vault_key(vault_key)?;
     let header_len = ENVELOPE_MAGIC.len() + NONCE_BYTES;
     if envelope.len() <= header_len || &envelope[..ENVELOPE_MAGIC.len()] != ENVELOPE_MAGIC {
@@ -338,8 +349,7 @@ pub fn open_json_with_limit<T: DeserializeOwned>(
             "Sync decompressed plaintext exceeds the supported limit.",
         ));
     }
-    serde_json::from_slice(&json)
-        .map_err(|error| crypto_error(format!("Sync JSON decoding failed: {error}")))
+    Ok(json)
 }
 
 fn wrap_with_master_password(

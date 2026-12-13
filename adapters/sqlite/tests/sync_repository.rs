@@ -5392,6 +5392,81 @@ fn remote_document(db: &Database) -> (String, String) {
 }
 
 #[test]
+fn checkpoint_pages_share_a_cursor_clock_and_rollback_boundary() {
+    use sona_core::sync::{SyncDeviceCursor, SyncError};
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Content);
+    let (db, repo) = remote_edit_fixture(4);
+    let (reference, single) = remote_edit_fixture(4);
+    let clock = |db: &Database| {
+        db.with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT hlc_physical, hlc_logical FROM sync_state",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?)
+        })
+        .unwrap()
+    };
+    let cursor = SyncDeviceCursor {
+        sequence: 2,
+        cipher_hash: "hash-2".into(),
+    };
+    let edits = remote_edit_pages(1, 4).remove(0).operations;
+    let mut unknown = field_operation(
+        "future",
+        "remote",
+        2,
+        SyncEntityKind::HistoryItem,
+        "h",
+        "unknownField",
+        json!(1),
+    );
+    unknown.version.clock.physical_ms = 6_000;
+    let failure = SyncError::Protocol("late causal error".into());
+    let mut invalid = [Ok(edits.clone()), Err(failure.clone())].into_iter();
+    assert_eq!(
+        repo.apply_remote_checkpoint(&scope, "remote", &cursor, &mut invalid),
+        Err(failure)
+    );
+    assert_eq!(remote_document(&db), remote_document(&reference));
+    assert_eq!(
+        repo.load_checkpoint_operations().unwrap(),
+        single.load_checkpoint_operations().unwrap()
+    );
+    assert_eq!(
+        repo.load_runtime_state().unwrap().remote_cursors["remote"].sequence,
+        1
+    );
+    assert_eq!(clock(&db), clock(&reference));
+
+    let mut valid = [Ok(vec![unknown.clone()]), Ok(edits.clone())].into_iter();
+    let applied = repo
+        .apply_remote_checkpoint(&scope, "remote", &cursor, &mut valid)
+        .unwrap();
+    let expected = single
+        .apply_remote_segment_with_scope(
+            &scope,
+            &remote_edits(2, std::iter::once(unknown).chain(edits).collect()),
+        )
+        .unwrap();
+    assert_eq!(applied, expected);
+    assert_eq!(remote_document(&db), remote_document(&reference));
+    assert_eq!(clock(&db), clock(&reference));
+    assert_eq!(clock(&db).0, 6_000);
+    assert_eq!(
+        repo.load_runtime_state().unwrap().remote_cursors["remote"],
+        cursor
+    );
+    let mut duplicate = std::iter::from_fn(|| panic!("already committed checkpoint was decoded"));
+    assert_eq!(
+        repo.apply_remote_checkpoint(&scope, "remote", &cursor, &mut duplicate)
+            .unwrap()
+            .applied_operation_count,
+        0
+    );
+}
+
+#[test]
 fn remote_edits_batch_matches_sequential_delete_resurrection_order_and_legacy_fallback() {
     use SyncEntityKind::TranscriptSegment as Segment;
     let field = |seq, id, name, value| {

@@ -748,30 +748,25 @@ impl<'a> SyncRuntime<'a> {
             }
             let aad_key =
                 checkpoint_aad_key_parts(&state.vault_id, &parsed.device_id, parsed.sequence)?;
-            let checkpoint: SyncCheckpointV1 = open_json_with_limit(
+            let json = crate::crypto::open_plaintext(
                 self.vault_key,
                 aad_key.as_str().as_bytes(),
                 &object.bytes,
                 MAX_CHECKPOINT_PLAINTEXT_BYTES,
             )?;
-            checkpoint.validate()?;
+            let mut checkpoint = checkpoint::index(&json)?;
             validate_remote_checkpoint(&checkpoint, &parsed, &state.vault_id)?;
-            let remote = SyncRemoteSegment {
-                device_id: device_id.clone(),
+            let cursor = SyncDeviceCursor {
                 sequence: checkpoint.sequence,
                 cipher_hash: checkpoint.covered_segment_cipher_hash.clone(),
-                operations: checkpoint.operations,
             };
-            let applied = self
-                .local
-                .apply_remote_segment_with_scope(&state.scope, &remote)?;
-            state.remote_cursors.insert(
-                device_id,
-                SyncDeviceCursor {
-                    sequence: remote.sequence,
-                    cipher_hash: remote.cipher_hash,
-                },
-            );
+            let applied = self.local.apply_remote_checkpoint(
+                &state.scope,
+                &device_id,
+                &cursor,
+                &mut checkpoint,
+            )?;
+            state.remote_cursors.insert(device_id, cursor);
             result.pulled_checkpoint_count += 1;
             result.applied_operation_count += applied.applied_operation_count;
             result.conflict_count += applied.conflict_count;
@@ -1414,13 +1409,16 @@ impl<'a> SyncRuntime<'a> {
                 &intended.device_id,
                 intended.sequence,
             )?;
-            let existing: SyncCheckpointV1 = open_json_with_limit(
+            let json = crate::crypto::open_plaintext(
                 self.vault_key,
                 aad_key.as_str().as_bytes(),
                 &object.bytes,
                 MAX_CHECKPOINT_PLAINTEXT_BYTES,
             )?;
-            existing.validate()?;
+            let mut existing = checkpoint::index(&json)?;
+            for page in &mut existing {
+                page?;
+            }
             if existing.vault_id != intended.vault_id
                 || existing.device_id != intended.device_id
                 || existing.sequence != intended.sequence
@@ -1757,8 +1755,8 @@ fn validate_remote_segment(
     Ok(())
 }
 
-fn validate_remote_checkpoint(
-    checkpoint: &SyncCheckpointV1,
+fn validate_remote_checkpoint<Operations>(
+    checkpoint: &SyncCheckpointV1<Operations>,
     parsed: &ParsedCheckpointKey,
     expected_vault_id: &str,
 ) -> Result<(), SyncError> {
