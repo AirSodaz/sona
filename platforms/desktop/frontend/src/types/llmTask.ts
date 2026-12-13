@@ -36,6 +36,12 @@ export interface PolishSegmentsRequest {
   mode?: PolishMode;
 }
 
+export interface TranslationSelection {
+  enabled: boolean;
+  targetLanguage: string;
+  sourceLanguage?: string;
+}
+
 export interface TranslateSegmentsRequest {
   taskId: string;
   config: LlmConfig;

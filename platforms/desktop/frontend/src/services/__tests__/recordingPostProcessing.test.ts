@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TranscriptSegment } from '../../types/transcript';
 import {
   collectRecordingTranslations,
-  markRecordingSegmentSystemRewrite,
   mergeRecordingTranslations,
   trackRecordingSegmentTask,
   waitForRecordingSegmentTasks,
@@ -72,13 +71,12 @@ describe('recording translation drain', () => {
         ['b', { ...translated, id: 'b' }],
         ['deleted', { ...translated, id: 'deleted' }],
       ]),
-      systemRewritten: new Map<string, string>(),
     });
     expect(result).toEqual([{ ...original, translation: '你好' }, edited]);
     expect(result[1]).toBe(edited);
   });
 
-  it('accepts a drained translation across an app rewrite but not across a user edit', async () => {
+  it('rejects stale original translations after either polish or user edits', async () => {
     const drain = await collectRecordingTranslations('rewritten');
     emit('rewritten', 'enrichment', [
       {
@@ -93,38 +91,13 @@ describe('recording translation drain', () => {
     ]);
     emit('rewritten', 'background_complete');
     await drain.complete;
-    // Only the polish rewrite is announced; the other text change is the user's.
-    markRecordingSegmentSystemRewrite('rewritten', 'polished', 'Hello, world.');
     const segments: TranscriptSegment[] = [
       { id: 'polished', text: 'Hello, world.', start: 0, end: 1, isFinal: true },
       { id: 'edited', text: 'Changed by hand', start: 0, end: 2, isFinal: true },
     ];
     const result = mergeRecordingTranslations(segments, drain);
-    expect(result[0].translation).toBe('你好世界');
-    expect(result[1]).toBe(segments[1]);
-    drain.dispose();
-  });
-
-  it('still protects a segment the user edited after the app rewrote it', async () => {
-    const drain = await collectRecordingTranslations('edit-after-rewrite');
-    emit('edit-after-rewrite', 'enrichment', [
-      {
-        id: 'polished',
-        text: 'hello world',
-        start: 0,
-        end: 1,
-        isFinal: true,
-        translation: '你好世界',
-      },
-    ]);
-    emit('edit-after-rewrite', 'background_complete');
-    await drain.complete;
-    markRecordingSegmentSystemRewrite('edit-after-rewrite', 'polished', 'Hello, world.');
-    const segments: TranscriptSegment[] = [
-      { id: 'polished', text: 'Hello, world. (edited by hand)', start: 0, end: 1, isFinal: true },
-    ];
-    const result = mergeRecordingTranslations(segments, drain);
     expect(result[0]).toBe(segments[0]);
+    expect(result[1]).toBe(segments[1]);
     drain.dispose();
   });
 
@@ -142,7 +115,6 @@ describe('recording translation drain', () => {
       [edited],
       {
         translations: new Map([['a', { ...saved, translation: 'Drained' }]]),
-        systemRewritten: new Map<string, string>(),
       },
       [saved]
     );
@@ -162,21 +134,10 @@ describe('recording translation drain', () => {
       [editing],
       {
         translations: new Map([['a', { ...saved, translation: 'Drained' }]]),
-        systemRewritten: new Map<string, string>(),
       },
       [saved]
     );
     expect(result[0]).toBe(editing);
-  });
-
-  it('does not resurrect app rewrites for a session whose drain was disposed', async () => {
-    const first = await collectRecordingTranslations('closed-session');
-    first.dispose();
-    // Late polish chunks keep arriving; they must not recreate the module-level map.
-    markRecordingSegmentSystemRewrite('closed-session', 'seg-1', 'Polished');
-    const next = await collectRecordingTranslations('closed-session');
-    expect(next.systemRewritten.size).toBe(0);
-    next.dispose();
   });
 
   it('stops waiting for a polish task that never settles', async () => {

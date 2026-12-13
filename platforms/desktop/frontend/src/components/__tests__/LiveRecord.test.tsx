@@ -5,8 +5,10 @@ import {
   createLiveRecordingDraftHandle as createDraftHandle,
   resetLiveRecordHistoryMocks,
 } from '../../__tests__/testUtils/liveRecord';
+import { addLlmModel, setFeatureModelSelection } from '../../services/llm/state';
 import { pipelineExecutionEngine } from '../../services/pipeline/pipelineExecutionEngine';
 import { polishService } from '../../services/polishService';
+import { translationService } from '../../services/translationService';
 import { useConfigStore } from '../../stores/configStore';
 import { useHistoryStore } from '../../stores/historyStore';
 import { useOnboardingStore } from '../../stores/onboardingStore';
@@ -1135,7 +1137,18 @@ describe('LiveRecord', () => {
     expect(useTranscriptStore.getState().mode).toBe('projects');
   });
 
+  function configurePolish() {
+    const settings = addLlmModel(undefined, { provider: 'local', model: 'test.gguf' });
+    useConfigStore.setState({
+      config: {
+        ...useConfigStore.getState().config,
+        llmSettings: setFeatureModelSelection(settings, 'polish', settings.modelOrder[0]),
+      },
+    });
+  }
+
   it('isolates live recording project, auto-polish pipeline, and persistence across mid-recording activeProjectId switches', async () => {
+    configurePolish();
     const polishSpy = vi.spyOn(polishService, 'polishSegmentsWithConfig').mockResolvedValue([]);
     const setActiveProjectSpy = vi.fn().mockResolvedValue(undefined);
 
@@ -1230,7 +1243,9 @@ describe('LiveRecord', () => {
     expect(polishSpy).toHaveBeenCalledWith(
       expect.objectContaining({ polishPresetId: 'formal' }),
       expect.arrayContaining([expect.objectContaining({ id: 'seg-a-1' })]),
-      expect.any(Function)
+      expect.any(Function),
+      undefined,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     );
 
     // Stop recording -> saves under Project A without overwriting activeProjectId ('proj-b')
@@ -1487,7 +1502,11 @@ describe('LiveRecord', () => {
     commit.mockRestore();
   });
 
-  it('keeps a drained translation across an auto-polish rewrite', async () => {
+  it('translates the polished text once and ignores stale original translations during save', async () => {
+    configurePolish();
+    const translate = vi
+      .spyOn(translationService, 'translateSegmentsWithConfig')
+      .mockResolvedValue([{ id: 'polish-1', translation: 'Polished translation' }]);
     const commit = vi
       .spyOn(useHistoryStore.getState(), 'commitSystemTranscriptUpdate')
       .mockImplementation(async (id, segments) => {
@@ -1515,6 +1534,7 @@ describe('LiveRecord', () => {
             ...DEFAULT_PROJECT_PIPELINE,
             enabled: true,
             autoPolish: true,
+            autoTranslate: true,
             autoPolishFrequency: 1,
           },
         },
@@ -1531,7 +1551,7 @@ describe('LiveRecord', () => {
     act(() =>
       capturedOnSegment({ id: 'polish-1', text: 'Hello', start: 0, end: 1, isFinal: true })
     );
-    // The app rewrote the text after the live translation was computed.
+    // No preview request is sent for the original ASR text.
     expect(useCanonicalTranscriptStore.getState().sessions[sessionId].segments[0].text).toBe(
       'Hello, polished.'
     );
@@ -1552,14 +1572,22 @@ describe('LiveRecord', () => {
       completeRecordingTranslations(sessionId);
       await vi.advanceTimersByTimeAsync(100);
     });
-    // The drained translation was computed from the pre-polish text but must still be kept,
-    // because the app itself replaced that text.
-    expect(commit).toHaveBeenCalledWith(
-      sessionId,
-      expect.arrayContaining([
-        expect.objectContaining({ id: 'polish-1', text: 'Hello, polished.', translation: '你好' }),
-      ])
+    expect(translate).toHaveBeenCalledTimes(1);
+    expect(translate.mock.calls[0][1][0].text).toBe('Hello, polished.');
+    expect(polish).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        streamingProcessed: true,
+        segments: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'polish-1',
+            text: 'Hello, polished.',
+            translation: 'Polished translation',
+          }),
+        ]),
+      })
     );
+    translate.mockRestore();
     polish.mockRestore();
     execute.mockRestore();
     commit.mockRestore();

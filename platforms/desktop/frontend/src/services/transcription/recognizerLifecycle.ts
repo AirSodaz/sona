@@ -2,6 +2,7 @@ import type { TranscriptUpdate } from '../../types/transcript';
 import { logger } from '../../utils/logger';
 import { normalizeTranscriptUpdate } from '../../utils/transcriptTiming';
 import type { AsrTranscriptionRequest } from '../asrConfigService';
+import { recordingTranslation } from '../recordingTranslationRuntime';
 import { buildRecognizerOutputEvent, buildRecordingTranslationEvent } from '../tauri/events';
 import { listen, type UnlistenFn } from '../tauri/platform/events';
 import {
@@ -276,6 +277,7 @@ export class RecognizerLifecycle {
         sourceToken,
         gain,
         recordingSessionId,
+        ...(recordingTranslation(recordingSessionId) ? { externalTranslation: true } : {}),
         asrRequest,
       });
       this.externalSourceToken = sourceToken;

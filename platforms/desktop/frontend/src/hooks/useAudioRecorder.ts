@@ -11,8 +11,10 @@ import {
   collectRecordingTranslations,
   mergeRecordingTranslations,
   type RecordingTranslationDrain,
+  trackRecordingSegmentTask,
   waitForRecordingSegmentTasks,
 } from '../services/recordingPostProcessing';
+import { RecordingStream } from '../services/recordingStream';
 import { speakerService } from '../services/speakerService';
 import { summaryService } from '../services/summaryService';
 import {
@@ -106,6 +108,7 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
     null
   );
   const pendingRecordingSnapshotRef = useRef<RecordingAutomationSnapshot | null>(null);
+  const streamsRef = useRef(new Map<string, RecordingStream>());
   const recordingSnapshotsRef = useRef(new Map<string, RecordingAutomationSnapshot>());
 
   const [isInitializing, setIsInitializing] = useState(false);
@@ -195,7 +198,16 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
           createLiveRecordingDraft: async (...args) => {
             const snapshot = pendingRecordingSnapshotRef.current;
             const draft = await historyService.createLiveRecordingDraft(...args);
-            if (snapshot) recordingSnapshotsRef.current.set(draft.item.id, snapshot);
+            if (snapshot) {
+              const id = recordSessionIdRef.current ?? draft.item.id;
+              recordingSnapshotsRef.current.set(id, snapshot);
+              if (snapshot.pipeline.autoPolish) {
+                streamsRef.current.set(
+                  id,
+                  new RecordingStream(id, snapshot.config, snapshot.pipeline, snapshot.projectId)
+                );
+              }
+            }
             return draft;
           },
           completeLiveRecordingDraft: (...args) =>
@@ -205,6 +217,8 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
               await historyService.discardLiveRecordingDraft(...args);
             } finally {
               recordingSnapshotsRef.current.delete(args[0]);
+              streamsRef.current.get(args[0])?.cancel();
+              streamsRef.current.delete(args[0]);
             }
           },
           saveRecording: (...args) => historyService.saveRecording(...args),
@@ -295,32 +309,46 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
                   effectiveConfig
                 ));
           const drain = recordingTranslationDrainsRef.current.get(originSessionId);
-          // Transfer ownership to this saved recording before yielding to another recording.
+          const stream = streamsRef.current.get(originSessionId);
+          // Claim this save before yielding. Keep accepting final ASR updates until the sentinel.
           recordingTranslationDrainsRef.current.delete(originSessionId);
-          if (drain) {
-            try {
-              // Drain first: a final that lands while we wait also starts auto-polish, whose
-              // task must be tracked before the segments are snapshotted for the merge.
-              await drain.complete;
+          const target = createTaskTarget({ sessionId: originSessionId, historyId });
+          try {
+            await drain?.complete;
+            if (stream) {
+              const latest = await resolveLatestSegmentsForTarget(target, segments, {
+                allowEmpty: true,
+              });
+              trackRecordingSegmentTask(originSessionId, stream.finish(latest));
               await waitForRecordingSegmentTasks(originSessionId);
-              const target = createTaskTarget({ sessionId: originSessionId, historyId });
+              stream.cancel(); // freeze results, including when the bounded wait expired
+            }
+            if (drain || stream) {
               await runWithDocumentLock(
                 target,
                 { taskType: 'liveTranslation', lockEditor: false },
                 async () => {
-                  const savedIds = new Set(segments.map((segment) => segment.id));
+                  const saved = new Map(segments.map((segment) => [segment.id, segment]));
                   const latest = await resolveLatestSegmentsForTarget(target, segments, {
                     allowEmpty: true,
                   });
-                  segments = mergeRecordingTranslations(latest, drain, segments);
-                  // A final that landed after the draft was saved is stored here too; a segment
-                  // the user deleted must stay deleted, so only unknown ids count as late.
-                  const hasLateFinal = segments.some(
-                    (segment) => segment.isFinal && !savedIds.has(segment.id)
-                  );
+                  segments = stream
+                    ? stream.merge(latest)
+                    : drain
+                      ? mergeRecordingTranslations(latest, drain, segments)
+                      : latest;
                   if (
-                    hasLateFinal ||
-                    segments.some((segment, index) => segment !== latest[index])
+                    segments.some((segment, index) => {
+                      const baseline = saved.get(segment.id);
+                      return (
+                        segment !== latest[index] ||
+                        (!baseline && segment.isFinal) ||
+                        (stream &&
+                          baseline &&
+                          (segment.text !== baseline.text ||
+                            segment.translation !== baseline.translation))
+                      );
+                    })
                   ) {
                     await useHistoryStore
                       .getState()
@@ -328,13 +356,11 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
                   }
                 }
               );
-            } finally {
-              drain.dispose();
             }
-          } else {
-            // No drain was armed for this save; still let in-flight polish settle before the
-            // pipeline reads the segments.
-            await waitForRecordingSegmentTasks(originSessionId);
+          } finally {
+            drain?.dispose();
+            stream?.cancel();
+            streamsRef.current.delete(originSessionId);
           }
           const hasAnyPostProcess =
             pipeline.autoPolish ||
@@ -350,8 +376,21 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
               sessionId: originSessionId,
               projectId: resolvedProjectId,
               segments,
-              pipeline,
-              globalConfig: effectiveConfig,
+              pipeline: stream
+                ? {
+                    ...pipeline,
+                    autoTranslate: stream.translation.enabled,
+                    targetLanguage: stream.translation.targetLanguage,
+                  }
+                : pipeline,
+              ...(stream
+                ? {
+                    streamingProcessed: true,
+                    canRetryTranslation: stream.canRetryTranslation,
+                    sourceLanguage: stream.translation.sourceLanguage,
+                  }
+                : {}),
+              globalConfig: stream?.config ?? effectiveConfig,
               baseFileName: `Recording-${historyId}`,
               onSegmentsUpdated: (updatedSegments) => {
                 setSegmentsForHistory(historyId, updatedSegments);
@@ -431,12 +470,16 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
       logger.info(
         `[useAudioRecorder] Record update received. session=${meta.sessionId ?? 'none'} phase=${meta.phase} accepted=${meta.accepted} removes=${normalizedUpdate.removeIds.length} upserts=${normalizedUpdate.upsertSegments.length} offset=${segmentTimeOffsetSecondsRef.current.toFixed(3)}`
       );
-      onSegmentRef.current(normalizedUpdate, {
+      const stream =
+        meta.accepted && meta.sessionId ? streamsRef.current.get(meta.sessionId) : undefined;
+      const delivered = stream?.prepare(normalizedUpdate) ?? normalizedUpdate;
+      onSegmentRef.current(delivered, {
         ...meta,
         config: meta.sessionId
           ? recordingSnapshotsRef.current.get(meta.sessionId)?.config
           : undefined,
       });
+      stream?.enqueue(delivered);
     },
     [session, timing]
   );
@@ -587,6 +630,9 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
 
   const stopRecording = useCallback(
     async (options?: { discard?: boolean }) => {
+      if (options?.discard && recordSessionIdRef.current) {
+        streamsRef.current.get(recordSessionIdRef.current)?.cancel();
+      }
       if (stopPromiseRef.current) {
         if (options?.discard) pendingDiscardRef.current = true;
         return stopPromiseRef.current;
@@ -608,6 +654,8 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
           // empty recording) and must not keep its listener or quit-blocking task alive.
           const unclaimed = recordingTranslationDrainsRef.current.get(sessionId);
           if (unclaimed) {
+            streamsRef.current.get(sessionId)?.cancel();
+            streamsRef.current.delete(sessionId);
             unclaimed.dispose();
             recordingTranslationDrainsRef.current.delete(sessionId);
           }

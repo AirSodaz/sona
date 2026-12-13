@@ -157,6 +157,7 @@ struct MailboxState {
 }
 
 struct SubscriberMailbox {
+    external_translation: bool,
     state: Mutex<MailboxState>,
     notify: Notify,
     closed: AtomicBool,
@@ -184,8 +185,10 @@ impl SubscriberMailbox {
         observer: Arc<dyn AsrRuntimeObserver>,
         coordinator: Weak<CoordinatorInner>,
         consumer_id: String,
+        external_translation: bool,
     ) -> Arc<Self> {
         let mailbox = Arc::new(Self {
+            external_translation,
             state: Mutex::new(MailboxState::default()),
             notify: Notify::new(),
             closed: AtomicBool::new(false),
@@ -495,6 +498,31 @@ impl LiveTranscriptionCoordinator {
         request: AsrTranscriptionRequest,
         observer: Arc<dyn AsrRuntimeObserver>,
     ) -> Result<LiveTranscriptionSubscription, AsrPortError> {
+        self.acquire_with_translation_policy(
+            consumer_id,
+            source,
+            source_cursor,
+            transform,
+            request,
+            observer,
+            false,
+        )
+        .await
+    }
+
+    /// External subscribers process finalized text themselves, without affecting other
+    /// consumers sharing this inference pipeline (including during replay and catch-up).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn acquire_with_translation_policy(
+        &self,
+        consumer_id: impl Into<String>,
+        source: LiveSourceEpoch,
+        source_cursor: u64,
+        transform: LiveInputTransform,
+        request: AsrTranscriptionRequest,
+        observer: Arc<dyn AsrRuntimeObserver>,
+        external_translation: bool,
+    ) -> Result<LiveTranscriptionSubscription, AsrPortError> {
         let _guard = self.inner.lifecycle_guard.lock().await;
         let _feed_guard = self.inner.feed_guard.lock().await;
         let consumer_id = consumer_id.into();
@@ -533,6 +561,7 @@ impl LiveTranscriptionCoordinator {
                     observer,
                     Arc::downgrade(&self.inner),
                     consumer_id.clone(),
+                    external_translation,
                 );
                 pipeline.subscribers.insert(
                     consumer_id.clone(),
@@ -571,8 +600,12 @@ impl LiveTranscriptionCoordinator {
             .factory
             .create(&pipeline_id, &spec, pipeline_observer.clone())
             .await?;
-        let mailbox =
-            SubscriberMailbox::new(observer, Arc::downgrade(&self.inner), consumer_id.clone());
+        let mailbox = SubscriberMailbox::new(
+            observer,
+            Arc::downgrade(&self.inner),
+            consumer_id.clone(),
+            external_translation,
+        );
         let transient = {
             let state = self.inner.state.lock().await;
             state.pipelines.values().any(|pipeline| pipeline.key == key)
@@ -1185,6 +1218,9 @@ impl CoordinatorInner {
         batches: Vec<Vec<TranscriptSegment>>,
         stage: &'static str,
     ) {
+        if mailbox.external_translation {
+            return;
+        }
         let this = Arc::clone(self);
         let target = Arc::clone(&mailbox);
         let segment_count = batches.iter().map(Vec::len).sum::<usize>();
@@ -1260,20 +1296,36 @@ impl CoordinatorInner {
     async fn broadcast_transcript(
         &self,
         event: AsrTranscriptUpdateEvent,
-    ) -> Vec<(String, Arc<SubscriberMailbox>, Vec<TranscriptSegment>)> {
+        enrichment_only: bool,
+    ) -> (
+        bool,
+        Vec<(String, Arc<SubscriberMailbox>, Vec<TranscriptSegment>)>,
+    ) {
         let mut state = self.state.lock().await;
         let Some(pipeline) = state.pipelines.get_mut(&event.instance_id) else {
-            return Vec::new();
+            return (false, Vec::new());
         };
+        let mut needs_translation = false;
         let mut consumer_final_segments = Vec::new();
         for (consumer_id, subscriber) in &mut pipeline.subscribers {
-            let update = subscriber
+            let external = subscriber.mailbox.external_translation;
+            if external && enrichment_only {
+                continue;
+            }
+            needs_translation |= !external;
+            let mut update = subscriber
                 .output_policy
                 .process_update(event.update.clone());
+            if external {
+                for segment in &mut update.upsert_segments {
+                    segment.translation = None;
+                    segment.draft_translation = None;
+                }
+            }
             let final_segments: Vec<TranscriptSegment> = update
                 .upsert_segments
                 .iter()
-                .filter(|segment| segment.is_final)
+                .filter(|segment| !external && segment.is_final)
                 .cloned()
                 .collect();
             if !final_segments.is_empty() {
@@ -1297,13 +1349,13 @@ impl CoordinatorInner {
                     update,
                 });
         }
-        consumer_final_segments
+        (needs_translation, consumer_final_segments)
     }
 
     async fn dispatch_transcript(self: &Arc<Self>, mut event: AsrTranscriptUpdateEvent) {
         let translator = self.translation.read().clone();
         let Some(translator) = translator else {
-            let _ = self.broadcast_transcript(event).await;
+            let _ = self.broadcast_transcript(event, false).await;
             return;
         };
 
@@ -1331,7 +1383,11 @@ impl CoordinatorInner {
             translator.fill_cached(&mut event.update);
 
             // Publish ASR text immediately and bind enrichment to this exact subscription.
-            let consumer_final_segments = self.broadcast_transcript(event.clone()).await;
+            let (needed, consumer_final_segments) =
+                self.broadcast_transcript(event.clone(), false).await;
+            if !needed {
+                return;
+            }
             for (consumer_id, mailbox, final_segments) in consumer_final_segments {
                 self.spawn_translations(
                     consumer_id,
@@ -1391,11 +1447,14 @@ impl CoordinatorInner {
                             .any(|(id, v)| versions.get(id) != Some(v))
                     };
                     if !is_stale {
-                        this.broadcast_transcript(AsrTranscriptUpdateEvent {
-                            instance_id,
-                            stage,
-                            update,
-                        })
+                        this.broadcast_transcript(
+                            AsrTranscriptUpdateEvent {
+                                instance_id,
+                                stage,
+                                update,
+                            },
+                            true,
+                        )
                         .await;
                     }
                 });
@@ -1405,7 +1464,9 @@ impl CoordinatorInner {
             translator.fill_cached(&mut event.update);
 
             // 2. Broadcast partial transcript update immediately without waiting for translation
-            self.broadcast_transcript(event.clone()).await;
+            if !self.broadcast_transcript(event.clone(), false).await.0 {
+                return;
+            }
 
             // 3. Track version and spawn background translation to refine translation
             let segment_versions: Vec<(String, u64)> = {
@@ -1446,7 +1507,7 @@ impl CoordinatorInner {
                         .any(|(id, v)| versions.get(id) != Some(v))
                 };
                 if !is_stale {
-                    this.broadcast_transcript(event).await;
+                    this.broadcast_transcript(event, true).await;
                 }
             });
         }

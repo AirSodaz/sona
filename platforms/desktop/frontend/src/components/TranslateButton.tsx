@@ -9,6 +9,7 @@ import {
   isLlmConfigComplete,
 } from '../services/llm/configUtils';
 import { resolveItemPipeline } from '../services/projectPipeline';
+import { recordingTranslation } from '../services/recordingTranslationRuntime';
 import {
   selectIsDocumentEditorLocked,
   useDocumentMutationLockStore,
@@ -101,13 +102,16 @@ export function TranslateButton({ className = '' }: TranslateButtonProps) {
   const projectPipeline = pipelineSnapshot ?? resolveItemPipeline(projectId, projects, config);
   const batchConfig = batchItem?.resolvedConfigSnapshot;
   const mediaContext = batchItem?.mediaServerContext ?? batchItem?.embyContext;
+  const stream = isLiveSession ? recordingTranslation(recordingSessionId) : undefined;
   const effectiveTargetLang =
+    stream?.translation.targetLanguage ??
     mediaContext?.targetLanguage ??
     projectPipeline.targetLanguage ??
     batchConfig?.realtimeTranslationTargetLanguage ??
     config.translationLanguage ??
     'zh';
   const effectiveSourceLang =
+    (stream ? (stream.translation.sourceLanguage ?? 'auto') : undefined) ??
     mediaContext?.sourceLanguage ??
     batchConfig?.realtimeTranslationSourceLanguage ??
     config.realtimeTranslationSourceLanguage ??
@@ -159,7 +163,7 @@ export function TranslateButton({ className = '' }: TranslateButtonProps) {
 
     const llm =
       getFeatureLlmConfig(effectiveConfig, 'translation') ?? getActiveLlmConfig(effectiveConfig);
-    if (!isLlmConfigComplete(llm)) {
+    if (!stream && !isLlmConfigComplete(llm)) {
       await showError({
         code: 'config.translation_model_missing',
         messageKey: 'errors.config.translation_model_missing',
@@ -193,6 +197,10 @@ export function TranslateButton({ className = '' }: TranslateButtonProps) {
     const nextEnabled = !realtimeTranslationEnabled;
     setConfig({ realtimeTranslationEnabled: nextEnabled });
     if (!isLiveSession) return;
+    if (stream) {
+      stream.updateTranslation({ enabled: nextEnabled });
+      return;
+    }
     try {
       await toggleLiveTranslation({
         enabled: nextEnabled,
@@ -243,7 +251,12 @@ export function TranslateButton({ className = '' }: TranslateButtonProps) {
           );
       }
     }
-    if (isLiveSession && realtimeTranslationEnabled) {
+    if (stream) {
+      stream.updateTranslation({
+        targetLanguage: target,
+        sourceLanguage: source === 'auto' ? undefined : source,
+      });
+    } else if (isLiveSession && realtimeTranslationEnabled) {
       void toggleLiveTranslation({
         enabled: true,
         sourceLang: source,

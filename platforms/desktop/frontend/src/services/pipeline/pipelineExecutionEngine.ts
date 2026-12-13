@@ -22,6 +22,9 @@ import { translationService } from '../translationService';
 export type PipelineStage = 'polishing' | 'translating' | 'summarizing' | 'exporting';
 
 export interface ExecutePipelineOptions {
+  /** The streaming owner has applied the dictionary and settled polish (including fallback). */
+  streamingProcessed?: boolean;
+  canRetryTranslation?: (segment: TranscriptSegment) => boolean;
   sourceLanguage?: string;
   historyId: string;
   sessionId?: string | null;
@@ -112,10 +115,11 @@ export class PipelineExecutionEngine {
         lockEditor: true,
       },
       async () => {
-        const latestBase = await resolveLatestSegmentsForTarget(target, currentSegments);
-        if (latestBase.length > 0) {
-          currentSegments = [...latestBase];
-        }
+        const latestBase = await resolveLatestSegmentsForTarget(target, currentSegments, {
+          allowEmpty: options.streamingProcessed,
+        });
+        currentSegments = [...latestBase];
+        if (!currentSegments.length) return;
 
         // 0. Auto Text Replacements from Unified Dictionary (or legacy pipeline terms)
         const projectId =
@@ -123,12 +127,14 @@ export class PipelineExecutionEngine {
           ('projectId' in pipeline && typeof pipeline.projectId === 'string'
             ? pipeline.projectId
             : undefined);
-        const effectiveReplacementSets = resolveEffectivePipelineReplacementSets(
-          globalConfig.dictionaryContent,
-          globalConfig.textReplacementSets,
-          pipeline,
-          projectId
-        );
+        const effectiveReplacementSets = options.streamingProcessed
+          ? []
+          : resolveEffectivePipelineReplacementSets(
+              globalConfig.dictionaryContent,
+              globalConfig.textReplacementSets,
+              pipeline,
+              projectId
+            );
         if (effectiveReplacementSets.length > 0) {
           currentSegments = currentSegments.map((seg) => ({
             ...seg,
@@ -139,7 +145,7 @@ export class PipelineExecutionEngine {
         }
 
         // 1. Auto Polish
-        if (pipeline.autoPolish) {
+        if (pipeline.autoPolish && !options.streamingProcessed) {
           this.throwIfCancelled(isCancelRequested);
           if (!this.ports.isFeatureLlmConfigComplete(globalConfig, 'polish')) {
             logger.warn(
@@ -189,11 +195,14 @@ export class PipelineExecutionEngine {
               '[PipelineExecutionEngine] Translation model is not configured, skipping auto-translate.'
             );
           } else {
-            const untranslatedSegments = pipeline.autoPolish
-              ? currentSegments.filter((seg) => Boolean(seg.text?.trim()))
-              : currentSegments.filter(
-                  (seg) => Boolean(seg.text?.trim()) && !seg.translation?.trim()
-                );
+            const untranslatedSegments = currentSegments.filter(
+              (seg) =>
+                seg.isFinal !== false &&
+                Boolean(seg.text?.trim()) &&
+                !seg.translation?.trim() &&
+                !seg.draftTranslation &&
+                (options.canRetryTranslation?.(seg) ?? true)
+            );
 
             if (untranslatedSegments.length === 0) {
               logger.info(
@@ -238,6 +247,8 @@ export class PipelineExecutionEngine {
         }
       }
     );
+
+    if (!currentSegments.length) return { segments: currentSegments };
 
     // 3. Auto Summary (Channel 2 concurrent with document lock)
     if (pipeline.autoSummary && historyId) {

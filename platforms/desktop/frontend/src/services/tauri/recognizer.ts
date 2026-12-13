@@ -140,6 +140,7 @@ export async function startExternalLiveTranscription(request: {
   sourceToken: string;
   gain: number;
   recordingSessionId?: string;
+  externalTranslation?: boolean;
   asrRequest: AsrTranscriptionRequest;
 }) {
   return invokeTauri(TauriCommand.recognizer.startExternalLive, {
@@ -166,6 +167,7 @@ export interface StartNativeLiveTranscriptionRequest {
   outputPath: string | null;
   gain: number;
   recordingSessionId?: string;
+  externalTranslation?: boolean;
   asrRequest: AsrTranscriptionRequest;
 }
 
@@ -188,6 +190,7 @@ export async function resumeNativeLiveTranscription(request: {
   sourceKind: 'system' | 'microphone';
   gain: number;
   recordingSessionId?: string;
+  externalTranslation?: boolean;
   asrRequest: AsrTranscriptionRequest;
 }) {
   return invokeTauri(TauriCommand.recognizer.resumeNativeLive, {

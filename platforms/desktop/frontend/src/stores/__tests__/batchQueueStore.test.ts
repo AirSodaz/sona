@@ -443,7 +443,8 @@ describe('batchQueueStore', () => {
       undefined,
       config,
       expect.any(Function),
-      null
+      null,
+      expect.any(Function)
     );
     expect(updateSegments).toHaveBeenCalledWith([expect.objectContaining({ text: '云端结果' })]);
     expect(updateStatus).toHaveBeenCalledWith('processing', 0, 'transcribing');
