@@ -6,8 +6,7 @@ This English-only file is the versioned third-party software inventory for Sona 
 
 | Package or component | Version or build | License | Upstream source or license |
 | --- | --- | --- | --- |
-| sherpa-onnx | 2.0.4 | Apache-2.0 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) |
-| sherpa-onnx-sys | 2.0.4 | Apache-2.0 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) |
+| sherpa-onnx / sherpa-onnx-sys | 2.0.4 | Apache-2.0 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) |
 | ONNX Runtime / ort native provider | 2.0.0-rc.13 provider integration | MIT OR Apache-2.0 | [ONNX Runtime](https://github.com/microsoft/onnxruntime), [ort](https://github.com/pykeio/ort) |
 | llama-cpp-2 / llama-cpp-sys-2 | 0.1.161 | MIT OR Apache-2.0 | [llama-cpp-rs](https://github.com/utilityai/llama-cpp-rs) |
 | llama.cpp | Vendored in llama-cpp-sys-2 0.1.161 | MIT | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
