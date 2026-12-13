@@ -69,6 +69,15 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
                  ON sync_outbox(entity_kind, entity_id, field_name)",
             )?;
         }
+        // Most versions are already applied. Keep the dependency replay index
+        // sparse and preserve the primary key order for dependency replay.
+        if has_column(tx, "sync_entity_versions", "applied_to_domain")? {
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_sync_pending_versions
+                 ON sync_entity_versions(entity_kind, entity_id, field_name)
+                 WHERE applied_to_domain = 0",
+            )?;
+        }
         Ok(())
     })
 }
@@ -2910,6 +2919,40 @@ mod tests {
             )?;
             assert_eq!(count_fts_deleted, 0);
 
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn pending_replay_uses_sparse_index_on_fresh_and_existing_databases() {
+        let db = Database::open_in_memory().unwrap();
+        let check = || {
+            db.with_connection(|conn| {
+                let plan: String = conn.query_row(
+                    "EXPLAIN QUERY PLAN SELECT entity_id, field_name, operation_json
+                 FROM sync_entity_versions WHERE entity_kind = ?1 AND applied_to_domain = 0",
+                    ["kind"],
+                    |row| row.get(3),
+                )?;
+                assert!(plan.contains("idx_sync_pending_versions"), "{plan}");
+                Ok(())
+            })
+            .unwrap()
+        };
+        check();
+        db.with_rw_transaction(|tx| {
+            tx.execute_batch("DROP INDEX idx_sync_pending_versions;
+                INSERT INTO sync_entity_versions (entity_kind,entity_id,field_name,operation_json,applied_to_domain)
+                VALUES ('kind','one','text','{}',1), ('kind','two','text','{}',0);")?;
+            Ok(())
+        }).unwrap();
+        run_migrations(&db).unwrap();
+        check();
+        db.with_connection(|conn| {
+            let pending: String = conn.query_row(
+                "SELECT entity_id FROM sync_entity_versions WHERE entity_kind = ?1 AND applied_to_domain = 0",
+                ["kind"], |row| row.get(0))?;
+            assert_eq!(pending, "two");
             Ok(())
         }).unwrap();
     }
