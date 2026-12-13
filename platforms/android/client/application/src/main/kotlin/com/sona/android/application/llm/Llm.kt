@@ -256,6 +256,8 @@ interface LlmHistorySummaryPort {
     suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>): Boolean
     suspend fun loadSummary(historyId: String): LlmSummary?
     suspend fun saveSummary(historyId: String, summary: LlmSummary)
+    /** Returns false if the source changed, is no longer eligible, or a summary exists. */
+    suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean
     suspend fun deleteSummary(historyId: String)
 }
 

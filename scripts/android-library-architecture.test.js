@@ -83,6 +83,27 @@ test('Android library reads history through an application port and UniFFI adapt
   }
 });
 
+test('Speaker review and missing summaries delegate to typed, shared operations', () => {
+  const adapter = (folder, file) => clientSource(
+    path.join('adapters', 'uniffi'),
+    'kotlin', 'com', 'sona', 'android', 'adapters', 'uniffi', folder, file,
+  );
+  const speakers = adapter('library', 'UniffiSpeakerReviewAdapter.kt');
+  assert.match(speakers, /buildSpeakerReviewV1\(/u);
+  assert.match(speakers, /listSpeakerChoicesV1\(/u);
+  assert.match(speakers, /applySpeakerChangeV1\(/u);
+  assert.doesNotMatch(speakers, /groupBy\(|sortedBy|Json/u);
+  const bridge = read('platforms', 'uniffi', 'src', 'speaker_bridge.rs');
+  assert.match(bridge, /build_speaker_review_snapshot\(/u);
+  assert.match(bridge, /correction::apply_manual_speaker_change\(/u);
+  assert.match(bridge, /correction::apply_speaker_profile_to_group_impl\(/u);
+  const bindings = adapter('recording', 'UniffiRecordingBindings.kt');
+  assert.match(bindings, /saveMissingHistorySummaryV1\(/u);
+  const batch = clientSource('application', 'kotlin', 'com', 'sona', 'android', 'application', 'library', 'BatchSummary.kt');
+  assert.match(batch, /history\.saveMissingSummary\(/u);
+  assert.doesNotMatch(batch, /history\.saveSummary\(|MessageDigest/u);
+});
+
 test('Android reuses Core transcript transformations, summary identity and retained audio operations', () => {
   const adapter = (folder, file) => clientSource(
     path.join('adapters', 'uniffi'),

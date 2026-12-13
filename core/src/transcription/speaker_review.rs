@@ -1,3 +1,4 @@
+use super::speaker_correction::resolve_segment_group_id;
 use crate::transcription::transcript::{
     SpeakerAttribution, SpeakerCandidate, SpeakerTag, TranscriptSegment,
 };
@@ -126,57 +127,23 @@ pub fn build_speaker_review_snapshot(
 
 fn fallback_attribution(segment: &TranscriptSegment) -> Option<SpeakerAttribution> {
     let speaker = segment.speaker.as_ref()?;
-    let existing = segment.speaker_attribution.as_ref();
-    let group_id = existing
-        .map(|attribution| attribution.group_id.as_str())
-        .filter(|group_id| !group_id.is_empty())
-        .unwrap_or({
-            if speaker.id.is_empty() {
-                segment.id.as_str()
-            } else {
-                speaker.id.as_str()
-            }
-        })
-        .to_string();
-    let anonymous_label = existing
-        .map(|attribution| attribution.anonymous_label.as_str())
-        .filter(|label| !label.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if speaker.kind == "anonymous" {
-                speaker.label.clone()
-            } else {
-                "Speaker".to_string()
-            }
-        });
-
+    let identified = speaker.kind == "identified";
     Some(SpeakerAttribution {
-        group_id,
-        anonymous_label,
-        state: existing
-            .map(|attribution| attribution.state.clone())
-            .unwrap_or_else(|| {
-                if speaker.kind == "identified" {
-                    "identified".to_string()
-                } else {
-                    "anonymous".to_string()
-                }
-            }),
-        source: existing
-            .map(|attribution| attribution.source.clone())
-            .unwrap_or_else(|| "auto".to_string()),
-        confidence: existing
-            .map(|attribution| attribution.confidence.clone())
-            .unwrap_or_else(|| {
-                if speaker.kind == "identified" {
-                    "high".to_string()
-                } else {
-                    "low".to_string()
-                }
-            }),
-        candidates: existing
-            .map(|attribution| attribution.candidates.clone())
-            .unwrap_or_default(),
+        group_id: resolve_segment_group_id(segment).to_owned(),
+        anonymous_label: if speaker.kind == "anonymous" {
+            speaker.label.clone()
+        } else {
+            "Speaker".to_string()
+        },
+        state: if identified {
+            "identified"
+        } else {
+            "anonymous"
+        }
+        .into(),
+        source: "auto".into(),
+        confidence: if identified { "high" } else { "low" }.into(),
+        candidates: Vec::new(),
     })
 }
 
@@ -188,9 +155,13 @@ fn build_speaker_review_groups(segments: &[TranscriptSegment]) -> Vec<SpeakerRev
             .speaker_attribution
             .clone()
             .or_else(|| fallback_attribution(segment));
-        let Some(attribution) = attribution else {
+        let Some(mut attribution) = attribution else {
             continue;
         };
+        attribution.group_id = resolve_segment_group_id(segment).to_owned();
+        if attribution.group_id.trim().is_empty() {
+            continue;
+        }
 
         if let Some(existing) = groups.get_mut(&attribution.group_id) {
             existing.segment_count += 1;
@@ -206,8 +177,9 @@ fn build_speaker_review_groups(segments: &[TranscriptSegment]) -> Vec<SpeakerRev
                 existing.confidence = attribution.confidence.clone();
             }
 
-            if attribution.source == "manual" {
-                existing.source = "manual".to_string();
+            // Moving one segment into a pending group does not confirm its other members.
+            if existing.source == "manual" && attribution.source != "manual" {
+                existing.source = attribution.source.clone();
             }
 
             if attribution.candidates.len() > existing.candidates.len() {
@@ -286,6 +258,7 @@ fn build_speaker_review_groups(segments: &[TranscriptSegment]) -> Vec<SpeakerRev
         left.priority
             .cmp(&right.priority)
             .then_with(|| compare_f64(left.first_start, right.first_start))
+            .then_with(|| left.group_id.cmp(&right.group_id))
     });
     groups
 }
@@ -554,6 +527,21 @@ mod tests {
                     Vec::new()
                 },
             }),
+        }
+    }
+
+    #[test]
+    fn manual_member_does_not_confirm_the_entire_group() {
+        let mut members = vec![
+            segment("a", "g", "Speaker 1", "anonymous", "manual", "low", 0.0),
+            segment("b", "g", "Speaker 1", "suggested", "auto", "low", 1.0),
+        ];
+        for _ in 0..2 {
+            let review =
+                build_speaker_review_snapshot(members.clone(), SpeakerReviewFilter::Pending);
+            assert_eq!(review.counts.pending, 1);
+            assert_eq!(review.visible_groups[0].segment_count, 2);
+            members.reverse();
         }
     }
 

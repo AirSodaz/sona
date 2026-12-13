@@ -9,6 +9,8 @@ import com.sona.android.application.data.LibraryFileTransferPort
 import com.sona.android.application.data.TranscriptExportFormat
 import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.data.TranscriptExportPort
+import com.sona.android.application.library.BatchSummary
+import com.sona.android.application.library.BatchSummaryProgress
 import com.sona.android.application.library.CommitTranscriptEditRequest
 import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.application.library.HistoryDateFilter
@@ -23,6 +25,9 @@ import com.sona.android.application.library.HistoryWorkspaceQuery
 import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
+import com.sona.android.application.library.SpeakerChange
+import com.sona.android.application.library.SpeakerFilter
+import com.sona.android.application.library.SpeakerReviewPort
 import com.sona.android.application.library.TranscriptDiffRow
 import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.application.library.TranscriptEditOperation
@@ -30,6 +35,7 @@ import com.sona.android.application.library.TranscriptEditorPort
 import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.library.selectMatchingIds
+import com.sona.android.application.library.validated
 import com.sona.android.application.llm.LlmConfigurationPort
 import com.sona.android.application.llm.LlmFailureCategory
 import com.sona.android.application.llm.LlmFeatureSlot
@@ -163,6 +169,7 @@ data class LibraryUiState(
     val projects: List<ProjectRecord> = emptyList(),
     val selectedIds: Set<String> = emptySet(),
     val snapshots: List<TranscriptSnapshot> = emptyList(),
+    val speakerReview: SpeakerReviewUiState? = null,
     val snapshotPreview: TranscriptChangePreview? = null,
     val transcriptConflict: Boolean = false,
     val workspaceCount: Long = 0,
@@ -173,6 +180,8 @@ data class LibraryUiState(
     val retranscriptionRequest: RetranscriptionRequest? = null,
     val retranscriptionResult: RetranscriptionResult? = null,
     val batchExportProgress: Pair<Int, Int>? = null,
+    val batchSummary: BatchSummaryProgress? = null,
+    val batchSummaryRunning: Boolean = false,
     val batchExportResult: BatchExportResult? = null,
     val operationInProgress: Boolean = false,
     val operationError: Boolean = false,
@@ -222,6 +231,16 @@ data class LibraryLlmUiState(
     val activePolishKeywords: String = "",
 )
 
+internal fun LibraryLlmUiState.vocabularySnapshot(language: String? = null) = VocabularySettingsSnapshot(
+    polishPresetId = selectedPolishPresetId,
+    polishCustomPresets = polishCustomPresets,
+    polishKeywords = activePolishKeywords,
+    translationLanguage = language ?: targetLanguage ?: DEFAULT_TRANSLATION_LANGUAGE,
+    summaryEnabled = summaryEnabled,
+    summaryTemplateId = selectedSummaryTemplateId,
+    summaryCustomTemplates = summaryCustomTemplates,
+)
+
 data class AiWorkspaceOptionsActions(
     val onSelectSummaryTemplate: (String) -> Unit = {},
     val onDeleteSummary: () -> Unit = {},
@@ -247,6 +266,7 @@ class LibraryViewModel(
     private val llmHistory: LlmHistorySummaryPort? = null,
     private val llmConfiguration: LlmConfigurationPort? = null,
     private val vocabularyConfig: VocabularyConfigPort? = null,
+    private val speakerPort: SpeakerReviewPort? = null,
 ) : ViewModel() {
     private val libraryExport = LibraryExport(library, exporter, files)
     private val mutableState = MutableStateFlow(LibraryUiState())
@@ -254,10 +274,12 @@ class LibraryViewModel(
 
     private var exportingAudioId: String? = null
     private var pendingArchive: List<String>? = null
+    private var batchSummaryJob: Job? = null
     private var archiveJob: Job? = null
     private var listJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var detailJob: Job? = null
+    private var speakerReviewJob: Job? = null
     private var snapshotJob: Job? = null
     private var llmJob: Job? = null
     private var failedListOperation: FailedListOperation? = null
@@ -697,6 +719,7 @@ class LibraryViewModel(
         if (historyId.isBlank()) return
         releasePlayback()
         closeSnapshot()
+        closeSpeakerReview()
         val generation = ++detailGeneration
         detailJob?.cancel()
         llmJob?.cancel()
@@ -891,15 +914,7 @@ class LibraryViewModel(
         val historyId = detail.historyId
         val initialProjectId = detail.projectId
             ?: mutableState.value.items.firstOrNull { it.historyId == historyId }?.projectId
-        val vocabSnapshot = VocabularySettingsSnapshot(
-            polishPresetId = currentLlm.selectedPolishPresetId,
-            polishCustomPresets = currentLlm.polishCustomPresets,
-            polishKeywords = currentLlm.activePolishKeywords,
-            translationLanguage = normalizedTargetLanguage ?: currentLlm.targetLanguage ?: DEFAULT_TRANSLATION_LANGUAGE,
-            summaryEnabled = currentLlm.summaryEnabled,
-            summaryTemplateId = currentLlm.selectedSummaryTemplateId,
-            summaryCustomTemplates = currentLlm.summaryCustomTemplates,
-        )
+        val vocabSnapshot = currentLlm.vocabularySnapshot(normalizedTargetLanguage)
         mutableState.update {
             it.copy(
                 llm = it.llm.copy(
@@ -932,12 +947,8 @@ class LibraryViewModel(
                 }
                 when (kind) {
                     LlmTaskKind.SUMMARY -> {
-                        val template = vocabSnapshot.resolveSummaryTemplate(currentLlm.selectedSummaryTemplateId)
-                            .toLlmSummaryTemplate()
-                        val summary = tasks.summarize(historyId, detail.segments, template, observer)
-                        if (summary.templateId.isBlank() || summary.content.isBlank() || summary.generatedAt.isBlank() || summary.sourceFingerprint.isBlank()) {
-                            throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-                        }
+                        val template = vocabSnapshot.resolveSummaryTemplate().toLlmSummaryTemplate()
+                        val summary = tasks.summarize(historyId, detail.segments, template, observer).validated()
                         if (!summaryStillCurrent(historyPort, historyId, currentLlm.summary, expectedGeneration)) return@launch
                         historyPort.saveSummary(historyId, summary)
                         if (isStillViewingTarget()) {
@@ -1081,6 +1092,8 @@ class LibraryViewModel(
     fun clearSelection() = mutableState.update { it.copy(selectedIds = emptySet()) }
 
     fun resetAfterRestore() {
+        batchSummaryJob?.cancel()
+        dismissBatchSummary()
         pendingArchive = null
         cancelArchive()
         dismissRetranscription()
@@ -1351,6 +1364,7 @@ class LibraryViewModel(
         if (mutableState.value.editor.dirty && !forceDiscard) return false
         if (forceDiscard && mutableState.value.editor.active) discardEdit()
         closeSnapshot()
+        closeSpeakerReview()
         draftSaveJob?.cancel()
         editAutoSaveJob?.cancel()
         llmJob?.cancel()
@@ -1596,6 +1610,74 @@ class LibraryViewModel(
         }
     }
 
+    fun openSpeakerReview(historyId: String, segmentId: String? = null, filter: SpeakerFilter = SpeakerFilter.ALL) {
+        val current = state.value
+        val detail = current.detail as? LibraryDetailUiState.Ready ?: return
+        if (!current.canApplyTranscriptChange || detail.historyId != historyId || detail.segments.isEmpty()) return
+        val target = segmentId?.let { id -> detail.segments.singleOrNull { it.id == id } ?: return }
+        loadSpeakerReview(SpeakerReviewUiState(detail, target, if (target == null) filter else SpeakerFilter.ALL))
+    }
+
+    private fun loadSpeakerReview(request: SpeakerReviewUiState) {
+        val port = speakerPort ?: return
+        speakerReviewJob?.cancel()
+        mutableState.update { it.copy(speakerReview = request, operationError = false) }
+        speakerReviewJob = viewModelScope.launch {
+            val detail = request.detail
+            val loaded = try {
+                request.copy(review = port.review(detail.segments, detail.projectId, request.filter))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                request.copy(failed = true)
+            }
+            if (isActive && state.value.detail === detail) mutableState.update { it.copy(speakerReview = loaded) }
+        }
+    }
+
+    fun closeSpeakerReview() {
+        speakerReviewJob?.cancel()
+        speakerReviewJob = null
+        mutableState.update { it.copy(speakerReview = null) }
+    }
+
+    fun applySpeakerChange(change: SpeakerChange) {
+        val port = speakerPort ?: return
+        val current = state.value
+        val panel = current.speakerReview ?: return
+        val detail = panel.detail
+        if (current.detail !== detail || !current.canApplyTranscriptChange || !panel.accepts(change)) return
+        mutateWorkspace(refreshAfter = false) {
+            val updated = port.correct(detail.segments, detail.projectId, change)
+            if (state.value.speakerReview !== panel || state.value.detail !== detail) return@mutateWorkspace
+            if (updated == detail.segments) {
+                if (panel.target != null) closeSpeakerReview()
+                return@mutateWorkspace
+            }
+            val result = library.commitTranscriptChange(
+                detail.historyId, TranscriptSnapshotReason.MANUAL_EDIT, detail.segments, updated,
+            )
+            if (state.value.detail === detail) {
+                when (result) {
+                    is CommitTranscriptEditResult.Conflict -> {
+                        loadTranscript(detail.historyId)
+                        mutableState.update { it.copy(transcriptConflict = true) }
+                    }
+                    is CommitTranscriptEditResult.Committed -> {
+                        val next = detail.copy(segments = updated)
+                        val keepOpen = state.value.speakerReview === panel && panel.target == null
+                        mutableState.update {
+                            it.copy(detail = next, snapshots = listOf(result.snapshot) + it.snapshots, speakerReview = null)
+                        }
+                        if (keepOpen) loadSpeakerReview(SpeakerReviewUiState(next, null, panel.filter))
+                    }
+                    CommitTranscriptEditResult.Unchanged -> loadTranscript(detail.historyId)
+                }
+            }
+            refresh()
+        }
+    }
+
     fun loadSnapshot(historyId: String, snapshotId: String) = previewChange(historyId, snapshotId)
 
     fun previewReplacements(historyId: String) {
@@ -1715,6 +1797,42 @@ class LibraryViewModel(
         pendingArchive = null
         if (destinationUri != null) exportSelected(ids, destinationUri, format, mode)
     }
+
+    fun summarizeSelected(ids: Set<String>, template: LlmSummaryTemplate) {
+        val current = state.value
+        val history = llmHistory ?: return
+        val tasks = llmTasks ?: return
+        if (ids.isEmpty() || current.selectedIds != ids || current.query.scope == HistoryScope.Trash ||
+            !current.llm.summaryEnabled || !current.llm.summaryAvailable || current.llm.summarySaving ||
+            template != current.llm.vocabularySnapshot().resolveSummaryTemplate().toLlmSummaryTemplate()
+        ) return
+        mutateWorkspace(refreshAfter = false) {
+            batchSummaryJob = currentCoroutineContext().job
+            mutableState.update { it.copy(batchSummary = BatchSummaryProgress(ids.size), batchSummaryRunning = true) }
+            try {
+                val excluded = excludedTranscriptions()
+                BatchSummary(library, history, tasks).run(
+                    ids, template,
+                    isBusy = { id -> id in excluded || state.value.activeTranscription(id) != null },
+                    onSaved = { id, summary ->
+                        mutableState.update { ui ->
+                            if ((ui.detail as? LibraryDetailUiState.Ready)?.historyId == id && ui.llm.summary == null) {
+                                ui.copy(llm = ui.llm.copy(summary = summary))
+                            } else ui
+                        }
+                    },
+                    onProgress = { progress -> mutableState.update { it.copy(batchSummary = progress) } },
+                )
+            } finally {
+                batchSummaryJob = null
+                mutableState.update { it.copy(batchSummaryRunning = false) }
+            }
+        }
+    }
+
+    fun cancelBatchSummary() { batchSummaryJob?.cancel() }
+
+    fun dismissBatchSummary() = mutableState.update { it.copy(batchSummary = null) }
 
     fun exportSelected(ids: List<String>, destinationUri: String, format: TranscriptExportFormat, mode: TranscriptExportMode) {
         if (ids.isEmpty() || state.value.query.scope == HistoryScope.Trash) return
@@ -1882,6 +2000,7 @@ class LibraryViewModel(
             llmHistory: LlmHistorySummaryPort? = null,
             llmConfiguration: LlmConfigurationPort? = null,
             vocabularyConfig: VocabularyConfigPort? = null,
+            speakerReview: SpeakerReviewPort? = null,
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -1904,6 +2023,7 @@ class LibraryViewModel(
                         llmHistory,
                         llmConfiguration,
                         vocabularyConfig,
+                        speakerReview,
                     ) as T
                 }
             }

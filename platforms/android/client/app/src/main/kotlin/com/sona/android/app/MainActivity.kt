@@ -90,6 +90,7 @@ class MainActivity : AppCompatActivity() {
                     projects = container.projectWorkspace,
                     exporter = container.transcriptExports,
                     files = container.fileTransfers,
+                    speakerReview = container.speakerReview,
                     editor = container.transcriptEditor,
                     mediaSources = container.historyMediaSources,
                     playback = container.audioPlayback,

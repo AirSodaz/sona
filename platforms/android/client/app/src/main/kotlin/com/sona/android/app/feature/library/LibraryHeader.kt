@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
@@ -119,6 +120,7 @@ internal fun LibraryHeader(
     onOpenProjectMoveSheet: () -> Unit,
     onTrashSelected: () -> Unit,
     onExportSelected: () -> Unit,
+    onSummarizeSelected: (() -> Unit)?,
     onRetranscribeSelected: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -302,6 +304,11 @@ internal fun LibraryHeader(
                                         text = { Text(stringResource(R.string.history_export_selected)) },
                                         leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
                                         onClick = { expanded = false; onExportSelected() },
+                                    )
+                                    if (onSummarizeSelected != null) DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.batch_summary_action)) },
+                                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null) },
+                                        onClick = { expanded = false; onSummarizeSelected() },
                                     )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.action_transcribe_current_engine)) },

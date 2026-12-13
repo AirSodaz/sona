@@ -78,6 +78,7 @@ import com.sona.android.app.composition.withoutPlaybackTicks
 import com.sona.android.app.feature.library.LibraryDetailScreen
 import com.sona.android.app.feature.library.LibraryScreen
 import com.sona.android.app.feature.library.RetranscriptionSheet
+import com.sona.android.app.feature.library.SpeakerReviewSheet
 import com.sona.android.app.feature.recording.RecordScreen
 import com.sona.android.app.feature.recording.RecordingCompletedToast
 import com.sona.android.app.feature.settings.AboutUpdateStatus
@@ -797,6 +798,7 @@ internal fun SonaApp(
                                                         navController.navigate(libraryDetailRoute(historyId))
                                                     },
                                                     onConfigureRecognition = onConfigureFileRecognition,
+                                                    onConfigureLlm = onConfigureLlm,
                                                     onOpenAppUpdate = {
                                                         navigateToSettingsSection(SettingsSection.ABOUT, false)
                                                     },
@@ -1154,6 +1156,7 @@ private fun LibraryTabRoute(
     viewModels: SonaAppViewModels,
     onOpenItem: (String) -> Unit,
     onConfigureRecognition: () -> Unit,
+    onConfigureLlm: () -> Unit,
     onOpenAppUpdate: () -> Unit,
     onOpenSyncSettings: () -> Unit,
     isTabActive: Boolean,
@@ -1183,6 +1186,10 @@ private fun LibraryTabRoute(
         onToggleSelection = libraryVm::toggleSelection,
         onClearSelection = libraryVm::clearSelection,
         onSelectAllMatching = libraryVm::selectAllMatching,
+        onSummarizeSelected = libraryVm::summarizeSelected,
+        onCancelBatchSummary = libraryVm::cancelBatchSummary,
+        onDismissBatchSummary = libraryVm::dismissBatchSummary,
+        onConfigureLlm = onConfigureLlm,
         onPreviewRetranscription = libraryVm::previewRetranscription,
         onConfirmRetranscription = libraryVm::confirmRetranscription,
         onDismissRetranscription = libraryVm::dismissRetranscription,
@@ -1262,6 +1269,20 @@ private fun LibraryDetailRoute(
         libraryState, historyId, onConfigureFileRecognition, libraryVm::confirmRetranscription, libraryVm::dismissRetranscription,
     )
 
+    libraryState.speakerReview?.takeIf { it.detail.historyId == historyId && it.detail === libraryState.detail }?.let { panel ->
+        SpeakerReviewSheet(
+            panel = panel,
+            busy = libraryState.operationInProgress,
+            canApply = libraryState.canApplyTranscriptChange,
+            failed = libraryState.operationError,
+            onLoad = { libraryVm.openSpeakerReview(historyId, panel.target?.id, it) },
+            onChange = libraryVm::applySpeakerChange,
+            onPlay = if (resolvedItem?.audioAvailable == true || playbackHistoryId == historyId) libraryVm::playFrom else null,
+            onPause = libraryVm::pausePlayback,
+            onDismiss = libraryVm::closeSpeakerReview,
+        )
+    }
+
     LibraryDetailScreen(
         historyId = historyId,
         item = resolvedItem,
@@ -1277,6 +1298,7 @@ private fun LibraryDetailRoute(
         canApplyTranscriptChange = libraryState.canApplyTranscriptChange,
         transcriptConflict = libraryState.transcriptConflict,
         onApplyPreview = libraryVm::applyPreview,
+        onReviewSpeakers = { libraryVm.openSpeakerReview(historyId, it) },
         onPreviewReplacements = { libraryVm.previewReplacements(historyId) },
         operationInProgress = libraryState.operationInProgress,
         operationError = libraryState.operationError,

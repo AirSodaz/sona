@@ -5,8 +5,8 @@ use crate::mapper::*;
 use crate::{
     SonaCoreBindingError, SonaCoreBindingResult, app_config_repository_bridge, automation_bridge,
     backup_bridge, dashboard_bridge, diagnostics_bridge, history_mutation_bridge,
-    history_query_bridge, project_bridge, recovery_bridge, storage_usage_bridge, sync_bridge,
-    task_ledger_bridge,
+    history_query_bridge, project_bridge, recovery_bridge, speaker_bridge, storage_usage_bridge,
+    sync_bridge, task_ledger_bridge,
 };
 
 /// An explicit composition root for one application-data directory.
@@ -923,6 +923,15 @@ impl SonaContext {
         history_mutation_bridge::save_history_summary_v1(self.source(), history_id, payload).await
     }
 
+    pub async fn save_missing_history_summary_v1(
+        &self,
+        history_id: String,
+        payload: FfiHistorySummaryPayloadV1,
+    ) -> SonaCoreBindingResult<bool> {
+        history_mutation_bridge::save_missing_history_summary_v1(self.source(), history_id, payload)
+            .await
+    }
+
     pub async fn delete_history_summary_v1(&self, history_id: String) -> SonaCoreBindingResult<()> {
         history_mutation_bridge::delete_history_summary_v1(self.source(), history_id).await
     }
@@ -960,6 +969,22 @@ impl SonaContext {
             edited_segments,
         )
         .await
+    }
+
+    pub fn list_speaker_choices_v1(
+        &self,
+        project_id: Option<String>,
+    ) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileChoiceV1>> {
+        speaker_bridge::list_speaker_choices_v1(self.source(), project_id)
+    }
+
+    pub fn apply_speaker_change_v1(
+        &self,
+        project_id: Option<String>,
+        segments: Vec<FfiTranscriptSegment>,
+        change: FfiSpeakerChangeV1,
+    ) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
+        speaker_bridge::apply_speaker_change_v1(self.source(), project_id, segments, change)
     }
 
     pub async fn commit_history_transcript_edit_v1(

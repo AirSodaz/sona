@@ -328,12 +328,17 @@ private class FakeHistoryWorkspace(
     override suspend fun purge(ids: List<String>) {}
 }
 
-private class FakeLlmHistoryPort : LlmHistorySummaryPort {
+internal class FakeLlmHistoryPort : LlmHistorySummaryPort {
     var savedSummary: LlmSummary? = null
     override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>) = segments.single().text
     override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>) =
         segments.single().text != fingerprint
     override suspend fun loadSummary(historyId: String): LlmSummary? = savedSummary
+    override suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean {
+        if (savedSummary != null) return false
+        savedSummary = summary
+        return true
+    }
     override suspend fun saveSummary(historyId: String, summary: LlmSummary) {
         savedSummary = summary
     }
@@ -344,7 +349,7 @@ private class FakeLlmHistoryPort : LlmHistorySummaryPort {
     }
 }
 
-private class FakeFeatureLlmConfigurationPort : LlmConfigurationPort {
+internal class FakeFeatureLlmConfigurationPort : LlmConfigurationPort {
     override val providers: Flow<List<LlmProvider>> = MutableStateFlow(emptyList())
     private val config = MutableStateFlow(LlmConfig(configured = false))
     override val configuration: Flow<LlmConfig> = config
@@ -444,7 +449,7 @@ internal class FakeVocabPort : VocabularyConfigPort {
     }
 }
 
-private class RecordingLlmTaskPort : LlmTaskPort {
+internal class RecordingLlmTaskPort : LlmTaskPort {
     var lastSummaryTemplate: LlmSummaryTemplate? = null
     var lastTranslateSourceLang: String? = null
     var lastTranslateTargetLang: String? = null
