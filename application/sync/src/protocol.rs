@@ -75,7 +75,7 @@ impl SyncSegmentV1 {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct SyncCheckpointV1 {
+pub struct SyncCheckpointV1<Operations = Vec<SyncOperation>> {
     pub protocol_version: u64,
     pub vault_id: String,
     pub device_id: String,
@@ -83,11 +83,20 @@ pub struct SyncCheckpointV1 {
     pub covered_segment_cipher_hash: String,
     pub created_at_ms: u64,
     pub causal_context: SyncCausalContext,
-    pub operations: Vec<SyncOperation>,
+    pub operations: Operations,
 }
 
 impl SyncCheckpointV1 {
     pub fn validate(&self) -> Result<(), SyncError> {
+        self.validate_header()?;
+        self.operations
+            .iter()
+            .try_for_each(|op| self.validate_operation(op))
+    }
+}
+
+impl<Operations> SyncCheckpointV1<Operations> {
+    pub(crate) fn validate_header(&self) -> Result<(), SyncError> {
         validate_protocol_version(self.protocol_version)?;
         validate_component(&self.vault_id, "vault ID")?;
         validate_component(&self.device_id, "device ID")?;
@@ -100,18 +109,20 @@ impl SyncCheckpointV1 {
             &self.covered_segment_cipher_hash,
             "covered segment cipher hash",
         )?;
-        for operation in &self.operations {
-            let observed = if operation.source_device_id == self.device_id {
-                operation.source_sequence <= self.sequence
-            } else {
-                self.causal_context
-                    .observes(&operation.source_device_id, operation.source_sequence)
-            };
-            if !observed {
-                return Err(protocol_error(
-                    "Checkpoint contains an operation outside its causal context.",
-                ));
-            }
+        Ok(())
+    }
+
+    pub(crate) fn validate_operation(&self, operation: &SyncOperation) -> Result<(), SyncError> {
+        let observed = if operation.source_device_id == self.device_id {
+            operation.source_sequence <= self.sequence
+        } else {
+            self.causal_context
+                .observes(&operation.source_device_id, operation.source_sequence)
+        };
+        if !observed {
+            return Err(protocol_error(
+                "Checkpoint contains an operation outside its causal context.",
+            ));
         }
         Ok(())
     }

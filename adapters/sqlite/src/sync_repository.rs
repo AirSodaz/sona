@@ -1,3 +1,4 @@
+mod checkpoint;
 mod transcript_batch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -2354,24 +2355,26 @@ impl SyncLocalRepository for SqliteSyncRepository {
     }
 
     fn load_checkpoint_operations(&self) -> Result<Vec<SyncOperation>, SyncError> {
+        let mut operations = Vec::new();
+        self.visit_checkpoint_operations(&mut |op| {
+            operations.push(op);
+            Ok(())
+        })?;
+        Ok(operations)
+    }
+
+    fn visit_checkpoint_operations(
+        &self,
+        visit: &mut dyn FnMut(SyncOperation) -> Result<(), SyncError>,
+    ) -> Result<(), SyncError> {
         self.db
-            .with_connection(|connection| {
-                let (preset_str, scope_json): (String, Option<String>) = connection.query_row(
-                    "SELECT preset, scope_json FROM sync_state WHERE id = 1",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-                let scope = parse_scope_or_preset(preset_str, scope_json)?;
-                scoped_versions(
-                    &mut connection.prepare_cached(
-                        "SELECT entity_kind, entity_id, field_name, operation_json
-                         FROM sync_entity_versions WHERE published = 1",
-                    )?,
-                    &scope,
-                    |_| true,
-                )
+            .with_read_connection(|connection| {
+                let tx = connection.unchecked_transaction()?;
+                let result = checkpoint::visit_published(&tx, visit)?;
+                tx.commit()?;
+                Ok(result)
             })
-            .map_err(sync_database_error)
+            .map_err(sync_database_error)?
     }
 
     fn mark_checkpoint_published(
@@ -2853,7 +2856,7 @@ fn apply_remote_segment_in_transaction<'a>(
     ordered_operations.sort_by_key(|operation| {
         (
             entity_dependency_rank(operation.entity.kind),
-            setting_dependency_rank(operation),
+            setting_dependency_rank(operation.entity.kind, &operation.entity.id),
         )
     });
 
@@ -3682,7 +3685,7 @@ fn scoped_versions(
     fn key(op: &SyncOperation) -> (u8, u8, SyncEntityKind, &str, &str) {
         (
             entity_dependency_rank(op.entity.kind),
-            setting_dependency_rank(op),
+            setting_dependency_rank(op.entity.kind, &op.entity.id),
             op.entity.kind,
             &op.entity.id,
             operation_field(&op.kind),
@@ -3712,11 +3715,11 @@ fn entity_dependency_rank(kind: SyncEntityKind) -> u8 {
     }
 }
 
-fn setting_dependency_rank(operation: &SyncOperation) -> u8 {
-    if operation.entity.kind != SyncEntityKind::Setting {
+fn setting_dependency_rank(kind: SyncEntityKind, id: &str) -> u8 {
+    if kind != SyncEntityKind::Setting {
         return 0;
     }
-    match operation.entity.id.as_str() {
+    match id {
         "app-config::mediaServers" => 0,
         "app-config::activeMediaServerId" => 2,
         _ => 1,

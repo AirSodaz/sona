@@ -206,6 +206,66 @@ pub fn seal_json_with_limit<T: Serialize>(
     encoder
         .write_all(&json)
         .map_err(|error| crypto_error(format!("Sync compression failed: {error}")))?;
+    finish_envelope(vault_key, aad, encoder)
+}
+
+/// Large objects must not allocate the entire plaintext before checking its
+/// length. Buffer Serde's tiny writes but charge every byte before compression.
+pub(crate) fn seal_streaming_json(
+    vault_key: &[u8],
+    aad: &[u8],
+    value: &impl Serialize,
+    limit: usize,
+) -> Result<Vec<u8>, SyncError> {
+    require_vault_key(vault_key)?;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    let mut writer = std::io::BufWriter::with_capacity(
+        64 * 1024,
+        LimitedEncoder {
+            encoder: &mut encoder,
+            remaining: limit,
+        },
+    );
+    serde_json::to_writer(&mut writer, value)
+        .map_err(|error| crypto_error(format!("Sync JSON serialization failed: {error}")))?;
+    writer
+        .into_inner()
+        .map_err(|error| crypto_error(format!("Sync compression failed: {error}")))?;
+    finish_envelope(vault_key, aad, encoder)
+}
+
+struct LimitedEncoder<'a> {
+    encoder: &'a mut GzEncoder<Vec<u8>>,
+    remaining: usize,
+}
+
+impl Write for LimitedEncoder<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.remaining {
+            return Err(std::io::Error::other(
+                "Sync plaintext exceeds the supported limit.",
+            ));
+        }
+        let written = self.encoder.write(bytes)?;
+        self.remaining -= written;
+        if self.encoder.get_ref().len() > MAX_SINGLE_OPERATION_BYTES {
+            return Err(std::io::Error::other(
+                "Sync compressed payload exceeds the supported limit.",
+            ));
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.encoder.flush()
+    }
+}
+
+fn finish_envelope(
+    vault_key: &[u8],
+    aad: &[u8],
+    encoder: GzEncoder<Vec<u8>>,
+) -> Result<Vec<u8>, SyncError> {
     let compressed = encoder
         .finish()
         .map_err(|error| crypto_error(format!("Sync compression failed: {error}")))?;
@@ -929,4 +989,24 @@ fn vault_key_aad(vault_id: &str) -> Vec<u8> {
 
 fn crypto_error(message: impl Into<String>) -> SyncError {
     SyncError::Crypto(message.into())
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+
+    #[test]
+    fn streaming_json_charges_exact_plaintext_including_the_last_partial_buffer() {
+        for n in [0, 65534, 65535, 131073] {
+            let text = "x".repeat(n);
+            let limit = n + 2; // quotes
+            let key = [5; 32];
+            let envelope = seal_streaming_json(&key, b"checkpoint", &text, limit).unwrap();
+            let decoded: String =
+                open_json_with_limit(&key, b"checkpoint", &envelope, limit).unwrap();
+            assert_eq!(decoded, text);
+            let err = seal_streaming_json(&key, b"checkpoint", &text, limit - 1).unwrap_err();
+            assert!(matches!(err, SyncError::Crypto(msg) if msg.contains("plaintext exceeds")));
+        }
+    }
 }

@@ -2891,6 +2891,71 @@ fn unpublished_outbox_never_leaks_to_checkpoint_and_scope_shrink_prunes_outbox()
 }
 
 #[test]
+fn checkpoint_stream_uses_one_snapshot_and_stops_on_the_original_visitor_error() {
+    use sona_core::sync::SyncError;
+    let root = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(root.path()).unwrap());
+    let sync =
+        SqliteSyncRepository::initialize(Arc::clone(&db), "vault", "local", SyncPresetV1::Content)
+            .unwrap();
+    let keys = [
+        (SyncEntityKind::HistoryItem, "h", "title"),
+        (SyncEntityKind::TranscriptSegment, "h::b", "text"),
+        (SyncEntityKind::TranscriptSegment, "h::a", "timing"),
+        (SyncEntityKind::TranscriptSegment, "h::a", "text"),
+        (SyncEntityKind::Project, "p", "name"),
+    ];
+    db.with_rw_transaction(|tx| {
+        for (i, (kind, id, field)) in keys.into_iter().enumerate() {
+            let op = field_operation(&i.to_string(), "local", 1, kind, id, field, json!(i));
+            tx.execute("INSERT INTO sync_entity_versions(entity_kind,entity_id,field_name,operation_json,published) VALUES(?1,?2,?3,?4,1)",
+                rusqlite::params![serde_json::to_string(&kind)?,id,field,serde_json::to_string(&op)?])?;
+        }
+        Ok(())
+    }).unwrap();
+    let mut seen = Vec::new();
+    sync.visit_checkpoint_operations(&mut |op| {
+        if seen.is_empty() {
+            // A concurrent writer can commit without changing this snapshot.
+            db.with_rw_transaction(|tx| {
+                tx.execute(
+                    "DELETE FROM sync_entity_versions WHERE entity_id='h::b'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        seen.push(op.operation_id);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, ["4", "0", "3", "2", "1"]);
+    assert_eq!(sync.load_checkpoint_operations().unwrap().len(), 4);
+    let error = SyncError::Protocol("abort".into());
+    let mut calls = 0;
+    assert_eq!(
+        sync.visit_checkpoint_operations(&mut |_| {
+            calls += 1;
+            Err(error.clone())
+        }),
+        Err(error)
+    );
+    assert_eq!(calls, 1);
+    db.with_rw_transaction(|tx| {
+        tx.execute(
+            "UPDATE sync_entity_versions SET entity_id = 'unexpected' WHERE entity_id='p'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        matches!(sync.load_checkpoint_operations(), Err(SyncError::LocalRepository(message)) if message.contains("version key"))
+    );
+}
+
+#[test]
 fn checkpoint_checks_payload_scope_even_when_the_stored_key_is_allowed() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let sync =

@@ -291,6 +291,18 @@ pub trait SyncLocalRepository: Send + Sync {
 
     fn load_checkpoint_operations(&self) -> Result<Vec<SyncOperation>, SyncError>;
 
+    /// Visit published fields in replay order from a single consistent view.
+    /// Stop on the first error. Visitors must not call back into the repository
+    /// or perform network I/O while a read snapshot may be held.
+    fn visit_checkpoint_operations(
+        &self,
+        visit: &mut dyn FnMut(SyncOperation) -> Result<(), SyncError>,
+    ) -> Result<(), SyncError> {
+        self.load_checkpoint_operations()?
+            .into_iter()
+            .try_for_each(visit)
+    }
+
     fn mark_checkpoint_published(
         &self,
         checkpoint: &SyncPublishedCheckpoint,
