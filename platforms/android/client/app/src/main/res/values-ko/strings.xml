@@ -920,4 +920,19 @@
     <string name="transcript_copy_all">전체 전사 복사</string>
     <string name="transcript_share_all">전사 공유</string>
     <string name="transcript_copied_notice">클립보드에 복사되었습니다</string>
+    <string name="history_snapshot_preview">스냅샷 보기</string>
+    <string name="history_snapshot_changes">변경 사항 (%1$d)</string>
+    <string name="history_restore_rows">선택 항목 복원 (%1$d)</string>
+    <string name="history_restore_all">전체 스냅샷 복원</string>
+    <string name="history_snapshot_confirm">복원하기 전에 현재 전사 내용을 스냅샷으로 저장합니다.</string>
+    <string name="history_snapshot_conflict">전사 내용이 변경되어 복원하지 않고 최신 버전을 불러왔습니다.</string>
+    <string name="history_select_all">모두 선택</string>
+    <string name="history_diff_current">현재</string>
+    <string name="history_diff_snapshot">스냅샷</string>
+    <string name="history_diff_added">추가됨 · 복원 시 삭제</string>
+    <string name="history_diff_removed">삭제됨 · 복원 시 추가</string>
+    <string name="history_diff_modified">수정됨</string>
+    <string name="library_import_not_queued">대기열에 추가하지 못한 파일: %1$d개. %2$s</string>
+    <string name="project_move_earlier">앞으로 이동</string>
+    <string name="project_move_later">뒤로 이동</string>
 </resources>

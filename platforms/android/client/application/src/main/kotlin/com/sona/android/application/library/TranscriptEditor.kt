@@ -37,7 +37,36 @@ class TranscriptEditException(
     cause: Throwable? = null,
 ) : Exception(failure.name, cause)
 
+interface TranscriptChangePort {
+    suspend fun commitTranscriptChange(
+        historyId: String,
+        reason: TranscriptSnapshotReason,
+        baseSegments: List<TranscriptSegment>,
+        segments: List<TranscriptSegment>,
+    ): CommitTranscriptEditResult
+}
+
+enum class TranscriptDiffStatus { UNCHANGED, MODIFIED, ADDED, REMOVED }
+
+data class TranscriptDiffRow(
+    val id: String,
+    val status: TranscriptDiffStatus,
+    val snapshot: TranscriptSegment?,
+    val current: TranscriptSegment?,
+)
+
 interface TranscriptEditorPort {
+    suspend fun compare(
+        snapshot: List<TranscriptSegment>,
+        current: List<TranscriptSegment>,
+    ): List<TranscriptDiffRow>
+
+    suspend fun restoreRows(
+        snapshot: List<TranscriptSegment>,
+        current: List<TranscriptSegment>,
+        selectedRowIds: Set<String>,
+    ): List<TranscriptSegment>
+
     suspend fun apply(
         segments: List<TranscriptSegment>,
         operation: TranscriptEditOperation,

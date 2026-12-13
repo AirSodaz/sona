@@ -1,5 +1,7 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.library.CommitTranscriptEditResult
+import com.sona.android.application.library.TranscriptSnapshotReason
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -63,6 +65,19 @@ class RecordingFakes {
     class FakeRecordingHistory(
         private val calls: MutableList<String>,
     ) : RecordingHistoryPort {
+        override suspend fun loadTranscript(historyId: String) = emptyList<TranscriptSegment>()
+        override suspend fun commitTranscriptChange(
+            historyId: String,
+            reason: TranscriptSnapshotReason,
+            baseSegments: List<TranscriptSegment>,
+            segments: List<TranscriptSegment>,
+        ): CommitTranscriptEditResult {
+            check(reason == TranscriptSnapshotReason.RETRANSCRIBE)
+            calls += "history.retranscribe"
+            if (checkpointFailuresRemaining > 0) error("commit failed")
+            checkpointRequests += segments
+            return CommitTranscriptEditResult.Unchanged
+        }
         var completedRequest: CompleteLiveDraftRequest? = null
         val checkpointRequests = mutableListOf<List<TranscriptSegment>>()
         var checkpointFailuresRemaining: Int = 0
@@ -72,7 +87,9 @@ class RecordingFakes {
         var createBarrier: Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>? = null
         var checkpointBarrier: Pair<CompletableDeferred<Unit>, CompletableDeferred<Unit>>? = null
 
+        var createdDraft: CreateLiveDraftRequest? = null
         override suspend fun createLiveDraft(request: CreateLiveDraftRequest): RecordingDraft {
+            createdDraft = request
             calls += "history.create"
             createBarrier?.let { (started, release) ->
                 started.complete(Unit)

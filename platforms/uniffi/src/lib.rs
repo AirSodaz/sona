@@ -112,13 +112,13 @@ pub use mapper::{
     FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1, FfiSyncRunResultV1,
     FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1, FfiSyncVersionV1,
     FfiTaskLedgerKindV1, FfiTaskLedgerPatchV1, FfiTaskLedgerRecordV1, FfiTaskLedgerSnapshotV1,
-    FfiTaskLedgerStatusV1, FfiTimestampSupportHint, FfiTranscriptEditOperationV1,
-    FfiTranscriptSegment, FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1,
-    FfiTranscriptSnapshotRecordV1, FfiTranscriptSummaryRecordV1, FfiTranscriptTiming,
-    FfiTranscriptTimingLevel, FfiTranscriptTimingSource, FfiTranscriptTimingUnit,
-    FfiTranscriptUpdate, FfiTranslateSegmentsRequest, FfiTranslatedSegment, FfiUsageBreakdownV1,
-    FfiUsageTrendPointV1, FfiVoiceTypingReadinessV1, FfiVolcengineDoubaoAsrConfig,
-    FfiWebviewCacheUsageCategoryV1,
+    FfiTaskLedgerStatusV1, FfiTimestampSupportHint, FfiTranscriptDiffRowV1,
+    FfiTranscriptDiffStatusV1, FfiTranscriptEditOperationV1, FfiTranscriptSegment,
+    FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1,
+    FfiTranscriptSummaryRecordV1, FfiTranscriptTiming, FfiTranscriptTimingLevel,
+    FfiTranscriptTimingSource, FfiTranscriptTimingUnit, FfiTranscriptUpdate,
+    FfiTranslateSegmentsRequest, FfiTranslatedSegment, FfiUsageBreakdownV1, FfiUsageTrendPointV1,
+    FfiVoiceTypingReadinessV1, FfiVolcengineDoubaoAsrConfig, FfiWebviewCacheUsageCategoryV1,
 };
 pub use model_bridge::{FfiModelDownloadObserver, FfiModelDownloadProgress, FfiModelDownloadStage};
 pub use sona_context::SonaContext;
@@ -1298,6 +1298,45 @@ pub async fn create_history_transcript_snapshot_v1(
     request: FfiHistoryCreateTranscriptSnapshotRequestV1,
 ) -> SonaCoreBindingResult<FfiTranscriptSnapshotMetadataV1> {
     history_mutation_bridge::create_history_transcript_snapshot_v1(app_data_dir, request).await
+}
+
+#[uniffi::export]
+pub fn build_transcript_diff_v1(
+    snapshot_segments: Vec<FfiTranscriptSegment>,
+    current_segments: Vec<FfiTranscriptSegment>,
+) -> SonaCoreBindingResult<Vec<FfiTranscriptDiffRowV1>> {
+    history_mutation_bridge::build_transcript_diff_v1(snapshot_segments, current_segments)
+}
+
+#[uniffi::export]
+pub fn restore_transcript_diff_rows_v1(
+    snapshot_segments: Vec<FfiTranscriptSegment>,
+    current_segments: Vec<FfiTranscriptSegment>,
+    selected_row_ids: Vec<String>,
+) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
+    history_mutation_bridge::restore_transcript_diff_rows_v1(
+        snapshot_segments,
+        current_segments,
+        selected_row_ids,
+    )
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn commit_history_transcript_change_v1(
+    app_data_dir: String,
+    history_id: String,
+    reason: FfiTranscriptSnapshotReasonV1,
+    base_segments: Vec<FfiTranscriptSegment>,
+    edited_segments: Vec<FfiTranscriptSegment>,
+) -> SonaCoreBindingResult<FfiHistoryCommitTranscriptEditResultV1> {
+    history_mutation_bridge::commit_history_transcript_change_v1(
+        app_data_dir,
+        history_id,
+        reason,
+        base_segments,
+        edited_segments,
+    )
+    .await
 }
 
 #[uniffi::export]

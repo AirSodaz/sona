@@ -114,7 +114,6 @@ import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.HistoryItemStatus
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.TranscriptSnapshot
-import com.sona.android.application.library.TranscriptSnapshotDetail
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.recording.CloudTranscriptionFailure
 import com.sona.android.application.recording.TranscriptSegment
@@ -141,7 +140,10 @@ internal fun LibraryDetailScreen(
     retranscribeInProgress: Boolean = false,
     projects: List<ProjectRecord>,
     snapshots: List<TranscriptSnapshot>,
-    snapshotDetail: TranscriptSnapshotDetail?,
+    snapshotPreview: SnapshotPreview?,
+    canRestoreSnapshot: Boolean,
+    snapshotConflict: Boolean,
+    onRestoreSnapshot: (Set<String>?) -> Unit,
     operationInProgress: Boolean,
     operationError: Boolean,
     onRetry: () -> Unit,
@@ -614,9 +616,13 @@ internal fun LibraryDetailScreen(
         )
     }
 
-    snapshotDetail?.takeIf { it.metadata.historyId == historyId }?.let { snapshot ->
+    snapshotPreview?.takeIf { it.snapshot.metadata.historyId == historyId }?.let { preview ->
         DetailSnapshotPreviewSheet(
-            snapshot = snapshot,
+            preview = preview,
+            canRestore = canRestoreSnapshot,
+            busy = operationInProgress,
+            failed = operationError,
+            onRestore = onRestoreSnapshot,
             readingPreferences = readingPreferences,
             onDismiss = onCloseSnapshot,
         )
@@ -884,9 +890,9 @@ internal fun LibraryDetailScreen(
 
                         CloudTranscriptionStatus(historyId = historyId, state = cloudTranscription)
 
-                        if (operationError) {
+                        if (operationError || snapshotConflict) {
                             Text(
-                                text = stringResource(R.string.history_operation_failed),
+                                text = stringResource(if (snapshotConflict) R.string.history_snapshot_conflict else R.string.history_operation_failed),
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall,
                             )

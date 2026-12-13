@@ -61,7 +61,7 @@ class LiveRecordingCoordinator(
         }
     }
 
-    override suspend fun start() {
+    override suspend fun start(project: RecordingProject?) {
         commandMutex.withLock {
             if (ownerJob?.isActive == false) {
                 return
@@ -107,7 +107,7 @@ class LiveRecordingCoordinator(
                 try {
                     draft = withContext(NonCancellable) {
                         history.createLiveDraft(
-                            CreateLiveDraftRequest(recordingId = recordingId, audioExtension = "wav"),
+                            CreateLiveDraftRequest(recordingId = recordingId, audioExtension = "wav", projectId = project?.id),
                         )
                     }
                     currentCoroutineContext().ensureActive()
@@ -121,7 +121,7 @@ class LiveRecordingCoordinator(
                         ),
                     )
                     val vocabularyTerms = try {
-                        vocabularyConfig?.resolveTermsForProject(projectId = null)
+                        vocabularyConfig?.resolveTermsForProject(projectId = project?.id, projectName = project?.name)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {

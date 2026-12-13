@@ -291,9 +291,9 @@ internal fun SonaApp(
                 (currentRoute.startsWith("${SonaDestination.LIBRARY.route}/") && currentRoute != SonaDestination.LIBRARY.route)
 
             val audioPicker =
-                rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                    uri?.let {
-                        viewModels.libraryViewModel.importAudio(it.toString())
+                rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                    if (uris.isNotEmpty()) {
+                        viewModels.libraryViewModel.importAudio(uris.map { it.toString() })
                         activeRootTab = SonaDestination.LIBRARY
                         if (!isAtRootShell) {
                             if (isLibraryDetail && isLibraryEditorDirty) {
@@ -1181,6 +1181,7 @@ private fun LibraryTabRoute(
         onMoveSelectedToProject = libraryVm::setProjectForSelected,
         onCreateProject = libraryVm::createProject,
         onRenameProject = libraryVm::renameProject,
+        onMoveProject = libraryVm::moveProject,
         onDeleteProject = libraryVm::deleteProject,
         onCancelAudioImportJob = libraryVm::cancelAudioImportJob,
         onDismissFailedImport = libraryVm::dismissAudioImportFailure,
@@ -1249,7 +1250,10 @@ private fun LibraryDetailRoute(
         retranscribeInProgress = retranscribeInProgress,
         projects = libraryState.projects,
         snapshots = libraryState.snapshots,
-        snapshotDetail = libraryState.snapshotDetail,
+        snapshotPreview = libraryState.snapshotPreview,
+        canRestoreSnapshot = libraryState.canRestoreSnapshot,
+        snapshotConflict = libraryState.snapshotConflict,
+        onRestoreSnapshot = libraryVm::restoreSnapshot,
         operationInProgress = libraryState.operationInProgress,
         operationError = libraryState.operationError,
         onRetry = { libraryVm.loadTranscript(historyId) },
@@ -1352,7 +1356,9 @@ private fun RecordSheetHost(
         onMicPermissionRequested = onMicPermissionRequested,
         onNotificationPermissionRequested = onNotificationPermissionRequested,
         onRetryBootstrap = viewModels.bootstrapViewModel::refresh,
-        onStartRecording = viewModels.recordingViewModel::startRecording,
+        onStartRecording = {
+            viewModels.recordingViewModel.startRecording(viewModels.libraryViewModel.state.value.recordingProject)
+        },
         onPauseRecording = viewModels.recordingViewModel::pauseRecording,
         onResumeRecording = viewModels.recordingViewModel::resumeRecording,
         onStopRecording = viewModels.recordingViewModel::stopRecording,

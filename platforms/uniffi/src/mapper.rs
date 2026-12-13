@@ -80,9 +80,9 @@ pub use history_mapper::{
     FfiHistoryWorkspaceQueryRequestV1, FfiHistoryWorkspaceQueryResultV1,
     FfiHistoryWorkspaceScopeV1, FfiHistoryWorkspaceSearchRangeV1,
     FfiHistoryWorkspaceSearchSnippetV1, FfiHistoryWorkspaceSortOrderV1,
-    FfiHistoryWorkspaceSummaryV1, FfiLiveRecordingDraftResultV1, FfiTranscriptEditOperationV1,
-    FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1,
-    FfiTranscriptSummaryRecordV1,
+    FfiHistoryWorkspaceSummaryV1, FfiLiveRecordingDraftResultV1, FfiTranscriptDiffRowV1,
+    FfiTranscriptDiffStatusV1, FfiTranscriptEditOperationV1, FfiTranscriptSnapshotMetadataV1,
+    FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1, FfiTranscriptSummaryRecordV1,
 };
 pub(crate) use history_mapper::{
     history_transcript_segments_from_ffi, history_transcript_segments_to_ffi,

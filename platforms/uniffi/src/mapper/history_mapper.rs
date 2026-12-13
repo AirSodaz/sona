@@ -167,6 +167,40 @@ pub enum FfiTranscriptEditOperationV1 {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTranscriptDiffStatusV1 {
+    Unchanged,
+    Modified,
+    Added,
+    Removed,
+}
+
+// The caller already owns both transcripts. Do not copy token and timing arrays back for previews.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTranscriptDiffRowV1 {
+    pub id: String,
+    pub status: FfiTranscriptDiffStatusV1,
+    pub snapshot_index: Option<u64>,
+    pub current_index: Option<u64>,
+}
+
+impl From<sona_core::history::TranscriptDiffRow> for FfiTranscriptDiffRowV1 {
+    fn from(row: sona_core::history::TranscriptDiffRow) -> Self {
+        use sona_core::history::TranscriptDiffStatus;
+        Self {
+            id: row.id,
+            status: match row.status {
+                TranscriptDiffStatus::Unchanged => FfiTranscriptDiffStatusV1::Unchanged,
+                TranscriptDiffStatus::Modified => FfiTranscriptDiffStatusV1::Modified,
+                TranscriptDiffStatus::Added => FfiTranscriptDiffStatusV1::Added,
+                TranscriptDiffStatus::Removed => FfiTranscriptDiffStatusV1::Removed,
+            },
+            snapshot_index: row.snapshot_index.map(|i| i as u64),
+            current_index: row.current_index.map(|i| i as u64),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FfiHistoryCommitTranscriptEditRequestV1 {
     pub history_id: String,

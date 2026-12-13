@@ -920,4 +920,19 @@
     <string name="transcript_copy_all">複製全文</string>
     <string name="transcript_share_all">分享文稿</string>
     <string name="transcript_copied_notice">已複製到剪貼簿</string>
+    <string name="history_snapshot_preview">檢視快照</string>
+    <string name="history_snapshot_changes">檢視差異（%1$d）</string>
+    <string name="history_restore_rows">還原所選（%1$d）</string>
+    <string name="history_restore_all">還原整個快照</string>
+    <string name="history_snapshot_confirm">還原前會自動儲存目前文稿的快照，之後可從版本清單還原。</string>
+    <string name="history_snapshot_conflict">文稿已變更，未執行還原。已重新載入最新版本。</string>
+    <string name="history_select_all">全選</string>
+    <string name="history_diff_current">目前</string>
+    <string name="history_diff_snapshot">快照</string>
+    <string name="history_diff_added">新增 · 還原後刪除</string>
+    <string name="history_diff_removed">已刪除 · 還原後補回</string>
+    <string name="history_diff_modified">已修改</string>
+    <string name="library_import_not_queued">%1$d 個檔案未加入佇列。%2$s</string>
+    <string name="project_move_earlier">向前移動</string>
+    <string name="project_move_later">向後移動</string>
 </resources>

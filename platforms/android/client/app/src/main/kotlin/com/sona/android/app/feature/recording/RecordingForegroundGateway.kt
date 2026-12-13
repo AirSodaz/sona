@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.recording
 
+import com.sona.android.application.recording.RecordingProject
 import android.content.Context
 import androidx.core.content.ContextCompat
 import com.sona.android.application.recording.LiveRecordingController
@@ -17,7 +18,7 @@ import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 
 internal interface RecordingServiceCommandLauncher {
-    fun startRecording()
+    fun startRecording(project: RecordingProject?)
     fun stopRecording()
     fun pauseRecording() {}
     fun resumeRecording() {}
@@ -28,10 +29,10 @@ internal class AndroidRecordingServiceCommandLauncher(
 ) : RecordingServiceCommandLauncher {
     private val appContext = context.applicationContext
 
-    override fun startRecording() {
+    override fun startRecording(project: RecordingProject?) {
         ContextCompat.startForegroundService(
             appContext,
-            RecordingForegroundService.intent(appContext, RecordingForegroundService.ACTION_START),
+            RecordingForegroundService.startIntent(appContext, project),
         )
     }
 
@@ -64,8 +65,8 @@ internal class RecordingForegroundGateway(
 
     override val state: StateFlow<LiveRecordingState> = mutableState.asStateFlow()
 
-    override suspend fun start() {
-        dispatchCommand(launcher::startRecording, reportFailureOnError = true)
+    override suspend fun start(project: RecordingProject?) {
+        dispatchCommand({ launcher.startRecording(project) }, reportFailureOnError = true)
     }
 
     override suspend fun stop() {

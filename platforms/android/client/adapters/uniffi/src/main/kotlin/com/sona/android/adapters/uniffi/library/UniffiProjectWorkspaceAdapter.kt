@@ -1,5 +1,6 @@
 package com.sona.android.adapters.uniffi.library
 
+import uniffi.sona_uniffi_bind.reorderProjectsV1
 import com.sona.android.application.library.CreateProjectRequest
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
@@ -45,6 +46,11 @@ class UniffiProjectWorkspaceAdapter(
             )?.toApplication()
         }?.also { onLocalChange() }
     }
+
+    override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> =
+        withContext(ioDispatcher) {
+            reorderProjectsV1(appDataDir, projectIds).map(FfiProjectRecordV1::toApplication)
+        }.also { onLocalChange() }
 
     override suspend fun deleteProject(projectId: String) {
         require(projectId.isNotBlank()) { "Project ID must not be blank." }

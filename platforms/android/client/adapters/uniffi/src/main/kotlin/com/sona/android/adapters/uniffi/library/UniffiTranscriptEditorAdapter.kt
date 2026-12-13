@@ -1,5 +1,10 @@
 package com.sona.android.adapters.uniffi.library
 
+import uniffi.sona_uniffi_bind.FfiTranscriptDiffStatusV1
+import uniffi.sona_uniffi_bind.buildTranscriptDiffV1
+import uniffi.sona_uniffi_bind.restoreTranscriptDiffRowsV1
+import com.sona.android.application.library.TranscriptDiffRow
+import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.adapters.uniffi.recording.toApplication
 import com.sona.android.adapters.uniffi.recording.toFfi
 import com.sona.android.application.library.CommitTranscriptEditRequest
@@ -32,6 +37,35 @@ class UniffiTranscriptEditorAdapter(
 ) : TranscriptEditorPort, HistoryMediaSourcePort {
     init { require(appDataDir.isNotBlank()) { "History app data directory must not be blank." } }
 
+    override suspend fun compare(
+        snapshot: List<TranscriptSegment>,
+        current: List<TranscriptSegment>,
+    ): List<TranscriptDiffRow> = withContext(ioDispatcher) {
+        buildTranscriptDiffV1(snapshot.map(TranscriptSegment::toFfi), current.map(TranscriptSegment::toFfi)).map { row ->
+            TranscriptDiffRow(
+                id = row.id,
+                status = when (row.status) {
+                    FfiTranscriptDiffStatusV1.UNCHANGED -> TranscriptDiffStatus.UNCHANGED
+                    FfiTranscriptDiffStatusV1.MODIFIED -> TranscriptDiffStatus.MODIFIED
+                    FfiTranscriptDiffStatusV1.ADDED -> TranscriptDiffStatus.ADDED
+                    FfiTranscriptDiffStatusV1.REMOVED -> TranscriptDiffStatus.REMOVED
+                },
+                snapshot = row.snapshotIndex?.let { snapshot[it.toInt()] },
+                current = row.currentIndex?.let { current[it.toInt()] },
+            )
+        }
+    }
+
+    override suspend fun restoreRows(
+        snapshot: List<TranscriptSegment>,
+        current: List<TranscriptSegment>,
+        selectedRowIds: Set<String>,
+    ): List<TranscriptSegment> = withContext(ioDispatcher) {
+        restoreTranscriptDiffRowsV1(
+            snapshot.map(TranscriptSegment::toFfi), current.map(TranscriptSegment::toFfi), selectedRowIds.toList(),
+        ).map { it.toApplication() }
+    }
+
     override suspend fun apply(
         segments: List<TranscriptSegment>,
         operation: TranscriptEditOperation,
@@ -45,7 +79,7 @@ class UniffiTranscriptEditorAdapter(
     override suspend fun commit(request: CommitTranscriptEditRequest): CommitTranscriptEditResult =
         mapFailure(TranscriptEditFailure.PERSISTENCE) {
             val mapped = withContext(ioDispatcher) {
-                when (val result = commitHistoryTranscriptEditV1(
+                commitHistoryTranscriptEditV1(
                     appDataDir,
                     FfiHistoryCommitTranscriptEditRequestV1(
                         historyId = request.historyId,
@@ -53,14 +87,7 @@ class UniffiTranscriptEditorAdapter(
                         baseSegments = request.baseSegments.map(TranscriptSegment::toFfi),
                         editedSegments = request.editedSegments.map(TranscriptSegment::toFfi),
                     ),
-                )) {
-                    FfiHistoryCommitTranscriptEditResultV1.Unchanged -> CommitTranscriptEditResult.Unchanged
-                    is FfiHistoryCommitTranscriptEditResultV1.Committed ->
-                        CommitTranscriptEditResult.Committed(result.snapshot.toApplication())
-                    is FfiHistoryCommitTranscriptEditResultV1.Conflict -> CommitTranscriptEditResult.Conflict(
-                        result.currentSegments.map { it.toApplication() },
-                    )
-                }
+                ).toApplication()
             }
             if (mapped is CommitTranscriptEditResult.Committed) {
                 onLocalChange()
@@ -93,6 +120,14 @@ internal fun TranscriptEditOperation.toFfi(): FfiTranscriptEditOperationV1 = whe
     )
 }
 
+internal fun FfiHistoryCommitTranscriptEditResultV1.toApplication(): CommitTranscriptEditResult = when (this) {
+    FfiHistoryCommitTranscriptEditResultV1.Unchanged -> CommitTranscriptEditResult.Unchanged
+    is FfiHistoryCommitTranscriptEditResultV1.Committed -> CommitTranscriptEditResult.Committed(snapshot.toApplication())
+    is FfiHistoryCommitTranscriptEditResultV1.Conflict -> CommitTranscriptEditResult.Conflict(
+        currentSegments.map { it.toApplication() },
+    )
+}
+
 internal fun FfiTranscriptSnapshotMetadataV1.toApplication() = TranscriptSnapshot(
     id = id,
     historyId = historyId,
@@ -103,8 +138,8 @@ internal fun FfiTranscriptSnapshotMetadataV1.toApplication() = TranscriptSnapsho
         uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.RESTORE -> TranscriptSnapshotReason.RESTORE
         uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.MANUAL_EDIT -> TranscriptSnapshotReason.MANUAL_EDIT
     },
-    createdAtEpochMillis = createdAt.toLong(),
-    segmentCount = segmentCount.toLong(),
+    createdAtEpochMillis = createdAt.toLong().also { require(it >= 0) },
+    segmentCount = segmentCount.toLong().also { require(it >= 0) },
 )
 
 private suspend inline fun <T> mapFailure(

@@ -1,5 +1,9 @@
 package com.sona.android.app.feature.library
 
+import com.sona.android.application.recording.RecordingProject
+import kotlinx.coroutines.isActive
+import com.sona.android.application.library.TranscriptDiffRow
+import com.sona.android.application.library.TranscriptDiffStatus
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -124,6 +128,12 @@ sealed interface CloudTranscriptionUiState {
     ) : CloudTranscriptionUiState
 }
 
+data class SnapshotPreview(
+    val snapshot: TranscriptSnapshotDetail,
+    val baseline: List<TranscriptSegment>,
+    val changes: List<TranscriptDiffRow>,
+)
+
 data class LibraryUiState(
     val items: List<HistoryItem> = emptyList(),
     val hasMore: Boolean = false,
@@ -135,11 +145,14 @@ data class LibraryUiState(
     val cloudTranscription: CloudTranscriptionUiState = CloudTranscriptionUiState.Idle,
     val audioImport: AudioImportJobState = AudioImportJobState.Idle,
     val audioImportQueue: AudioImportQueueState = AudioImportQueueState(),
+    val notQueuedCount: Int = 0,
+    val enqueueFailure: AudioImportFailure? = null,
     val query: HistoryWorkspaceQuery = HistoryWorkspaceQuery(),
     val projects: List<ProjectRecord> = emptyList(),
     val selectedIds: Set<String> = emptySet(),
     val snapshots: List<TranscriptSnapshot> = emptyList(),
-    val snapshotDetail: TranscriptSnapshotDetail? = null,
+    val snapshotPreview: SnapshotPreview? = null,
+    val snapshotConflict: Boolean = false,
     val workspaceCount: Long = 0,
     val allCount: Long = 0,
     val inboxCount: Long = 0,
@@ -151,7 +164,24 @@ data class LibraryUiState(
     val editor: TranscriptEditorUiState = TranscriptEditorUiState(),
     val llm: LibraryLlmUiState = LibraryLlmUiState(),
     val detailItem: HistoryItem? = null,
-)
+) {
+    val recordingProject: RecordingProject? get() {
+        val id = (query.scope as? HistoryScope.Project)?.projectId ?: return null
+        return RecordingProject(id, projects.firstOrNull { it.id == id }?.name)
+    }
+
+    val canRestoreSnapshot: Boolean get() {
+        val ready = detail as? LibraryDetailUiState.Ready ?: return false
+        val item = items.firstOrNull { it.historyId == ready.historyId } ?: detailItem ?: return false
+        return item.historyId == ready.historyId && item.status == HistoryItemStatus.COMPLETE &&
+            item.deletedAtEpochMillis == null && !operationInProgress && !editor.active &&
+            llm.task !is LlmTaskState.Running && cloudTranscription !is CloudTranscriptionUiState.Running &&
+            audioImportQueue.tasks.none { task ->
+                task.historyId == ready.historyId &&
+                    (task.status == AudioImportTaskStatus.QUEUED || task.status == AudioImportTaskStatus.RUNNING)
+            }
+    }
+}
 
 data class LibraryLlmUiState(
     val summary: LlmSummary? = null,
@@ -203,6 +233,7 @@ class LibraryViewModel(
     private var listJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var detailJob: Job? = null
+    private var snapshotJob: Job? = null
     private var llmJob: Job? = null
     private var failedListOperation: FailedListOperation? = null
     private var nextOffset: Int = 0
@@ -253,12 +284,15 @@ class LibraryViewModel(
                 val previousSucceeded = mutableState.value.audioImportQueue.tasks
                     .filter { it.status == AudioImportTaskStatus.SUCCEEDED }
                     .mapTo(mutableSetOf()) { it.jobId }
-                val newlySucceeded = visibleQueueState.tasks.any {
+                val newlySucceeded = visibleQueueState.tasks.filter {
                     it.status == AudioImportTaskStatus.SUCCEEDED && it.jobId !in previousSucceeded
                 }
                 mutableState.update { it.copy(audioImportQueue = visibleQueueState) }
-                if (newlySucceeded) {
-                    refresh()
+                if (newlySucceeded.isNotEmpty()) {
+                    val active = mutableState.value.detail as? LibraryDetailUiState.Ready
+                    if (active != null && newlySucceeded.any { it.historyId == active.historyId }) {
+                        refreshSilently()
+                    } else refresh()
                 }
             }
         }
@@ -311,41 +345,20 @@ class LibraryViewModel(
         }
     }
 
-    fun importAudio(sourceLocator: String) {
-        if (sourceLocator.isBlank()) {
-            return
-        }
-        val schedule = scheduleAudioImport ?: run {
-            mutableState.update {
-                it.copy(audioImport = AudioImportJobState.Failed(null, AudioImportFailure.CONFIGURATION))
-            }
-            return
-        }
-        val currentState = mutableState.value
-        val activeProjectId = (currentState.query.scope as? HistoryScope.Project)?.projectId
-        val activeProjectName = activeProjectId?.let { id ->
-            currentState.projects.firstOrNull { it.id == id }?.name
-        }
+    fun importAudio(sourceLocators: List<String>) {
+        val sources = sourceLocators.filter(String::isNotBlank).map(::AudioImportSource)
+        if (sources.isEmpty()) return
+        val project = mutableState.value.recordingProject
+        mutableState.update { it.copy(notQueuedCount = 0, enqueueFailure = null) }
         viewModelScope.launch {
-            when (schedule(AudioImportSource(sourceLocator), projectId = activeProjectId, projectName = activeProjectName)) {
-                is ScheduleAudioImportOutcome.Scheduled -> Unit
-                ScheduleAudioImportOutcome.NeedsConfiguration -> mutableState.update {
-                    it.copy(
-                        audioImport = AudioImportJobState.Failed(
-                            jobId = null,
-                            reason = AudioImportFailure.CONFIGURATION,
-                        ),
-                    )
-                }
-                ScheduleAudioImportOutcome.Failed -> mutableState.update {
-                    it.copy(
-                        audioImport = AudioImportJobState.Failed(
-                            jobId = null,
-                            reason = AudioImportFailure.INVALID_SOURCE,
-                        ),
-                    )
-                }
-            }
+            val outcomes = scheduleAudioImport?.scheduleAll(sources, project?.id, project?.name)
+                ?: sources.map { ScheduleAudioImportOutcome.NeedsConfiguration }
+            val failed = outcomes.count { it !is ScheduleAudioImportOutcome.Scheduled }
+            if (failed == 0) return@launch
+            val reason = if (ScheduleAudioImportOutcome.NeedsConfiguration in outcomes) {
+                AudioImportFailure.CONFIGURATION
+            } else AudioImportFailure.INVALID_SOURCE
+            mutableState.update { it.copy(notQueuedCount = failed, enqueueFailure = reason) }
         }
     }
 
@@ -381,7 +394,9 @@ class LibraryViewModel(
             viewModelScope.launch { audioImportJobs.cancel(jobId) }
         } else {
             mutableState.update { state ->
-                if (state.audioImport is AudioImportJobState.Failed) {
+                if (state.enqueueFailure != null) {
+                    state.copy(notQueuedCount = 0, enqueueFailure = null)
+                } else if (state.audioImport is AudioImportJobState.Failed) {
                     state.copy(audioImport = AudioImportJobState.Idle)
                 } else {
                     state
@@ -391,6 +406,7 @@ class LibraryViewModel(
     }
 
     fun transcribeWithCurrentEngine(item: HistoryItem) {
+        if (mutableState.value.operationInProgress) return
         val itemImportActive = mutableState.value.audioImportQueue.tasks.any { task ->
             task.historyId == item.historyId &&
                 (task.status == AudioImportTaskStatus.QUEUED || task.status == AudioImportTaskStatus.RUNNING)
@@ -591,6 +607,7 @@ class LibraryViewModel(
     fun loadTranscript(historyId: String) {
         if (historyId.isBlank()) return
         releasePlayback()
+        closeSnapshot()
         val generation = ++detailGeneration
         detailJob?.cancel()
         llmJob?.cancel()
@@ -598,6 +615,7 @@ class LibraryViewModel(
         mutableState.update {
             it.copy(
                 detail = LibraryDetailUiState.Loading(historyId),
+                snapshotConflict = false,
                 detailItem = it.items.firstOrNull { item -> item.historyId == historyId }
                     ?: it.detailItem?.takeIf { item -> item.historyId == historyId },
                 cloudTranscription = it.cloudTranscription.clearedOnReload(),
@@ -629,7 +647,7 @@ class LibraryViewModel(
                         detailItem = resolvedItem ?: it.detailItem?.takeIf { item -> item.historyId == historyId },
                         llm = it.llm.copy(summary = runCatching { llmHistory?.loadSummary(historyId) }.getOrNull()),
                         snapshots = runCatching { library.listSnapshots(historyId) }.getOrDefault(emptyList()),
-                        snapshotDetail = null,
+                        snapshotPreview = null,
                     )
                 }
                 restoreDraft(historyId, segments)
@@ -715,6 +733,7 @@ class LibraryViewModel(
     fun clearLlmConfigurationPrompt() = mutableState.update { it.copy(llm = it.llm.copy(needsConfiguration = false)) }
 
     private fun runLlm(kind: LlmTaskKind, targetLanguage: String? = null, targetLanguageName: String? = null) {
+        if (mutableState.value.operationInProgress || mutableState.value.editor.active) return
         val tasks = llmTasks ?: return
         val historyPort = llmHistory ?: return
         val detail = mutableState.value.detail as? LibraryDetailUiState.Ready ?: return
@@ -768,6 +787,12 @@ class LibraryViewModel(
             detailGeneration == expectedGeneration &&
                 (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == historyId
 
+        suspend fun commitAiChange(reason: TranscriptSnapshotReason, result: List<TranscriptSegment>) {
+            if (library.commitTranscriptChange(historyId, reason, detail.segments, result) is CommitTranscriptEditResult.Conflict) {
+                throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
+            }
+        }
+
         llmJob?.cancel()
         llmJob = viewModelScope.launch {
             try {
@@ -819,8 +844,7 @@ class LibraryViewModel(
                             replacementSets = resolvedTerms?.replacementRuleSets.orEmpty(),
                         )
                         validateLlmSegments(detail.segments, result, requireText = false, requireTranslation = true)
-                        historyPort.createSnapshot(historyId, TranscriptSnapshotReason.TRANSLATE)
-                        historyPort.commitTranscript(historyId, detail.segments, result)
+                        commitAiChange(TranscriptSnapshotReason.TRANSLATE, result)
                         val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
                         if (isStillViewingTarget()) {
                             mutableState.update {
@@ -844,8 +868,7 @@ class LibraryViewModel(
                             mode = resolvedPreset.mode,
                         )
                         validateLlmSegments(detail.segments, result, requireText = true, requireTranslation = false)
-                        historyPort.createSnapshot(historyId, TranscriptSnapshotReason.POLISH)
-                        historyPort.commitTranscript(historyId, detail.segments, result)
+                        commitAiChange(TranscriptSnapshotReason.POLISH, result)
                         val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
                         if (isStillViewingTarget()) {
                             mutableState.update {
@@ -929,7 +952,7 @@ class LibraryViewModel(
                 detail = LibraryDetailUiState.None,
                 cloudTranscription = CloudTranscriptionUiState.Idle,
                 snapshots = emptyList(),
-                snapshotDetail = null,
+                snapshotPreview = null,
                 selectedIds = emptySet(),
             )
         }
@@ -997,7 +1020,7 @@ class LibraryViewModel(
     fun startEditing(historyId: String, segmentId: String? = null) {
         val segments = (mutableState.value.detail as? LibraryDetailUiState.Ready)
             ?.takeIf { it.historyId == historyId }?.segments ?: return
-        if (editor == null) return
+        if (editor == null || mutableState.value.operationInProgress) return
         undoStack.clear()
         redoStack.clear()
         lastCoalescedEditKey = null
@@ -1209,6 +1232,7 @@ class LibraryViewModel(
     fun closeDetail(forceDiscard: Boolean = false): Boolean {
         if (mutableState.value.editor.dirty && !forceDiscard) return false
         if (forceDiscard && mutableState.value.editor.active) discardEdit()
+        closeSnapshot()
         draftSaveJob?.cancel()
         editAutoSaveJob?.cancel()
         llmJob?.cancel()
@@ -1422,19 +1446,74 @@ class LibraryViewModel(
         projects.renameProject(projectId, name)
     }
 
+    fun moveProject(projectId: String, delta: Int) {
+        val ids = state.value.projects.map { it.id }.toMutableList()
+        val index = ids.indexOf(projectId)
+        if (index < 0 || delta !in listOf(-1, 1) || index + delta !in ids.indices) return
+        ids.add(index + delta, ids.removeAt(index))
+        mutateWorkspace {
+            val ordered = projects.reorderProjects(ids)
+            mutableState.update { it.copy(projects = ordered) }
+        }
+    }
+
     fun deleteProject(projectId: String) = mutateWorkspace {
         projects.deleteProject(projectId)
     }
 
     fun loadSnapshot(historyId: String, snapshotId: String) {
-        viewModelScope.launch {
-            runCatching { library.loadSnapshot(historyId, snapshotId) }
-                .onSuccess { detail -> mutableState.update { it.copy(snapshotDetail = detail) } }
-                .onFailure { mutableState.update { it.copy(operationError = true) } }
+        val detail = mutableState.value.detail as? LibraryDetailUiState.Ready ?: return
+        if (detail.historyId != historyId || mutableState.value.operationInProgress) return
+        closeSnapshot()
+        mutableState.update { it.copy(operationError = false, snapshotConflict = false) }
+        snapshotJob = viewModelScope.launch {
+            try {
+                val snapshot = checkNotNull(library.loadSnapshot(historyId, snapshotId))
+                check(snapshot.metadata.historyId == historyId && snapshot.metadata.id == snapshotId)
+                val changes = checkNotNull(editor).compare(snapshot.segments, detail.segments)
+                    .filter { it.status != TranscriptDiffStatus.UNCHANGED }
+                if (isActive && mutableState.value.detail === detail) {
+                    mutableState.update { it.copy(snapshotPreview = SnapshotPreview(snapshot, detail.segments, changes)) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (isActive) mutableState.update { it.copy(operationError = true) }
+            }
         }
     }
 
-    fun closeSnapshot() = mutableState.update { it.copy(snapshotDetail = null) }
+    fun closeSnapshot() {
+        snapshotJob?.cancel()
+        snapshotJob = null
+        mutableState.update { it.copy(snapshotPreview = null) }
+    }
+
+    /** Null selects the complete snapshot, including its original order. Empty selection is never a restore. */
+    fun restoreSnapshot(selectedRowIds: Set<String>?) {
+        val state = mutableState.value
+        val preview = state.snapshotPreview ?: return
+        val detail = state.detail as? LibraryDetailUiState.Ready ?: return
+        if (!state.canRestoreSnapshot || preview.snapshot.metadata.historyId != detail.historyId ||
+            preview.baseline != detail.segments || (selectedRowIds != null && (selectedRowIds.isEmpty() ||
+                !preview.changes.mapTo(mutableSetOf()) { it.id }.containsAll(selectedRowIds)))
+        ) return
+        val generation = detailGeneration
+        mutateWorkspace {
+            val restored = if (selectedRowIds == null) preview.snapshot.segments else {
+                checkNotNull(editor).restoreRows(preview.snapshot.segments, preview.baseline, selectedRowIds)
+            }
+            val result = library.commitTranscriptChange(
+                detail.historyId, TranscriptSnapshotReason.RESTORE, preview.baseline, restored,
+            )
+            if (generation == detailGeneration) {
+                loadTranscript(detail.historyId)
+                if (result is CommitTranscriptEditResult.Conflict) {
+                    mutableState.update { it.copy(snapshotConflict = true) }
+                }
+            }
+        }
+    }
 
     fun exportTranscript(
         destinationUri: String,
@@ -1497,11 +1576,12 @@ class LibraryViewModel(
      * provider and republishes the persisted transcript.
      */
     fun transcribeWithCloud(item: HistoryItem) {
-        if (mutableState.value.editor.dirty) return
+        if (mutableState.value.editor.dirty || mutableState.value.operationInProgress) return
         if (mutableState.value.cloudTranscription is CloudTranscriptionUiState.Running) {
             return
         }
         if (item.historyId.isBlank()) return
+        val generation = detailGeneration
         mutableState.update {
             it.copy(cloudTranscription = CloudTranscriptionUiState.Running(item.historyId))
         }
@@ -1530,6 +1610,13 @@ class LibraryViewModel(
             }
             when (outcome) {
                 is CloudTranscriptionOutcome.Completed -> {
+                    val snapshots = runCatching { library.listSnapshots(outcome.historyId) }.getOrDefault(emptyList())
+                    if (generation != detailGeneration) {
+                        mutableState.update { it.copy(cloudTranscription = CloudTranscriptionUiState.Idle) }
+                        refresh()
+                        return@launch
+                    }
+                    closeSnapshot()
                     detailGeneration += 1
                     detailJob?.cancel()
                     mutableState.update {
@@ -1539,6 +1626,7 @@ class LibraryViewModel(
                                 segments = outcome.segments,
                                 projectId = item.projectId,
                             ),
+                            snapshots = snapshots,
                             detailItem = (it.detailItem?.takeIf { d -> d.historyId == outcome.historyId } ?: item)
                                 .copy(status = HistoryItemStatus.COMPLETE),
                             cloudTranscription = CloudTranscriptionUiState.Completed(

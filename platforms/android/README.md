@@ -238,6 +238,35 @@ never overwrites an existing transcript, and every failure — missing key,
 missing audio, provider error, empty result, failed write — is reported as a
 localized category without provider, binding, or database error text.
 
+### Shared transcript changes and project context
+
+Version history supports a Rust-generated diff, selective restoration of changed
+rows, and restoration of an entire snapshot. The Android adapter delegates diff
+matching and row restoration to Core through UniFFI. A successful restore saves
+the previous transcript as a RESTORE snapshot in the same SQLite transaction.
+Restore is disabled while an editor, AI task, or retranscription job is active
+for the displayed transcript. A stale preview produces a conflict and reloads
+the latest stored transcript.
+
+Translation, polishing, and retranscription use the shared atomic transcript
+commit with TRANSLATE, POLISH, and RETRANSCRIBE snapshot reasons. Each operation
+captures its input transcript before starting work. SQLite validates that
+baseline before creating a snapshot and replacing the transcript. A concurrent
+edit causes a conflict and preserves the newer transcript. Retranscription can
+change segment IDs and segmentation, and an empty result cannot replace an
+existing transcript.
+
+The file picker accepts multiple audio documents. A selection is deduplicated
+in its original order, resolves its batch engine once, and enqueues each file
+independently. An enqueue failure leaves the remaining files eligible for
+processing, with the failed count and category shown in Library.
+
+Imports and live recordings capture the selected project when they start.
+Project IDs flow into the shared history mutations, while project IDs and names
+scope vocabulary hotwords and replacement rules. Later navigation does not
+change a running task's project. Project management also supports moving a
+project up or down using the shared project ordering mutation.
+
 Cloud batch credentials are stored per provider. Volcengine Doubao, Groq
 Whisper, and Mistral Voxtral each own an Android Keystore AES-256-GCM key alias
 and an AAD binding of their own, so saving or clearing one provider can neither

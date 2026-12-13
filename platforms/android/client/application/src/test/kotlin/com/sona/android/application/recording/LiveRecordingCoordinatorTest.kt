@@ -44,7 +44,8 @@ class LiveRecordingCoordinatorTest {
             },
         )
 
-        coordinator.start()
+        coordinator.start(RecordingProject("project-a", "Meetings"))
+        assertEquals("project-a", fakes.history.createdDraft?.projectId)
 
         val engine = fakes.transcription.openedRequests.single().engine
         assertEquals(StreamingEngineConfig.LocalSherpa(localConfig), engine)

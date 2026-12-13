@@ -19,8 +19,6 @@ import uniffi.sona_uniffi_bind.FfiHistoryUpdateItemMetaRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryUpdateProjectAssignmentsRequestV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotMetadataV1
 import uniffi.sona_uniffi_bind.FfiHistorySummaryPayloadV1
-import uniffi.sona_uniffi_bind.FfiHistoryCreateTranscriptSnapshotRequestV1
-import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditResultV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotRecordV1
@@ -34,8 +32,7 @@ import uniffi.sona_uniffi_bind.getHistoryItemV1
 import uniffi.sona_uniffi_bind.loadHistoryTranscriptV1
 import uniffi.sona_uniffi_bind.listHistoryTranscriptSnapshotsV1
 import uniffi.sona_uniffi_bind.loadHistoryTranscriptSnapshotV1
-import uniffi.sona_uniffi_bind.commitHistoryTranscriptEditV1
-import uniffi.sona_uniffi_bind.createHistoryTranscriptSnapshotV1
+import uniffi.sona_uniffi_bind.commitHistoryTranscriptChangeV1
 import uniffi.sona_uniffi_bind.loadHistorySummaryV1
 import uniffi.sona_uniffi_bind.saveHistorySummaryV1
 import uniffi.sona_uniffi_bind.deleteHistorySummaryV1
@@ -194,45 +191,13 @@ internal interface UniffiHistoryBindings {
     suspend fun restoreItems(appDataDir: String, request: FfiHistoryDeleteItemsRequestV1) {}
     suspend fun listSnapshots(appDataDir: String, historyId: String): List<FfiTranscriptSnapshotMetadataV1> = emptyList()
     suspend fun loadSnapshot(appDataDir: String, historyId: String, snapshotId: String): FfiTranscriptSnapshotRecordV1? = null
-    suspend fun createSnapshot(
+    suspend fun commitTranscriptChange(
         appDataDir: String,
-        request: FfiHistoryCreateTranscriptSnapshotRequestV1,
-    ): FfiTranscriptSnapshotMetadataV1 = FfiTranscriptSnapshotMetadataV1(
-        id = "snapshot-${request.historyId}",
-        historyId = request.historyId,
-        reason = request.reason,
-        createdAt = 0uL,
-        segmentCount = request.segments.size.toULong(),
-    )
-    suspend fun commitTranscriptEdit(
-        appDataDir: String,
-        request: FfiHistoryCommitTranscriptEditRequestV1,
-    ): FfiHistoryCommitTranscriptEditResultV1 = FfiHistoryCommitTranscriptEditResultV1.Committed(
-        item = FfiHistoryItemRecordV1(
-            id = request.historyId,
-            timestamp = 0uL,
-            duration = 0.0,
-            audioPath = "",
-            audioStatus = FfiHistoryAudioStatusV1.AVAILABLE,
-            transcriptPath = "",
-            title = "",
-            previewText = "",
-            icon = null,
-            kind = FfiHistoryItemKindV1.RECORDING,
-            searchContent = "",
-            projectId = null,
-            deletedAt = null,
-            status = FfiHistoryItemStatusV1.COMPLETE,
-            draftSource = null,
-        ),
-        snapshot = FfiTranscriptSnapshotMetadataV1(
-            id = "snapshot-${request.historyId}",
-            historyId = request.historyId,
-            reason = FfiTranscriptSnapshotReasonV1.MANUAL_EDIT,
-            createdAt = 0uL,
-            segmentCount = request.editedSegments.size.toULong(),
-        ),
-    )
+        historyId: String,
+        reason: FfiTranscriptSnapshotReasonV1,
+        baseSegments: List<FfiTranscriptSegment>,
+        segments: List<FfiTranscriptSegment>,
+    ): FfiHistoryCommitTranscriptEditResultV1
     suspend fun loadSummary(appDataDir: String, historyId: String): FfiHistorySummaryPayloadV1? = null
     suspend fun saveSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) {}
     suspend fun deleteSummary(appDataDir: String, historyId: String) {}
@@ -326,11 +291,14 @@ internal object GeneratedUniffiHistoryBindings : UniffiHistoryBindings {
         snapshotId: String,
     ): FfiTranscriptSnapshotRecordV1? = loadHistoryTranscriptSnapshotV1(appDataDir, historyId, snapshotId)
 
-    override suspend fun createSnapshot(appDataDir: String, request: FfiHistoryCreateTranscriptSnapshotRequestV1) =
-        createHistoryTranscriptSnapshotV1(appDataDir, request)
-
-    override suspend fun commitTranscriptEdit(appDataDir: String, request: FfiHistoryCommitTranscriptEditRequestV1) =
-        commitHistoryTranscriptEditV1(appDataDir, request)
+    override suspend fun commitTranscriptChange(
+        appDataDir: String,
+        historyId: String,
+        reason: FfiTranscriptSnapshotReasonV1,
+        baseSegments: List<FfiTranscriptSegment>,
+        segments: List<FfiTranscriptSegment>,
+    ): FfiHistoryCommitTranscriptEditResultV1 =
+        commitHistoryTranscriptChangeV1(appDataDir, historyId, reason, baseSegments, segments)
 
     override suspend fun loadSummary(appDataDir: String, historyId: String) = loadHistorySummaryV1(appDataDir, historyId)
     override suspend fun saveSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) =

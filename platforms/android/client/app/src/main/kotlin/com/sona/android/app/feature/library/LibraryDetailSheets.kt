@@ -1,8 +1,13 @@
 package com.sona.android.app.feature.library
 
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import com.sona.android.application.library.TranscriptDiffStatus
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -68,7 +73,6 @@ import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.TranscriptSnapshot
-import com.sona.android.application.library.TranscriptSnapshotDetail
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.settings.ReadingLineSpacing
 import com.sona.android.application.settings.ReadingPreferences
@@ -407,28 +411,101 @@ internal fun DetailSnapshotsSheet(
 
 @Composable
 internal fun DetailSnapshotPreviewSheet(
-    snapshot: TranscriptSnapshotDetail,
-    readingPreferences: ReadingPreferences = ReadingPreferences(),
+    preview: SnapshotPreview,
+    canRestore: Boolean,
+    busy: Boolean,
+    failed: Boolean,
+    onRestore: (Set<String>?) -> Unit,
+    readingPreferences: ReadingPreferences,
     onDismiss: () -> Unit,
 ) {
+    val snapshot = preview.snapshot
+    var compare by remember(preview) { mutableStateOf(preview.changes.isNotEmpty()) }
+    var selected by remember(preview) { mutableStateOf(emptySet<String>()) }
+    var confirming by remember(preview) { mutableStateOf(false) }
+    val restoreLabel = if (compare) stringResource(R.string.history_restore_rows, selected.size)
+        else stringResource(R.string.history_restore_all)
+    val canSubmit = canRestore && (!compare || selected.isNotEmpty())
     SonaSnapSheet(
         onDismissRequest = onDismiss,
-        title = stringResource(
-            R.string.history_snapshot_title,
-            stringResource(snapshot.metadata.reason.labelRes()),
-        ),
+        dismissible = !busy,
+        title = stringResource(R.string.history_snapshot_title, stringResource(snapshot.metadata.reason.labelRes())),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(360.dp),
-        ) {
-            TranscriptStream(
-                segments = snapshot.segments,
-                readingPreferences = readingPreferences,
-            )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = { compare = !compare }, enabled = !busy) {
+                Text(if (compare) stringResource(R.string.history_snapshot_preview)
+                    else stringResource(R.string.history_snapshot_changes, preview.changes.size))
+            }
+            if (compare && preview.changes.isNotEmpty()) {
+                val all = selected.size == preview.changes.size
+                TextButton(onClick = {
+                    selected = if (all) emptySet() else preview.changes.mapTo(mutableSetOf()) { it.id }
+                }, enabled = !busy) {
+                    Text(stringResource(if (all) R.string.history_clear_selection else R.string.history_select_all))
+                }
+            }
+        }
+        if (compare) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (preview.changes.isEmpty()) item { Text(stringResource(R.string.history_snapshot_changes, 0)) }
+                items(preview.changes, key = { it.id }) { row ->
+                    val checked = row.id in selected
+                    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = !busy, role = Role.Checkbox) {
+                        selected = if (it) selected + row.id else selected - row.id
+                    }) {
+                        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(10.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val status = when (row.status) {
+                                TranscriptDiffStatus.MODIFIED -> R.string.history_diff_modified
+                                TranscriptDiffStatus.ADDED -> R.string.history_diff_added
+                                TranscriptDiffStatus.REMOVED -> R.string.history_diff_removed
+                                TranscriptDiffStatus.UNCHANGED -> return@items
+                            }
+                            Text(stringResource(status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            row.current?.let { SnapshotSegment(R.string.history_diff_current, it) }
+                            row.snapshot?.let { SnapshotSegment(R.string.history_diff_snapshot, it) }
+                        }
+                    }
+                }
+            }
+        } else {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().weight(1f, fill = false).height(360.dp)) {
+                TranscriptStream(segments = snapshot.segments, readingPreferences = readingPreferences)
+            }
+        }
+        if (failed) Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
+        Button(enabled = canSubmit, onClick = { confirming = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(restoreLabel)
         }
     }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(restoreLabel) },
+            text = { Text(stringResource(R.string.history_snapshot_confirm)) },
+            confirmButton = {
+                TextButton(enabled = canSubmit, onClick = {
+                    confirming = false
+                    onRestore(if (compare) selected else null)
+                }) { Text(stringResource(R.string.history_restore)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SnapshotSegment(@androidx.annotation.StringRes label: Int, segment: TranscriptSegment) {
+    val time = formatMediaTime((segment.startSeconds * 1000).toLong())
+    val heading = listOfNotNull(stringResource(label), time, segment.speaker?.label).joinToString(" · ")
+    Text(heading, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(segment.text, style = MaterialTheme.typography.bodyMedium)
+    segment.translation?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

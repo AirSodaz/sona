@@ -920,4 +920,19 @@
     <string name="transcript_copy_all">全文をコピー</string>
     <string name="transcript_share_all">文字起こしを共有</string>
     <string name="transcript_copied_notice">クリップボードにコピーしました</string>
+    <string name="history_snapshot_preview">スナップショットを表示</string>
+    <string name="history_snapshot_changes">変更点（%1$d）</string>
+    <string name="history_restore_rows">選択した項目を復元（%1$d）</string>
+    <string name="history_restore_all">スナップショット全体を復元</string>
+    <string name="history_snapshot_confirm">復元前に現在の文字起こしをスナップショットとして保存します。</string>
+    <string name="history_snapshot_conflict">文字起こしが変更されたため、復元せずに最新版を読み込みました。</string>
+    <string name="history_select_all">すべて選択</string>
+    <string name="history_diff_current">現在</string>
+    <string name="history_diff_snapshot">スナップショット</string>
+    <string name="history_diff_added">追加 · 復元時に削除</string>
+    <string name="history_diff_removed">削除済み · 復元時に追加</string>
+    <string name="history_diff_modified">変更済み</string>
+    <string name="library_import_not_queued">キューに追加できなかったファイル：%1$d 件。%2$s</string>
+    <string name="project_move_earlier">前へ移動</string>
+    <string name="project_move_later">後ろへ移動</string>
 </resources>

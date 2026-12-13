@@ -84,7 +84,7 @@ data class TranscriptSnapshotDetail(
     val segments: List<TranscriptSegment>,
 )
 
-interface HistoryWorkspacePort {
+interface HistoryWorkspacePort : TranscriptChangePort {
     suspend fun query(request: HistoryWorkspaceQuery): HistoryWorkspacePage
     suspend fun loadItem(historyId: String): HistoryItem? = null
     suspend fun loadTranscript(historyId: String): List<TranscriptSegment>

@@ -438,7 +438,7 @@ test('Android recording composition preserves foreground-service, permission, an
   assert.match(foregroundService, /serviceScope\.cancel\(\)/u);
   assert.match(
     foregroundSession,
-    /publish\(RecordingNotificationPhase\.PREPARING\)[\s\S]*runCommand\(controller::start\)/u,
+    /publish\(RecordingNotificationPhase\.PREPARING\)[\s\S]*runCommand \{ controller\.start\(project\) \}/u,
   );
   assert.doesNotMatch(
     `${activity}\n${recordingViewModel}`,

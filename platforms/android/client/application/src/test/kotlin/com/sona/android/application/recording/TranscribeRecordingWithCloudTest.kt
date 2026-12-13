@@ -33,7 +33,7 @@ class TranscribeRecordingWithCloudTest {
             ),
             outcome,
         )
-        assertEquals(listOf("history.checkpoint"), calls)
+        assertEquals(listOf("history.retranscribe"), calls)
         assertEquals(listOf(segments), history.checkpointRequests)
     }
 

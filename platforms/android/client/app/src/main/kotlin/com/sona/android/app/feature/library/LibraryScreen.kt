@@ -127,6 +127,7 @@ internal fun LibraryScreen(
     onMoveSelectedToProject: (String?) -> Unit,
     onCreateProject: (String) -> Unit,
     onRenameProject: (String, String) -> Unit,
+    onMoveProject: (String, Int) -> Unit,
     onDeleteProject: (String) -> Unit,
     onCancelAudioImportJob: (String) -> Unit,
     onDismissFailedImport: (String?) -> Unit = {},
@@ -193,6 +194,7 @@ internal fun LibraryScreen(
     }
 
     managedProject?.let { project ->
+        val index = state.projects.indexOfFirst { it.id == project.id }
         LibraryProjectFormSheet(
             title = project.name,
             value = renameProjectName,
@@ -204,6 +206,12 @@ internal fun LibraryScreen(
                 managedProject = null
             },
             onDismiss = { managedProject = null },
+            onMoveEarlier = if (index > 0 && !state.operationInProgress) {
+                { onMoveProject(project.id, -1) }
+            } else null,
+            onMoveLater = if (index in 0 until state.projects.lastIndex && !state.operationInProgress) {
+                { onMoveProject(project.id, 1) }
+            } else null,
             onRequestDelete = {
                 managedProject = null
                 deleteProjectConfirmation = project
@@ -411,6 +419,9 @@ internal fun LibraryScreen(
                     }
                 }
 
+                if (state.operationError) {
+                    Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
+                }
                 val visibleTasks = state.audioImportQueue.tasks.filter {
                     it.status == AudioImportTaskStatus.QUEUED ||
                         it.status == AudioImportTaskStatus.RUNNING ||
@@ -425,8 +436,9 @@ internal fun LibraryScreen(
                     )
                 }
 
-                val legacyFailed = state.audioImport as? AudioImportJobState.Failed
-                if (legacyFailed != null && visibleTasks.none { it.status == AudioImportTaskStatus.FAILED }) {
+                val legacyFailed = state.enqueueFailure?.let { AudioImportJobState.Failed(null, it) }
+                    ?: (state.audioImport as? AudioImportJobState.Failed)
+                if (legacyFailed != null && (legacyFailed.jobId == null || visibleTasks.none { it.jobId == legacyFailed.jobId })) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -442,7 +454,9 @@ internal fun LibraryScreen(
                         ) {
                             Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(20.dp))
                             Text(
-                                text = stringResource(legacyFailed.reason.messageRes()),
+                                text = if (state.enqueueFailure != null) {
+                                    stringResource(R.string.library_import_not_queued, state.notQueuedCount, stringResource(legacyFailed.reason.messageRes()))
+                                } else stringResource(legacyFailed.reason.messageRes()),
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f),
                             )

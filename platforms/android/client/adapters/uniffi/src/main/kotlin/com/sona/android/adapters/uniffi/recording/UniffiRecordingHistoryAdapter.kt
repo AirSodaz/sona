@@ -1,5 +1,7 @@
 package com.sona.android.adapters.uniffi.recording
 
+import com.sona.android.application.library.CommitTranscriptEditResult
+import com.sona.android.adapters.uniffi.library.toApplication
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
 import com.sona.android.application.library.HistoryItem
@@ -17,8 +19,6 @@ import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.library.TranscriptSnapshotDetail
 import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.llm.LlmHistorySummaryPort
-import com.sona.android.application.llm.LlmTaskException
-import com.sona.android.application.llm.LlmFailureCategory
 import com.sona.android.application.llm.LlmSummary
 import com.sona.android.application.recording.CompleteLiveDraftRequest
 import com.sona.android.application.recording.CreateLiveDraftRequest
@@ -52,10 +52,7 @@ import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 import uniffi.sona_uniffi_bind.FfiStringPatchV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotMetadataV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1
-import uniffi.sona_uniffi_bind.FfiHistoryCreateTranscriptSnapshotRequestV1
-import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditRequestV1
 import uniffi.sona_uniffi_bind.FfiHistorySummaryPayloadV1
-import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditResultV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSummaryRecordV1
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -85,7 +82,7 @@ class UniffiRecordingHistoryAdapter internal constructor(
                 FfiHistoryCreateLiveDraftRequestV1(
                     id = request.recordingId,
                     audioExtension = request.audioExtension,
-                    projectId = null,
+                    projectId = request.projectId,
                     icon = null,
                 ),
             )
@@ -234,13 +231,6 @@ class UniffiRecordingHistoryAdapter internal constructor(
         return HistoryRecordingSummary(response.id)
     }
 
-    override suspend fun updateTranscript(
-        historyId: String,
-        segments: List<TranscriptSegment>,
-    ) {
-        checkpointTranscript(historyId, segments)
-    }
-
     override suspend fun updateTitle(historyId: String, title: String) {
         require(historyId.isNotBlank()) { "History ID must not be blank." }
         withContext(ioDispatcher) {
@@ -334,27 +324,20 @@ class UniffiRecordingHistoryAdapter internal constructor(
         onLocalChange()
     }
 
-    override suspend fun createSnapshot(historyId: String, reason: TranscriptSnapshotReason) {
-        withContext(ioDispatcher) {
-            val segments = bindings.loadTranscript(appDataDir, historyId)
-                .orEmpty()
-                .map(FfiTranscriptSegment::toApplication)
-            bindings.createSnapshot(appDataDir, FfiHistoryCreateTranscriptSnapshotRequestV1(historyId, reason.toFfi(), segments.map(TranscriptSegment::toFfi)))
+    override suspend fun commitTranscriptChange(
+        historyId: String,
+        reason: TranscriptSnapshotReason,
+        baseSegments: List<TranscriptSegment>,
+        segments: List<TranscriptSegment>,
+    ): CommitTranscriptEditResult {
+        val result = withContext(ioDispatcher) {
+            bindings.commitTranscriptChange(
+                appDataDir, historyId, reason.toFfi(),
+                baseSegments.map(TranscriptSegment::toFfi), segments.map(TranscriptSegment::toFfi),
+            ).toApplication()
         }
-    }
-
-    override suspend fun commitTranscript(historyId: String, baseSegments: List<TranscriptSegment>, segments: List<TranscriptSegment>) {
-        withContext(ioDispatcher) {
-            when (val result = bindings.commitTranscriptEdit(appDataDir, FfiHistoryCommitTranscriptEditRequestV1(historyId, "android-llm", baseSegments.map(TranscriptSegment::toFfi), segments.map(TranscriptSegment::toFfi)))) {
-                FfiHistoryCommitTranscriptEditResultV1.Unchanged,
-                is FfiHistoryCommitTranscriptEditResultV1.Committed,
-                -> Unit
-                is FfiHistoryCommitTranscriptEditResultV1.Conflict -> {
-                    throw LlmTaskException(LlmFailureCategory.INVALID_RESPONSE)
-                }
-            }
-        }
-        onLocalChange()
+        if (result is CommitTranscriptEditResult.Committed) onLocalChange()
+        return result
     }
 }
 
@@ -417,20 +400,6 @@ private fun HistorySortOrder.toFfi() = when (this) {
     HistorySortOrder.DURATION_ASC -> FfiHistoryWorkspaceSortOrderV1.DURATION_ASC
     HistorySortOrder.TITLE_ASC -> FfiHistoryWorkspaceSortOrderV1.TITLE_ASC
 }
-
-private fun FfiTranscriptSnapshotMetadataV1.toApplication() = TranscriptSnapshot(
-    id = id,
-    historyId = historyId,
-    reason = when (reason) {
-        FfiTranscriptSnapshotReasonV1.POLISH -> TranscriptSnapshotReason.POLISH
-        FfiTranscriptSnapshotReasonV1.TRANSLATE -> TranscriptSnapshotReason.TRANSLATE
-        FfiTranscriptSnapshotReasonV1.RETRANSCRIBE -> TranscriptSnapshotReason.RETRANSCRIBE
-        FfiTranscriptSnapshotReasonV1.RESTORE -> TranscriptSnapshotReason.RESTORE
-        FfiTranscriptSnapshotReasonV1.MANUAL_EDIT -> TranscriptSnapshotReason.MANUAL_EDIT
-    },
-    createdAtEpochMillis = createdAt.toLongChecked("Snapshot timestamp"),
-    segmentCount = segmentCount.toLongChecked("Snapshot segment count"),
-)
 
 private fun ULong.toLongChecked(label: String): Long {
     require(this <= Long.MAX_VALUE.toULong()) { "$label exceeds the Android Long range." }

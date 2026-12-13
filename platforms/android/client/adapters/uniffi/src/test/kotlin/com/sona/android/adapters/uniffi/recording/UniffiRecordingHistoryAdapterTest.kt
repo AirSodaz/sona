@@ -1,5 +1,7 @@
 package com.sona.android.adapters.uniffi.recording
 
+import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditResultV1
+import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1
 import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.HistoryItemKind
 import com.sona.android.application.library.HistoryItemStatus
@@ -106,7 +108,7 @@ class UniffiRecordingHistoryAdapterTest {
         val adapter = UniffiRecordingHistoryAdapter("C:/app-data", bindings)
         val segment = fullSegment()
 
-        val draft = adapter.createLiveDraft(CreateLiveDraftRequest("recording-1", "wav"))
+        val draft = adapter.createLiveDraft(CreateLiveDraftRequest("recording-1", "wav", projectId = "project-a"))
         adapter.checkpointTranscript("history-1", listOf(segment))
         val summary = adapter.completeLiveDraft(
             CompleteLiveDraftRequest("history-1", listOf(segment), durationMillis = 2_500),
@@ -127,7 +129,7 @@ class UniffiRecordingHistoryAdapterTest {
         assertEquals("C:/app-data", bindings.createAppDataDir)
         assertEquals("recording-1", create.id)
         assertEquals("wav", create.audioExtension)
-        assertNull(create.projectId)
+        assertEquals("project-a", create.projectId)
         assertNull(create.icon)
         assertEquals("history-1", checkpoint.historyId)
         assertEquals("segment-1", checkpoint.segments.single().id)
@@ -327,6 +329,14 @@ class UniffiRecordingHistoryAdapterTest {
     )
 
     private inner class FakeHistoryBindings : UniffiHistoryBindings {
+        override suspend fun commitTranscriptChange(
+            appDataDir: String,
+            historyId: String,
+            reason: FfiTranscriptSnapshotReasonV1,
+            baseSegments: List<FfiTranscriptSegment>,
+            segments: List<FfiTranscriptSegment>,
+        ): FfiHistoryCommitTranscriptEditResultV1 = error("Unexpected transcript change")
+
         var createAppDataDir: String? = null
         var createRequest: FfiHistoryCreateLiveDraftRequestV1? = null
         var updateRequest: FfiHistoryUpdateTranscriptRequestV1? = null

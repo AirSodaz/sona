@@ -935,4 +935,19 @@
     <string name="transcript_copy_all">Copy full transcript</string>
     <string name="transcript_share_all">Share transcript</string>
     <string name="transcript_copied_notice">Copied to clipboard</string>
+    <string name="history_snapshot_preview">View snapshot</string>
+    <string name="history_snapshot_changes">Changes (%1$d)</string>
+    <string name="history_restore_rows">Restore selected (%1$d)</string>
+    <string name="history_restore_all">Restore entire snapshot</string>
+    <string name="history_snapshot_confirm">The current transcript will be saved as a snapshot before the changes are applied.</string>
+    <string name="history_snapshot_conflict">The transcript changed. The latest version was loaded instead of restoring.</string>
+    <string name="history_select_all">Select all</string>
+    <string name="history_diff_current">Current</string>
+    <string name="history_diff_snapshot">Snapshot</string>
+    <string name="history_diff_added">Added · remove on restore</string>
+    <string name="history_diff_removed">Deleted · bring back</string>
+    <string name="history_diff_modified">Modified</string>
+    <string name="library_import_not_queued">Files not queued: %1$d. %2$s</string>
+    <string name="project_move_earlier">Move earlier</string>
+    <string name="project_move_later">Move later</string>
 </resources>

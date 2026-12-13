@@ -347,6 +347,66 @@ pub(crate) async fn create_history_transcript_snapshot_v1(
     .map(Into::into)
 }
 
+fn transcript_diff(
+    snapshot: Vec<FfiTranscriptSegment>,
+    current: Vec<FfiTranscriptSegment>,
+) -> SonaCoreBindingResult<Vec<sona_core::history::TranscriptDiffRow>> {
+    use sona_core::history::transcript_diff::build_transcript_diff;
+    Ok(build_transcript_diff(
+        history_transcript_segments_from_ffi(snapshot).map_err(history_input_error)?,
+        history_transcript_segments_from_ffi(current).map_err(history_input_error)?,
+    )
+    .rows)
+}
+
+pub(crate) fn build_transcript_diff_v1(
+    snapshot: Vec<FfiTranscriptSegment>,
+    current: Vec<FfiTranscriptSegment>,
+) -> SonaCoreBindingResult<Vec<crate::FfiTranscriptDiffRowV1>> {
+    Ok(transcript_diff(snapshot, current)?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+pub(crate) fn restore_transcript_diff_rows_v1(
+    snapshot: Vec<FfiTranscriptSegment>,
+    current: Vec<FfiTranscriptSegment>,
+    selected_row_ids: Vec<String>,
+) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
+    use sona_core::history::transcript_diff::restore_transcript_diff_rows;
+    let rows = transcript_diff(snapshot, current)?;
+    Ok(history_transcript_segments_to_ffi(
+        restore_transcript_diff_rows(rows, selected_row_ids),
+    ))
+}
+
+// Unlike successive autosaves in a manual editing session, each completed operation
+// needs its own undo point. SQLite checks the baseline and writes both records atomically.
+pub(crate) async fn commit_history_transcript_change_v1(
+    context: impl Into<ContextSource>,
+    history_id: String,
+    reason: crate::FfiTranscriptSnapshotReasonV1,
+    base_segments: Vec<FfiTranscriptSegment>,
+    edited_segments: Vec<FfiTranscriptSegment>,
+) -> SonaCoreBindingResult<FfiHistoryCommitTranscriptEditResultV1> {
+    use sona_core::history::HistoryIdGenerator;
+    let request = HistoryCommitTranscriptEditRequest {
+        history_id,
+        edit_session_id: UuidGenerator.generate_id(),
+        reason: Some(reason.into()),
+        base_segments: history_transcript_segments_from_ffi(base_segments)
+            .map_err(history_input_error)?,
+        edited_segments: history_transcript_segments_from_ffi(edited_segments)
+            .map_err(history_input_error)?,
+    };
+    run_typed_mutation(context, move |service| {
+        service.commit_transcript_edit(request)
+    })
+    .await
+    .map(Into::into)
+}
+
 pub(crate) fn apply_transcript_edit_v1(
     segments: Vec<FfiTranscriptSegment>,
     operation: FfiTranscriptEditOperationV1,
@@ -720,6 +780,100 @@ mod tests {
                 .starts_with("Invalid history mutation: import source file")
         );
         assert!(!dir.path().join("sona.db").exists());
+    }
+
+    #[tokio::test]
+    async fn selective_restore_preserves_other_edits_and_snapshots_only_successful_changes() {
+        use crate::history_query_bridge::{
+            list_history_transcript_snapshots_v1, load_history_transcript_snapshot_v1,
+            load_history_transcript_v1,
+        };
+        use crate::{
+            FfiHistoryCommitTranscriptEditResultV1 as Commit, FfiTranscriptDiffStatusV1 as Status,
+            FfiTranscriptSnapshotReasonV1 as Reason,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_data_dir(&dir);
+        let id = "versions".to_string();
+        create_history_live_draft_json(
+            app.clone(),
+            json!({"id": id, "audioExtension": "wav"}).to_string(),
+        )
+        .await
+        .unwrap();
+        complete_history_live_draft_json(
+            app.clone(),
+            json!({"historyId": id,"duration": 2.0,"segments": [
+                {"id":"a","text":"one","start":0.0,"end":1.0,"isFinal":true},
+                {"id":"b","text":"two","start":1.0,"end":2.0,"isFinal":true}
+            ]})
+            .to_string(),
+        )
+        .await
+        .unwrap();
+        let original = load_history_transcript_v1(app.clone(), id.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut translated = original.clone();
+        translated[0].translation = Some("一".into());
+        translated[1].translation = Some("二".into());
+        let commit = |reason, base, next| {
+            super::commit_history_transcript_change_v1(app.clone(), id.clone(), reason, base, next)
+        };
+        assert!(
+            matches!(commit(Reason::Translate, original.clone(), translated.clone()).await.unwrap(), Commit::Committed {snapshot, ..} if snapshot.reason == Reason::Translate)
+        );
+        let rows = super::build_transcript_diff_v1(original.clone(), translated.clone()).unwrap();
+        assert_eq!(rows[0].status, Status::Modified);
+        assert_eq!(
+            (rows[0].snapshot_index, rows[0].current_index),
+            (Some(0), Some(0))
+        );
+        let restored = super::restore_transcript_diff_rows_v1(
+            original.clone(),
+            translated.clone(),
+            vec![rows[0].id.clone()],
+        )
+        .unwrap();
+        assert_eq!(restored, vec![original[0].clone(), translated[1].clone()]);
+        let Commit::Committed { snapshot, .. } =
+            commit(Reason::Restore, translated.clone(), restored.clone())
+                .await
+                .unwrap()
+        else {
+            panic!("restore failed")
+        };
+        assert_eq!(snapshot.reason, Reason::Restore);
+        let undo = load_history_transcript_snapshot_v1(app.clone(), id.clone(), snapshot.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(undo.segments, translated);
+        assert!(matches!(
+            commit(Reason::Restore, translated, original).await.unwrap(),
+            Commit::Conflict { .. }
+        ));
+        assert!(matches!(
+            commit(Reason::Restore, restored.clone(), restored.clone())
+                .await
+                .unwrap(),
+            Commit::Unchanged
+        ));
+        assert_eq!(
+            load_history_transcript_v1(app.clone(), id.clone())
+                .await
+                .unwrap()
+                .unwrap(),
+            restored
+        );
+        assert_eq!(
+            list_history_transcript_snapshots_v1(app, id)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]

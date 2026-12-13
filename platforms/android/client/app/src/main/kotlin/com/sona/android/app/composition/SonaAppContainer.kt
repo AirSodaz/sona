@@ -328,12 +328,7 @@ class SonaAppContainer(context: Context) {
         recordingIds = recordingIds,
         jobs = audioImportJobs,
     )
-    val scheduleAudioRetranscription = ScheduleAudioRetranscription(
-        recognitionSettings = recognitionSettingsRepository,
-        batchCredentials = batchCredentialRepository,
-        recordingIds = recordingIds,
-        jobs = audioImportJobs,
-    )
+    val scheduleAudioRetranscription = ScheduleAudioRetranscription(scheduleAudioImport)
     val audioImportJobState = audioImportJobs.state
     val audioImportJobsController = audioImportJobs
     internal val workerFactory = SonaWorkerFactory(
