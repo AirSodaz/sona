@@ -599,20 +599,32 @@ impl Database {
     fn register_connection_functions(conn: &Connection) -> Result<(), DatabaseError> {
         let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
         conn.create_scalar_function("sona_workspace_matches", 4, flags, |context| {
-            let title = context.get::<String>(0)?;
-            let preview_text = context.get::<String>(1)?;
-            let search_content = context.get::<String>(2)?;
-            let normalized_query = context.get::<String>(3)?;
+            let text = |index| {
+                let value = context.get_raw(index);
+                value.as_str().map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        index,
+                        value.data_type(),
+                        Box::new(error),
+                    )
+                })
+            };
+            let normalized_query = text(3)?;
             #[cfg(test)]
-            run_workspace_match_test_hook(&normalized_query);
-            Ok(i64::from(
-                sona_core::history::workspace_query::workspace_search_fields_match(
-                    &title,
-                    &preview_text,
-                    &search_content,
-                    &normalized_query,
-                ),
-            ))
+            run_workspace_match_test_hook(normalized_query);
+            // SQLite invalidates auxiliary data when the bound query changes.
+            let pattern = context.get_or_create_aux(3, |_| {
+                Ok::<_, std::convert::Infallible>(
+                    sona_core::history::workspace_query::WorkspaceSearchPattern::from_normalized(
+                        normalized_query,
+                    ),
+                )
+            })?;
+            Ok(i64::from(pattern.matches_fields(
+                text(0)?,
+                text(1)?,
+                text(2)?,
+            )))
         })?;
         conn.create_scalar_function("sona_workspace_title_key", 1, flags, |context| {
             let title = context.get::<String>(0)?;

@@ -83,18 +83,13 @@ fn query_workspace_items_impl(
         .filter(|item| matches_scope(item, &request.scope))
         .collect::<Vec<_>>();
     let summary = summarize_items(&scoped_items);
-    let normalized_query = normalize_workspace_search_text(&request.query);
-    let has_query = !normalized_query.text.is_empty();
+    let pattern = WorkspaceSearchPattern::from_normalized(
+        &normalize_workspace_search_text(&request.query).text,
+    );
 
     let mut filtered_entries = scoped_items
         .into_iter()
         .filter_map(|item| {
-            let search_match = if has_query {
-                Some(workspace_item_search_match(&item, &normalized_query.text)?)
-            } else {
-                None
-            };
-
             if !matches_filter_type(&item, request.filter_type) {
                 return None;
             }
@@ -103,6 +98,11 @@ fn query_workspace_items_impl(
                 return None;
             }
 
+            let search_match = if pattern.chars.is_empty() {
+                None
+            } else {
+                Some(pattern.item_match(&item)?)
+            };
             Some((item, search_match))
         })
         .collect::<Vec<_>>();
@@ -263,60 +263,115 @@ struct WorkspaceMatchRange {
 }
 
 pub fn normalize_workspace_search_text(value: &str) -> NormalizedSearchText {
-    let mut normalized = String::new();
-    let mut raw_segments: Vec<NormalizedRawSegment> = Vec::new();
-    let mut raw_utf16_offset = 0;
+    let mut text = String::with_capacity(value.len());
+    let mut raw_segments = Vec::new();
+    scan_field(value, |ch, span| {
+        text.push(ch);
+        raw_segments.push(span);
+        false
+    });
+    NormalizedSearchText { text, raw_segments }
+}
 
-    for (raw_start, char) in value.char_indices() {
-        let raw_end = raw_start + char.len_utf8();
-        let raw_utf16_start = raw_utf16_offset;
-        raw_utf16_offset += char.len_utf16();
-        let raw_utf16_end = raw_utf16_offset;
-        let nfkc = char.to_string().nfkc().collect::<String>();
-        for normalized_char in nfkc
-            .chars()
-            .map(map_compatibility_char)
-            .flat_map(|mapped| mapped.to_lowercase())
-        {
-            if normalized_char.is_whitespace() {
-                if normalized.is_empty() {
-                    continue;
-                }
-                if normalized.ends_with(' ') {
-                    if let Some(last) = raw_segments.last_mut() {
-                        last.byte_end = raw_end;
-                        last.utf16_end = raw_utf16_end;
-                    }
-                    continue;
-                }
-                normalized.push(' ');
-                raw_segments.push(NormalizedRawSegment {
-                    byte_start: raw_start,
-                    byte_end: raw_end,
-                    utf16_start: raw_utf16_start,
-                    utf16_end: raw_utf16_end,
-                });
-                continue;
-            }
-
-            normalized.push(normalized_char);
-            raw_segments.push(NormalizedRawSegment {
-                byte_start: raw_start,
-                byte_end: raw_end,
-                utf16_start: raw_utf16_start,
-                utf16_end: raw_utf16_end,
-            });
+// Preserve per-scalar NFKC: composing adjacent scalars would change both
+// legacy matching and the UTF-16 offsets used by the frontend.
+fn fold_search_char(ch: char, mut emit: impl FnMut(char)) {
+    match ch {
+        ch if ch.is_ascii() => emit(ch.to_ascii_lowercase()),
+        // Unified ideographs are already normalized (unlike compatibility ideographs).
+        '\u{4e00}'..='\u{9fff}' => emit(ch),
+        // Common transcript punctuation whose compatibility fold is a single ASCII scalar.
+        '\u{3002}' | '\u{ff0c}' | '\u{3001}' | '\u{ff1f}' | '\u{ff01}' => {
+            emit(map_compatibility_char(ch))
         }
+        _ => ch
+            .nfkc()
+            .map(map_compatibility_char)
+            .flat_map(char::to_lowercase)
+            .for_each(emit),
+    }
+}
+
+// Delay whitespace until the next non-space scalar. This both trims the ends
+// and lets one normalized space cover its entire original run.
+fn scan_field(value: &str, mut visit: impl FnMut(char, NormalizedRawSegment) -> bool) -> bool {
+    let mut started = false;
+    let mut space: Option<NormalizedRawSegment> = None;
+    let mut utf16_start = 0;
+    for (byte_start, ch) in value.char_indices() {
+        let utf16_end = utf16_start + ch.len_utf16();
+        let span = NormalizedRawSegment {
+            byte_start,
+            byte_end: byte_start + ch.len_utf8(),
+            utf16_start,
+            utf16_end,
+        };
+        let mut done = false;
+        fold_search_char(ch, |folded| {
+            if done {
+                return;
+            }
+            if folded.is_whitespace() {
+                if started {
+                    let run = space.get_or_insert_with(|| span.clone());
+                    run.byte_end = span.byte_end;
+                    run.utf16_end = span.utf16_end;
+                }
+            } else {
+                started = true;
+                done =
+                    space.take().is_some_and(|run| visit(' ', run)) || visit(folded, span.clone());
+            }
+        });
+        if done {
+            return true;
+        }
+        utf16_start = utf16_end;
+    }
+    false
+}
+
+// KMP prefix lengths let us stop on the first hit, including overlapping
+// prefixes and partial matches inside a single scalar's NFKC expansion.
+pub struct WorkspaceSearchPattern {
+    chars: Vec<char>,
+    prefix: Vec<usize>,
+}
+
+impl WorkspaceSearchPattern {
+    pub fn from_normalized(query: &str) -> Self {
+        let chars: Vec<_> = query.chars().collect();
+        let mut pattern = Self {
+            prefix: vec![0; chars.len()],
+            chars,
+        };
+        for i in 1..pattern.chars.len() {
+            pattern.prefix[i] = pattern.advance(pattern.prefix[i - 1], pattern.chars[i]);
+        }
+        pattern
     }
 
-    if normalized.ends_with(' ') {
-        normalized.pop();
-        raw_segments.pop();
+    pub fn matches_fields(&self, title: &str, preview_text: &str, search_content: &str) -> bool {
+        [title, preview_text, search_content]
+            .into_iter()
+            .any(|value| self.matches(value, |_| {}))
     }
 
-    NormalizedSearchText {
-        text: normalized,
-        raw_segments,
+    fn advance(&self, mut matched: usize, ch: char) -> usize {
+        while matched > 0 && self.chars[matched] != ch {
+            matched = self.prefix[matched - 1];
+        }
+        matched + usize::from(self.chars[matched] == ch)
+    }
+
+    fn matches(&self, value: &str, mut observe: impl FnMut(NormalizedRawSegment)) -> bool {
+        let mut matched = 0;
+        !self.chars.is_empty()
+            && scan_field(value, |ch, span| {
+                observe(span);
+                matched = self.advance(matched, ch);
+                matched == self.chars.len()
+            })
     }
 }
 
@@ -361,17 +416,19 @@ fn map_punctuation(value: char) -> Option<char> {
     })
 }
 
-fn find_match_range(value: &str, normalized_query: &str) -> Option<WorkspaceMatchRange> {
-    if normalized_query.is_empty() {
+fn find_match_range(value: &str, pattern: &WorkspaceSearchPattern) -> Option<WorkspaceMatchRange> {
+    // Only the last query-length spans can contribute to the first hit.
+    let mut spans = std::collections::VecDeque::new();
+    if !pattern.matches(value, |span| {
+        if spans.len() == pattern.chars.len() {
+            spans.pop_front();
+        }
+        spans.push_back(span);
+    }) {
         return None;
     }
-
-    let normalized = normalize_workspace_search_text(value);
-    let match_start_byte = normalized.text.find(normalized_query)?;
-    let match_start = normalized.text[..match_start_byte].chars().count();
-    let match_end = match_start + normalized_query.chars().count() - 1;
-    let start_segment = normalized.raw_segments.get(match_start)?;
-    let end_segment = normalized.raw_segments.get(match_end)?;
+    let start_segment = spans.front()?;
+    let end_segment = spans.back()?;
     Some(WorkspaceMatchRange {
         byte_start: start_segment.byte_start,
         byte_end: end_segment.byte_end,
@@ -456,9 +513,11 @@ pub fn workspace_search_fields_match(
     search_content: &str,
     normalized_query: &str,
 ) -> bool {
-    find_match_range(title, normalized_query).is_some()
-        || find_match_range(preview_text, normalized_query).is_some()
-        || find_match_range(search_content, normalized_query).is_some()
+    WorkspaceSearchPattern::from_normalized(normalized_query).matches_fields(
+        title,
+        preview_text,
+        search_content,
+    )
 }
 
 pub fn workspace_title_sort_key(value: &str) -> String {
@@ -469,35 +528,33 @@ pub fn workspace_item_search_match(
     item: &HistoryItemRecord,
     normalized_query: &str,
 ) -> Option<HistoryWorkspaceItemSearchMatch> {
-    let title_match = find_match_range(&item.title, normalized_query);
-    let preview_match = find_match_range(&item.preview_text, normalized_query);
-    let search_content_match = find_match_range(&item.search_content, normalized_query);
+    WorkspaceSearchPattern::from_normalized(normalized_query).item_match(item)
+}
 
-    if title_match.is_none() && preview_match.is_none() && search_content_match.is_none() {
-        return None;
+impl WorkspaceSearchPattern {
+    pub fn item_match(&self, item: &HistoryItemRecord) -> Option<HistoryWorkspaceItemSearchMatch> {
+        let title_match = find_match_range(&item.title, self);
+        // Titles take priority for the match label, but preview text wins for
+        // the snippet. Never scan a long transcript when its preview matched.
+        let (source_text, display_range, field) =
+            if let Some(range) = find_match_range(&item.preview_text, self) {
+                (item.preview_text.as_str(), range, "previewText")
+            } else if let Some(range) = find_match_range(&item.search_content, self) {
+                (item.search_content.as_str(), range, "searchContent")
+            } else {
+                (item.title.as_str(), title_match.clone()?, "title")
+            };
+        let matched_field = if title_match.is_some() {
+            "title"
+        } else {
+            field
+        };
+        Some(HistoryWorkspaceItemSearchMatch {
+            matched_field: matched_field.to_string(),
+            title_match: title_match.map(|range| range.display_range),
+            display_snippet: build_snippet(source_text, &display_range, DEFAULT_SNIPPET_LENGTH),
+        })
     }
-
-    let matched_field = if title_match.is_some() {
-        "title"
-    } else if preview_match.is_some() {
-        "previewText"
-    } else {
-        "searchContent"
-    };
-
-    let (source_text, display_range) = if let Some(range) = preview_match.clone() {
-        (item.preview_text.as_str(), range)
-    } else if let Some(range) = search_content_match.clone() {
-        (item.search_content.as_str(), range)
-    } else {
-        (item.title.as_str(), title_match.clone()?)
-    };
-
-    Some(HistoryWorkspaceItemSearchMatch {
-        matched_field: matched_field.to_string(),
-        title_match: title_match.map(|range| range.display_range),
-        display_snippet: build_snippet(source_text, &display_range, DEFAULT_SNIPPET_LENGTH),
-    })
 }
 
 #[cfg(test)]
