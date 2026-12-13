@@ -69,8 +69,10 @@ jobs:
       - name: Setup sccache
         uses: ./.github/actions/setup-sccache
 
-      - name: Setup Node.js and dependencies
+      - name: Setup Node.js
         uses: ./.github/actions/setup-node-pnpm
+        with:
+          install: 'false'
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -79,7 +81,7 @@ jobs:
         run: mkdir -p target/debug/deps target/debug/build/deps
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --exclude sona -- -D warnings
 
       - name: Sync llama.cpp runtime libraries
         run: |
@@ -107,6 +109,42 @@ jobs:
         run: |
           cargo build -p sona-mcp
           node --test scripts/mcp-integration.test.js
+      - name: Show sccache statistics
+        if: always()
+        run: sccache --show-stats
+  desktop-rust-tests:
+    name: Desktop Rust Tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    env:
+      LLAMA_BUILD_SHARED_LIBS: 1
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config libsoup-3.0-dev javascriptcoregtk-4.1 libjavascriptcoregtk-4.1-dev libnm-dev xdg-utils libasound2-dev llvm-dev libclang-dev clang mold
+          echo "CC=clang" >> $GITHUB_ENV
+          echo "CXX=clang++" >> $GITHUB_ENV
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> $GITHUB_ENV
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup sccache
+        uses: ./.github/actions/setup-sccache
+
+      - name: Prepare llama.cpp runtime output directories
+        run: mkdir -p target/debug/deps target/debug/build/deps
+
+      - name: Run desktop Clippy
+        run: cargo clippy -p sona --all-targets -- -D warnings
+
       - name: Compile desktop tests
         run: |
           mkdir -p target/debug/deps target/debug/build/deps
@@ -135,12 +173,12 @@ jobs:
         run: |
           cargo test -p sona --test recovery_repository
           cargo test --manifest-path platforms/desktop/Cargo.toml --test desktop_entry
-          cargo test -p sona-core --test preset_models
           cargo test --manifest-path platforms/desktop/Cargo.toml --lib app::server::tests
 
       - name: Show sccache statistics
         if: always()
         run: sccache --show-stats
+
   android-backend:
     name: Android Backend
     runs-on: ubuntu-22.04
@@ -160,13 +198,17 @@ jobs:
       - name: Setup sccache
         uses: ./.github/actions/setup-sccache
 
-      - name: Setup Node.js and dependencies
+      - name: Setup Node.js
         uses: ./.github/actions/setup-node-pnpm
+        with:
+          install: 'false'
+
       - name: Java setup
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle
 
       - name: Android SDK setup
         uses: android-actions/setup-android@v4

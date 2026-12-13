@@ -26,7 +26,7 @@ runs:
       uses: actions/cache@v6
       with:
         path: sherpa-onnx-v${{ inputs.version }}-*
-        key: ${{ inputs.cache-key != '' && inputs.cache-key || format('sherpa-onnx-{0}-{1}-{2}', inputs.version, runner.os, runner.arch) }}
+        key: ${{ inputs.cache-key != '' && inputs.cache-key || format('sherpa-onnx-{0}-{1}-{2}', inputs.version, runner.os, contains(inputs.target, 'aarch64-pc-windows-msvc') && 'ARM64' || runner.arch) }}
 
     - name: Download and extract sherpa-onnx (Linux)
       if: runner.os == 'Linux' && steps.cache-sherpa.outputs.cache-hit != 'true'

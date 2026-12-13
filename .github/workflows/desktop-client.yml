@@ -93,7 +93,6 @@ jobs:
           version: ${{ env.SHERPA_ONNX_VERSION }}
           tag: ${{ env.SHERPA_ONNX_TAG }}
           target: ${{ matrix.args }}
-          cache-key: sherpa-onnx-${{ env.SHERPA_ONNX_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ strategy.job-index }}
 
       - name: Configure Windows build environment
         if: startsWith(matrix.platform, 'windows')

@@ -98,6 +98,17 @@ test('Android Gradle dependencies stay aligned across modules and Cargo', () => 
     'Android app rustls-platform-verifier must match Cargo.lock rustls-platform-verifier-android',
   );
 });
+test('sherpa-onnx cache keys follow the downloaded binary architecture', () => {
+  const setupSherpaAction = read('.github', 'actions', 'setup-sherpa-onnx', 'action.yml');
+  const desktopCi = read('.github', 'workflows', 'desktop-client.yml');
+
+  assert.match(
+    setupSherpaAction,
+    /contains\(inputs\.target, 'aarch64-pc-windows-msvc'\) && 'ARM64' \|\| runner\.arch/u,
+  );
+  assert.doesNotMatch(desktopCi, /cache-key:.*strategy\.job-index/u);
+});
+
 test('CUDA addon dependency versions stay aligned across workflow and scripts', () => {
   const cargoToml = read('Cargo.toml');
   const desktopCi = read('.github', 'workflows', 'desktop-client.yml');
