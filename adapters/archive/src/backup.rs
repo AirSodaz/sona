@@ -936,7 +936,7 @@ fn validate_snapshot_set(
                 "Backup snapshot set is missing its index: {history_id}"
             ))
         })?;
-        let metadata: Vec<TranscriptSnapshotMetadata> = serde_json::from_value(index.clone())
+        let metadata: Vec<TranscriptSnapshotMetadata> = Deserialize::deserialize(index)
             .map_err(|error| invalid_backup(format!("Malformed backup JSON: {error}")))?;
         let mut expected_ids = HashSet::new();
 
@@ -958,7 +958,7 @@ fn validate_snapshot_set(
                     "Backup is missing indexed snapshot record: {snapshot_id}"
                 ))
             })?;
-            let record: TranscriptSnapshotRecord = serde_json::from_value((*record_value).clone())
+            let record: TranscriptSnapshotRecord = Deserialize::deserialize(*record_value)
                 .map_err(|error| invalid_backup(format!("Malformed backup JSON: {error}")))?;
             if record.metadata != expected_metadata {
                 return Err(invalid_backup(format!(
@@ -1481,7 +1481,9 @@ fn json_bytes<T: Serialize + ?Sized>(
     path: &str,
     value: &T,
 ) -> Result<(String, Vec<u8>), BackupError> {
-    serde_json::to_vec_pretty(value)
+    // Archive entries are machine-readable. Indentation would count against
+    // the JSON byte budget and be compressed and decoded on every pass.
+    serde_json::to_vec(value)
         .map(|bytes| (path.to_string(), bytes))
         .map_err(|error| BackupError::Archive(error.to_string()))
 }

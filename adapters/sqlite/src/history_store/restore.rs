@@ -1,8 +1,10 @@
+use serde::Deserialize;
 use sona_core::history::transcript_payload::normalize_history_transcript_segments;
 use sona_core::history::{
     HistoryBackupSnapshot, HistoryItemRecord, HistoryItemStatus, TranscriptSnapshotMetadata,
     TranscriptSnapshotReason, TranscriptSnapshotRecord,
 };
+use sona_core::transcription::transcript::{TranscriptSegment, normalize_transcript_segments};
 use std::collections::{HashMap, HashSet};
 
 use crate::DatabaseError;
@@ -64,10 +66,16 @@ pub(crate) fn prepare_history_restore(
             .strip_suffix(".json")
             .filter(|id| item_ids.contains(*id))
             .ok_or_else(|| format!("Backup transcript is orphaned: {file_name}"))?;
-        let normalized = normalize_history_transcript_segments(value.clone())
-            .map_err(|error| error.to_string())?;
-        let serialized =
-            serde_json::to_string(&normalized.segments).map_err(|error| error.to_string())?;
+        // Borrow canonical files. Only legacy documents need an owned tree for field repair.
+        let segments = match Vec::<TranscriptSegment>::deserialize(value) {
+            Ok(segments) => normalize_transcript_segments(segments),
+            Err(_) => {
+                normalize_history_transcript_segments(value.clone())
+                    .map_err(|error| error.to_string())?
+                    .segments
+            }
+        };
+        let serialized = serde_json::to_string(&segments).map_err(|error| error.to_string())?;
         if transcripts
             .insert(history_id.to_string(), serialized)
             .is_some()
@@ -116,7 +124,7 @@ pub(crate) fn prepare_history_restore(
         .collect();
 
     let mut indexes: HashMap<String, Vec<TranscriptSnapshotMetadata>> = HashMap::new();
-    let mut records: HashMap<(String, String), TranscriptSnapshotRecord> = HashMap::new();
+    let mut records = HashMap::new();
     for (relative_path, value) in &snapshot.snapshot_files {
         let parts = relative_path.split('/').collect::<Vec<_>>();
         if parts.len() != 3 || parts[0] != "versions" || !item_ids.contains(parts[1]) {
@@ -134,7 +142,7 @@ pub(crate) fn prepare_history_restore(
         }
         if parts[2] == "index.json" {
             let metadata: Vec<TranscriptSnapshotMetadata> =
-                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+                Deserialize::deserialize(value).map_err(|error| error.to_string())?;
             if indexes.insert(history_id.to_string(), metadata).is_some() {
                 return Err(format!("Backup snapshot index is invalid: {relative_path}"));
             }
@@ -151,10 +159,8 @@ pub(crate) fn prepare_history_restore(
                 "Backup transcript snapshot path is invalid: {relative_path}"
             ));
         }
-        let record: TranscriptSnapshotRecord =
-            serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
         if records
-            .insert((history_id.to_string(), snapshot_id.to_string()), record)
+            .insert((history_id.to_owned(), snapshot_id.to_owned()), value)
             .is_some()
         {
             return Err(format!(
@@ -163,42 +169,53 @@ pub(crate) fn prepare_history_restore(
         }
     }
 
-    let mut indexed_records = HashSet::new();
     let mut prepared_snapshots = Vec::new();
     for item in &snapshot.items {
         let Some(metadata_list) = indexes.remove(&item.id) else {
             continue;
         };
+        let mut indexed_records = HashSet::new();
         for metadata in metadata_list {
             let safe_id = ensure_safe_file_name(&metadata.id, "Transcript snapshot ID")
                 .map_err(|error| error.to_string())?;
             let key = (item.id.clone(), metadata.id.clone());
             if safe_id != metadata.id
                 || metadata.history_id != item.id
-                || !indexed_records.insert(key.clone())
+                || !indexed_records.insert(metadata.id.clone())
             {
                 return Err(format!(
                     "Backup transcript snapshot metadata is invalid: {}",
                     metadata.id
                 ));
             }
-            let record = records.remove(&key).ok_or_else(|| {
+            let value = records.remove(&key).ok_or_else(|| {
                 format!(
                     "Backup transcript snapshot record is missing: {}",
                     metadata.id
                 )
             })?;
+            // Decode one record at a time, in index order, rather than holding a second
+            // typed copy of every version alongside the backup and serialized output.
+            let record =
+                TranscriptSnapshotRecord::deserialize(value).map_err(|error| error.to_string())?;
             if record.metadata != metadata {
                 return Err(format!(
                     "Backup transcript snapshot metadata does not match: {}",
                     metadata.id
                 ));
             }
-            let normalized = normalize_history_transcript_segments(
-                serde_json::to_value(&record.segments).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
-            if metadata.segment_count != normalized.segments.len() as u64 {
+            // A finite JSON number can still overflow an f32. Preserve the old
+            // JSON null conversion and schema checks for those unusual records.
+            let segments = if record.segments.iter().all(finite_snapshot_fields) {
+                normalize_transcript_segments(record.segments)
+            } else {
+                normalize_history_transcript_segments(
+                    serde_json::to_value(record.segments).map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?
+                .segments
+            };
+            if metadata.segment_count != segments.len() as u64 {
                 return Err(format!(
                     "Backup transcript snapshot segment count does not match: {}",
                     metadata.id
@@ -214,7 +231,7 @@ pub(crate) fn prepare_history_restore(
                 segment_count: i64::try_from(metadata.segment_count).map_err(|_| {
                     "Transcript snapshot segment count exceeds SQLite range.".to_string()
                 })?,
-                segments_json: serde_json::to_string(&normalized.segments)
+                segments_json: serde_json::to_string(&segments)
                     .map_err(|error| error.to_string())?,
             });
         }
@@ -228,6 +245,24 @@ pub(crate) fn prepare_history_restore(
         summaries,
         snapshots: prepared_snapshots,
     })
+}
+
+fn finite_snapshot_fields(segment: &TranscriptSegment) -> bool {
+    segment
+        .timestamps
+        .iter()
+        .chain(&segment.durations)
+        .flatten()
+        .all(|v| v.is_finite())
+        && segment
+            .speaker
+            .as_ref()
+            .and_then(|s| s.score)
+            .is_none_or(f32::is_finite)
+        && segment
+            .speaker_attribution
+            .as_ref()
+            .is_none_or(|a| a.candidates.iter().all(|c| c.score.is_finite()))
 }
 
 pub(super) fn transcript_snapshot_reason_str(reason: TranscriptSnapshotReason) -> &'static str {

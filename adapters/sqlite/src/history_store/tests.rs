@@ -2489,3 +2489,45 @@ fn measure_history_library_sync() {
         64 * (8 + 1 + 400 + 8)
     );
 }
+
+#[test]
+#[ignore = "manual backup generation time and process peak memory"]
+fn measure_history_library_backup() {
+    let (_root, db) = history_library_fixture();
+    let start = std::time::Instant::now();
+    let backup = db
+        .with_rw_transaction(crate::history_store::load_history_backup_in_transaction)
+        .unwrap();
+    println!("backup load={:?}", start.elapsed());
+    assert_eq!(backup.items.len(), 64);
+    assert_eq!(backup.transcript_files.len(), 64);
+    assert_eq!(backup.snapshot_files.len(), 192);
+    let start = std::time::Instant::now();
+    let prepared = crate::history_store::prepare_history_restore(&backup).unwrap();
+    println!("backup prepare restore={:?}", start.elapsed());
+    std::hint::black_box(prepared);
+}
+
+#[test]
+fn backup_streams_legacy_rows_in_item_and_snapshot_order_and_rejects_invalid_documents() {
+    use crate::history_store::load_history_backup_in_transaction;
+    let db = Database::open_in_memory().unwrap();
+    db.with_rw_transaction(|tx| {
+        tx.execute_batch("INSERT INTO history_items (id,timestamp) VALUES ('z',3),('a',2),('b',2);
+            INSERT INTO history_transcripts (history_id,segments) VALUES ('a','[]'),('b','[]');
+            INSERT INTO history_summaries (history_id,payload) VALUES ('z','{}'),('b','{}');
+            INSERT INTO transcript_snapshots (history_id,id,reason,created_at,segments) VALUES
+            ('z','second','polish',1,'[]'),('z','first','polish',1,'[]'),('b','another','restore',5,'[]');")?;
+        assert!(matches!(load_history_backup_in_transaction(tx), Err(DatabaseError::NotFoundError(_))));
+        tx.execute("INSERT INTO history_transcripts (history_id,segments) VALUES ('z','{}')", [])?;
+        assert!(matches!(load_history_backup_in_transaction(tx),Err(DatabaseError::Internal(msg)) if msg.contains("history item z")));
+        tx.execute("UPDATE history_transcripts SET segments=?1 WHERE history_id='z'", [json!([{"text":"legacy"}]).to_string()])?;
+        let backup=load_history_backup_in_transaction(tx)?;
+        assert_eq!(backup.transcript_files[0].1[0]["id"], "segment-0");
+        let names = |files: &[(String, Value)]| files.iter().map(|(name,_)|name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&backup.transcript_files),["z.json","a.json","b.json"]);
+        assert_eq!(names(&backup.summary_files),["z","b"]);
+        assert_eq!(names(&backup.snapshot_files),["versions/z/index.json","versions/z/second.json","versions/z/first.json","versions/b/index.json","versions/b/another.json"]);
+        Ok(())
+    }).unwrap();
+}

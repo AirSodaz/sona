@@ -779,6 +779,33 @@ fn every_replacement_phase_rolls_back_the_complete_pre_import_state() {
 }
 
 #[test]
+fn restore_repairs_legacy_transcripts_but_validates_snapshot_segments_in_index_order() {
+    let fixture = Fixture::new();
+    fixture.seed("before");
+    let mut source = fixture.repository.snapshot().unwrap();
+    source.history.transcript_files[0].1 = json!([{"text":"legacy"}]);
+    source.history.snapshot_files.reverse();
+    let mut invalid = source.clone();
+    invalid.history.snapshot_files[0].1["segments"][0]["timestamps"] = json!([1e80]);
+    assert!(validate_backup_restore_dataset(&restore_dataset(invalid, "overflow")).is_err());
+    let mut invalid = source.clone();
+    invalid.history.snapshot_files[0].1["segments"] = json!([]);
+    assert_invalid_preflight(
+        restore_dataset(invalid, "missing-segments"),
+        "segment count",
+    );
+    fixture
+        .repository
+        .replace_all(restore_dataset(source, "legacy"))
+        .unwrap();
+    let restored = fixture.repository.snapshot().unwrap();
+    let segment = &restored.history.transcript_files[0].1[0];
+    assert_eq!(segment["id"], "segment-0");
+    assert_eq!(segment["timing"]["units"][0]["text"], "legacy");
+    assert_eq!(restored.history.snapshot_files.len(), 3);
+}
+
+#[test]
 fn malformed_history_is_rejected_before_any_replacement() {
     let fixture = Fixture::new();
     fixture.seed("before");
