@@ -19,7 +19,7 @@ use sona_core::backup::{
     BackupPrepareImportRequest, BackupRestoreDataset, BackupStateRepository,
 };
 use sona_core::history::{
-    HistoryAudioStatus, HistoryBackupSnapshot, HistoryItemKind, HistoryItemRecord,
+    BackupDocument, HistoryAudioStatus, HistoryBackupSnapshot, HistoryItemKind, HistoryItemRecord,
     HistoryItemStatus,
 };
 use sona_core::ports::time::{ClockError, ClockPort};
@@ -117,33 +117,12 @@ fn dataset() -> BackupDataset {
         tags: vec![tag()],
         history: HistoryBackupSnapshot {
             items: vec![history_item()],
-            transcript_files: vec![("history-1.json".to_string(), json!([]))],
-            summary_files: vec![("history-1".to_string(), json!({"text": "summary"}))],
-            snapshot_files: vec![
-                (
-                    "versions/history-1/index.json".to_string(),
-                    json!([{
-                        "id": "snapshot-1",
-                        "historyId": "history-1",
-                        "reason": "polish",
-                        "createdAt": 40,
-                        "segmentCount": 0
-                    }]),
-                ),
-                (
-                    "versions/history-1/snapshot-1.json".to_string(),
-                    json!({
-                        "metadata": {
-                            "id": "snapshot-1",
-                            "historyId": "history-1",
-                            "reason": "polish",
-                            "createdAt": 40,
-                            "segmentCount": 0
-                        },
-                        "segments": []
-                    }),
-                ),
-            ],
+            transcript_files: vec![("history-1.json".to_string(), document(json!([])))],
+            summary_files: vec![(
+                "history-1".to_string(),
+                document(json!({"text": "summary"})),
+            )],
+            snapshot_files: snapshot_files("history-1"),
         },
         automation: automation(),
         analytics_content: "{\"requests\":1}".to_string(),
@@ -180,21 +159,25 @@ fn manifest() -> BackupManifest {
     }
 }
 
-fn snapshot_files(history_id: &str) -> Vec<(String, Value)> {
+fn document(value: Value) -> BackupDocument {
+    BackupDocument::encode(&value).unwrap()
+}
+
+fn snapshot_files(history_id: &str) -> Vec<(String, BackupDocument)> {
     vec![
         (
             format!("versions/{history_id}/index.json"),
-            json!([{
+            document(json!([{
                 "id": "snapshot-1",
                 "historyId": history_id,
                 "reason": "polish",
                 "createdAt": 40,
                 "segmentCount": 0
-            }]),
+            }])),
         ),
         (
             format!("versions/{history_id}/snapshot-1.json"),
-            json!({
+            document(json!({
                 "metadata": {
                     "id": "snapshot-1",
                     "historyId": history_id,
@@ -203,7 +186,7 @@ fn snapshot_files(history_id: &str) -> Vec<(String, Value)> {
                     "segmentCount": 0
                 },
                 "segments": []
-            }),
+            })),
         ),
     ]
 }
@@ -827,8 +810,10 @@ fn export_rejects_missing_indexed_snapshot_records() {
 #[test]
 fn export_rejects_snapshot_index_history_mismatch() {
     let mut source = dataset();
-    source.history.snapshot_files[0].1[0]["historyId"] = json!("other-history");
-    source.history.snapshot_files[1].1["metadata"]["historyId"] = json!("other-history");
+    let other = snapshot_files("other-history");
+    for (file, (_, document)) in source.history.snapshot_files.iter_mut().zip(other) {
+        file.1 = document;
+    }
 
     assert_export_fails_without_artifacts(&source, "mismatched-history.sona");
 }
@@ -836,7 +821,12 @@ fn export_rejects_snapshot_index_history_mismatch() {
 #[test]
 fn export_rejects_snapshot_record_metadata_mismatch() {
     let mut source = dataset();
-    source.history.snapshot_files[1].1["metadata"]["reason"] = json!("different");
+    let mut record = source.history.snapshot_files[1]
+        .1
+        .decode::<Value>()
+        .unwrap();
+    record["metadata"]["reason"] = json!("different");
+    source.history.snapshot_files[1].1 = document(record);
 
     assert_export_fails_without_artifacts(&source, "mismatched-metadata.sona");
 }
@@ -846,7 +836,7 @@ fn export_rejects_extra_unindexed_snapshot_records() {
     let mut source = dataset();
     source.history.snapshot_files.push((
         "versions/history-1/snapshot-2.json".to_string(),
-        json!({
+        document(json!({
             "metadata": {
                 "id": "snapshot-2",
                 "historyId": "history-1",
@@ -855,7 +845,7 @@ fn export_rejects_extra_unindexed_snapshot_records() {
                 "segmentCount": 0
             },
             "segments": []
-        }),
+        })),
     ));
 
     assert_export_fails_without_artifacts(&source, "extra-record.sona");
@@ -1003,6 +993,10 @@ fn rejects_malformed_json_and_cleans_extraction() {
         "manifest.json",
         "config/sona-config.json",
         "tags/index.json",
+        "history/history-1.json",
+        "history/history-1.summary.json",
+        "history/versions/history-1/index.json",
+        "history/versions/history-1/snapshot-1.json",
         "history/index.json",
         "automation/rules.json",
         "automation/processed.json",
@@ -1484,7 +1478,7 @@ fn measure_history_archive() {
     let path = archive.to_str().unwrap();
     let repository = FsBackupArchiveRepository::new();
     let mut source = dataset();
-    source.history.transcript_files[0].1 = Value::Array(
+    source.history.transcript_files[0].1 = document(Value::Array(
         (0..8000)
             .map(|i| {
                 json!({
@@ -1499,7 +1493,7 @@ fn measure_history_archive() {
                 })
             })
             .collect(),
-    );
+    ));
     let start = std::time::Instant::now();
     repository
         .write_archive(path, &manifest(), &source, None)

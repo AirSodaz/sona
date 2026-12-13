@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 
 use crate::transcription::transcript::TranscriptSegment;
 
+mod backup_document;
+pub use backup_document::BackupDocument;
+
 pub mod error;
 pub mod transcript_edit;
 
@@ -463,9 +466,9 @@ pub struct ExportBackupArchiveRequest {
 #[derive(Clone, Debug)]
 pub struct HistoryBackupSnapshot {
     pub items: Vec<HistoryItemRecord>,
-    pub transcript_files: Vec<(String, Value)>,
-    pub summary_files: Vec<(String, Value)>,
-    pub snapshot_files: Vec<(String, Value)>,
+    pub transcript_files: Vec<(String, BackupDocument)>,
+    pub summary_files: Vec<(String, BackupDocument)>,
+    pub snapshot_files: Vec<(String, BackupDocument)>,
 }
 
 pub mod item_factory;

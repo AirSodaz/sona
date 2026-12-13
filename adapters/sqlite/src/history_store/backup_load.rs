@@ -1,8 +1,8 @@
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 use sona_core::history::{
-    HistoryBackupSnapshot, HistoryItemStatus, TranscriptSnapshotMetadata, TranscriptSnapshotReason,
-    TranscriptSnapshotRecord,
+    BackupDocument, HistoryBackupSnapshot, HistoryItemStatus, TranscriptSnapshotMetadata,
+    TranscriptSnapshotReason, TranscriptSnapshotRecord,
 };
 
 use crate::DatabaseError;
@@ -65,10 +65,13 @@ pub(crate) fn load_history_backup_in_transaction(
         }
         transcript_files.push((
             format!("{}.json", item.id),
-            serde_json::to_value(decode_stored_segments(&json)?)?,
+            BackupDocument::encode(&decode_stored_segments(&json)?)?,
         ));
         if let Some(summary) = summary {
-            summary_files.push((item.id.clone(), serde_json::from_str::<Value>(&summary)?));
+            summary_files.push((
+                item.id.clone(),
+                BackupDocument::encode(&serde_json::from_str::<Value>(&summary)?)?,
+            ));
         }
         let mut rows = snapshots.query([&item.id])?;
         let mut metadata = Vec::new();
@@ -77,14 +80,14 @@ pub(crate) fn load_history_backup_in_transaction(
             let record = snapshot_record(row, &item.id)?;
             files.push((
                 format!("versions/{}/{}.json", item.id, record.metadata.id),
-                serde_json::to_value(&record)?,
+                BackupDocument::encode(&record)?,
             ));
             metadata.push(record.metadata);
         }
         if !metadata.is_empty() {
             snapshot_files.push((
                 format!("versions/{}/index.json", item.id),
-                serde_json::to_value(metadata)?,
+                BackupDocument::encode(&metadata)?,
             ));
             snapshot_files.extend(files);
         }
