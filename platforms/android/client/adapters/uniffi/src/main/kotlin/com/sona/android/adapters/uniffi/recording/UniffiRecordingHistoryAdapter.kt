@@ -1,12 +1,13 @@
 package com.sona.android.adapters.uniffi.recording
 
-import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.adapters.uniffi.library.toApplication
+import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
 import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.HistoryItemKind
 import com.sona.android.application.library.HistoryItemStatus
+import com.sona.android.application.library.HistoryMediaSource
 import com.sona.android.application.library.HistoryScope
 import com.sona.android.application.library.HistorySearchMatch
 import com.sona.android.application.library.HistorySortOrder
@@ -15,6 +16,7 @@ import com.sona.android.application.library.HistoryWorkspacePage
 import com.sona.android.application.library.HistoryWorkspacePort
 import com.sona.android.application.library.HistoryWorkspaceQuery
 import com.sona.android.application.library.HistoryWorkspaceSummary
+import com.sona.android.application.library.MAX_LIBRARY_PAGE_SIZE
 import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.library.TranscriptSnapshotDetail
 import com.sona.android.application.library.TranscriptSnapshotReason
@@ -29,35 +31,38 @@ import com.sona.android.application.recording.RecordingDraft
 import com.sona.android.application.recording.RecordingHistoryPort
 import com.sona.android.application.recording.SaveImportedRecordingRequest
 import com.sona.android.application.recording.TranscriptSegment
+import kotlin.math.roundToLong
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiHistoryAudioStatusV1
 import uniffi.sona_uniffi_bind.FfiHistoryCompleteLiveDraftRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryCreateLiveDraftRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryDeleteItemsRequestV1
-import uniffi.sona_uniffi_bind.FfiHistoryItemRecordV1
+import uniffi.sona_uniffi_bind.FfiHistoryDraftSourcePatchV1
 import uniffi.sona_uniffi_bind.FfiHistoryItemKindV1
 import uniffi.sona_uniffi_bind.FfiHistoryItemMetaPatchV1
+import uniffi.sona_uniffi_bind.FfiHistoryItemRecordV1
 import uniffi.sona_uniffi_bind.FfiHistoryItemStatusV1
 import uniffi.sona_uniffi_bind.FfiHistorySaveImportedFileRequestV1
-import uniffi.sona_uniffi_bind.FfiHistoryUpdateTranscriptRequestV1
+import uniffi.sona_uniffi_bind.FfiHistorySummaryPayloadV1
 import uniffi.sona_uniffi_bind.FfiHistoryTrashItemsRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryUpdateItemMetaRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryUpdateProjectAssignmentsRequestV1
-import uniffi.sona_uniffi_bind.FfiHistoryDraftSourcePatchV1
+import uniffi.sona_uniffi_bind.FfiHistoryUpdateTranscriptRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceDateFilterV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceFilterTypeV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceQueryRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceScopeV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceSortOrderV1
-import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 import uniffi.sona_uniffi_bind.FfiStringPatchV1
+import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotMetadataV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1
-import uniffi.sona_uniffi_bind.FfiHistorySummaryPayloadV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSummaryRecordV1
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlin.math.roundToLong
+import uniffi.sona_uniffi_bind.isSummaryStaleV1
+import uniffi.sona_uniffi_bind.resolveHistoryAudioSourceV1
+import uniffi.sona_uniffi_bind.summarySourceFingerprintFromTranscriptV1
 
 class UniffiRecordingHistoryAdapter internal constructor(
     private val appDataDir: String,
@@ -73,6 +78,11 @@ class UniffiRecordingHistoryAdapter internal constructor(
 
     init {
         require(appDataDir.isNotBlank()) { "History app data directory must not be blank." }
+    }
+
+    override suspend fun resolve(historyId: String): HistoryMediaSource? = withContext(ioDispatcher) {
+        require(historyId.isNotBlank())
+        resolveHistoryAudioSourceV1(appDataDir, historyId)?.let(::HistoryMediaSource)
     }
 
     override suspend fun createLiveDraft(request: CreateLiveDraftRequest): RecordingDraft =
@@ -305,6 +315,12 @@ class UniffiRecordingHistoryAdapter internal constructor(
             }
         }
 
+    override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>): String =
+        withContext(ioDispatcher) { summarySourceFingerprintFromTranscriptV1(segments.map(TranscriptSegment::toFfi)) }
+
+    override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>): Boolean =
+        withContext(ioDispatcher) { isSummaryStaleV1(fingerprint, segments.map(TranscriptSegment::toFfi)) }
+
     override suspend fun loadSummary(historyId: String): LlmSummary? =
         withContext(ioDispatcher) {
             bindings.loadSummary(appDataDir, historyId)?.record?.let {
@@ -340,8 +356,6 @@ class UniffiRecordingHistoryAdapter internal constructor(
         return result
     }
 }
-
-private const val MAX_LIBRARY_PAGE_SIZE = 200
 
 private fun TranscriptSnapshotReason.toFfi() = when (this) {
     TranscriptSnapshotReason.POLISH -> FfiTranscriptSnapshotReasonV1.POLISH

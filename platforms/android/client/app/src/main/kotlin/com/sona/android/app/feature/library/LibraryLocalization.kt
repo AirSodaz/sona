@@ -51,4 +51,5 @@ fun AudioImportFailure.messageRes(): Int = when (this) {
     AudioImportFailure.TRANSCODING -> R.string.audio_import_error_transcoding
     AudioImportFailure.TRANSCRIPTION -> R.string.audio_import_error_transcription
     AudioImportFailure.PERSISTENCE -> R.string.audio_import_error_persistence
+    AudioImportFailure.TRANSCRIPT_CONFLICT -> R.string.history_retranscription_conflict
 }

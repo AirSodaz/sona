@@ -16,9 +16,11 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
+hex = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 sona-application = { workspace = true }
 sona-archive = { workspace = true }
 sona-core = { workspace = true }
@@ -44,6 +46,4 @@ rustls-platform-verifier = "=0.7.1"
 
 
 [dev-dependencies]
-hex = { workspace = true }
-sha2 = { workspace = true }
 tempfile = { workspace = true }

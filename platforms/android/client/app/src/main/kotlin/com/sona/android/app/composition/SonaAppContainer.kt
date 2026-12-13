@@ -2,19 +2,16 @@ package com.sona.android.app.composition
 
 import android.annotation.SuppressLint
 import android.content.Context
-import com.sona.android.adapters.android.audio.AndroidMicrophoneCapturePort
 import com.sona.android.adapters.android.audio.AndroidAudioImportJobAdapter
-import com.sona.android.adapters.android.audio.AndroidAudioTranscoder
 import com.sona.android.adapters.android.audio.AndroidAudioPlaybackAdapter
+import com.sona.android.adapters.android.audio.AndroidAudioTranscoder
+import com.sona.android.adapters.android.audio.AndroidMicrophoneCapturePort
 import com.sona.android.adapters.android.audio.AudioImportWorkerFactory
 import com.sona.android.adapters.android.audio.FrameworkAudioRecordBackend
+import com.sona.android.adapters.android.credential.AndroidKeyStoreCredentialStore
 import com.sona.android.adapters.android.data.AndroidSafFileTransferAdapter
 import com.sona.android.adapters.android.recovery.AndroidTranscriptEditRecoveryAdapter
 import com.sona.android.adapters.android.recovery.RecoveryCoordinator
-import com.sona.android.adapters.android.sync.AndroidSyncPolicyRepository
-import com.sona.android.adapters.android.sync.AndroidSyncScheduler
-import com.sona.android.adapters.android.sync.SyncWorkerFactory
-import com.sona.android.adapters.android.credential.AndroidKeyStoreCredentialStore
 import com.sona.android.adapters.android.settings.AndroidApkInstaller
 import com.sona.android.adapters.android.settings.AndroidAppUpdateAdapter
 import com.sona.android.adapters.android.settings.AndroidFileLogger
@@ -22,7 +19,10 @@ import com.sona.android.adapters.android.settings.AndroidLegacyDataStoreSettings
 import com.sona.android.adapters.android.settings.AndroidLocalAsrDeviceCapabilities
 import com.sona.android.adapters.android.settings.AndroidNetworkStatus
 import com.sona.android.adapters.android.sync.AndroidAppCredentialBridge
+import com.sona.android.adapters.android.sync.AndroidSyncPolicyRepository
+import com.sona.android.adapters.android.sync.AndroidSyncScheduler
 import com.sona.android.adapters.android.sync.AndroidSyncSecretStore
+import com.sona.android.adapters.android.sync.SyncWorkerFactory
 import com.sona.android.adapters.android.sync.shouldTriggerForegroundResumeSync
 import com.sona.android.adapters.android.system.AndroidMonotonicClock
 import com.sona.android.adapters.android.system.UuidRecordingIdPort
@@ -32,45 +32,46 @@ import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
 import com.sona.android.adapters.uniffi.data.UniffiTranscriptExportAdapter
 import com.sona.android.adapters.uniffi.library.UniffiProjectWorkspaceAdapter
 import com.sona.android.adapters.uniffi.library.UniffiTranscriptEditorAdapter
-import com.sona.android.adapters.uniffi.logging.UniffiMobileLoggerAdapter
-import com.sona.android.adapters.uniffi.recovery.UniffiRecoveryAdapter
-import com.sona.android.adapters.uniffi.recording.UniffiOnlineAsrCatalogAdapter
-import com.sona.android.adapters.uniffi.recording.UniffiOnlineAsrConfigAdapter
-import com.sona.android.adapters.uniffi.recording.UniffiOnlineBatchTranscriptionAdapter
-import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelCatalogAdapter
-import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelStorageAdapter
-import com.sona.android.adapters.uniffi.recording.UniffiLocalBatchTranscriptionAdapter
-import com.sona.android.adapters.uniffi.recording.UniffiRecordingHistoryAdapter
 import com.sona.android.adapters.uniffi.llm.UniffiLlmAdapter
 import com.sona.android.adapters.uniffi.llm.UniffiLlmCatalogAdapter
 import com.sona.android.adapters.uniffi.llm.UniffiLlmConfigAdapter
-import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
+import com.sona.android.adapters.uniffi.logging.UniffiMobileLoggerAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelCatalogAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelStorageAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiLocalBatchTranscriptionAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiOnlineAsrCatalogAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiOnlineAsrConfigAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiOnlineBatchTranscriptionAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiRecordingHistoryAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingProviderCatalogAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiStreamingTranscriptionAdapter
+import com.sona.android.adapters.uniffi.recovery.UniffiRecoveryAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiAppearanceSettingsAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiDiagnosticsAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiGeneralSettingsAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiRecognitionSettingsAdapter
 import com.sona.android.adapters.uniffi.settings.UniffiStorageUsageAdapter
 import com.sona.android.adapters.uniffi.sync.UniffiAppCredentialBridgeRegistrar
-import com.sona.android.adapters.uniffi.sync.UniffiSyncSecretStoreRegistrar
 import com.sona.android.adapters.uniffi.sync.UniffiSyncAdapter
+import com.sona.android.adapters.uniffi.sync.UniffiSyncSecretStoreRegistrar
+import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
 import com.sona.android.app.BuildConfig
 import com.sona.android.app.feature.recording.AndroidRecordingServiceCommandLauncher
 import com.sona.android.app.feature.recording.RecordingForegroundGateway
 import com.sona.android.application.bootstrap.LoadSonaBootstrap
+import com.sona.android.application.data.LibraryFileTransferPort
+import com.sona.android.application.data.TranscriptExportPort
+import com.sona.android.application.library.HistoryMediaSourcePort
 import com.sona.android.application.library.HistoryWorkspacePort
 import com.sona.android.application.library.ProjectWorkspacePort
-import com.sona.android.application.library.HistoryMediaSourcePort
 import com.sona.android.application.library.TranscriptEditorPort
+import com.sona.android.application.llm.LlmConfigurationPort
+import com.sona.android.application.llm.LlmFailureCategory
+import com.sona.android.application.llm.LlmRuntimeCatalogPort
+import com.sona.android.application.llm.LlmTaskException
+import com.sona.android.application.llm.LlmTaskPort
 import com.sona.android.application.media.AudioPlaybackPort
-import com.sona.android.application.data.FileTransferPort
-import com.sona.android.application.data.TranscriptExportPort
-import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.recording.AudioImportEngine
-import com.sona.android.application.sync.SyncPort
-import com.sona.android.application.sync.SyncPolicyPort
-import com.sona.android.application.sync.SyncSchedulerPort
 import com.sona.android.application.recording.BatchCredentialResolverPort
 import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.recording.LiveRecordingController
@@ -82,6 +83,7 @@ import com.sona.android.application.recording.RunAudioImport
 import com.sona.android.application.recording.ScheduleAudioImport
 import com.sona.android.application.recording.ScheduleAudioRetranscription
 import com.sona.android.application.recording.TranscribeRecordingWithCloud
+import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.settings.ApkInstallerPort
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
@@ -92,13 +94,12 @@ import com.sona.android.application.settings.DiagnosticsPort
 import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.NetworkStatusPort
 import com.sona.android.application.settings.StorageUsagePort
+import com.sona.android.application.sync.SyncPolicyPort
+import com.sona.android.application.sync.SyncPort
+import com.sona.android.application.sync.SyncSchedulerPort
 import com.sona.android.application.sync.SyncSecretStorePort
-import com.sona.android.application.llm.LlmConfigurationPort
-import com.sona.android.application.llm.LlmFailureCategory
-import com.sona.android.application.llm.LlmRuntimeCatalogPort
-import com.sona.android.application.llm.LlmTaskException
-import com.sona.android.application.llm.LlmTaskPort
 import com.sona.android.application.vocabulary.VocabularyConfigPort
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -109,7 +110,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
-import java.io.File
 
 class SonaAppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -296,12 +296,12 @@ class SonaAppContainer(context: Context) {
         return true
     }
     val transcriptExports: TranscriptExportPort = transcriptExporter
-    val fileTransfers: FileTransferPort = fileTransfer
+    val fileTransfers: LibraryFileTransferPort = fileTransfer
     val projectWorkspace: ProjectWorkspacePort = projects
     val recordingLibrary: HistoryWorkspacePort = history
     val llmHistory: com.sona.android.application.llm.LlmHistorySummaryPort = history
     val transcriptEditor: TranscriptEditorPort = transcriptEditorAdapter
-    val historyMediaSources: HistoryMediaSourcePort = transcriptEditorAdapter
+    val historyMediaSources: HistoryMediaSourcePort = history
     val audioPlayback: AudioPlaybackPort = audioPlaybackAdapter
     val transcriptEditRecovery: TranscriptEditRecoveryPort = transcriptEditRecoveryAdapter
     val transcribeRecordingWithCloud = TranscribeRecordingWithCloud(

@@ -276,6 +276,43 @@ pub(crate) async fn update_history_transcript_v1(
         .map(Into::into)
 }
 
+pub(crate) async fn history_audio_cleanup_v1(
+    context: impl Into<ContextSource>,
+    retention_days: u64,
+    exclude_history_ids: Vec<String>,
+    apply: bool,
+) -> SonaCoreBindingResult<crate::FfiHistoryAudioCleanupReportV1> {
+    if retention_days == 0 {
+        return Err(history_input_error("Retention must be at least one day"));
+    }
+    let request = sona_core::history::HistoryAudioCleanupRequest {
+        retention_days: Some(retention_days),
+        exclude_history_id: None,
+        exclude_history_ids: Some(exclude_history_ids),
+    };
+    let context = context.into();
+    tokio::task::spawn_blocking(move || {
+        let resolved = context.resolve().map_err(history_mutation_error)?;
+        let store = resolved.history_store();
+        let report = if apply {
+            store.cleanup_audio(request)
+        } else {
+            store.preview_audio_cleanup(request)
+        }
+        .map_err(history_mutation_error)?;
+        Ok(crate::FfiHistoryAudioCleanupReportV1 {
+            eligible_count: report.eligible_count,
+            removed_count: report.removed_count,
+            removed_bytes: report.removed_bytes,
+            missing_marked_count: report.missing_marked_count,
+            failed_count: report.failed_count,
+            skipped_active_count: report.skipped_active_count,
+        })
+    })
+    .await
+    .map_err(history_mutation_error)?
+}
+
 pub(crate) async fn save_history_summary_v1(
     context: impl Into<ContextSource>,
     history_id: String,

@@ -7,13 +7,14 @@ import com.sona.android.application.data.FileTransferPort
 import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
-import com.sona.android.application.settings.LogRedactor
+import com.sona.android.application.settings.AudioCleanupReport
 import com.sona.android.application.settings.DiagnosticsPort
 import com.sona.android.application.settings.DiagnosticsSummary
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.sona.android.application.settings.HuggingFaceMirrorStrategy
+import com.sona.android.application.settings.LogRedactor
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.NetworkStatusPort
 import com.sona.android.application.settings.StorageUsagePort
@@ -32,7 +33,12 @@ enum class GeneralDiagnosticsNotice {
     OPERATION_FAILED,
 }
 
+data class AudioCleanupPreview(val days: Int, val excluded: Set<String>, val report: AudioCleanupReport)
+
 data class GeneralDiagnosticsUiState(
+    val checkingAudio: Boolean = false,
+    val audioPreview: AudioCleanupPreview? = null,
+    val audioCleanupResult: AudioCleanupReport? = null,
     val settings: GeneralSettings = GeneralSettings(),
     val storageSummary: StorageUsageSummary? = null,
     val diagnosticsSummary: DiagnosticsSummary? = null,
@@ -57,6 +63,8 @@ class GeneralDiagnosticsViewModel(
     private val onUpdateCacheCleared: (() -> Unit)? = null,
     private val build: AppBuildInfo? = null,
     private val networkStatus: NetworkStatusPort? = null,
+    private val protectedHistoryIds: suspend () -> Set<String> = { emptySet() },
+    private val onAudioCleaned: () -> Unit = {},
     deferInitialLoad: Boolean = false,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(GeneralDiagnosticsUiState())
@@ -176,6 +184,50 @@ class GeneralDiagnosticsViewModel(
 
     fun clearIgnoredUpdateVersion() {
         viewModelScope.launch { generalSettings.setIgnoredUpdateVersionCode(null) }
+    }
+
+    fun previewAudioCleanup(days: Int) {
+        if (days !in AUDIO_RETENTION_DAYS || state.value.checkingAudio) return
+        runAudioOperation {
+            val excluded = protectedHistoryIds()
+            val report = storageUsage.previewAudioCleanup(days, excluded)
+            mutableState.update { it.copy(audioPreview = AudioCleanupPreview(days, excluded, report)) }
+        }
+    }
+
+    fun dismissAudioPreview() = mutableState.update { it.copy(audioPreview = null) }
+
+    fun confirmAudioCleanup() {
+        val preview = state.value.audioPreview ?: return
+        if (state.value.checkingAudio || preview.report.removedCount == 0L) return
+        runAudioOperation {
+            // Keep all preview exclusions and additionally protect tasks started while the dialog was open.
+            val excluded = preview.excluded + protectedHistoryIds()
+            val current = storageUsage.previewAudioCleanup(preview.days, excluded)
+            if (current != preview.report) {
+                mutableState.update { it.copy(audioPreview = AudioCleanupPreview(preview.days, excluded, current)) }
+                return@runAudioOperation
+            }
+            val report = storageUsage.cleanupAudio(preview.days, excluded)
+            mutableState.update { it.copy(audioCleanupResult = report) }
+            onAudioCleaned()
+            refreshStorage()
+        }
+    }
+
+    private fun runAudioOperation(operation: suspend () -> Unit) {
+        mutableState.update { it.copy(checkingAudio = true, audioPreview = null, audioCleanupResult = null, notice = null) }
+        viewModelScope.launch {
+            try {
+                operation()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                mutableState.update { it.copy(notice = GeneralDiagnosticsNotice.OPERATION_FAILED) }
+            } finally {
+                mutableState.update { it.copy(checkingAudio = false) }
+            }
+        }
     }
 
     fun clearTemporaryCaches() {
@@ -302,6 +354,8 @@ class GeneralDiagnosticsViewModel(
     }
 
     companion object {
+        val AUDIO_RETENTION_DAYS = listOf(7, 30, 90, 180, 365)
+
         fun factory(
             generalSettings: GeneralSettingsPort,
             storageUsage: StorageUsagePort,
@@ -313,6 +367,8 @@ class GeneralDiagnosticsViewModel(
             onUpdateCacheCleared: (() -> Unit)? = null,
             build: AppBuildInfo? = null,
             networkStatus: NetworkStatusPort? = null,
+            protectedHistoryIds: suspend () -> Set<String>,
+            onAudioCleaned: () -> Unit,
             deferInitialLoad: Boolean = false,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -329,6 +385,8 @@ class GeneralDiagnosticsViewModel(
                     onUpdateCacheCleared = onUpdateCacheCleared,
                     build = build,
                     networkStatus = networkStatus,
+                    protectedHistoryIds = protectedHistoryIds,
+                    onAudioCleaned = onAudioCleaned,
                     deferInitialLoad = deferInitialLoad,
                 ) as T
             }

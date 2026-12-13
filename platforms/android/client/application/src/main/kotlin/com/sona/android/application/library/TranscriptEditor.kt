@@ -3,8 +3,9 @@ package com.sona.android.application.library
 import com.sona.android.application.recording.TranscriptSegment
 
 sealed interface TranscriptEditOperation {
-    data class UpdateText(val segmentId: String, val text: String) : TranscriptEditOperation
-    data class UpdateTranslation(val segmentId: String, val translation: String?) : TranscriptEditOperation
+    sealed interface Inline : TranscriptEditOperation { val segmentId: String }
+    data class UpdateText(override val segmentId: String, val text: String) : Inline
+    data class UpdateTranslation(override val segmentId: String, val translation: String?) : Inline
     data class Delete(val segmentId: String) : TranscriptEditOperation
     data class MergeNext(val segmentId: String) : TranscriptEditOperation
     data class Split(
@@ -56,6 +57,9 @@ data class TranscriptDiffRow(
 )
 
 interface TranscriptEditorPort {
+    /** Immediate editor feedback: only the touched segment crosses the binding per keystroke. */
+    fun applyInline(segment: TranscriptSegment, operation: TranscriptEditOperation.Inline): TranscriptSegment
+
     suspend fun compare(
         snapshot: List<TranscriptSegment>,
         current: List<TranscriptSegment>,

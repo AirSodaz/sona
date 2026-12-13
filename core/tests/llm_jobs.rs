@@ -105,3 +105,37 @@ fn summary_fingerprint_matches_frontend_contract() {
         "1:Hello:0:1:true:speaker-a:Alice:identified"
     );
 }
+
+#[test]
+fn stale_summary_compares_source_not_translation_or_speaker_confidence() {
+    use sona_core::llm::jobs::is_summary_stale;
+    let mut segments = [
+        sample_segment("1", "Hello"),
+        sample_segment("2", "A: B | C"),
+    ];
+    let source = compute_summary_source_fingerprint(&segments);
+    segments[0].translation = Some("Hola".into());
+    for fingerprint in [
+        source.as_str(),
+        "1:Hello:0:1:true|2:A: B | C:0:1:true",
+        "1:Hello:0:1:true::::|2:A: B | C:0:1:true::::",
+    ] {
+        assert!(!is_summary_stale(fingerprint, &segments));
+    }
+    segments[0].speaker = Some(SpeakerTag {
+        id: "a".into(),
+        label: "Alice".into(),
+        kind: "identified".into(),
+        score: Some(0.5),
+    });
+    assert!(is_summary_stale(&source, &segments));
+    let legacy = "1:Hello:0:1:true:a:Alice:identified:0.849202|2:A: B | C:0:1:true::::";
+    assert!(!is_summary_stale(legacy, &segments));
+    assert!(is_summary_stale(
+        &legacy.replace("0.849202", "oops"),
+        &segments
+    ));
+    assert!(is_summary_stale(legacy, &segments[..1]));
+    segments[1].text.push('!');
+    assert!(is_summary_stale(legacy, &segments));
+}

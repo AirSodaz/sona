@@ -57,12 +57,13 @@ pub use mapper::{
     FfiDiagnosticsPathStatusesV1, FfiDiagnosticsSelectedModelsV1, FfiDiagnosticsSnapshotV1,
     FfiDiscoveredVaultSummaryV1, FfiExportFormatV1, FfiExportModeV1,
     FfiExportTranscriptFileRequestV1, FfiExportTranscriptFileResultV1, FfiFileUsageCategoryV1,
-    FfiGitHubMirrorStrategy, FfiHistoryAudioStatusV1, FfiHistoryCommitTranscriptEditRequestV1,
-    FfiHistoryCommitTranscriptEditResultV1, FfiHistoryCompleteLiveDraftRequestV1,
-    FfiHistoryCreateLiveDraftRequestV1, FfiHistoryCreateTranscriptSnapshotRequestV1,
-    FfiHistoryDeleteItemsRequestV1, FfiHistoryDraftSourcePatchV1, FfiHistoryDraftSourceV1,
-    FfiHistoryItemKindV1, FfiHistoryItemMetaPatchV1, FfiHistoryItemRecordV1,
-    FfiHistoryItemStatusV1, FfiHistoryProjectCountEntryV1, FfiHistorySaveImportedFileRequestV1,
+    FfiGitHubMirrorStrategy, FfiHistoryAudioCleanupReportV1, FfiHistoryAudioStatusV1,
+    FfiHistoryCommitTranscriptEditRequestV1, FfiHistoryCommitTranscriptEditResultV1,
+    FfiHistoryCompleteLiveDraftRequestV1, FfiHistoryCreateLiveDraftRequestV1,
+    FfiHistoryCreateTranscriptSnapshotRequestV1, FfiHistoryDeleteItemsRequestV1,
+    FfiHistoryDraftSourcePatchV1, FfiHistoryDraftSourceV1, FfiHistoryItemKindV1,
+    FfiHistoryItemMetaPatchV1, FfiHistoryItemRecordV1, FfiHistoryItemStatusV1,
+    FfiHistoryProjectCountEntryV1, FfiHistorySaveImportedFileRequestV1,
     FfiHistorySaveRecordingRequestV1, FfiHistorySearchMatchEntryV1, FfiHistorySummaryPayloadV1,
     FfiHistoryTrashItemsRequestV1, FfiHistoryUpdateItemMetaRequestV1,
     FfiHistoryUpdateProjectAssignmentsRequestV1, FfiHistoryUpdateTranscriptRequestV1,
@@ -1064,6 +1065,36 @@ pub async fn load_history_transcript_v1(
     history_id: String,
 ) -> SonaCoreBindingResult<Option<Vec<FfiTranscriptSegment>>> {
     history_query_bridge::load_history_transcript_v1(app_data_dir, history_id).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn preview_history_audio_cleanup_v1(
+    app_data_dir: String,
+    retention_days: u64,
+    exclude_history_ids: Vec<String>,
+) -> SonaCoreBindingResult<FfiHistoryAudioCleanupReportV1> {
+    history_mutation_bridge::history_audio_cleanup_v1(
+        app_data_dir,
+        retention_days,
+        exclude_history_ids,
+        false,
+    )
+    .await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn cleanup_history_audio_v1(
+    app_data_dir: String,
+    retention_days: u64,
+    exclude_history_ids: Vec<String>,
+) -> SonaCoreBindingResult<FfiHistoryAudioCleanupReportV1> {
+    history_mutation_bridge::history_audio_cleanup_v1(
+        app_data_dir,
+        retention_days,
+        exclude_history_ids,
+        true,
+    )
+    .await
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -2105,6 +2136,14 @@ pub fn merge_polished_items_into_transcript_v1(
     items: Vec<FfiPolishedSegment>,
 ) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
     llm_bridge::merge_polished_items_into_transcript_v1(segments, items)
+}
+
+#[uniffi::export]
+pub fn is_summary_stale_v1(
+    source_fingerprint: String,
+    segments: Vec<FfiTranscriptSegment>,
+) -> SonaCoreBindingResult<bool> {
+    llm_bridge::is_summary_stale_v1(source_fingerprint, segments)
 }
 
 #[uniffi::export]

@@ -2,6 +2,8 @@ package com.sona.android.app.feature.library
 
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.expandVertically
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,12 +87,16 @@ import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.rememberSonaCollapsibleHeaderState
+import com.sona.android.application.data.TranscriptExportFormat
+import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
 import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.HistoryScope
 import com.sona.android.application.library.HistorySortOrder
+import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.recording.AudioImportFailure
 import com.sona.android.application.recording.AudioImportJobState
@@ -119,17 +127,26 @@ internal fun LibraryScreen(
     onSortChanged: (HistorySortOrder) -> Unit,
     onToggleSelection: (String) -> Unit,
     onClearSelection: () -> Unit,
+    onSelectAllMatching: () -> Unit,
+    onPreviewRetranscription: () -> Unit,
+    onConfirmRetranscription: () -> Unit,
+    onDismissRetranscription: () -> Unit,
+    onPrepareArchive: () -> Boolean,
+    onFinishArchive: (String?, TranscriptExportFormat, TranscriptExportMode) -> Unit,
+    onCancelArchive: () -> Unit,
+    onDismissExport: () -> Unit,
     onTrashSelected: () -> Unit,
     onRestoreSelected: () -> Unit,
     onPurgeSelected: () -> Unit,
     onTrashItem: (String) -> Unit,
     onRestoreItem: (String) -> Unit,
     onMoveSelectedToProject: (String?) -> Unit,
-    onCreateProject: (String) -> Unit,
-    onRenameProject: (String, String) -> Unit,
+    onCreateProject: (ProjectFields) -> Unit,
+    onUpdateProject: (ProjectRecord, ProjectFields) -> Unit,
     onMoveProject: (String, Int) -> Unit,
     onDeleteProject: (String) -> Unit,
     onCancelAudioImportJob: (String) -> Unit,
+    onRetryAudioImportJob: (String) -> Unit,
     onDismissFailedImport: (String?) -> Unit = {},
     onConfigureRecognition: () -> Unit,
     startupUpdateVersionName: String? = null,
@@ -142,6 +159,26 @@ internal fun LibraryScreen(
     isTabActive: Boolean = true,
     extraBottomPadding: Dp = 0.dp,
 ) {
+    var showExport by rememberSaveable { mutableStateOf(false) }
+    var exportFormat by rememberSaveable { mutableStateOf(TranscriptExportFormat.TXT) }
+    var exportMode by rememberSaveable { mutableStateOf(TranscriptExportMode.ORIGINAL) }
+    val archivePicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        onFinishArchive(uri?.toString(), exportFormat, exportMode)
+    }
+    if (showExport) {
+        DetailExportSheet(
+            title = stringResource(R.string.history_export_selected),
+            format = exportFormat,
+            mode = exportMode,
+            enabled = !state.operationInProgress && state.selectedIds.isNotEmpty(),
+            onFormatChanged = { exportFormat = it },
+            onModeChanged = { exportMode = it },
+            onDismiss = { showExport = false },
+            onExport = {
+                if (onPrepareArchive()) archivePicker.launch("Sona-transcripts.zip")
+            },
+        )
+    }
     val listState = rememberLazyListState()
     var purgeConfirmationVisible by rememberSaveable { mutableStateOf(false) }
     var projectMenuVisible by rememberSaveable { mutableStateOf(false) }
@@ -152,9 +189,7 @@ internal fun LibraryScreen(
     }
     var filterSheetVisible by rememberSaveable { mutableStateOf(false) }
     var createProjectSheetVisible by rememberSaveable { mutableStateOf(false) }
-    var newProjectName by rememberSaveable { mutableStateOf("") }
     var managedProject by remember { mutableStateOf<ProjectRecord?>(null) }
-    var renameProjectName by rememberSaveable { mutableStateOf("") }
     var deleteProjectConfirmation by remember { mutableStateOf<ProjectRecord?>(null) }
 
     val activeFilterCount = listOf(
@@ -162,6 +197,8 @@ internal fun LibraryScreen(
         state.query.dateFilter != HistoryDateFilter.ALL,
         state.query.sortOrder != HistorySortOrder.NEWEST,
     ).count { it }
+
+    RetranscriptionSheet(state, null, onConfigureRecognition, onConfirmRetranscription, onDismissRetranscription)
 
     if (purgeConfirmationVisible) {
         LibraryPurgeConfirmationDialog(
@@ -177,19 +214,13 @@ internal fun LibraryScreen(
     if (createProjectSheetVisible) {
         LibraryProjectFormSheet(
             title = stringResource(R.string.history_create_project),
-            value = newProjectName,
-            onValueChange = { newProjectName = it },
             confirmText = stringResource(R.string.history_create_project),
-            confirmEnabled = newProjectName.isNotBlank() && !state.operationInProgress,
+            confirmEnabled = !state.operationInProgress,
             onConfirm = {
-                onCreateProject(newProjectName.trim())
-                newProjectName = ""
+                onCreateProject(it)
                 createProjectSheetVisible = false
             },
-            onDismiss = {
-                newProjectName = ""
-                createProjectSheetVisible = false
-            },
+            onDismiss = { createProjectSheetVisible = false },
         )
     }
 
@@ -197,12 +228,11 @@ internal fun LibraryScreen(
         val index = state.projects.indexOfFirst { it.id == project.id }
         LibraryProjectFormSheet(
             title = project.name,
-            value = renameProjectName,
-            onValueChange = { renameProjectName = it },
+            project = project,
             confirmText = stringResource(R.string.action_save),
-            confirmEnabled = renameProjectName.isNotBlank() && !state.operationInProgress,
+            confirmEnabled = !state.operationInProgress,
             onConfirm = {
-                onRenameProject(project.id, renameProjectName.trim())
+                onUpdateProject(project, it)
                 managedProject = null
             },
             onDismiss = { managedProject = null },
@@ -223,9 +253,6 @@ internal fun LibraryScreen(
         LibraryDeleteProjectDialog(
             project = project,
             onConfirm = {
-                if (state.query.scope == HistoryScope.Project(project.id)) {
-                    onScopeChanged(HistoryScope.All)
-                }
                 onDeleteProject(project.id)
                 deleteProjectConfirmation = null
             },
@@ -345,20 +372,22 @@ internal fun LibraryScreen(
                 onOpenFilters = { filterSheetVisible = true },
                 onScopeChanged = onScopeChanged,
                 onOpenCreateProject = {
-                    newProjectName = ""
                     createProjectSheetVisible = true
                 },
                 onManageProject = { project ->
-                    renameProjectName = project.name
                     managedProject = project
                 },
                 onRunSync = onRunSync,
                 onOpenSyncSettings = onOpenSyncSettings,
                 onClearSelection = onClearSelection,
+                onSelectAllMatching = onSelectAllMatching,
+                selectionBusy = state.operationInProgress,
                 onRestoreSelected = onRestoreSelected,
                 onOpenPurgeConfirmation = { purgeConfirmationVisible = true },
                 onOpenProjectMoveSheet = { projectMenuVisible = true },
                 onTrashSelected = onTrashSelected,
+                onExportSelected = { if (!state.operationInProgress) showExport = true },
+                onRetranscribeSelected = onPreviewRetranscription,
             )
 
             // 2. Inline Notices (Update + Audio Import Queue)
@@ -419,6 +448,36 @@ internal fun LibraryScreen(
                     }
                 }
 
+                state.retranscriptionResult?.let { result ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.history_retranscribe_result, result.queued, result.skipped, result.failed),
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onDismissRetranscription) {
+                            Icon(Icons.Rounded.Close, stringResource(R.string.action_dismiss))
+                        }
+                    }
+                }
+                state.batchExportProgress?.let { (done, total) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.history_export_progress, done, total), modifier = Modifier.weight(1f))
+                        if (done < total) TextButton(onClick = onCancelArchive) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                    }
+                }
+                state.batchExportResult?.let { result ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.history_export_result, result.exported, result.skipped),
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = onDismissExport) {
+                            Icon(Icons.Rounded.Close, stringResource(R.string.action_dismiss))
+                        }
+                    }
+                }
                 if (state.operationError) {
                     Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
                 }
@@ -427,13 +486,35 @@ internal fun LibraryScreen(
                         it.status == AudioImportTaskStatus.RUNNING ||
                         it.status == AudioImportTaskStatus.FAILED
                 }
-                visibleTasks.forEach { task ->
+                var showQueue by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(visibleTasks.isEmpty()) { if (visibleTasks.isEmpty()) showQueue = false }
+                val taskCard: @Composable (AudioImportTask) -> Unit = { task ->
                     AudioImportTaskCard(
                         task = task,
                         onCancel = { onCancelAudioImportJob(task.jobId) },
+                        onRetry = { onRetryAudioImportJob(task.jobId) },
                         onDismiss = { onDismissFailedImport(task.jobId) },
                         onConfigure = onConfigureRecognition,
                     )
+                }
+
+                if (visibleTasks.size == 1 && !showQueue) {
+                    taskCard(visibleTasks.single())
+                } else if (visibleTasks.isNotEmpty()) {
+                    val queueTitle = stringResource(
+                        R.string.library_import_queue, visibleTasks.size,
+                        visibleTasks.count { it.status == AudioImportTaskStatus.FAILED },
+                    )
+                    TextButton(onClick = { showQueue = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(queueTitle)
+                    }
+                    if (showQueue) {
+                        SonaSnapSheet(onDismissRequest = { showQueue = false }, title = queueTitle) {
+                            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+                                items(visibleTasks, key = AudioImportTask::jobId) { taskCard(it) }
+                            }
+                        }
+                    }
                 }
 
                 val legacyFailed = state.enqueueFailure?.let { AudioImportJobState.Failed(null, it) }
@@ -749,8 +830,9 @@ internal fun LibraryScreen(
 }
 
 @Composable
-private fun AudioImportTaskCard(
+internal fun AudioImportTaskCard(
     task: AudioImportTask,
+    onRetry: () -> Unit,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
     onConfigure: () -> Unit,
@@ -801,6 +883,11 @@ private fun AudioImportTaskCard(
                     )
                 }
                 if (isFailed) {
+                    if (task.canRetryManually) {
+                        IconButton(onClick = onRetry, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Replay, contentDescription = stringResource(R.string.action_retry))
+                        }
+                    }
                     if (task.failure == AudioImportFailure.CONFIGURATION) {
                         TextButton(onClick = onConfigure) {
                             Text(stringResource(R.string.action_configure))

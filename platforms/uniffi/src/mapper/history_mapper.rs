@@ -28,6 +28,16 @@ use sona_core::transcription::transcript::{
 };
 use std::fmt::{Display, Formatter};
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHistoryAudioCleanupReportV1 {
+    pub eligible_count: u64,
+    pub removed_count: u64,
+    pub removed_bytes: u64,
+    pub missing_marked_count: u64,
+    pub failed_count: u64,
+    pub skipped_active_count: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiHistoryItemKindV1 {
     Batch,

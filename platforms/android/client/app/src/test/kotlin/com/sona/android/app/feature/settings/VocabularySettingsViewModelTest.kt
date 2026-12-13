@@ -1,7 +1,7 @@
 package com.sona.android.app.feature.settings
 
 import com.sona.android.app.MainDispatcherRule
-import com.sona.android.application.library.CreateProjectRequest
+import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
 import com.sona.android.application.recording.TranscriptSegment
@@ -221,8 +221,8 @@ private class FakeProjectWorkspacePort(
     private val items: List<ProjectRecord>,
 ) : ProjectWorkspacePort {
     override suspend fun listProjects(): List<ProjectRecord> = items
-    override suspend fun createProject(request: CreateProjectRequest): ProjectRecord = items.first()
-    override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+    override suspend fun createProject(request: ProjectFields): ProjectRecord = items.first()
+    override suspend fun updateProject(original: ProjectRecord, request: ProjectFields): ProjectRecord? = null
     override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> = error("Unexpected reorder")
     override suspend fun deleteProject(projectId: String) {}
 }

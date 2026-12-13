@@ -1,16 +1,11 @@
 package com.sona.android.adapters.uniffi.library
 
-import uniffi.sona_uniffi_bind.FfiTranscriptDiffStatusV1
-import uniffi.sona_uniffi_bind.buildTranscriptDiffV1
-import uniffi.sona_uniffi_bind.restoreTranscriptDiffRowsV1
-import com.sona.android.application.library.TranscriptDiffRow
-import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.adapters.uniffi.recording.toApplication
 import com.sona.android.adapters.uniffi.recording.toFfi
 import com.sona.android.application.library.CommitTranscriptEditRequest
 import com.sona.android.application.library.CommitTranscriptEditResult
-import com.sona.android.application.library.HistoryMediaSource
-import com.sona.android.application.library.HistoryMediaSourcePort
+import com.sona.android.application.library.TranscriptDiffRow
+import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.application.library.TranscriptEditException
 import com.sona.android.application.library.TranscriptEditFailure
 import com.sona.android.application.library.TranscriptEditOperation
@@ -24,17 +19,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryCommitTranscriptEditResultV1
+import uniffi.sona_uniffi_bind.FfiTranscriptDiffStatusV1
 import uniffi.sona_uniffi_bind.FfiTranscriptEditOperationV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotMetadataV1
 import uniffi.sona_uniffi_bind.applyTranscriptEditV1
+import uniffi.sona_uniffi_bind.buildTranscriptDiffV1
 import uniffi.sona_uniffi_bind.commitHistoryTranscriptEditV1
-import uniffi.sona_uniffi_bind.resolveHistoryAudioSourceV1
+import uniffi.sona_uniffi_bind.restoreTranscriptDiffRowsV1
 
 class UniffiTranscriptEditorAdapter(
     private val appDataDir: String,
     private val onLocalChange: () -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : TranscriptEditorPort, HistoryMediaSourcePort {
+) : TranscriptEditorPort {
     init { require(appDataDir.isNotBlank()) { "History app data directory must not be blank." } }
 
     override suspend fun compare(
@@ -66,6 +63,12 @@ class UniffiTranscriptEditorAdapter(
         ).map { it.toApplication() }
     }
 
+    override fun applyInline(segment: TranscriptSegment, operation: TranscriptEditOperation.Inline): TranscriptSegment = try {
+        applyTranscriptEditV1(listOf(segment.toFfi()), operation.toFfi()).single().toApplication()
+    } catch (error: Exception) {
+        throw TranscriptEditException(TranscriptEditFailure.INVALID_EDIT, error)
+    }
+
     override suspend fun apply(
         segments: List<TranscriptSegment>,
         operation: TranscriptEditOperation,
@@ -93,14 +96,6 @@ class UniffiTranscriptEditorAdapter(
                 onLocalChange()
             }
             mapped
-        }
-
-    override suspend fun resolve(historyId: String): HistoryMediaSource? =
-        mapFailure(TranscriptEditFailure.NOT_FOUND) {
-            require(historyId.isNotBlank()) { "History ID must not be blank." }
-            withContext(ioDispatcher) {
-                resolveHistoryAudioSourceV1(appDataDir, historyId)?.let(::HistoryMediaSource)
-            }
         }
 }
 

@@ -1,11 +1,5 @@
 package com.sona.android.app.feature.library
 
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
-import com.sona.android.application.library.TranscriptDiffStatus
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,9 +14,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -33,13 +30,16 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -71,7 +71,9 @@ import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.data.TranscriptExportFormat
 import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.library.HistoryItem
+import com.sona.android.application.library.HistoryItemStatus
 import com.sona.android.application.library.ProjectRecord
+import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.settings.ReadingLineSpacing
@@ -83,6 +85,7 @@ import com.sona.android.application.settings.TranscriptDisplayMode
 internal fun DetailMoreActionsSheet(
     item: HistoryItem?,
     isTranscriptReady: Boolean,
+    isTranscriptLoaded: Boolean,
     operationInProgress: Boolean,
     editorDirty: Boolean,
     cloudRunning: Boolean,
@@ -93,8 +96,11 @@ internal fun DetailMoreActionsSheet(
     onCopyFullTranscript: () -> Unit = {},
     onShareTranscript: () -> Unit = {},
     onExport: () -> Unit,
+    onExportAudio: () -> Unit,
+    onExportSummary: (() -> Unit)?,
     onOpenProjects: () -> Unit,
     onOpenSnapshots: () -> Unit,
+    onPreviewReplacements: (() -> Unit)?,
     onRetranscribeCurrent: () -> Unit,
     onCloudTranscribe: () -> Unit,
     onDismiss: () -> Unit,
@@ -155,6 +161,22 @@ internal fun DetailMoreActionsSheet(
                 enabled = actionsReady && isTranscriptReady && !operationInProgress,
                 onClick = { dispatchAfterDismiss(onExport) },
             )
+            if (item?.audioAvailable == true && item.status == HistoryItemStatus.COMPLETE) {
+                DetailActionRow(
+                    icon = Icons.Rounded.FileDownload,
+                    label = stringResource(R.string.history_export_audio),
+                    enabled = actionsReady && !operationInProgress && isTranscriptLoaded,
+                    onClick = { dispatchAfterDismiss(onExportAudio) },
+                )
+            }
+            if (onExportSummary != null) {
+                DetailActionRow(
+                    icon = Icons.Rounded.FileDownload,
+                    label = stringResource(R.string.history_export_summary),
+                    enabled = actionsReady && !operationInProgress,
+                    onClick = { dispatchAfterDismiss(onExportSummary) },
+                )
+            }
             DetailActionRow(
                 icon = Icons.Rounded.FolderOpen,
                 label = stringResource(R.string.history_projects),
@@ -167,17 +189,27 @@ internal fun DetailMoreActionsSheet(
                 enabled = actionsReady,
                 onClick = { dispatchAfterDismiss(onOpenSnapshots) },
             )
+            if (onPreviewReplacements != null) {
+                DetailActionRow(
+                    icon = Icons.Rounded.FindReplace,
+                    label = stringResource(R.string.history_apply_dictionary),
+                    enabled = actionsReady && isTranscriptReady && !operationInProgress,
+                    onClick = { dispatchAfterDismiss(onPreviewReplacements) },
+                )
+            }
             if (item != null) {
                 DetailActionRow(
                     icon = Icons.Rounded.Replay,
                     label = stringResource(R.string.action_transcribe_current_engine),
-                    enabled = actionsReady && item.audioAvailable && !editorDirty && !retranscribeRunning,
+                    enabled = actionsReady && item.audioAvailable && item.status == HistoryItemStatus.COMPLETE &&
+                        item.deletedAtEpochMillis == null && !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onRetranscribeCurrent) },
                 )
                 DetailActionRow(
                     icon = Icons.Rounded.CloudSync,
                     label = stringResource(R.string.action_cloud_transcribe),
-                    enabled = actionsReady && item.audioAvailable && !editorDirty && !cloudRunning && !retranscribeRunning,
+                    enabled = actionsReady && item.audioAvailable && item.deletedAtEpochMillis == null &&
+                        !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onCloudTranscribe) },
                 )
             }
@@ -246,9 +278,7 @@ internal fun DetailProjectPickerSheet(
     onCreateProject: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val entries: List<Pair<String?, String>> = listOf(
-        null to stringResource(R.string.history_scope_inbox),
-    ) + projects.map { it.id to it.name }
+    val entries = listOf<ProjectRecord?>(null) + projects
 
     SonaSnapSheet(
         onDismissRequest = onDismiss,
@@ -262,7 +292,9 @@ internal fun DetailProjectPickerSheet(
                 .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            entries.forEach { (projectId, label) ->
+            entries.forEach { project ->
+                val projectId = project?.id
+                val label = project?.name ?: stringResource(R.string.history_scope_inbox)
                 val selected = selectedProjectId == projectId
                 LiquidPressCard(
                     enabled = enabled,
@@ -308,6 +340,10 @@ internal fun DetailProjectPickerSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        if (project != null) {
+                            ProjectVisual(project)
+                            Spacer(Modifier.width(12.dp))
+                        }
                         Text(
                             text = label,
                             style = MaterialTheme.typography.bodyLarge,
@@ -411,7 +447,7 @@ internal fun DetailSnapshotsSheet(
 
 @Composable
 internal fun DetailSnapshotPreviewSheet(
-    preview: SnapshotPreview,
+    preview: TranscriptChangePreview,
     canRestore: Boolean,
     busy: Boolean,
     failed: Boolean,
@@ -419,21 +455,27 @@ internal fun DetailSnapshotPreviewSheet(
     readingPreferences: ReadingPreferences,
     onDismiss: () -> Unit,
 ) {
-    val snapshot = preview.snapshot
-    var compare by remember(preview) { mutableStateOf(preview.changes.isNotEmpty()) }
+    val snapshot = preview.sourceSnapshot
+    val replacing = snapshot == null
+    var compare by remember(preview) { mutableStateOf(replacing || preview.changes.isNotEmpty()) }
     var selected by remember(preview) { mutableStateOf(emptySet<String>()) }
     var confirming by remember(preview) { mutableStateOf(false) }
-    val restoreLabel = if (compare) stringResource(R.string.history_restore_rows, selected.size)
-        else stringResource(R.string.history_restore_all)
-    val canSubmit = canRestore && (!compare || selected.isNotEmpty())
+    val restoreLabel = when {
+        replacing && compare -> stringResource(R.string.history_replace_rows, selected.size)
+        replacing -> stringResource(R.string.history_replace_all)
+        compare -> stringResource(R.string.history_restore_rows, selected.size)
+        else -> stringResource(R.string.history_restore_all)
+    }
+    val canSubmit = canRestore && !busy && (!compare || selected.isNotEmpty()) && (!replacing || preview.changes.isNotEmpty())
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         dismissible = !busy,
-        title = stringResource(R.string.history_snapshot_title, stringResource(snapshot.metadata.reason.labelRes())),
+        title = if (snapshot == null) stringResource(R.string.history_apply_dictionary)
+            else stringResource(R.string.history_snapshot_title, stringResource(snapshot.reason.labelRes())),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = { compare = !compare }, enabled = !busy) {
-                Text(if (compare) stringResource(R.string.history_snapshot_preview)
+                Text(if (compare) stringResource(if (replacing) R.string.history_replacement_preview else R.string.history_snapshot_preview)
                     else stringResource(R.string.history_snapshot_changes, preview.changes.size))
             }
             if (compare && preview.changes.isNotEmpty()) {
@@ -450,7 +492,10 @@ internal fun DetailSnapshotPreviewSheet(
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (preview.changes.isEmpty()) item { Text(stringResource(R.string.history_snapshot_changes, 0)) }
+                if (preview.changes.isEmpty()) item {
+                    Text(if (replacing) stringResource(R.string.history_no_replacements)
+                        else stringResource(R.string.history_snapshot_changes, 0))
+                }
                 items(preview.changes, key = { it.id }) { row ->
                     val checked = row.id in selected
                     Row(Modifier.fillMaxWidth().toggleable(checked, enabled = !busy, role = Role.Checkbox) {
@@ -466,14 +511,14 @@ internal fun DetailSnapshotPreviewSheet(
                             }
                             Text(stringResource(status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             row.current?.let { SnapshotSegment(R.string.history_diff_current, it) }
-                            row.snapshot?.let { SnapshotSegment(R.string.history_diff_snapshot, it) }
+                            row.snapshot?.let { SnapshotSegment(if (replacing) R.string.history_after_replacement else R.string.history_diff_snapshot, it) }
                         }
                     }
                 }
             }
         } else {
             androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().weight(1f, fill = false).height(360.dp)) {
-                TranscriptStream(segments = snapshot.segments, readingPreferences = readingPreferences)
+                TranscriptStream(segments = preview.proposed, readingPreferences = readingPreferences)
             }
         }
         if (failed) Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
@@ -490,7 +535,7 @@ internal fun DetailSnapshotPreviewSheet(
                 TextButton(enabled = canSubmit, onClick = {
                     confirming = false
                     onRestore(if (compare) selected else null)
-                }) { Text(stringResource(R.string.history_restore)) }
+                }) { Text(if (replacing) restoreLabel else stringResource(R.string.history_restore)) }
             },
             dismissButton = {
                 TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.action_cancel)) }
@@ -511,6 +556,7 @@ private fun SnapshotSegment(@androidx.annotation.StringRes label: Int, segment: 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DetailExportSheet(
+    title: String = stringResource(R.string.history_export_transcript),
     format: TranscriptExportFormat,
     mode: TranscriptExportMode,
     enabled: Boolean,
@@ -521,7 +567,7 @@ internal fun DetailExportSheet(
 ) {
     SonaSnapSheet(
         onDismissRequest = onDismiss,
-        title = stringResource(R.string.history_export_transcript),
+        title = title,
     ) { dismissWithAnimation ->
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -600,26 +646,6 @@ internal fun DetailTitleFormSheet(
         value = value,
         onValueChange = onValueChange,
         confirmText = stringResource(R.string.action_save),
-        confirmEnabled = confirmEnabled,
-        onConfirm = onConfirm,
-        onDismiss = onDismiss,
-    )
-}
-
-@Composable
-internal fun DetailCreateProjectFormSheet(
-    value: String,
-    onValueChange: (String) -> Unit,
-    confirmEnabled: Boolean,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    SonaFormSheet(
-        title = stringResource(R.string.history_create_project),
-        value = value,
-        onValueChange = onValueChange,
-        label = stringResource(R.string.history_project_name),
-        confirmText = stringResource(R.string.history_create_project),
         confirmEnabled = confirmEnabled,
         onConfirm = onConfirm,
         onDismiss = onDismiss,

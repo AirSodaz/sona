@@ -1,6 +1,8 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.library.HistoryMediaSourcePort
 import com.sona.android.application.library.TranscriptChangePort
+import kotlinx.coroutines.CancellationException
 
 data class CreateLiveDraftRequest(
     val recordingId: String,
@@ -23,7 +25,7 @@ data class HistoryRecordingSummary(
     val historyId: String,
 )
 
-interface RetranscriptionHistoryPort : TranscriptChangePort {
+interface RetranscriptionHistoryPort : TranscriptChangePort, HistoryMediaSourcePort {
     suspend fun loadTranscript(historyId: String): List<TranscriptSegment>
 }
 
@@ -37,4 +39,13 @@ interface RecordingHistoryPort : RetranscriptionHistoryPort {
 
     suspend fun completeLiveDraft(request: CompleteLiveDraftRequest): HistoryRecordingSummary
     suspend fun deleteDraft(historyId: String)
+}
+
+/** Queue payloads and list metadata contain storage-relative paths, not provider inputs. */
+internal suspend fun RetranscriptionHistoryPort.retainedAudioPath(historyId: String): String? = try {
+    resolve(historyId)?.nativePath?.takeIf(String::isNotBlank)
+} catch (error: CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
 }

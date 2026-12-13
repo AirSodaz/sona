@@ -420,6 +420,31 @@ pub(crate) fn merge_polished_items_into_transcript_v1(
     ))
 }
 
+pub(crate) fn is_summary_stale_v1(
+    source_fingerprint: String,
+    segments: Vec<FfiTranscriptSegment>,
+) -> SonaCoreBindingResult<bool> {
+    let segments = transcript_segments_from_ffi(segments)?;
+    // Older Android builds stored SHA-256 of newline-separated id:text rows.
+    if source_fingerprint.len() == 64 && source_fingerprint.bytes().all(|c| c.is_ascii_hexdigit()) {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for (index, segment) in segments.iter().enumerate() {
+            if index > 0 {
+                hash.update(b"\n");
+            }
+            hash.update(segment.id.as_bytes());
+            hash.update(b":");
+            hash.update(segment.text.as_bytes());
+        }
+        return Ok(hex::encode(hash.finalize()) != source_fingerprint);
+    }
+    Ok(sona_core::llm::jobs::is_summary_stale(
+        &source_fingerprint,
+        &segments,
+    ))
+}
+
 pub(crate) fn summary_source_fingerprint_from_transcript_v1(
     segments: Vec<FfiTranscriptSegment>,
 ) -> SonaCoreBindingResult<String> {

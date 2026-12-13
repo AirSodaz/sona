@@ -11,7 +11,7 @@ data class ProjectRecord(
     val updatedAtEpochMillis: Long,
 )
 
-data class CreateProjectRequest(
+data class ProjectFields(
     val name: String,
     val description: String? = null,
     val icon: String? = null,
@@ -20,8 +20,8 @@ data class CreateProjectRequest(
 
 interface ProjectWorkspacePort {
     suspend fun listProjects(): List<ProjectRecord>
-    suspend fun createProject(request: CreateProjectRequest): ProjectRecord
-    suspend fun renameProject(projectId: String, name: String): ProjectRecord?
+    suspend fun createProject(request: ProjectFields): ProjectRecord
+    suspend fun updateProject(original: ProjectRecord, request: ProjectFields): ProjectRecord?
     suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord>
     suspend fun deleteProject(projectId: String)
 }

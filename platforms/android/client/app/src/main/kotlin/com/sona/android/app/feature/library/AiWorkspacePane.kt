@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.library
 
+import androidx.compose.material3.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -85,7 +86,9 @@ import java.util.Locale
 internal fun AiWorkspacePane(
     llm: LibraryLlmUiState,
     hasSegments: Boolean,
-    editorDirty: Boolean,
+    historyId: String,
+    canWrite: Boolean,
+    operationError: Boolean,
     appLanguage: AppLanguage,
     onSummarize: () -> Unit,
     onTranslate: (String, String?) -> Unit,
@@ -101,7 +104,9 @@ internal fun AiWorkspacePane(
 ) {
     var targetPickerOpen by remember { mutableStateOf(false) }
     var sourcePickerOpen by remember { mutableStateOf(false) }
-    var summaryEditOpen by rememberSaveable { mutableStateOf(false) }
+    var summaryEditOpen by rememberSaveable(historyId) { mutableStateOf(false) }
+    var savingDraft by remember(historyId) { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     var summaryCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(summaryCopied) {
@@ -112,7 +117,8 @@ internal fun AiWorkspacePane(
     }
 
     val running = llm.task is LlmTaskState.Running
-    val actionsEnabled = hasSegments && !editorDirty && !running
+    val canEditSummary = canWrite && !running && !llm.summarySaving
+    val actionsEnabled = hasSegments && canEditSummary
 
     val currentTargetName = localizedLanguageName(llm.targetLanguage)
         ?: findTranslationLanguage(llm.targetLanguage)?.englishName
@@ -135,6 +141,9 @@ internal fun AiWorkspacePane(
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (llm.summaryConflict) {
+            Text(stringResource(R.string.llm_summary_conflict), color = MaterialTheme.colorScheme.error)
+        }
         if (summary != null) {
             AiTaskStatusCard(
                 task = llm.task,
@@ -143,11 +152,18 @@ internal fun AiWorkspacePane(
                 onRetryLlm = onRetryLlm,
             )
 
+            if (llm.summaryStale) {
+                Text(
+                    text = stringResource(R.string.llm_summary_stale),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             SummaryReadingCard(
                 summary = summary,
                 readingPreferences = readingPreferences,
                 summaryCopied = summaryCopied,
-                onEdit = { summaryEditOpen = true },
+                onEdit = if (canEditSummary) ({ summaryEditOpen = true }) else null,
                 onCopy = {
                     val clipboardManager =
                         context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -221,6 +237,9 @@ internal fun AiWorkspacePane(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        TextButton(enabled = canEditSummary, onClick = { summaryEditOpen = true }) {
+                            Text(stringResource(R.string.llm_summary_write))
+                        }
                     }
                 }
             }
@@ -269,12 +288,39 @@ internal fun AiWorkspacePane(
         )
     }
 
-    if (summaryEditOpen && summary != null) {
-        var draftContent by rememberSaveable(summary) { mutableStateOf(summary) }
+    if (confirmDelete && summary != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.llm_summary_delete)) },
+            text = { Text(stringResource(R.string.llm_summary_delete_hint)) },
+            confirmButton = {
+                TextButton(enabled = canEditSummary, onClick = {
+                    confirmDelete = false
+                    optionsActions.onDeleteSummary()
+                }) { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+    if (summaryEditOpen) {
+        val initialSummary by rememberSaveable(historyId) { mutableStateOf(summary) }
+        var draftContent by rememberSaveable(historyId) { mutableStateOf(summary.orEmpty()) }
+        val changedElsewhere = !savingDraft && initialSummary != summary
+        LaunchedEffect(savingDraft, llm.summarySaving, llm.summaryConflict, summary, operationError) {
+            if (savingDraft && !llm.summarySaving) {
+                savingDraft = false
+                if (!operationError && !llm.summaryConflict && draftContent.trim() == summary) summaryEditOpen = false
+            }
+        }
         SonaSnapSheet(
-            onDismissRequest = { summaryEditOpen = false },
-            title = stringResource(R.string.llm_summary_edit_title),
-        ) { dismissWithAnimation ->
+            onDismissRequest = {
+                summaryEditOpen = false
+                savingDraft = false
+            },
+            title = stringResource(if (summary == null) R.string.llm_summary_write else R.string.llm_summary_edit_title),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -284,22 +330,40 @@ internal fun AiWorkspacePane(
             ) {
                 OutlinedTextField(
                     value = draftContent,
+                    enabled = !llm.summarySaving,
                     onValueChange = { draftContent = it },
                     minLines = 6,
                     maxLines = 14,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (operationError || changedElsewhere) {
+                    Text(
+                        stringResource(if (changedElsewhere) R.string.llm_summary_conflict else R.string.history_operation_failed),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Button(
                     onClick = {
+                        savingDraft = true
                         optionsActions.onEditSummaryContent(draftContent)
-                        dismissWithAnimation()
                     },
-                    enabled = draftContent.isNotBlank(),
+                    enabled = draftContent.isNotBlank() && canEditSummary && !savingDraft && !changedElsewhere &&
+                        (draftContent.trim() != summary || llm.summaryStale),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(stringResource(R.string.llm_save))
+                }
+                if (summary != null) TextButton(
+                    enabled = canEditSummary && !changedElsewhere,
+                    onClick = {
+                        summaryEditOpen = false
+                        confirmDelete = true
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.llm_summary_delete), color = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -491,7 +555,7 @@ private fun SummaryReadingCard(
     summary: String,
     readingPreferences: ReadingPreferences,
     summaryCopied: Boolean,
-    onEdit: () -> Unit,
+    onEdit: (() -> Unit)?,
     onCopy: () -> Unit,
     onShare: () -> Unit,
 ) {
@@ -530,7 +594,7 @@ private fun SummaryReadingCard(
                     )
                 }
                 Row {
-                    IconButton(onClick = onEdit) {
+                    if (onEdit != null) IconButton(onClick = onEdit) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = stringResource(R.string.llm_summary_edit),

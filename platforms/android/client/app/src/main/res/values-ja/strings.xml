@@ -925,7 +925,7 @@
     <string name="history_restore_rows">選択した項目を復元（%1$d）</string>
     <string name="history_restore_all">スナップショット全体を復元</string>
     <string name="history_snapshot_confirm">復元前に現在の文字起こしをスナップショットとして保存します。</string>
-    <string name="history_snapshot_conflict">文字起こしが変更されたため、復元せずに最新版を読み込みました。</string>
+    <string name="history_transcript_conflict">文字起こしが変更されたため、新しいバージョンを上書きしませんでした。</string>
     <string name="history_select_all">すべて選択</string>
     <string name="history_diff_current">現在</string>
     <string name="history_diff_snapshot">スナップショット</string>
@@ -935,4 +935,49 @@
     <string name="library_import_not_queued">キューに追加できなかったファイル：%1$d 件。%2$s</string>
     <string name="project_move_earlier">前へ移動</string>
     <string name="project_move_later">後ろへ移動</string>
+    <string name="llm_summary_stale">文字起こしが変更されました。要約を再生成して更新できます。</string>
+    <string name="llm_summary_delete">要約を削除</string>
+    <string name="llm_summary_delete_hint">この要約を削除しますか？文字起こしと音声は残ります。</string>
+    <string name="history_export_selected">文字起こしを一括出力（ZIP）</string>
+    <string name="history_export_audio">音声に名前を付けて保存…</string>
+    <string name="history_export_summary">要約を出力（Markdown）</string>
+    <string name="history_export_progress">出力中 %1$d / %2$d</string>
+    <string name="history_export_result">出力：%1$d 件、スキップ：%2$d 件。</string>
+    <string name="audio_cleanup_heading">古い音声を整理</string>
+    <string name="audio_cleanup_hint">日数を選択して確認します。ゴミ箱を含む完了済みの音声のみが対象です。文字起こし、要約、履歴は残ります。</string>
+    <plurals name="audio_cleanup_days">
+        <item quantity="other">%1$d 日</item>
+    </plurals>
+    <string name="audio_cleanup_review">対象を確認</string>
+    <plurals name="audio_cleanup_preview">
+        <item quantity="other">%1$s以上前の音声：%2$d 件（%3$s）。使用中のため除外：%4$d 件。</item>
+    </plurals>
+    <string name="audio_cleanup_confirm">これらの音声を完全に削除しますか？元には戻せません。</string>
+    <plurals name="audio_cleanup_result">
+        <item quantity="other">音声 %1$d 件を削除し、%2$s を解放しました。失敗：%3$d 件。</item>
+    </plurals>
+    <string name="history_project_description">プロジェクトの説明</string>
+    <string name="history_create_and_assign">作成して移動</string>
+    <string name="project_icon_folder">フォルダー</string>
+    <string name="project_icon_mic">マイク</string>
+    <string name="project_icon_file">文書</string>
+    <string name="project_icon_code">コード</string>
+    <string name="history_select_matching">条件に一致する完了済みの文字起こしをすべて選択</string>
+    <string name="library_import_queue">インポートキュー：%1$d 件・失敗：%2$d 件</string>
+    <string name="history_apply_dictionary">辞書の置換ルールを適用</string>
+    <string name="history_replace_rows">選択した項目に適用（%1$d）</string>
+    <string name="history_replace_all">すべての置換を適用</string>
+    <string name="history_replacement_preview">置換結果をプレビュー</string>
+    <string name="history_after_replacement">置換後</string>
+    <string name="history_no_replacements">現在の辞書で置換できる箇所はありません。</string>
+    <string name="history_retranscription_conflict">文字起こし中に内容が変更されたため、新しい版を保持しました。</string>
+    <string name="history_engine_local">端末内：%1$s</string>
+    <string name="history_engine_cloud">音声を %1$s に送信してクラウドで文字起こしします。</string>
+    <string name="history_retranscribe_none">対象がありません。下書き、処理中の項目、音声のない項目は除外されます。</string>
+    <plurals name="history_retranscribe_confirm">
+        <item quantity="other">%1$d 件を追加し、%2$d 件を除外します。%3$s 成功時は以前の版を保存してから置き換えます。</item>
+    </plurals>
+    <string name="history_retranscribe_result">追加：%1$d 件・除外：%2$d 件・失敗：%3$d 件</string>
+    <string name="llm_summary_write">要約を書く</string>
+    <string name="llm_summary_conflict">保存された要約が変更されたため、書き込みませんでした。最新版を確認してから再度保存してください。</string>
 </resources>

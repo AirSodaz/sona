@@ -1,34 +1,35 @@
 package com.sona.android.app.feature.library
 
-import com.sona.android.application.library.TranscriptSnapshotDetail
-import com.sona.android.application.library.TranscriptDiffRow
-import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.app.MainDispatcherRule
-import com.sona.android.application.data.FileTransferPort
-import com.sona.android.application.data.TranscriptExportPort
+import com.sona.android.application.data.ArchiveWriter
+import com.sona.android.application.data.LibraryFileTransferPort
 import com.sona.android.application.data.TranscriptExportFormat
 import com.sona.android.application.data.TranscriptExportMode
+import com.sona.android.application.data.TranscriptExportPort
 import com.sona.android.application.data.TranscriptExportRequest
 import com.sona.android.application.data.TranscriptExportResult
+import com.sona.android.application.library.CommitTranscriptEditRequest
+import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.application.library.HistoryItem
 import com.sona.android.application.library.HistoryItemKind
 import com.sona.android.application.library.HistoryItemStatus
+import com.sona.android.application.library.HistoryMediaSource
+import com.sona.android.application.library.HistoryMediaSourcePort
+import com.sona.android.application.library.HistoryScope
 import com.sona.android.application.library.HistoryWorkspaceCounts
 import com.sona.android.application.library.HistoryWorkspacePage
 import com.sona.android.application.library.HistoryWorkspacePort
 import com.sona.android.application.library.HistoryWorkspaceQuery
 import com.sona.android.application.library.HistoryWorkspaceSummary
+import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
-import com.sona.android.application.library.CreateProjectRequest
-import com.sona.android.application.library.TranscriptSnapshot
-import com.sona.android.application.library.HistoryScope
-import com.sona.android.application.library.CommitTranscriptEditRequest
-import com.sona.android.application.library.CommitTranscriptEditResult
-import com.sona.android.application.library.HistoryMediaSource
-import com.sona.android.application.library.HistoryMediaSourcePort
+import com.sona.android.application.library.TranscriptDiffRow
+import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.application.library.TranscriptEditOperation
 import com.sona.android.application.library.TranscriptEditorPort
+import com.sona.android.application.library.TranscriptSnapshot
+import com.sona.android.application.library.TranscriptSnapshotDetail
 import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmConfigurationPort
@@ -43,8 +44,6 @@ import com.sona.android.application.llm.LlmTaskPort
 import com.sona.android.application.llm.LlmTaskState
 import com.sona.android.application.media.AudioPlaybackPort
 import com.sona.android.application.media.AudioPlaybackState
-import com.sona.android.application.recovery.TranscriptEditDraft
-import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.recording.ActiveBatchCredential
 import com.sona.android.application.recording.AudioImportFailure
 import com.sona.android.application.recording.AudioImportJob
@@ -57,31 +56,34 @@ import com.sona.android.application.recording.CloudTranscriptionFailure
 import com.sona.android.application.recording.CompleteLiveDraftRequest
 import com.sona.android.application.recording.CreateLiveDraftRequest
 import com.sona.android.application.recording.HistoryRecordingSummary
-import com.sona.android.application.recording.OnlineBatchCredential
 import com.sona.android.application.recording.OnlineAsrProviderIds
+import com.sona.android.application.recording.OnlineBatchCredential
 import com.sona.android.application.recording.OnlineBatchTranscriptionResult
 import com.sona.android.application.recording.RecordingDraft
 import com.sona.android.application.recording.RecordingHistoryPort
 import com.sona.android.application.recording.TranscribeRecordingWithCloud
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.recovery.TranscriptEditDraft
+import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.vocabulary.TextReplacementSet
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import kotlin.coroutines.Continuation
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class LibraryViewModelTest {
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -93,8 +95,8 @@ class LibraryViewModelTest {
         val reorderRequests = mutableListOf<List<String>>()
         val projects = object : ProjectWorkspacePort {
             override suspend fun listProjects() = storedProjects
-            override suspend fun createProject(request: CreateProjectRequest) = error("Unexpected create")
-            override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+            override suspend fun createProject(request: ProjectFields) = error("Unexpected create")
+            override suspend fun updateProject(original: ProjectRecord, request: ProjectFields): ProjectRecord? = null
             override suspend fun deleteProject(projectId: String) = Unit
             override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> {
                 reorderRequests += projectIds
@@ -127,6 +129,78 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `creating from detail assigns the new project and deleting it returns to inbox`() = runTest {
+        val fields = ProjectFields("Work", "Interviews", "system:mic", "#4EC39D")
+        val project = ProjectRecord("p", fields.name, "Interviews", "system:mic", "#4EC39D", 0, 1, 2)
+        val projects = object : ProjectWorkspacePort by FakeProjectWorkspace {
+            var stored = emptyList<ProjectRecord>()
+            override suspend fun listProjects() = stored
+            override suspend fun createProject(request: ProjectFields): ProjectRecord {
+                assertEquals(fields, request)
+                stored = listOf(project)
+                return project
+            }
+            override suspend fun deleteProject(projectId: String) {
+                assertEquals("p", projectId)
+                stored = emptyList()
+            }
+        }
+        val port = FakeLibraryPort().apply {
+            repeat(3) { pages += page(emptyList(), false) }
+            loadedItems["a"] = item("a")
+            transcripts["a"] = listOf(segment("s"))
+        }
+        val vm = libraryViewModel(port, projects = projects)
+        vm.loadTranscript("a")
+        advanceUntilIdle()
+        vm.createProject(fields, assignTo = "a")
+        advanceUntilIdle()
+        assertEquals(listOf(listOf("a") to "p"), port.assignedProjects)
+        assertEquals("p", vm.state.value.detailItem?.projectId)
+        assertEquals("p", (vm.state.value.detail as LibraryDetailUiState.Ready).projectId)
+        vm.setScope(HistoryScope.Project("p"))
+        advanceUntilIdle()
+        vm.deleteProject("p")
+        advanceUntilIdle()
+        assertEquals(HistoryScope.Inbox, port.queries.last().scope)
+        assertEquals(null, vm.state.value.recordingProject)
+        assertEquals(null, vm.state.value.detailItem?.projectId)
+        assertEquals(null, (vm.state.value.detail as LibraryDetailUiState.Ready).projectId)
+    }
+
+    @Test
+    fun `dictionary proposal is project scoped and only confirmed changed rows are committed as manual edits`() = runTest {
+        val original = listOf(segment("a").copy(text = "hello sona"), segment("b"))
+        val record = item("h").copy(projectId = "project-1")
+        val port = FakeLibraryPort().apply {
+            loadedItems["h"] = record
+            transcripts["h"] = original
+            expectedReason = TranscriptSnapshotReason.MANUAL_EDIT
+            pages += page(listOf(record), false)
+        }
+        val vocabulary = FakeVocabPort()
+        val vm = libraryViewModel(port, editor = FakeTranscriptEditor(), vocabulary = vocabulary)
+        vm.loadTranscript("h")
+        advanceUntilIdle()
+        vm.previewReplacements("h")
+        advanceUntilIdle()
+        assertEquals("project-1", vocabulary.lastResolvedProjectId)
+        val preview = checkNotNull(vm.state.value.snapshotPreview)
+        assertEquals(null, preview.sourceSnapshot)
+        assertEquals("hello Sona", preview.changes.single().snapshot?.text)
+        assertEquals(original, port.transcripts["h"])
+        vm.applyPreview(setOf("row-a"))
+        advanceUntilIdle()
+        assertEquals(listOf("hello Sona", "Hello"), port.transcripts["h"]?.map { it.text })
+        vm.previewReplacements("h")
+        advanceUntilIdle()
+        assertTrue(checkNotNull(vm.state.value.snapshotPreview).changes.isEmpty())
+        vm.applyPreview(null)
+        advanceUntilIdle()
+        assertEquals(1, port.changes)
+    }
+
+    @Test
     fun `snapshot restores only selected rows or the whole version and reloads persisted state`() = runTest {
         val current = listOf(segment("a"), segment("b"))
         val past = listOf(segment("a").copy(text = "Before"))
@@ -142,17 +216,17 @@ class LibraryViewModelTest {
         vm.loadSnapshot("h", "s")
         advanceUntilIdle()
         assertEquals("row-a", vm.state.value.snapshotPreview?.changes?.single()?.id)
-        vm.restoreSnapshot(emptySet())
-        vm.restoreSnapshot(setOf("stale"))
+        vm.applyPreview(emptySet())
+        vm.applyPreview(setOf("stale"))
         advanceUntilIdle()
         assertEquals(0, port.changes)
-        vm.restoreSnapshot(setOf("row-a"))
+        vm.applyPreview(setOf("row-a"))
         advanceUntilIdle()
         assertEquals(past + current.last(), (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
         assertEquals(null, vm.state.value.snapshotPreview)
         vm.loadSnapshot("h", "s")
         advanceUntilIdle()
-        vm.restoreSnapshot(null)
+        vm.applyPreview(null)
         advanceUntilIdle()
         assertEquals(2, port.changes)
         assertEquals(past, (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
@@ -174,13 +248,13 @@ class LibraryViewModelTest {
         vm.loadSnapshot("h", "s")
         advanceUntilIdle()
         vm.startEditing("h")
-        vm.restoreSnapshot(null)
+        vm.applyPreview(null)
         advanceUntilIdle()
-        assertFalse(vm.state.value.snapshotConflict)
+        assertFalse(vm.state.value.transcriptConflict)
         vm.discardEdit()
-        vm.restoreSnapshot(null)
+        vm.applyPreview(null)
         advanceUntilIdle()
-        assertTrue(vm.state.value.snapshotConflict)
+        assertTrue(vm.state.value.transcriptConflict)
         assertEquals(0, port.changes)
         assertEquals(current, (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
     }
@@ -551,6 +625,31 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `cloud transcription conflicts reload the concurrent change instead of showing a storage failure`() = runTest {
+        val recording = item("history-1").copy(audioPath = "one.wav", audioAvailable = true)
+        val port = FakeLibraryPort().apply {
+            transcripts[recording.historyId] = listOf(segment("old"))
+            pages += page(listOf(recording), false)
+        }
+        val history = FakeHistoryPort().apply { conflict = true }
+        val vm = libraryViewModel(port, transcribe = TranscribeRecordingWithCloud(
+            credentials = { activeCredential() },
+            transcription = {
+                port.transcripts[recording.historyId] = listOf(segment("edited"))
+                batchResult(listOf(segment("cloud")))
+            },
+            history = history,
+        ))
+        vm.loadTranscript(recording.historyId)
+        advanceUntilIdle()
+        vm.transcribeWithCloud(recording)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.transcriptConflict)
+        assertEquals("edited", (vm.state.value.detail as LibraryDetailUiState.Ready).segments.single().id)
+        assertTrue(history.checkpointedHistoryIds.isEmpty())
+    }
+
+    @Test
     fun `a missing credential is reported without touching history`() = runTest {
         val recording = item("history-1").copy(
             audioPath = "/recordings/history-1.wav",
@@ -691,6 +790,63 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `select matching follows project search across pages without drafts and archives a frozen selection once`() = runTest {
+        val port = FakeLibraryPort().apply {
+            repeat(2) { pages += page(emptyList(), false) }
+            pages += page(listOf(item("b"), item("draft").copy(status = HistoryItemStatus.DRAFT)), true)
+                .copy(filteredItemCount = 3)
+            pages += page(listOf(item("a")), false).copy(filteredItemCount = 3)
+            for (id in listOf("a", "b")) {
+                loadedItems[id] = item(id)
+                transcripts[id] = listOf(segment(id))
+            }
+        }
+        val files = RecordingFileTransfer()
+        val vm = libraryViewModel(port, exporter = FakeExporter(), files = files)
+        vm.setScope(HistoryScope.Project("p"))
+        advanceUntilIdle()
+        vm.setSearchQuery("meeting")
+        advanceUntilIdle()
+        vm.toggleSelection("a")
+        vm.selectAllMatching()
+        advanceUntilIdle()
+        assertEquals(listOf("b", "a"), vm.state.value.selectedIds.toList())
+        val requests = port.queries.takeLast(2)
+        assertEquals(listOf(0, 2), requests.map { it.offset })
+        assertTrue(requests.all { it.query == "meeting" && it.scope == HistoryScope.Project("p") })
+        assertTrue(vm.prepareArchive())
+        vm.clearSelection()
+        vm.finishArchive("content://zip", TranscriptExportFormat.TXT, TranscriptExportMode.ORIGINAL)
+        advanceUntilIdle()
+        vm.finishArchive("content://again", TranscriptExportFormat.TXT, TranscriptExportMode.ORIGINAL)
+        advanceUntilIdle()
+        assertEquals(listOf("b", "a"), port.transcriptRequests)
+        assertEquals(2, files.entries.size)
+    }
+
+    @Test
+    fun `select matching never replaces a newer selection or publishes inconsistent pages`() = runTest {
+        val port = FakeLibraryPort().apply {
+            pages += page(listOf(item("b")), true).copy(filteredItemCount = 2)
+            pages += page(listOf(item("b")), false).copy(filteredItemCount = 2)
+        }
+        val vm = libraryViewModel(port)
+        vm.toggleSelection("a")
+        vm.selectAllMatching()
+        advanceUntilIdle()
+        assertEquals(setOf("a"), vm.state.value.selectedIds)
+        assertTrue(vm.state.value.operationError)
+        val pending = PendingResult<HistoryWorkspacePage>()
+        port.pendingPages += pending
+        vm.selectAllMatching()
+        runCurrent()
+        vm.clearSelection()
+        pending.complete(page(listOf(item("a"), item("b")), false))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.selectedIds.isEmpty())
+    }
+
+    @Test
     fun `selection mutations use typed batch operations`() = runTest {
         val port = FakeLibraryPort().apply {
             repeat(3) { pages += page(emptyList(), false) }
@@ -707,6 +863,81 @@ class LibraryViewModelTest {
         assertEquals(listOf(listOf("history-1") to "project-1"), port.assignedProjects)
         assertEquals(listOf(listOf("history-2")), port.trashed)
         assertTrue(viewModel.state.value.selectedIds.isEmpty())
+    }
+
+    @Test
+    fun `batch export uses persisted selection order skips invalid rows and cleans all staged files`() = runTest {
+        val port = FakeLibraryPort().apply {
+            for (id in listOf("b", "deleted", "empty", "a")) {
+                loadedItems[id] = item(id).copy(title = "会/议", deletedAtEpochMillis = if (id == "deleted") 1 else null)
+                transcripts[id] = if (id == "empty") emptyList() else listOf(segment(id))
+            }
+        }
+        val files = RecordingFileTransfer()
+        val exporter = FakeExporter()
+        val vm = libraryViewModel(port, exporter = exporter, files = files)
+        vm.exportSelected(listOf("b", "deleted", "empty", "missing", "b", "a"), "content://zip",
+            TranscriptExportFormat.SRT, TranscriptExportMode.BILINGUAL)
+        advanceUntilIdle()
+        assertEquals(listOf("001-会_议.srt", "005-会_议.srt"), files.entries)
+        assertEquals(listOf("b", "empty", "a"), port.transcriptRequests)
+        assertEquals(TranscriptExportMode.BILINGUAL, exporter.request?.mode)
+        assertEquals(5, files.cleaned.size)
+        assertEquals(2, vm.state.value.batchExportResult?.exported)
+        assertEquals(3, vm.state.value.batchExportResult?.skipped)
+        assertEquals(null, vm.state.value.batchExportProgress)
+        assertFalse(vm.state.value.operationError)
+        files.failArchive = true
+        vm.exportSelected(listOf("a", "b"), "content://bad", TranscriptExportFormat.TXT, TranscriptExportMode.ORIGINAL)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.operationError)
+        assertEquals(6, files.cleaned.size)
+        assertEquals(null, vm.state.value.batchExportResult)
+        assertFalse(vm.state.value.operationInProgress)
+    }
+
+    @Test
+    fun `cancelling a batch export during staging cleans the current file and keeps the selection`() = runTest {
+        val port = FakeLibraryPort().apply {
+            loadedItems["a"] = item("a")
+            transcripts["a"] = listOf(segment("a"))
+        }
+        val files = RecordingFileTransfer()
+        val vm = libraryViewModel(port, exporter = TranscriptExportPort { kotlinx.coroutines.awaitCancellation() }, files = files)
+        vm.toggleSelection("a")
+        vm.toggleSelection("b")
+        assertTrue(vm.prepareArchive())
+        vm.finishArchive("content://zip", TranscriptExportFormat.TXT, TranscriptExportMode.ORIGINAL)
+        runCurrent()
+        assertEquals(0 to 2, vm.state.value.batchExportProgress)
+        vm.cancelArchive()
+        advanceUntilIdle()
+        assertEquals(listOf("a"), port.transcriptRequests)
+        assertEquals(1, files.cleaned.size)
+        assertTrue(files.entries.isEmpty())
+        assertEquals(setOf("a", "b"), vm.state.value.selectedIds)
+        assertEquals(null, vm.state.value.batchExportProgress)
+        assertEquals(null, vm.state.value.batchExportResult)
+        assertFalse(vm.state.value.operationError)
+        assertFalse(vm.state.value.operationInProgress)
+    }
+
+    @Test
+    fun `audio export resolves retained source and ignores results from another detail`() = runTest {
+        val port = FakeLibraryPort().apply { transcripts["a"] = emptyList() }
+        val files = RecordingFileTransfer()
+        val source = object : HistoryMediaSourcePort {
+            override suspend fun resolve(historyId: String) = HistoryMediaSource("/history/$historyId.wav")
+        }
+        val vm = libraryViewModel(port, files = files, mediaSources = source)
+        vm.loadTranscript("a")
+        advanceUntilIdle()
+        vm.exportAudio("b", "content://wrong")
+        vm.exportAudio("a", "content://audio")
+        advanceUntilIdle()
+        assertEquals(listOf("/history/a.wav" to "content://audio"), files.published)
+        assertTrue(files.cleaned.isEmpty())
+        assertEquals("audio/wav" to "会_议.wav", audioDocument("会/议", "a.WAV"))
     }
 
     @Test
@@ -728,6 +959,43 @@ class LibraryViewModelTest {
     }
 
     @Test
+    fun `finishing a retranscription refreshes the open empty transcript even if its slot was reused`() = runTest {
+        val audio = item("empty").copy(audioPath = "history/empty.wav", audioAvailable = true)
+        val port = FakeLibraryPort().apply {
+            transcripts[audio.historyId] = emptyList()
+            loadedItems[audio.historyId] = audio
+            pages += page(listOf(audio), false)
+        }
+        val queue = MutableStateFlow(AudioImportQueueState(listOf(
+            AudioImportTask("old", "one", audio.historyId, AudioImportTaskStatus.RUNNING),
+        )))
+        val vm = LibraryViewModel(
+            library = port,
+            transcribeRecordingWithCloud = TranscribeRecordingWithCloud({ null }, { error("unused") }, FakeHistoryPort()),
+            audioImportJobs = object : AudioImportJobPort {
+                override val state = MutableStateFlow<AudioImportJobState>(AudioImportJobState.Idle)
+                override val queueState = queue
+                override suspend fun enqueue(job: AudioImportJob) = Unit
+                override suspend fun retryFailedImport(jobId: String) = false
+                override suspend fun cancel(jobId: String) = Unit
+            },
+            projects = FakeProjectWorkspace,
+            exporter = TranscriptExportPort { error("unused") }, files = FakeFileTransfer,
+        )
+        vm.loadTranscript(audio.historyId)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.canApplyTranscriptChange)
+        port.transcripts[audio.historyId] = listOf(segment("new"))
+        queue.value = AudioImportQueueState(listOf(
+            AudioImportTask("replacement", "two", "other", AudioImportTaskStatus.RUNNING),
+        ))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.canApplyTranscriptChange)
+        assertEquals(listOf(segment("new")), (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
+        assertEquals(listOf("empty", "empty"), port.transcriptRequests)
+    }
+
+    @Test
     fun `dismissAudioImportFailure hides failed task and cancels underlying job`() = runTest {
         val queueFlow = MutableStateFlow(
             AudioImportQueueState(
@@ -742,12 +1010,21 @@ class LibraryViewModelTest {
             ),
         )
         val cancelledIds = mutableListOf<String>()
+        val retried = mutableListOf<String>()
         val importJobs = object : AudioImportJobPort {
             override val state = MutableStateFlow<AudioImportJobState>(
                 AudioImportJobState.Failed("job-1", AudioImportFailure.UNSUPPORTED_AUDIO),
             )
             override val queueState = queueFlow
             override suspend fun enqueue(job: AudioImportJob) = Unit
+            override suspend fun currentQueue() = AudioImportQueueState(listOf(
+                AudioImportTask("fresh", "fresh.wav", "new", AudioImportTaskStatus.QUEUED),
+                AudioImportTask("done", "done.wav", "old", AudioImportTaskStatus.SUCCEEDED),
+            ))
+            override suspend fun retryFailedImport(jobId: String): Boolean {
+                retried += jobId
+                return true
+            }
             override suspend fun cancel(jobId: String) {
                 cancelledIds += jobId
             }
@@ -767,6 +1044,20 @@ class LibraryViewModelTest {
         runCurrent()
         assertEquals(1, viewModel.state.value.audioImportQueue.tasks.size)
 
+        viewModel.retryAudioImport("job-1")
+        runCurrent()
+        assertTrue(retried.isEmpty())
+        val failed = queueFlow.value.tasks.single().copy(canRetryManually = true)
+        queueFlow.value = AudioImportQueueState(listOf(
+            failed, AudioImportTask("cached", "cached.wav", "playing", AudioImportTaskStatus.RUNNING),
+        ))
+        runCurrent()
+        assertEquals(setOf("new", "playing"), viewModel.protectedAudioHistoryIds())
+        viewModel.retryAudioImport("job-1")
+        advanceUntilIdle()
+        assertEquals(listOf("job-1"), retried)
+        queueFlow.value = AudioImportQueueState(listOf(failed))
+        runCurrent()
         viewModel.dismissAudioImportFailure("job-1")
         advanceUntilIdle()
 
@@ -799,6 +1090,26 @@ class LibraryViewModelTest {
 
         viewModel.undoEdit()
         assertEquals("Hello", viewModel.state.value.editor.draftSegments.single().text)
+    }
+
+    @Test
+    fun `inline edits delegate just the affected row and retain separate undo steps for translation`() = runTest {
+        val port = FakeLibraryPort().apply { transcripts["h"] = listOf(segment("a"), segment("b")) }
+        val editor = FakeTranscriptEditor()
+        val vm = libraryViewModel(port, editor = editor)
+        vm.loadTranscript("h")
+        advanceUntilIdle()
+        vm.startEditing("h", "b")
+        vm.updateSegmentText("b", "  Revised  ")
+        vm.updateSegmentTranslation("b", "修订")
+        assertEquals(listOf(
+            TranscriptEditOperation.UpdateText("b", "  Revised  "),
+            TranscriptEditOperation.UpdateTranslation("b", "修订"),
+        ), editor.inlineOperations)
+        assertEquals("修订", vm.state.value.editor.draftSegments.last().translation)
+        vm.undoEdit()
+        assertEquals(listOf(segment("a"), segment("b").copy(text = "Revised")), vm.state.value.editor.draftSegments)
+        vm.discardEdit()
     }
 
     @Test
@@ -942,6 +1253,8 @@ class LibraryViewModelTest {
             override suspend fun resolveConfigForFeature(slot: LlmFeatureSlot): LlmConfig = config
         }
         val llmHistoryPort = object : LlmHistorySummaryPort {
+            override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>) = error("Unexpected summary edit")
+            override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>) = false
             override suspend fun loadSummary(historyId: String): LlmSummary? = null
             override suspend fun saveSummary(historyId: String, summary: LlmSummary) = Unit
             override suspend fun deleteSummary(historyId: String) = Unit
@@ -980,7 +1293,7 @@ class LibraryViewModelTest {
             history = FakeHistoryPort(),
         ),
         exporter: TranscriptExportPort = TranscriptExportPort { error("must not export") },
-        files: FileTransferPort = FakeFileTransfer,
+        files: LibraryFileTransferPort = FakeFileTransfer,
         editor: TranscriptEditorPort? = null,
         editRecovery: TranscriptEditRecoveryPort? = null,
         mediaSources: HistoryMediaSourcePort? = null,
@@ -988,6 +1301,7 @@ class LibraryViewModelTest {
         llmTasks: LlmTaskPort? = null,
         llmHistory: LlmHistorySummaryPort? = null,
         llmConfiguration: LlmConfigurationPort? = null,
+        vocabulary: FakeVocabPort? = null,
         projects: ProjectWorkspacePort = FakeProjectWorkspace,
     ) = LibraryViewModel(
         library = port,
@@ -1002,6 +1316,7 @@ class LibraryViewModelTest {
         llmTasks = llmTasks,
         llmHistory = llmHistory,
         llmConfiguration = llmConfiguration,
+        vocabularyConfig = vocabulary,
     )
 
     private fun activeCredential() = ActiveBatchCredential(
@@ -1045,6 +1360,7 @@ class LibraryViewModelTest {
         val transcripts = mutableMapOf<String, List<TranscriptSegment>>()
         val loadedItems = mutableMapOf<String, HistoryItem>()
         var snapshot: TranscriptSnapshotDetail? = null
+        var expectedReason = TranscriptSnapshotReason.RESTORE
         var changes = 0
         var conflict = false
         override suspend fun commitTranscriptChange(
@@ -1053,7 +1369,7 @@ class LibraryViewModelTest {
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
         ): CommitTranscriptEditResult {
-            assertEquals(TranscriptSnapshotReason.RESTORE, reason)
+            assertEquals(expectedReason, reason)
             assertEquals(transcripts[historyId], baseSegments)
             if (conflict) return CommitTranscriptEditResult.Conflict(baseSegments)
             changes++
@@ -1097,14 +1413,16 @@ class LibraryViewModelTest {
 
     private object FakeProjectWorkspace : ProjectWorkspacePort {
         override suspend fun listProjects() = emptyList<ProjectRecord>()
-        override suspend fun createProject(request: CreateProjectRequest) =
+        override suspend fun createProject(request: ProjectFields) =
             error("must not create a project")
-        override suspend fun renameProject(projectId: String, name: String): ProjectRecord? = null
+        override suspend fun updateProject(original: ProjectRecord, request: ProjectFields): ProjectRecord? = null
         override suspend fun reorderProjects(projectIds: List<String>): List<ProjectRecord> = error("Unexpected reorder")
         override suspend fun deleteProject(projectId: String) = Unit
     }
 
-    private object FakeFileTransfer : FileTransferPort {
+    private object FakeFileTransfer : LibraryFileTransferPort {
+        override suspend fun publishAudio(source: HistoryMediaSource, destinationUri: String) = error("Unexpected audio export")
+        override suspend fun publishArchive(destinationUri: String, write: suspend (ArchiveWriter) -> Unit) = error("Unexpected archive export")
         override suspend fun stageImport(sourceUri: String) = error("must not stage")
         override suspend fun publishExport(stagedPath: String, destinationUri: String) = Unit
         override suspend fun createExportStagingPath(fileName: String) = error("must not export")
@@ -1120,7 +1438,18 @@ class LibraryViewModelTest {
         }
     }
 
-    private class RecordingFileTransfer : FileTransferPort {
+    private class RecordingFileTransfer : LibraryFileTransferPort {
+        val entries = mutableListOf<String>()
+        var failArchive = false
+        override suspend fun publishAudio(source: HistoryMediaSource, destinationUri: String) {
+            published += source.nativePath to destinationUri
+        }
+        override suspend fun publishArchive(destinationUri: String, write: suspend (ArchiveWriter) -> Unit) {
+            write { name, _ ->
+                check(!failArchive)
+                entries += name
+            }
+        }
         val published = mutableListOf<Pair<String, String>>()
         val cleaned = mutableListOf<String>()
         override suspend fun stageImport(sourceUri: String) = error("unused")
@@ -1129,7 +1458,7 @@ class LibraryViewModelTest {
         }
         override suspend fun createExportStagingPath(fileName: String) = "/cache/$fileName"
         override suspend fun cleanup(path: String) { cleaned += path }
-        override suspend fun publishText(text: String, destinationUri: String) = Unit
+        override suspend fun publishText(text: String, destinationUri: String) { published += text to destinationUri }
     }
 
     companion object {
@@ -1152,6 +1481,7 @@ class LibraryViewModelTest {
     }
 
     private class FakeHistoryPort : RecordingHistoryPort {
+        override suspend fun resolve(historyId: String) = HistoryMediaSource("/recordings/$historyId.wav")
         override suspend fun loadTranscript(historyId: String) = emptyList<TranscriptSegment>()
         override suspend fun commitTranscriptChange(
             historyId: String,
@@ -1160,9 +1490,11 @@ class LibraryViewModelTest {
             segments: List<TranscriptSegment>,
         ): CommitTranscriptEditResult {
             assertEquals(TranscriptSnapshotReason.RETRANSCRIBE, reason)
+            if (conflict) return CommitTranscriptEditResult.Conflict(baseSegments)
             checkpointedHistoryIds += historyId
             return CommitTranscriptEditResult.Unchanged
         }
+        var conflict = false
         val checkpointedHistoryIds = mutableListOf<String>()
         val completedDrafts = mutableListOf<Pair<String, Long>>()
 
@@ -1220,7 +1552,8 @@ class LibraryViewModelTest {
 
     private class FakeTranscriptEditor : TranscriptEditorPort {
         override suspend fun compare(snapshot: List<TranscriptSegment>, current: List<TranscriptSegment>) =
-            listOf(TranscriptDiffRow("row-a", TranscriptDiffStatus.MODIFIED, snapshot.first(), current.first()))
+            if (snapshot == current) emptyList()
+            else listOf(TranscriptDiffRow("row-a", TranscriptDiffStatus.MODIFIED, snapshot.first(), current.first()))
 
         override suspend fun restoreRows(
             snapshot: List<TranscriptSegment>, current: List<TranscriptSegment>, selectedRowIds: Set<String>,
@@ -1231,6 +1564,15 @@ class LibraryViewModelTest {
 
         var committed: CommitTranscriptEditRequest? = null
         val commits = mutableListOf<CommitTranscriptEditRequest>()
+
+        val inlineOperations = mutableListOf<TranscriptEditOperation.Inline>()
+        override fun applyInline(segment: TranscriptSegment, operation: TranscriptEditOperation.Inline): TranscriptSegment {
+            inlineOperations += operation
+            return when (operation) {
+                is TranscriptEditOperation.UpdateText -> segment.copy(text = operation.text.trim())
+                is TranscriptEditOperation.UpdateTranslation -> segment.copy(translation = operation.translation?.trim()?.ifBlank { null })
+            }
+        }
 
         override suspend fun apply(
             segments: List<TranscriptSegment>,
