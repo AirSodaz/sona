@@ -1782,3 +1782,94 @@ async fn test_online_streaming_translation_skips_draft_and_translates_final() {
         Some("在线译:[Hello world.]")
     );
 }
+
+#[tokio::test]
+async fn external_translation_is_scoped_to_the_subscription() {
+    let factory = Arc::new(TestFactory::default());
+    let engine = Arc::new(MockTranslationEngine::new());
+    let translator = Arc::new(
+        StreamingTranslationCoordinator::new(engine.clone(), "en", "zh").with_debounce(0, 1),
+    );
+    let coordinator = LiveTranscriptionCoordinator::with_optional_translation(
+        factory.clone(),
+        Arc::new(NoopAsrRuntimeObserver),
+        Some(translator.clone()),
+    );
+    let record = Arc::new(RecordingObserver::default());
+    let caption = Arc::new(RecordingObserver::default());
+    let source = LiveSourceEpoch::new("shared", 1);
+    let sub = coordinator
+        .acquire_with_translation_policy(
+            "record",
+            source.clone(),
+            0,
+            LiveInputTransform::default(),
+            sample_request(),
+            record.clone(),
+            true,
+        )
+        .await
+        .unwrap();
+    let session = factory.sessions.lock().unwrap()[&sub.pipeline_id].clone();
+    session.emit("I like to", 1.0, false);
+    session.emit("I like to read books", 2.0, true);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while record.updates.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let catchup = record
+        .updates
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .update
+        .upsert_segments
+        .clone();
+    coordinator
+        .enqueue_translation_catchup(Some("record"), translator, catchup)
+        .await;
+    tokio::task::yield_now().await;
+    assert_eq!(engine.call_count(), 0);
+    let shared = coordinator
+        .acquire(
+            "caption",
+            source,
+            0,
+            LiveInputTransform::default(),
+            sample_request(),
+            caption.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(shared.shared);
+    session.emit("I like to", 3.0, false);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while caption.updates.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    session.emit("I like to read books every day.", 4.0, true);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while caption.updates.lock().unwrap().len() < 4 || record.updates.lock().unwrap().len() < 4
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(engine.call_count(), 2);
+    let updates = record.updates.lock().unwrap();
+    assert_eq!(updates.len(), 4);
+    assert!(
+        updates
+            .iter()
+            .flat_map(|event| &event.update.upsert_segments)
+            .all(|segment| segment.translation.is_none() && segment.draft_translation.is_none())
+    );
+}

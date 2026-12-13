@@ -391,57 +391,64 @@ projects:
     expect(result.segments[1].translation).toBe('世界');
   });
 
-  it('translates only untranslated segments when partial translations exist', async () => {
-    const pipeline: EffectivePipelineSnapshot = {
-      isProjectPipeline: false,
-      enabled: true,
-      autoPolish: false,
-      autoTranslate: true,
-      targetLanguage: 'zh-CN',
-      autoSummary: false,
-      autoExport: false,
-    };
+  it.each([false, true])(
+    'only retries missing, unedited translations (streamingProcessed=%s)',
+    async (streamingProcessed) => {
+      const pipeline: EffectivePipelineSnapshot = {
+        isProjectPipeline: false,
+        enabled: true,
+        autoPolish: streamingProcessed,
+        autoTranslate: true,
+        targetLanguage: 'zh-CN',
+        autoSummary: false,
+        autoExport: false,
+      };
 
-    const inputSegments: TranscriptSegment[] = [
-      { id: 'seg-1', start: 0, end: 5, text: 'Hello', translation: '你好', isFinal: true },
-      { id: 'seg-2', start: 5, end: 10, text: 'World', isFinal: true },
-    ];
+      const inputSegments: TranscriptSegment[] = [
+        { id: 'seg-1', start: 0, end: 5, text: 'Hello', translation: '你好', isFinal: true },
+        { id: 'seg-2', start: 5, end: 10, text: 'World', isFinal: true },
+      ];
 
-    mockPorts.translationService.translateSegmentsWithConfig = vi
-      .fn()
-      .mockImplementation(async (_cfg, segments, cb) => {
-        await cb(segments.map((s: TranscriptSegment) => ({ id: s.id, translation: '已翻译' })));
+      inputSegments.push({ id: 'edited', start: 10, end: 12, text: 'User edit', isFinal: true });
+      mockPorts.translationService.translateSegmentsWithConfig = vi
+        .fn()
+        .mockImplementation(async (_cfg, segments, cb) => {
+          await cb(segments.map((s: TranscriptSegment) => ({ id: s.id, translation: '已翻译' })));
+        });
+      mockPorts.translationService.applyTranslationsInMemory = vi
+        .fn()
+        .mockImplementation((segs, chunk) => {
+          const map = new Map(
+            chunk.map((c: { id: string; translation: string }) => [c.id, c.translation])
+          );
+          return segs.map((s: TranscriptSegment) =>
+            map.has(s.id) ? { ...s, translation: map.get(s.id)! } : s
+          );
+        });
+
+      const result = await engine.execute({
+        historyId: 'hist-partial-translate',
+        streamingProcessed,
+        canRetryTranslation: (segment) => segment.id !== 'edited',
+        segments: inputSegments,
+        pipeline,
+        globalConfig: baseConfig,
       });
-    mockPorts.translationService.applyTranslationsInMemory = vi
-      .fn()
-      .mockImplementation((segs, chunk) => {
-        const map = new Map(
-          chunk.map((c: { id: string; translation: string }) => [c.id, c.translation])
-        );
-        return segs.map((s: TranscriptSegment) =>
-          map.has(s.id) ? { ...s, translation: map.get(s.id)! } : s
-        );
-      });
 
-    const result = await engine.execute({
-      historyId: 'hist-partial-translate',
-      segments: inputSegments,
-      pipeline,
-      globalConfig: baseConfig,
-    });
-
-    expect(mockPorts.translationService.translateSegmentsWithConfig).toHaveBeenCalledWith(
-      expect.anything(),
-      [expect.objectContaining({ id: 'seg-2' })],
-      expect.any(Function),
-      undefined,
-      {
-        priority: 'normal',
-        cancelCheck: undefined,
-        postProcessReplacements: undefined,
-      }
-    );
-    expect(result.segments[0].translation).toBe('你好');
-    expect(result.segments[1].translation).toBe('已翻译');
-  });
+      expect(mockPorts.polishService.polishSegmentsWithConfig).not.toHaveBeenCalled();
+      expect(mockPorts.translationService.translateSegmentsWithConfig).toHaveBeenCalledWith(
+        expect.anything(),
+        [expect.objectContaining({ id: 'seg-2' })],
+        expect.any(Function),
+        undefined,
+        {
+          priority: 'normal',
+          cancelCheck: undefined,
+          postProcessReplacements: undefined,
+        }
+      );
+      expect(result.segments[0].translation).toBe('你好');
+      expect(result.segments[1].translation).toBe('已翻译');
+    }
+  );
 });

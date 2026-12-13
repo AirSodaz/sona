@@ -74,45 +74,7 @@ export interface RecordingTranslationDrain {
   sessionId: string;
   complete: Promise<void>;
   translations: Map<string, TranscriptSegment>;
-  /** Segment id → text the app substituted; alive as long as this drain. */
-  systemRewritten: ReadonlyMap<string, string>;
   dispose: () => void;
-}
-
-/**
- * Segment ids the app rewrote (auto-polish) after the live translation was computed, mapped to
- * the text it substituted. A drained translation whose captured source text no longer matches
- * is accepted only while the segment still holds that rewritten text, so a later user edit
- * keeps its protection. Scoped to the recording session's drain.
- */
-const systemRewrittenSegments = new Map<string, Map<string, string>>();
-
-/**
- * Sessions whose drain is gone. Polish keeps streaming after a discard or after the bounded
- * wait, and a late marker would otherwise recreate `systemRewrittenSegments` forever.
- * Bounded: only the most recent sessions can still receive a late marker.
- */
-const closedDrainSessions = new Set<string>();
-const MAX_CLOSED_DRAIN_SESSIONS = 32;
-
-function closeDrainSession(sessionId: string): void {
-  closedDrainSessions.delete(sessionId);
-  closedDrainSessions.add(sessionId);
-  if (closedDrainSessions.size > MAX_CLOSED_DRAIN_SESSIONS) {
-    const oldest = closedDrainSessions.values().next().value;
-    if (oldest !== undefined) closedDrainSessions.delete(oldest);
-  }
-}
-
-export function markRecordingSegmentSystemRewrite(
-  sessionId: string,
-  segmentId: string,
-  rewrittenText: string
-): void {
-  if (closedDrainSessions.has(sessionId)) return;
-  const rewrites = systemRewrittenSegments.get(sessionId) ?? new Map<string, string>();
-  systemRewrittenSegments.set(sessionId, rewrites);
-  rewrites.set(segmentId, rewrittenText);
 }
 
 /** Installed before stop so even an immediate completion cannot race listener registration. */
@@ -120,17 +82,11 @@ export async function collectRecordingTranslations(
   sessionId: string
 ): Promise<RecordingTranslationDrain> {
   const translations = new Map<string, TranscriptSegment>();
-  // A recording session id is unique, so a tombstone can only belong to a previous run.
-  closedDrainSessions.delete(sessionId);
-  // Same instance the marker writes into, so rewrites recorded after this point still land.
-  const systemRewritten = systemRewrittenSegments.get(sessionId) ?? new Map<string, string>();
-  systemRewrittenSegments.set(sessionId, systemRewritten);
   const completion = Promise.withResolvers<void>();
   let disposed = false;
   let completed = false;
   let unlisten: (() => void) | undefined;
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  /** Ends the wait but keeps `systemRewritten` alive for the merge that follows. */
   const settle = () => {
     if (disposed || completed) return;
     completed = true;
@@ -143,8 +99,6 @@ export async function collectRecordingTranslations(
     disposed = true;
     clearTimeout(timeoutId);
     unlisten?.();
-    systemRewrittenSegments.delete(sessionId);
-    closeDrainSession(sessionId);
     completion.resolve();
   };
   const armTimeout = (timeoutMs: number) => {
@@ -195,7 +149,6 @@ export async function collectRecordingTranslations(
     sessionId,
     complete: trackQuitBlockingTask(completion.promise),
     translations,
-    systemRewritten,
     dispose,
   };
 }
@@ -207,21 +160,14 @@ export async function collectRecordingTranslations(
  */
 export function mergeRecordingTranslations(
   segments: TranscriptSegment[],
-  drain: Pick<RecordingTranslationDrain, 'translations' | 'systemRewritten'>,
+  drain: Pick<RecordingTranslationDrain, 'translations'>,
   baselineSegments: TranscriptSegment[] = segments
 ): TranscriptSegment[] {
   const baseline = new Map(baselineSegments.map((segment) => [segment.id, segment]));
   return segments.map((segment) => {
     const translated = drain.translations.get(segment.id);
     if (!translated) return segment;
-    // Accept a text mismatch only while the segment still holds the app's own rewrite; a user
-    // edit (which moves the text away from both) keeps protecting the segment.
-    if (
-      translated.text !== segment.text &&
-      drain.systemRewritten.get(segment.id) !== segment.text
-    ) {
-      return segment;
-    }
+    if (translated.text !== segment.text) return segment;
     // The user edited or cleared the translation, or is mid-edit: their value wins.
     if (segment.draftTranslation) return segment;
     const saved = baseline.get(segment.id);

@@ -148,6 +148,49 @@ describe('TranscriptionService voice typing diagnostics', () => {
     });
   });
 
+  it.each(['native', 'external'])(
+    'keeps %s recording translation external across pause and resume',
+    async (kind) => {
+      const { registerRecordingTranslation } = await import('../recordingTranslationRuntime');
+      const TranscriptionService = await loadTranscriptionService();
+      await syncTranscriptConfig();
+      const service = new TranscriptionService('record');
+      service.setModelPath('path/to/model');
+      const id = 'polished-recording';
+      const unregister = registerRecordingTranslation(id, {
+        translation: { enabled: true, targetLanguage: 'zh' },
+        updateTranslation: vi.fn(),
+      });
+      try {
+        const options = { callbackSessionId: id };
+        if (kind === 'native') {
+          await service.startNative(vi.fn(), vi.fn(), {
+            ...options,
+            sourceKind: 'microphone',
+            deviceName: null,
+          });
+        } else {
+          await service.startExternal(vi.fn(), vi.fn(), options);
+        }
+        await service.pauseStream();
+        await service.resumeStream();
+        const expected = { recordingSessionId: id, externalTranslation: true };
+        if (kind === 'native') {
+          expect(getInvokePayload('start_native_live_transcription')).toMatchObject(expected);
+          expect(getInvokePayload('resume_native_live_transcription')).toMatchObject(expected);
+        } else {
+          const starts = mocks.invoke.mock.calls.filter(
+            ([command]) => command === 'start_external_live_transcription'
+          );
+          expect(starts).toHaveLength(2);
+          for (const call of starts) expect(call[1]).toMatchObject(expected);
+        }
+      } finally {
+        unregister();
+      }
+    }
+  );
+
   it('rejects when streaming ASR is not configured', async () => {
     const TranscriptionService = await loadTranscriptionService();
     await syncTranscriptConfig();
@@ -645,6 +688,7 @@ describe('TranscriptionService voice typing diagnostics', () => {
     mocks.config = { ...mocks.config, batchModelPath: '/models/batch' };
     const onProgress = vi.fn();
     const onSegment = vi.fn();
+    const onRemove = vi.fn();
     mocks.invoke.mockImplementation((async (...args: any[]) => {
       const [command, payload] = args;
       if (command !== 'process_batch_file') {
@@ -657,7 +701,7 @@ describe('TranscriptionService voice typing diagnostics', () => {
       });
       mocks.listenCallbacks[`recognizer-output-${instanceId}`]?.({
         payload: {
-          removeIds: [],
+          removeIds: ['retired'],
           upsertSegments: [
             {
               id: 'partial-1',
@@ -684,7 +728,18 @@ describe('TranscriptionService voice typing diagnostics', () => {
     await syncTranscriptConfig();
     const service = new TranscriptionService('record');
 
-    await service.transcribeFile('C:/audio/demo.wav', onProgress, onSegment);
+    await service.transcribeFile(
+      'C:/audio/demo.wav',
+      onProgress,
+      onSegment,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      onRemove
+    );
+    expect(onRemove).toHaveBeenCalledWith(['retired']);
 
     expect(onProgress).toHaveBeenCalledWith(64);
     expect(onProgress).toHaveBeenLastCalledWith(100);

@@ -44,6 +44,7 @@ pub async fn start_external_live_transcription(
     source_token: String,
     gain: f32,
     recording_session_id: Option<String>,
+    external_translation: Option<bool>,
     asr_request: AsrTranscriptionRequest,
 ) -> Result<sona_application::live_transcription::LiveTranscriptionSubscription, AsrPortError> {
     let (source, source_cursor) = services
@@ -72,17 +73,19 @@ pub async fn start_external_live_transcription(
         );
         let _ = services.asr.live_coordinator().release(&consumer_id).await;
     }
-    configure_realtime_translation(&services);
+    let external_translation = external_translation.unwrap_or(false);
+    configure_realtime_translation(&services, external_translation);
     let acquire_res = services
         .asr
         .live_coordinator()
-        .acquire(
+        .acquire_with_translation_policy(
             consumer_id,
             source,
             source_cursor,
             LiveInputTransform { gain },
             asr_request,
             observer,
+            external_translation,
         )
         .await;
     if acquire_res.is_err() && !services.asr.live_coordinator().is_active().await {
@@ -138,6 +141,7 @@ pub async fn start_native_live_transcription(
     output_path: Option<String>,
     gain: f32,
     recording_session_id: Option<String>,
+    external_translation: Option<bool>,
     asr_request: AsrTranscriptionRequest,
 ) -> Result<LiveNativeTranscriptionStart, AsrPortError> {
     let _op_guard = services.recording_session.lock_operation().await;
@@ -147,7 +151,8 @@ pub async fn start_native_live_transcription(
     let app_data_dir = services.active_data_dir();
     let capture_source_kind = source_kind.clone();
     let capture_consumer_id = consumer_id.clone();
-    configure_realtime_translation(&services);
+    let external_translation = external_translation.unwrap_or(false);
+    configure_realtime_translation(&services, external_translation);
     let lease = match crate::integrations::audio::start_native_live_capture(
         audio_arc,
         asr_arc,
@@ -199,13 +204,14 @@ pub async fn start_native_live_transcription(
     match services
         .asr
         .live_coordinator()
-        .acquire(
+        .acquire_with_translation_policy(
             consumer_id.clone(),
             LiveSourceEpoch::new(lease.source_id.clone(), lease.source_generation),
             lease.source_cursor,
             LiveInputTransform { gain },
             asr_request,
             observer,
+            external_translation,
         )
         .await
     {
@@ -446,6 +452,7 @@ pub async fn resume_native_live_transcription(
     source_kind: String,
     gain: f32,
     recording_session_id: Option<String>,
+    external_translation: Option<bool>,
     asr_request: AsrTranscriptionRequest,
 ) -> Result<LiveNativeTranscriptionStart, AsrPortError> {
     let lease = crate::integrations::audio::set_native_live_capture_paused(
@@ -465,17 +472,19 @@ pub async fn resume_native_live_transcription(
             TauriAsrRuntimeObserver::new(services.emitter.clone(), services.asr.metrics_store())
         }
     }) as Arc<dyn AsrRuntimeObserver>;
-    configure_realtime_translation(&services);
+    let external_translation = external_translation.unwrap_or(false);
+    configure_realtime_translation(&services, external_translation);
     match services
         .asr
         .live_coordinator()
-        .acquire(
+        .acquire_with_translation_policy(
             consumer_id.clone(),
             LiveSourceEpoch::new(lease.source_id.clone(), lease.source_generation),
             lease.source_cursor,
             LiveInputTransform { gain },
             asr_request,
             observer,
+            external_translation,
         )
         .await
     {
@@ -932,7 +941,7 @@ pub(crate) fn build_live_translation_coordinator(
     ))
 }
 
-pub(crate) fn configure_realtime_translation(services: &DesktopServices) {
+fn configure_realtime_translation(services: &DesktopServices, external_translation: bool) {
     if let Ok(Some(mode_val)) = services.config.get_setting("localModelReleaseMode")
         && let Some(mode_str) = mode_val.as_str()
     {
@@ -956,6 +965,10 @@ pub(crate) fn configure_realtime_translation(services: &DesktopServices) {
         .local_model_pool
         .set_game_mode(game_enabled, &game_procs);
 
+    // Keep shared pool settings current without replacing another subscriber's translator.
+    if external_translation {
+        return;
+    }
     let realtime_translation_enabled = services
         .config
         .get_setting("realtimeTranslationEnabled")

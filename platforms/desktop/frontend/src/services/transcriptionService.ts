@@ -7,6 +7,7 @@ import { logger } from '../utils/logger';
 import { getScenarioLanguage } from '../utils/scenarioModels';
 import { normalizeTranscriptSegments } from '../utils/transcriptTiming';
 import { type AsrTranscriptionRequest, isLlamaCppBatchRequest } from './asrConfigService';
+import { recordingTranslation } from './recordingTranslationRuntime';
 import { speakerService } from './speakerService';
 import { buildRecognizerOutputEvent, TauriEvent } from './tauri/events';
 import { listen, type UnlistenFn } from './tauri/platform/events';
@@ -145,6 +146,7 @@ export class TranscriptionService {
       outputPath: options.outputPath ?? null,
       gain: options.gain ?? 1,
       recordingSessionId: this.recordingSessionId,
+      ...(recordingTranslation(this.recordingSessionId) ? { externalTranslation: true } : {}),
       asrRequest: config,
     });
     this.lifecycle.markNativeRunning();
@@ -333,6 +335,7 @@ export class TranscriptionService {
         sourceKind: this.nativeSourceKind,
         gain: this.nativeGain,
         recordingSessionId: this.recordingSessionId,
+        ...(recordingTranslation(this.recordingSessionId) ? { externalTranslation: true } : {}),
         asrRequest: this.runningConfig,
       });
       this.lifecycle.markNativeRunning();
@@ -365,6 +368,7 @@ export class TranscriptionService {
           sourceKind: this.nativeSourceKind,
           gain: this.nativeGain,
           recordingSessionId: this.recordingSessionId,
+          ...(recordingTranslation(this.recordingSessionId) ? { externalTranslation: true } : {}),
           asrRequest: config,
         });
         this.lifecycle.markNativeRunning();
@@ -422,7 +426,8 @@ export class TranscriptionService {
     saveToPath?: string,
     configOverride?: AppConfig,
     onInstanceId?: (instanceId: string) => void,
-    projectId?: string | null
+    projectId?: string | null,
+    onRemove?: (ids: string[]) => void
   ): Promise<TranscriptSegment[]> {
     return await this._transcribeFileInternal(
       filePath,
@@ -432,7 +437,8 @@ export class TranscriptionService {
       saveToPath,
       configOverride,
       onInstanceId,
-      projectId
+      projectId,
+      onRemove
     );
   }
 
@@ -444,7 +450,8 @@ export class TranscriptionService {
     _saveToPath?: string,
     configOverride?: AppConfig,
     onInstanceId?: (instanceId: string) => void,
-    projectId?: string | null
+    projectId?: string | null,
+    onRemove?: (ids: string[]) => void
   ): Promise<TranscriptSegment[]> {
     const appConfig = configOverride || this.ports.getEffectiveConfigSnapshot();
     const instanceId = `batch-${uuidv4()}`;
@@ -468,10 +475,11 @@ export class TranscriptionService {
 
     let unlisten: UnlistenFn | undefined;
     let unlistenProgress: UnlistenFn | undefined;
-    if (onSegment) {
+    if (onSegment || onRemove) {
       unlisten = await listen<TranscriptUpdate>(buildRecognizerOutputEvent(instanceId), (event) => {
+        if (event.payload.removeIds?.length) onRemove?.(event.payload.removeIds);
         for (const segment of event.payload.upsertSegments) {
-          onSegment(segment);
+          onSegment?.(segment);
         }
       });
     }

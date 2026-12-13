@@ -5,12 +5,6 @@ import { useTranslation } from 'react-i18next';
 import { v4 as uuidv4 } from 'uuid';
 import { type RecordSegmentDeliveryMeta, useAudioRecorder } from '../hooks/useAudioRecorder';
 import { useAudioVisualizer } from '../hooks/useAudioVisualizer';
-import { polishService } from '../services/polishService';
-import { resolveItemPipeline } from '../services/projectPipeline';
-import {
-  markRecordingSegmentSystemRewrite,
-  trackRecordingSegmentTask,
-} from '../services/recordingPostProcessing';
 import { useConfigStore } from '../stores/configStore';
 import { isAnyDialogOpen } from '../stores/dialogStore';
 import { useOnboardingStore } from '../stores/onboardingStore';
@@ -19,8 +13,6 @@ import {
   applyTranscriptUpdateToSession,
   openTranscriptSession,
   setRecordingSessionId,
-  updateTranscriptSegment,
-  updateTranscriptSegmentForSession,
 } from '../stores/transcriptCoordinator';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
@@ -58,7 +50,6 @@ function getSourceIcon(source: 'microphone' | 'desktop' | 'file'): React.ReactEl
 export function LiveRecord({ className = '' }: LiveRecordProps): React.ReactElement {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const polishedIdsRef = useRef<Set<string>>(new Set());
   const startButtonRef = useRef<HTMLButtonElement>(null);
 
   // State from store
@@ -98,65 +89,6 @@ export function LiveRecord({ className = '' }: LiveRecordProps): React.ReactElem
 
     if (meta.sessionId) {
       applyTranscriptUpdateToSession(meta.sessionId, update);
-    }
-
-    // Auto-Polish Logic
-    const baseConfig = meta.config ?? useConfigStore.getState().config;
-    const targetSessionId = meta.sessionId;
-    const recSession = targetSessionId
-      ? useTranscriptStore.getState().sessions[targetSessionId]
-      : null;
-    const snapshotPipeline =
-      recSession?.pipelineSnapshot ??
-      resolveItemPipeline(
-        recSession?.projectId ?? null,
-        useProjectStore.getState().projects,
-        baseConfig
-      );
-    const autoPolish = snapshotPipeline.autoPolish ?? false;
-    const frequency = snapshotPipeline.autoPolishFrequency ?? 5;
-
-    if (autoPolish && frequency > 0) {
-      const allSegments = recSession?.segments || [];
-      const unpolished = allSegments.filter((s) => s.isFinal && !polishedIdsRef.current.has(s.id));
-
-      if (unpolished.length >= frequency) {
-        const toPolish = unpolished.slice(0, frequency);
-        toPolish.forEach((s) => {
-          polishedIdsRef.current.add(s.id);
-        });
-
-        const task = polishService
-          .polishSegmentsWithConfig(
-            {
-              ...baseConfig,
-              polishPresetId: snapshotPipeline.polishPresetId || baseConfig.polishPresetId,
-            },
-            toPolish,
-            (chunk) => {
-              chunk.forEach((polishedSegment) => {
-                if (targetSessionId) {
-                  // Lets a drained translation survive this rewrite; a later user edit still
-                  // does not, because the marker remembers the text rewritten here.
-                  markRecordingSegmentSystemRewrite(
-                    targetSessionId,
-                    polishedSegment.id,
-                    polishedSegment.text
-                  );
-                  updateTranscriptSegmentForSession(targetSessionId, polishedSegment.id, {
-                    text: polishedSegment.text,
-                  });
-                } else {
-                  updateTranscriptSegment(polishedSegment.id, { text: polishedSegment.text });
-                }
-              });
-            }
-          )
-          .catch((err) => {
-            logger.error('[LiveRecord] Auto-polish failed:', err);
-          });
-        if (targetSessionId) trackRecordingSegmentTask(targetSessionId, task);
-      }
     }
   }, []);
 
@@ -214,7 +146,6 @@ export function LiveRecord({ className = '' }: LiveRecordProps): React.ReactElem
       setRecordSessionId(historyId);
       setRecordingSessionId(historyId);
 
-      polishedIdsRef.current.clear();
       const success = await startRecording(startProjectId);
       if (success) {
         startVisualizer();

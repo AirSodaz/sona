@@ -26,6 +26,7 @@ import type {
   TranslateSegmentsRequest,
 } from './llmTaskTypes';
 import { resolveItemPipeline } from './projectPipeline';
+import { recordingTranslation } from './recordingTranslationRuntime';
 import { resolveTaskProjectContext } from './task/taskProjectContext';
 import {
   buildLocalNmtPostProcessReplacements,
@@ -192,7 +193,17 @@ export class TranslationService {
         config.realtimeTranslationTargetLanguage ||
         config.translationLanguage ||
         'zh';
-      const sourceLang = config.realtimeTranslationSourceLanguage || 'auto';
+      const sourceLang =
+        options?.sourceLanguage || config.realtimeTranslationSourceLanguage || 'auto';
+      const stream = recordingTranslation(recordingSessionId ?? requestedSessionId);
+      if (stream) {
+        stream.updateTranslation({
+          enabled: true,
+          targetLanguage: targetLanguageOverride || stream.translation.targetLanguage,
+          sourceLanguage: sourceLang === 'auto' ? undefined : sourceLang,
+        });
+        return;
+      }
       const toggleFn = this.ports.toggleLiveTranslation ?? toggleLiveTranslation;
       await toggleFn({
         enabled: true,

@@ -529,6 +529,7 @@ type ManualTauriCommandContractMap = {
       sourceToken: string;
       gain: number;
       recordingSessionId?: string;
+      externalTranslation?: boolean;
       asrRequest: CoreAsrTranscriptionRequest;
     };
     result: LiveTranscriptionSubscription;
@@ -549,6 +550,7 @@ type ManualTauriCommandContractMap = {
       outputPath: string | null;
       gain: number;
       recordingSessionId?: string;
+      externalTranslation?: boolean;
       asrRequest: CoreAsrTranscriptionRequest;
     };
     result: LiveNativeTranscriptionStart;
@@ -563,6 +565,7 @@ type ManualTauriCommandContractMap = {
       sourceKind: 'system' | 'microphone';
       gain: number;
       recordingSessionId?: string;
+      externalTranslation?: boolean;
       asrRequest: CoreAsrTranscriptionRequest;
     };
     result: LiveNativeTranscriptionStart;

@@ -6,6 +6,7 @@ import type { AppConfig } from '../../../types/config';
 import type { HistoryItem } from '../../../types/history';
 import type { TranscriptSegment } from '../../../types/transcript';
 import type { AsrTranscriptionRequest } from '../../asrConfigService';
+import { addLlmModel, setFeatureModelSelection } from '../../llm/state';
 import {
   downloadMediaServerAudio,
   syncMediaServerSubtitles,
@@ -204,7 +205,8 @@ describe('BatchItemProcessor', () => {
       '/history/.audio-jobs/audio-token/audio.wav',
       config,
       expect.any(Function),
-      null
+      null,
+      expect.any(Function)
     );
   });
 
@@ -1245,6 +1247,11 @@ describe('BatchItemProcessor', () => {
   it.each(['project', 'manual', 'jellyfin'] as const)(
     'publishes %s translations before ASR finishes and passes final pipeline results on',
     async (entry) => {
+      const settings = addLlmModel(undefined, { provider: 'local', model: 'test.gguf' });
+      const polish = vi.fn(async (_config: AppConfig, segments: TranscriptSegment[]) =>
+        segments.map(({ id, text }) => ({ id, text: `Polished ${text}` }))
+      );
+      mockPorts.polishService.polishSegmentsWithConfig = polish;
       const previewReady = Promise.withResolvers<void>();
       const emit = Promise.withResolvers<(segment: TranscriptSegment) => void>();
       const finishAsr = Promise.withResolvers<TranscriptSegment[]>();
@@ -1320,7 +1327,10 @@ describe('BatchItemProcessor', () => {
 
       const processing = processor.processBatchQueueItem({
         item,
-        config: DEFAULT_CONFIG,
+        config: {
+          ...DEFAULT_CONFIG,
+          llmSettings: setFeatureModelSelection(settings, 'polish', settings.modelOrder[0]),
+        },
         callbacks,
       });
       const onSegment = await emit.promise;
@@ -1350,9 +1360,15 @@ describe('BatchItemProcessor', () => {
         await processing;
       }
 
-      expect(mockPorts.translationService.translateSegmentsWithConfig).toHaveBeenCalledTimes(1);
+      expect(polish).toHaveBeenCalledTimes(2);
+      expect(
+        vi
+          .mocked(mockPorts.translationService.translateSegmentsWithConfig)
+          .mock.calls.flatMap((call) => call[1].map((segment) => segment.text))
+      ).toEqual(translatedSegments.map((segment) => `Polished ${segment.text}`));
       expect(mockPorts.pipelineExecutionEngine?.execute).toHaveBeenCalledWith(
         expect.objectContaining({
+          streamingProcessed: true,
           pipeline: expect.objectContaining({
             autoPolish: true,
             autoTranslate: true,
@@ -1373,7 +1389,7 @@ describe('BatchItemProcessor', () => {
     }
   );
 
-  it('serializes incremental history commits from concurrent translation batches', async () => {
+  it('serializes and coalesces incremental history commits while a write is blocked', async () => {
     let activeCommits = 0;
     let maximumConcurrentCommits = 0;
     const commitGates: Array<() => void> = [];
@@ -1408,7 +1424,7 @@ describe('BatchItemProcessor', () => {
       async ({ segments }) => ({ segments })
     );
 
-    const segments = Array.from({ length: 12 }, (_, index) => ({
+    const segments = Array.from({ length: 60 }, (_, index) => ({
       id: `seg-${index}`,
       start: index,
       end: index + 1,
@@ -1459,17 +1475,18 @@ describe('BatchItemProcessor', () => {
     expect(maximumConcurrentCommits).toBe(1);
     commitGates[1]();
 
-    await vi.waitFor(() => expect(commitSystemTranscriptUpdate).toHaveBeenCalledTimes(3));
-    expect(maximumConcurrentCommits).toBe(1);
-    commitGates[2]();
     await processing;
+    expect(commitSystemTranscriptUpdate).toHaveBeenCalledTimes(2);
+    expect(commitSystemTranscriptUpdate.mock.calls[1][1].filter((s) => s.translation)).toHaveLength(
+      60
+    );
 
     expect(maximumConcurrentCommits).toBe(1);
     expect(mockPorts.pipelineExecutionEngine!.execute).toHaveBeenCalledWith(
       expect.objectContaining({
         segments: expect.arrayContaining([
           expect.objectContaining({ id: 'seg-0', translation: 'Translated: Line 0' }),
-          expect.objectContaining({ id: 'seg-11', translation: 'Translated: Line 11' }),
+          expect.objectContaining({ id: 'seg-59', translation: 'Translated: Line 59' }),
         ]),
       })
     );
@@ -1564,82 +1581,97 @@ describe('BatchItemProcessor', () => {
     );
   });
 
-  it('retains and drains streaming translation scheduler on graceful URL stream stop', async () => {
-    const mockTranslate = vi
-      .fn()
-      .mockImplementation(async (_cfg, segs: Array<{ id: string; text: string }>) => {
-        return segs.map((s) => ({ id: s.id, translation: `Translated: ${s.text}` }));
-      });
-    mockPorts.translationService = {
-      translateSegmentsWithConfig: mockTranslate,
-    } as unknown as BatchItemProcessorPorts['translationService'];
-
-    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockImplementationOnce(
-      async (_src, _onProgress, onSegment) => {
-        onSegment?.({
-          id: 'seg-stream-1',
-          start: 0,
-          end: 3,
-          text: 'Stream chunk 1',
-          isFinal: true,
+  it.each([false, true])(
+    'drains once on graceful URL stream stop (autoPolish=%s)',
+    async (autoPolish) => {
+      const settings = addLlmModel(undefined, { provider: 'local', model: 'test.gguf' });
+      const polish = vi.fn(async (_cfg, batch: TranscriptSegment[]) =>
+        batch.map(({ id, text }) => ({ id, text: `P:${text}` }))
+      );
+      mockPorts.polishService.polishSegmentsWithConfig = polish;
+      const mockTranslate = vi
+        .fn()
+        .mockImplementation(async (_cfg, segs: Array<{ id: string; text: string }>) => {
+          return segs.map((s) => ({ id: s.id, translation: `Translated: ${s.text}` }));
         });
-        // Graceful stream stop terminates with Task cancelled error
-        throw new Error('Task cancelled.');
-      }
-    );
+      mockPorts.translationService = {
+        translateSegmentsWithConfig: mockTranslate,
+      } as unknown as BatchItemProcessorPorts['translationService'];
 
-    const item: BatchQueueItem = {
-      id: 'queue-stream-translate',
-      filename: 'live.m3u8',
-      filePath: 'https://example.com/live.m3u8',
-      sourceType: 'url_stream',
-      status: 'pending',
-      progress: 0,
-      segments: [],
-      projectId: null,
-      pipelineSnapshot: {
-        isProjectPipeline: false,
-        enabled: true,
-        autoPolish: false,
-        autoTranslate: true,
-        targetLanguage: 'zh-CN',
-        autoSummary: false,
-        autoExport: false,
-      },
-    };
-
-    const config: AppConfig = {
-      language: 'auto',
-      translationLanguage: 'zh-CN',
-    } as unknown as AppConfig;
-
-    const callbacks = {
-      updateStatus: vi.fn(),
-      updateSegments: vi.fn(),
-      onHistorySaved: vi.fn(),
-      onExportComplete: vi.fn(),
-      isActiveItem: vi.fn().mockReturnValue(true),
-      isCancelRequested: vi.fn().mockReturnValue(false),
-      onInstanceIdAssigned: vi.fn(),
-      updateFilePath: vi.fn(),
-    };
-
-    await expect(
-      processor.processBatchQueueItem({ item, config, callbacks })
-    ).resolves.toBeUndefined();
-
-    expect(mockTranslate).toHaveBeenCalled();
-    expect(mockPorts.pipelineExecutionEngine?.execute).toHaveBeenCalledWith(
-      expect.objectContaining({
-        segments: [
-          expect.objectContaining({
+      vi.mocked(mockPorts.transcriptionService.transcribeFile).mockImplementationOnce(
+        async (_src, _onProgress, onSegment) => {
+          onSegment?.({
             id: 'seg-stream-1',
-            translation: 'Translated: Stream chunk 1',
-          }),
-        ],
-      })
-    );
-  });
+            start: 0,
+            end: 3,
+            text: 'Stream chunk 1',
+            isFinal: true,
+          });
+          await Promise.resolve();
+          // Graceful stream stop terminates with Task cancelled error
+          throw new Error('Task cancelled.');
+        }
+      );
+
+      const item: BatchQueueItem = {
+        id: 'queue-stream-translate',
+        filename: 'live.m3u8',
+        filePath: 'https://example.com/live.m3u8',
+        sourceType: 'url_stream',
+        status: 'pending',
+        progress: 0,
+        segments: [],
+        projectId: null,
+        pipelineSnapshot: {
+          isProjectPipeline: false,
+          enabled: true,
+          autoPolish,
+          autoPolishFrequency: 1,
+          autoTranslate: true,
+          targetLanguage: 'zh-CN',
+          autoSummary: false,
+          autoExport: false,
+        },
+      };
+
+      const config: AppConfig = {
+        ...DEFAULT_CONFIG,
+        llmSettings: setFeatureModelSelection(settings, 'polish', settings.modelOrder[0]),
+        language: 'auto',
+        translationLanguage: 'zh-CN',
+      } as unknown as AppConfig;
+
+      const callbacks = {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: vi.fn().mockReturnValue(true),
+        isCancelRequested: vi.fn().mockReturnValue(false),
+        onInstanceIdAssigned: vi.fn(),
+        updateFilePath: vi.fn(),
+      };
+
+      await expect(
+        processor.processBatchQueueItem({ item, config, callbacks })
+      ).resolves.toBeUndefined();
+
+      expect(polish).toHaveBeenCalledTimes(autoPolish ? 1 : 0);
+      expect(mockTranslate).toHaveBeenCalledTimes(1);
+      expect(mockPorts.pipelineExecutionEngine?.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          segments: [
+            expect.objectContaining({
+              id: 'seg-stream-1',
+              translation: autoPolish
+                ? 'Translated: P:Stream chunk 1'
+                : 'Translated: Stream chunk 1',
+            }),
+          ],
+        })
+      );
+    }
+  );
   it.each(['allocation', 'missing artifact', 'commit'])(
     'keeps text and reports an audio %s failure',
     async (failure) => {
@@ -1738,7 +1770,8 @@ describe('BatchItemProcessor', () => {
       undefined,
       DEFAULT_CONFIG,
       expect.any(Function),
-      null
+      null,
+      expect.any(Function)
     );
     expect(mockPorts.historyService.saveImportedFileToProject).toHaveBeenCalledWith(
       item.filePath,
