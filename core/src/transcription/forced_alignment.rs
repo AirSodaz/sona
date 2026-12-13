@@ -462,10 +462,7 @@ pub fn apply_alignment_to_transcript_segment(
     ensure_transcript_segment_timing(segment);
 }
 
-/// Extracts a subslice of audio samples around `[start_sec, end_sec]` with padding,
-/// clamped to the bounds of `audio`.
-///
-/// Returns the sliced samples and `actual_slice_start_sec` (timestamp of frame 0 in the slice).
+/// Owned compatibility wrapper for callers retaining the padded audio.
 pub fn slice_audio_with_padding(
     audio: &[f32],
     sample_rate: u32,
@@ -473,8 +470,23 @@ pub fn slice_audio_with_padding(
     end_sec: f64,
     padding_sec: f64,
 ) -> (Vec<f32>, f64) {
+    let (slice, start) = padded_audio_slice(audio, sample_rate, start_sec, end_sec, padding_sec);
+    (slice.to_vec(), start)
+}
+
+/// Extracts a subslice of audio samples around `[start_sec, end_sec]` with padding,
+/// clamped to the bounds of `audio`.
+///
+/// Returns the sliced samples and `actual_slice_start_sec` (timestamp of frame 0 in the slice).
+pub fn padded_audio_slice(
+    audio: &[f32],
+    sample_rate: u32,
+    start_sec: f64,
+    end_sec: f64,
+    padding_sec: f64,
+) -> (&[f32], f64) {
     if audio.is_empty() || sample_rate == 0 {
-        return (Vec::new(), start_sec.max(0.0));
+        return (&[], start_sec.max(0.0));
     }
 
     let clamped_start = (start_sec - padding_sec).max(0.0);
@@ -484,13 +496,7 @@ pub fn slice_audio_with_padding(
     let end_idx = ((clamped_end * sample_rate as f64).ceil() as usize).min(audio.len());
 
     let actual_start_sec = start_idx as f64 / sample_rate as f64;
-    let slice = if start_idx < end_idx {
-        audio[start_idx..end_idx].to_vec()
-    } else {
-        Vec::new()
-    };
-
-    (slice, actual_start_sec)
+    (&audio[start_idx..end_idx], actual_start_sec)
 }
 
 /// Synthesizes fallback `TranscriptTimingUnit`s for text across `[start_sec, end_sec]`,
@@ -1153,12 +1159,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual padded audio preparation measurement, excluding inference"]
+    fn measure_padded_audio_slice() {
+        let audio = vec![0.25; 16_000 * 600];
+        for borrow in [false, true] {
+            let start = std::time::Instant::now();
+            let mut samples = 0;
+            for i in 0..1200 {
+                let t = (i % 120) as f64 * 5.0;
+                let input = std::hint::black_box(audio.as_slice());
+                samples += if borrow {
+                    std::hint::black_box(padded_audio_slice(input, 16000, t, t + 5.0, 0.2))
+                        .0
+                        .len()
+                } else {
+                    std::hint::black_box(slice_audio_with_padding(input, 16000, t, t + 5.0, 0.2))
+                        .0
+                        .len()
+                };
+            }
+            println!(
+                "borrow={borrow} samples={samples} elapsed={:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
     fn test_slice_audio_with_padding() {
         let sample_rate = 1000; // 1 sample = 1ms for simplicity
         let audio: Vec<f32> = (0..10_000).map(|v| v as f32).collect(); // 10s audio
 
         // Slice from 2.0s to 3.0s with 0.2s padding -> 1.8s to 3.2s
         let (slice, start_sec) = slice_audio_with_padding(&audio, sample_rate, 2.0, 3.0, 0.2);
+        let (view, offset) = padded_audio_slice(&audio, sample_rate, 2.0, 3.0, 0.2);
+        assert_eq!(view.as_ptr(), audio[1800..].as_ptr());
+        assert_eq!(view, slice);
+        assert_eq!(offset, start_sec);
+        assert_eq!(
+            padded_audio_slice(&audio, sample_rate, 11.0, 10.0, 0.2),
+            (&audio[10000..], 10.0)
+        );
+        assert_eq!(
+            padded_audio_slice(&audio, 0, 1.0, 2.0, 0.2),
+            (&audio[..0], 1.0)
+        );
         assert_eq!(slice.len(), 1400); // 1.4s * 1000 = 1400 samples
         assert!((start_sec - 1.8).abs() < 1e-4);
         assert_eq!(slice[0], 1800.0);

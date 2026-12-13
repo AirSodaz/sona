@@ -134,10 +134,10 @@ const ABBREVIATIONS: &[&str] = &[
 ];
 
 #[derive(Clone, Debug)]
-struct TokenMap {
+struct TokenMap<'a> {
     start_indices: Vec<usize>,
     end_indices: Vec<usize>,
-    timestamps: Vec<f32>,
+    timestamps: &'a [f32],
 }
 
 #[derive(Clone, Debug)]
@@ -145,7 +145,6 @@ struct SplitterState {
     current_text: String,
     current_start: f64,
     current_segment_start: f64,
-    char_index: usize,
     effective_char_index: usize,
     last_token_index: usize,
     next_token_slice_start: usize,
@@ -240,52 +239,26 @@ fn is_weak_split_char(ch: char) -> bool {
     matches!(ch, ',' | ';' | ':' | '\u{FF0C}' | '\u{FF1B}' | '\u{FF1A}')
 }
 
-fn split_text_parts<F>(text: &str, is_delimiter: F) -> Vec<String>
-where
-    F: Fn(char) -> bool,
-{
-    let chars = text.chars().collect::<Vec<_>>();
+fn split_text_parts(text: &str, is_delimiter: impl Fn(char) -> bool) -> Vec<&str> {
     let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut index = 0usize;
-
-    while index < chars.len() {
-        if is_delimiter(chars[index]) {
-            if !current.is_empty() {
-                parts.push(current.clone());
-                current.clear();
-            }
-
-            let start = index;
-            index += 1;
-            while index < chars.len() && is_delimiter(chars[index]) {
-                index += 1;
-            }
-            parts.push(chars[start..index].iter().collect());
-            continue;
+    let mut start = 0;
+    let mut delimiter = false;
+    for (index, ch) in text.char_indices() {
+        let next = is_delimiter(ch);
+        if index > 0 && next != delimiter {
+            parts.push(&text[start..index]);
+            start = index;
         }
-
-        current.push(chars[index]);
-        index += 1;
+        delimiter = next;
     }
-
-    if !current.is_empty() {
-        parts.push(current);
+    // An empty result means no boundary: leave the entire segment intact.
+    if start != 0 {
+        parts.push(&text[start..]);
     }
-
     parts
 }
 
-fn segment_has_token_timestamps(segment: &TranscriptSegment) -> bool {
-    matches!(
-        (segment.tokens.as_ref(), segment.timestamps.as_ref()),
-        (Some(tokens), Some(timestamps)) if !tokens.is_empty() && tokens.len() == timestamps.len()
-    )
-}
-
-fn build_token_map(segment: &TranscriptSegment) -> Option<TokenMap> {
-    let tokens = segment.tokens.as_ref()?;
-    let timestamps = segment.timestamps.as_ref()?;
+fn build_token_map<'a>(tokens: &[String], timestamps: &'a [f32]) -> Option<TokenMap<'a>> {
     if tokens.is_empty() || tokens.len() != timestamps.len() {
         return None;
     }
@@ -304,12 +277,12 @@ fn build_token_map(segment: &TranscriptSegment) -> Option<TokenMap> {
     Some(TokenMap {
         start_indices,
         end_indices,
-        timestamps: timestamps.clone(),
+        timestamps,
     })
 }
 
 fn find_timestamp_from_map(
-    map: &TokenMap,
+    map: &TokenMap<'_>,
     effective_index: usize,
     hint_index: usize,
 ) -> Option<(f32, usize)> {
@@ -358,22 +331,8 @@ fn find_timestamp_from_map(
     Some((map.timestamps[found_index], found_index))
 }
 
-fn finalize_split_segment(
-    mut segment: TranscriptSegment,
-    is_first: bool,
-    original_id: &str,
-    next_id: &mut impl FnMut() -> String,
-) -> TranscriptSegment {
-    if !is_first {
-        segment.id = next_id();
-    } else {
-        segment.id = original_id.to_string();
-    }
-    segment
-}
-
 fn split_segment_by_parts<F, G>(
-    segment: &TranscriptSegment,
+    mut segment: TranscriptSegment,
     is_delimiter: F,
     check_abbreviations: bool,
     next_id: &mut G,
@@ -383,16 +342,15 @@ where
     G: FnMut() -> String,
 {
     let parts = split_text_parts(&segment.text, is_delimiter);
-    if parts.len() <= 1 {
-        return vec![segment.clone()];
+    if parts.is_empty() {
+        return vec![segment];
     }
 
-    let has_timestamps = segment_has_token_timestamps(segment);
-    let token_map = if has_timestamps {
-        build_token_map(segment)
-    } else {
-        None
-    };
+    let token_map = segment
+        .tokens
+        .as_deref()
+        .zip(segment.timestamps.as_deref())
+        .and_then(|(tokens, timestamps)| build_token_map(tokens, timestamps));
     let total_duration = segment.end - segment.start;
     let total_char_len = segment.text.chars().count().max(1);
 
@@ -404,25 +362,29 @@ where
             .and_then(|map| map.timestamps.first().copied())
             .map(|value| value as f64)
             .unwrap_or(segment.start),
-        char_index: 0,
         effective_char_index: 0,
         last_token_index: 0,
         next_token_slice_start: 0,
     };
 
     let mut results = Vec::new();
-    let original_id = segment.id.clone();
+    // Token ranges are disjoint, so move each string into its child once.
+    let mut child_tokens = |range: std::ops::Range<usize>| {
+        segment
+            .tokens
+            .as_mut()
+            .map(|tokens| tokens[range].iter_mut().map(std::mem::take).collect())
+    };
 
     for part in parts {
-        let part_effective_len = effective_length(&part);
+        let part_effective_len = effective_length(part);
         let is_delimiter_part = part.chars().next().map(is_delimiter).unwrap_or(false);
 
         if is_delimiter_part {
             let should_merge = check_abbreviations
                 && part.contains('.')
                 && ends_with_abbreviation(&state.current_text);
-            state.current_text.push_str(&part);
-            state.char_index += part.chars().count();
+            state.current_text.push_str(part);
             state.effective_char_index += part_effective_len;
 
             if should_merge {
@@ -448,14 +410,9 @@ where
                 }
 
                 if slice_end > state.next_token_slice_start {
-                    if let Some(tokens) = segment.tokens.as_ref() {
-                        current_tokens =
-                            Some(tokens[state.next_token_slice_start..slice_end].to_vec());
-                    }
-                    if let Some(timestamps) = segment.timestamps.as_ref() {
-                        current_timestamps =
-                            Some(timestamps[state.next_token_slice_start..slice_end].to_vec());
-                    }
+                    let range = state.next_token_slice_start..slice_end;
+                    current_tokens = child_tokens(range.clone());
+                    current_timestamps = Some(map.timestamps[range].to_vec());
                     if let Some(durations) = segment
                         .durations
                         .as_ref()
@@ -476,7 +433,11 @@ where
             }
 
             let child = TranscriptSegment {
-                id: original_id.clone(),
+                id: if results.is_empty() {
+                    segment.id.clone()
+                } else {
+                    next_id()
+                },
                 text: state.current_text.trim().to_string(),
                 start: state.current_segment_start,
                 end: segment_end.max(state.current_segment_start),
@@ -491,14 +452,7 @@ where
                 speaker_attribution: segment.speaker_attribution.clone(),
             };
 
-            if !child.text.is_empty() {
-                results.push(finalize_split_segment(
-                    child,
-                    results.is_empty(),
-                    &original_id,
-                    next_id,
-                ));
-            }
+            results.push(child);
 
             state.current_start = segment_end;
             state.current_segment_start = segment_end;
@@ -515,8 +469,7 @@ where
             continue;
         }
 
-        state.current_text.push_str(&part);
-        state.char_index += part.chars().count();
+        state.current_text.push_str(part);
         state.effective_char_index += part_effective_len;
     }
 
@@ -526,12 +479,9 @@ where
         let mut current_durations = None;
 
         if let Some(map) = token_map.as_ref() {
-            if let Some(tokens) = segment.tokens.as_ref() {
-                current_tokens = Some(tokens[state.next_token_slice_start..].to_vec());
-            }
-            if let Some(timestamps) = segment.timestamps.as_ref() {
-                current_timestamps = Some(timestamps[state.next_token_slice_start..].to_vec());
-            }
+            let range = state.next_token_slice_start..map.timestamps.len();
+            current_tokens = child_tokens(range.clone());
+            current_timestamps = Some(map.timestamps[range].to_vec());
             if let Some(durations) = segment
                 .durations
                 .as_ref()
@@ -548,7 +498,11 @@ where
         }
 
         let child = TranscriptSegment {
-            id: original_id.clone(),
+            id: if results.is_empty() {
+                segment.id.clone()
+            } else {
+                next_id()
+            },
             text: state.current_text.trim().to_string(),
             start: state.current_segment_start,
             end: segment.end,
@@ -563,32 +517,20 @@ where
             speaker_attribution: segment.speaker_attribution.clone(),
         };
 
-        if !child.text.is_empty() {
-            results.push(finalize_split_segment(
-                child,
-                results.is_empty(),
-                &original_id,
-                next_id,
-            ));
-        }
+        results.push(child);
     }
 
-    if results.is_empty() {
-        vec![segment.clone()]
-    } else {
-        results
-    }
+    results
 }
 
 fn split_segment_by_punctuation_rules<G>(
-    segment: &TranscriptSegment,
+    segment: TranscriptSegment,
     next_id: &mut G,
-) -> Vec<TranscriptSegment>
-where
+    final_segments: &mut Vec<TranscriptSegment>,
+) where
     G: FnMut() -> String,
 {
     let first_pass = split_segment_by_parts(segment, is_strong_split_char, true, next_id);
-    let mut final_segments = Vec::new();
 
     for segment in first_pass {
         let limit = if contains_cjk(&segment.text) {
@@ -599,7 +541,7 @@ where
 
         if segment.text.chars().count() > limit {
             final_segments.extend(split_segment_by_parts(
-                &segment,
+                segment,
                 is_weak_split_char,
                 false,
                 next_id,
@@ -608,8 +550,6 @@ where
             final_segments.push(segment);
         }
     }
-
-    final_segments
 }
 
 pub fn apply_timeline_normalization_with_id_generator<F>(
@@ -624,10 +564,10 @@ where
         return normalize_transcript_segments(segments);
     }
 
-    let mut results = Vec::new();
+    let mut results = Vec::with_capacity(segments.len());
     for segment in segments {
         if segment.is_final {
-            results.extend(split_segment_by_punctuation_rules(&segment, &mut next_id));
+            split_segment_by_punctuation_rules(segment, &mut next_id, &mut results);
         } else {
             results.push(segment);
         }
@@ -968,6 +908,60 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual mixed-script ASR timing and timeline measurement"]
+    fn measure_transcript_timeline() {
+        use std::time::Instant;
+        for (label, text) in [
+            ("plain", "Sona 2026 今天测试 speech recognition"),
+            ("split", "Dr. Lee 说你好。 Next sentence!"),
+        ] {
+            let segments = (0..2_000)
+                .map(|i| {
+                    let start = i as f64 * 4.0;
+                    let mut segment = sample_segment(text, start, start + 4.0);
+                    segment.id = format!("s{i}");
+                    let tokens: Vec<_> = text.chars().map(|c| c.to_string()).collect();
+                    segment.timestamps = Some(
+                        (0..tokens.len())
+                            .map(|n| start as f32 + n as f32 * 0.1)
+                            .collect(),
+                    );
+                    segment.tokens = Some(tokens);
+                    segment
+                })
+                .collect::<Vec<_>>();
+            let canonical = normalize_transcript_segments(segments.clone());
+            for (mode, source, enable_timeline) in
+                [("align", &segments, false), ("timeline", &canonical, true)]
+            {
+                let mut elapsed = Vec::new();
+                let mut children = 0;
+                for _ in 0..7 {
+                    let input = source.clone();
+                    let start = Instant::now();
+                    let output = apply_timeline_normalization_with_id_generator(
+                        input,
+                        TranscriptNormalizationOptions { enable_timeline },
+                        || "child".to_string(),
+                    );
+                    elapsed.push(start.elapsed());
+                    children = std::hint::black_box(&output).len();
+                }
+                elapsed.sort();
+                println!("{label} {mode}: n={children} median={:?}", elapsed[3]);
+                assert_eq!(
+                    children,
+                    if label == "split" && enable_timeline {
+                        4_000
+                    } else {
+                        2_000
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ensure_transcript_segment_timing_builds_token_level_units_from_legacy_fields() {
         let mut segment = TranscriptSegment {
             text: "你好世界".to_string(),
@@ -1096,6 +1090,52 @@ mod tests {
 
         assert_eq!(durations, vec![0.25, 0.5, 0.5]);
         assert_eq!(synthesize_durations(&[], 1.25), None);
+    }
+
+    #[test]
+    fn timeline_moves_unsplit_storage_and_partitions_tokens_across_both_passes() {
+        let options = TranscriptNormalizationOptions {
+            enable_timeline: true,
+        };
+        let mut plain = sample_segment("Hello", 0.0, 1.0);
+        plain.tokens = Some(vec!["Hello".to_owned()]);
+        plain.timestamps = Some(vec![0.0]);
+        let original = plain.tokens.as_ref().unwrap()[0].as_ptr();
+        let result = apply_timeline_normalization_with_id_generator(vec![plain], options, || {
+            panic!("no split")
+        });
+        assert_eq!(result[0].tokens.as_ref().unwrap()[0].as_ptr(), original);
+
+        let text = format!("Dr. Lee! {}，{}", "你".repeat(20), "好".repeat(20));
+        let mut segment = sample_segment(&text, 0.0, 60.0);
+        let tokens = text.chars().map(|c| c.to_string()).collect::<Vec<_>>();
+        let pointers = tokens.iter().map(|t| t.as_ptr()).collect::<Vec<_>>();
+        segment.timestamps = Some((0..tokens.len()).map(|i| i as f32).collect());
+        segment.durations = Some(vec![1.0; tokens.len()]);
+        segment.tokens = Some(tokens);
+        let mut ids = ["strong", "weak"].into_iter();
+        let children =
+            apply_timeline_normalization_with_id_generator(vec![segment], options, || {
+                ids.next().unwrap().to_string()
+            });
+        assert_eq!(
+            children.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["segment-1", "strong", "weak"]
+        );
+        assert_eq!(children[0].text, "Dr. Lee!");
+        assert_eq!(
+            children
+                .iter()
+                .flat_map(|s| s.tokens.as_ref().unwrap())
+                .map(|t| t.as_ptr())
+                .collect::<Vec<_>>(),
+            pointers
+        );
+        for child in children {
+            let count = child.tokens.unwrap().len();
+            assert_eq!(child.timestamps.unwrap().len(), count);
+            assert_eq!(child.durations.unwrap().len(), count);
+        }
     }
 
     #[test]
