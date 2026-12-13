@@ -6,15 +6,14 @@ This English-only file is the versioned third-party software inventory for Sona 
 
 | Package or component | Version or build | License | Upstream source or license |
 | --- | --- | --- | --- |
-| sherpa-onnx | 2.0.4 | Apache-2.0 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) |
-| sherpa-onnx-sys | 2.0.4 | Apache-2.0 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) |
+| sherpa-onnx / sherpa-onnx-sys | 2.0.4 | Apache-2.0 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) |
 | ONNX Runtime / ort native provider | 2.0.0-rc.13 provider integration | MIT OR Apache-2.0 | [ONNX Runtime](https://github.com/microsoft/onnxruntime), [ort](https://github.com/pykeio/ort) |
 | llama-cpp-2 / llama-cpp-sys-2 | 0.1.161 | MIT OR Apache-2.0 | [llama-cpp-rs](https://github.com/utilityai/llama-cpp-rs) |
 | llama.cpp | Vendored in llama-cpp-sys-2 0.1.161 | MIT | [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 | ggml | Vendored in llama-cpp-sys-2 0.1.161 | MIT | [ggml](https://github.com/ggml-org/ggml) |
 | llama.cpp vendor/cpp-httplib, hash, miniaudio, nlohmann, sheredom, stb | Vendored in llama-cpp-sys-2 0.1.161 | See each upstream license file | [llama.cpp vendor sources](https://github.com/ggml-org/llama.cpp/tree/master/vendor) |
-| libsqlite3-sys bundled SQLite | 0.40.0 | Public domain SQLite amalgamation with MIT Rust wrapper | [SQLite copyright](https://www.sqlite.org/copyright.html), [rusqlite](https://github.com/rusqlite/rusqlite) |
-| Lucide icons | lucide-react 1.89.0 | ISC | [lucide-react](https://github.com/lucide-icons/lucide) |
+| libsqlite3-sys bundled SQLite | 0.41.0 | Public domain SQLite amalgamation with MIT Rust wrapper | [SQLite copyright](https://www.sqlite.org/copyright.html), [rusqlite](https://github.com/rusqlite/rusqlite) |
+| Lucide icons | lucide-react 1.91.0 | ISC | [lucide-react](https://github.com/lucide-icons/lucide) |
 
 ## Optional external software
 
@@ -41,16 +40,16 @@ This English-only file is the versioned third-party software inventory for Sona 
 | @tauri-apps/plugin-opener | 2.7.3 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-opener) |
 | @tauri-apps/plugin-process | 2.4.0 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-process) |
 | @tauri-apps/plugin-updater | 2.14.1 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-updater) |
-| i18next | 27.2.11 | MIT | [npm](https://www.npmjs.com/package/i18next) |
+| i18next | 27.2.12 | MIT | [npm](https://www.npmjs.com/package/i18next) |
 | i18next-browser-languagedetector | 8.3.1 | MIT | [npm](https://www.npmjs.com/package/i18next-browser-languagedetector) |
 | jsqr | 1.4.0 | Apache-2.0 | [npm](https://www.npmjs.com/package/jsqr) |
 | lexical | 0.54.0 | MIT | [npm](https://www.npmjs.com/package/lexical) |
-| lucide-react | 1.89.0 | ISC | [npm](https://www.npmjs.com/package/lucide-react) |
+| lucide-react | 1.91.0 | ISC | [npm](https://www.npmjs.com/package/lucide-react) |
 | qrcode | 1.5.4 | MIT | [npm](https://www.npmjs.com/package/qrcode) |
 | react | 19.3.1 | MIT | [npm](https://www.npmjs.com/package/react) |
 | react-dom | 19.3.1 | MIT | [npm](https://www.npmjs.com/package/react-dom) |
 | react-i18next | 18.0.3 | MIT | [npm](https://www.npmjs.com/package/react-i18next) |
-| react-virtuoso | 4.18.24 | MIT | [npm](https://www.npmjs.com/package/react-virtuoso) |
+| react-virtuoso | 4.18.26 | MIT | [npm](https://www.npmjs.com/package/react-virtuoso) |
 | recharts | 3.11.3 | MIT | [npm](https://www.npmjs.com/package/recharts) |
 | uuid | 14.0.3 | MIT | [npm](https://www.npmjs.com/package/uuid) |
 | zustand | 5.1.0 | MIT | [npm](https://www.npmjs.com/package/zustand) |
@@ -72,7 +71,7 @@ The following are the pinned registry packages in the non-test, non-build depend
 | bytes | 1.12.2 | MIT | [crates.io](https://crates.io/crates/bytes) |
 | bzip2 | 0.6.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/bzip2) |
 | chacha20poly1305 | 0.11.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/chacha20poly1305) |
-| chrono | 0.4.45 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/chrono) |
+| chrono | 0.4.46 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/chrono) |
 | clap | 4.6.10 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/clap) |
 | clap_complete | 4.6.12 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/clap_complete) |
 | cpal | 0.18.2 | Apache-2.0 | [crates.io](https://crates.io/crates/cpal) |
@@ -87,14 +86,14 @@ The following are the pinned registry packages in the non-test, non-build depend
 | hkdf | 0.13.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/hkdf) |
 | hmac | 0.13.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/hmac) |
 | hound | 3.5.1 | Apache-2.0 | [crates.io](https://crates.io/crates/hound) |
-| indexmap | 2.14.2 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/indexmap) |
+| indexmap | 2.15.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/indexmap) |
 | infer | 0.22.0 | MIT | [crates.io](https://crates.io/crates/infer) |
 | ipnet | 2.12.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ipnet) |
-| jsonschema | 0.65.0 | MIT | [crates.io](https://crates.io/crates/jsonschema) |
+| jsonschema | 0.66.0 | MIT | [crates.io](https://crates.io/crates/jsonschema) |
 | keyring | 4.2.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/keyring) |
 | llama-cpp-2 | 0.1.161 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/llama-cpp-2) |
 | log | 0.4.35 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/log) |
-| minisign-verify | 0.3.1 | MIT | [crates.io](https://crates.io/crates/minisign-verify) |
+| minisign-verify | 0.3.2 | MIT | [crates.io](https://crates.io/crates/minisign-verify) |
 | ndarray | 0.17.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ndarray) |
 | notify | 9.0.0 | CC0-1.0 | [crates.io](https://crates.io/crates/notify) |
 | ort | 2.0.0-rc.13 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ort) |
@@ -105,10 +104,10 @@ The following are the pinned registry packages in the non-test, non-build depend
 | reqwest | 0.13.5 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/reqwest) |
 | rfd | 0.18.0 | MIT | [crates.io](https://crates.io/crates/rfd) |
 | ringbuf | 0.6.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ringbuf) |
-| roxmltree | 0.21.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/roxmltree) |
-| rubato | 5.1.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rubato) |
-| rusqlite | 0.43.0 | MIT | [crates.io](https://crates.io/crates/rusqlite) |
-| rustls | 0.23.48 | Apache-2.0 OR ISC OR MIT | [crates.io](https://crates.io/crates/rustls) |
+| roxmltree | 0.21.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/roxmltree) |
+| rubato | 5.1.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rubato) |
+| rusqlite | 0.44.0 | MIT | [crates.io](https://crates.io/crates/rusqlite) |
+| rustls | 0.23.49 | Apache-2.0 OR ISC OR MIT | [crates.io](https://crates.io/crates/rustls) |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rustls-pki-types) |
 | rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rustls-platform-verifier) |
 | schemars | 1.2.2 | MIT | [crates.io](https://crates.io/crates/schemars) |
@@ -126,7 +125,7 @@ The following are the pinned registry packages in the non-test, non-build depend
 | strum | 0.28.0 | MIT | [crates.io](https://crates.io/crates/strum) |
 | symphonia | 0.6.1 | MPL-2.0 | [crates.io](https://crates.io/crates/symphonia) |
 | tar | 0.4.46 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tar) |
-| tauri | 2.13.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri) |
+| tauri | 2.13.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri) |
 | tauri-plugin-autostart | 2.7.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-autostart) |
 | tauri-plugin-deep-link | 2.6.3 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-deep-link) |
 | tauri-plugin-dialog | 2.9.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-dialog) |
@@ -143,7 +142,7 @@ The following are the pinned registry packages in the non-test, non-build depend
 | tauri-plugin-window-state | 2.5.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-window-state) |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tempfile) |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/thiserror) |
-| tokio | 1.54.1 | MIT | [crates.io](https://crates.io/crates/tokio) |
+| tokio | 1.54.2 | MIT | [crates.io](https://crates.io/crates/tokio) |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tokio-rustls) |
 | tokio-tungstenite | 0.30.0 | MIT | [crates.io](https://crates.io/crates/tokio-tungstenite) |
 | toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/toml) |
@@ -154,7 +153,7 @@ The following are the pinned registry packages in the non-test, non-build depend
 | url | 2.5.9 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/url) |
 | urlencoding | 2.1.3 | MIT | [crates.io](https://crates.io/crates/urlencoding) |
 | uuid | 1.29.3 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/uuid) |
-| walkdir | 3.1.0 | Unlicense OR MIT | [crates.io](https://crates.io/crates/walkdir) |
+| walkdir | 3.1.1 | Unlicense OR MIT | [crates.io](https://crates.io/crates/walkdir) |
 | windows | 0.62.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/windows) |
 | windows-sys | 0.101.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/windows-sys) |
 | winreg | 0.56.0 | MIT | [crates.io](https://crates.io/crates/winreg) |

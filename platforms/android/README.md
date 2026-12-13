@@ -91,7 +91,7 @@ Run the Gradle-backed smoke check with a repo-managed Gradle distribution:
 pnpm run verify:android-uniffi:gradle
 ```
 
-The managed runner downloads Gradle `9.9.3` into `target/managed-gradle`,
+The managed runner downloads Gradle `9.9.4` into `target/managed-gradle`,
 checks the distribution SHA-256, and runs the sample project from there. It
 does not commit a Gradle wrapper jar to the repository.
 The smoke check assembles the sample debug AAR, runs
@@ -107,10 +107,10 @@ Kotlin coroutines. The verifier also checks the Gradle Module Metadata runtime
 variant so Gradle consumers resolve the same AAR and runtime dependencies.
 
 On networks that cannot reach the Gradle distribution CDN, pre-download the
-official `gradle-9.9.3-bin.zip` and point the runner at it:
+official `gradle-9.9.4-bin.zip` and point the runner at it:
 
 ```powershell
-$env:SONA_GRADLE_DISTRIBUTION_ZIP="D:\downloads\gradle-9.9.3-bin.zip"
+$env:SONA_GRADLE_DISTRIBUTION_ZIP="D:\downloads\gradle-9.9.4-bin.zip"
 pnpm run verify:android-uniffi:gradle
 ```
 
