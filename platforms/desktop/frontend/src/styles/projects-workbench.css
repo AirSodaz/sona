@@ -546,7 +546,9 @@
 }
 
 .projects-toolbar-left {
-  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
 }
 
 .projects-results-count {
@@ -575,9 +577,10 @@
   }
 }
 
-.projects-search {
+.projects-workbench .projects-search {
   width: 260px;
   max-width: 100%;
+  flex: 0 1 260px;
 }
 
 .projects-view-toggles {
@@ -1192,6 +1195,11 @@
   .projects-toolbar {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .projects-toolbar-left {
+    flex: 0 0 auto;
+    flex-wrap: wrap;
   }
 
   .projects-filter-menu,
