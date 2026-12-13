@@ -11,6 +11,35 @@ use super::types::{
     UpdateTranslationsRequest, UpdateTranslationsResult,
 };
 
+fn transcript_page(
+    mut segments: Vec<TranscriptSegment>,
+    request: &ReadTranscriptRequest,
+) -> (Vec<TranscriptSegment>, bool) {
+    let limit = request.limit.unwrap_or(usize::MAX);
+    let offset = request.offset.unwrap_or_default();
+    let windowed = request.start_seconds.is_some() || request.end_seconds.is_some();
+    if request.since_segment_id.is_none() && !windowed && offset == 0 {
+        let has_more = segments.len() > limit;
+        segments.truncate(limit);
+        return (segments, has_more);
+    }
+    // Consume the cursor before the time window, then paginate matching rows.
+    // Move the owned payloads; one lookahead is sufficient for has_more.
+    let mut remaining = segments.into_iter();
+    if let Some(id) = &request.since_segment_id
+        && !remaining.any(|s| s.id == *id)
+    {
+        return (Vec::new(), false);
+    }
+    let start = request.start_seconds.unwrap_or(0.0);
+    let end = request.end_seconds.unwrap_or(f64::INFINITY);
+    let mut matches = remaining
+        .filter(|s| !windowed || (s.end >= start && s.start <= end))
+        .skip(offset);
+    let page = matches.by_ref().take(limit).collect();
+    (page, matches.next().is_some())
+}
+
 pub async fn read_transcript(
     services: &DesktopServices,
     req: ReadTranscriptRequest,
@@ -73,41 +102,7 @@ pub async fn read_transcript(
     };
     let total_segments_in_history = all_segments.len();
 
-    let mut filtered: Vec<TranscriptSegment> = all_segments;
-
-    if let Some(since_id) = &req.since_segment_id {
-        if let Some(idx) = filtered.iter().position(|seg| seg.id == *since_id) {
-            filtered = filtered.split_off(idx + 1);
-        } else {
-            filtered.clear();
-        }
-    }
-
-    if req.start_seconds.is_some() || req.end_seconds.is_some() {
-        let start = req.start_seconds.unwrap_or(0.0);
-        let end = req.end_seconds.unwrap_or(f64::INFINITY);
-        filtered.retain(|seg| seg.end >= start && seg.start <= end);
-    }
-
-    let offset = req.offset.unwrap_or(0);
-    let limit = req.limit;
-    let filtered_len = filtered.len();
-
-    let (paged, has_more) = if offset >= filtered_len {
-        (Vec::new(), false)
-    } else {
-        let remaining = &filtered[offset..];
-        if let Some(lim) = limit {
-            if remaining.len() > lim {
-                (remaining[..lim].to_vec(), true)
-            } else {
-                (remaining.to_vec(), false)
-            }
-        } else {
-            (remaining.to_vec(), false)
-        }
-    };
-
+    let (paged, has_more) = transcript_page(all_segments, &req);
     let returned_segments = paged.len();
 
     let text = paged
@@ -156,10 +151,8 @@ pub async fn edit_transcript(
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
 
-    let mut base_map: std::collections::HashMap<String, TranscriptSegment> = base_segments
-        .iter()
-        .map(|s| (s.id.clone(), s.clone()))
-        .collect();
+    let mut base_map: std::collections::HashMap<_, _> =
+        base_segments.iter().map(|s| (s.id.as_str(), s)).collect();
 
     let mut last_end = 0.0;
     let edited_segments: Vec<TranscriptSegment> = req
@@ -167,29 +160,29 @@ pub async fn edit_transcript(
         .into_iter()
         .map(|s| {
             let id = s.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let base = base_map.remove(&id);
+            let base = base_map.remove(id.as_str());
             let text = s
                 .text
-                .unwrap_or_else(|| base.as_ref().map(|b| b.text.clone()).unwrap_or_default());
+                .unwrap_or_else(|| base.map(|b| b.text.clone()).unwrap_or_default());
             let start = s
                 .start
-                .unwrap_or_else(|| base.as_ref().map(|b| b.start).unwrap_or(last_end));
+                .unwrap_or_else(|| base.map(|b| b.start).unwrap_or(last_end));
             let end = s
                 .end
-                .unwrap_or_else(|| base.as_ref().map(|b| b.end).unwrap_or(start + 1.0));
+                .unwrap_or_else(|| base.map(|b| b.end).unwrap_or(start + 1.0));
             last_end = end;
             let is_final = s
                 .is_final
-                .unwrap_or_else(|| base.as_ref().map(|b| b.is_final).unwrap_or(true));
+                .unwrap_or_else(|| base.map(|b| b.is_final).unwrap_or(true));
             let translation = s
                 .translation
-                .or_else(|| base.as_ref().and_then(|b| b.translation.clone()));
-            let speaker = base.as_ref().and_then(|b| b.speaker.clone());
-            let speaker_attribution = base.as_ref().and_then(|b| b.speaker_attribution.clone());
-            let timestamps = base.as_ref().and_then(|b| b.timestamps.clone());
-            let tokens = base.as_ref().and_then(|b| b.tokens.clone());
-            let durations = base.as_ref().and_then(|b| b.durations.clone());
-            let timing = base.as_ref().and_then(|b| b.timing.clone());
+                .or_else(|| base.and_then(|b| b.translation.clone()));
+            let speaker = base.and_then(|b| b.speaker.clone());
+            let speaker_attribution = base.and_then(|b| b.speaker_attribution.clone());
+            let timestamps = base.and_then(|b| b.timestamps.clone());
+            let tokens = base.and_then(|b| b.tokens.clone());
+            let durations = base.and_then(|b| b.durations.clone());
+            let timing = base.and_then(|b| b.timing.clone());
             TranscriptSegment {
                 id,
                 text,
@@ -556,4 +549,76 @@ pub async fn revert_transcript_snapshot(
         snapshot_id: new_snapshot_id,
         segment_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "manual agent full transcript read preparation without SQLite or IPC"]
+    fn measure_agent_transcript_page() {
+        let segments: Vec<TranscriptSegment> = (0..4000)
+            .map(|i| {
+                serde_json::from_value(serde_json::json!({
+                    "id":format!("s{i}"), "text":"one two three four five", "isFinal":true,
+                    "start":i, "end":i+1, "tokens":["one", "two", "three", "four", "five"],
+                    "timestamps":[i,i,i,i,i]
+                }))
+                .unwrap()
+            })
+            .collect();
+        for copy in [true, false] {
+            let start = std::time::Instant::now();
+            let mut elapsed = std::time::Duration::ZERO;
+            for _ in 0..10 {
+                let owned = segments.clone();
+                let tick = std::time::Instant::now();
+                let page = if copy {
+                    owned.as_slice().to_vec()
+                } else {
+                    transcript_page(owned, &ReadTranscriptRequest::default()).0
+                };
+                elapsed += tick.elapsed();
+                assert_eq!(page.len(), 4000);
+                std::hint::black_box(page);
+            }
+            println!(
+                "copy={copy} x10 page={elapsed:?} including fixture and drop={:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn transcript_page_moves_tokens_and_handles_empty_limits_and_extreme_offsets() {
+        let segments: Vec<TranscriptSegment> = (0..6)
+            .map(|i| {
+                serde_json::from_value(serde_json::json!({
+                    "id":format!("s{i}"), "text":"example", "isFinal":true,
+                    "start":i, "end":i+1, "tokens":["example"]
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut req = ReadTranscriptRequest {
+            since_segment_id: Some("s0".into()),
+            start_seconds: Some(2.5),
+            end_seconds: Some(4.5),
+            offset: Some(1),
+            limit: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(transcript_page(segments.clone(), &req), (vec![], true));
+        req.offset = Some(usize::MAX);
+        assert_eq!(transcript_page(segments.clone(), &req), (vec![], false));
+        req.offset = Some(1);
+        req.limit = Some(2);
+        let tokens = segments[3].tokens.as_ref().unwrap().as_ptr();
+        let (page, has_more) = transcript_page(segments, &req);
+        assert!(!has_more);
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].id, "s3");
+        assert_eq!(page[0].tokens.as_ref().unwrap().as_ptr(), tokens);
+    }
 }

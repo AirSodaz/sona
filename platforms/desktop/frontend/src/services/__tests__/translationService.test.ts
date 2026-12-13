@@ -484,6 +484,47 @@ describe('TranslationService', () => {
     }
   });
 
+  it('applies out-of-order translation deltas before the full job result', async () => {
+    const segments = ['one', 'two'].map((text, start) => ({
+      id: text,
+      text,
+      start,
+      end: start + 1,
+      isFinal: true,
+    }));
+    useTranscriptStore.setState({
+      config: buildTranslationTestConfig({ translationLanguage: 'zh' }),
+      segments,
+      sourceHistoryId: 'history-123',
+    });
+    let update: ((result: TranscriptLlmJobResult) => void) | undefined;
+    mockListenToTranscriptLlmJobUpdates.mockImplementation(async (_taskId, _taskType, cb) => {
+      update = cb;
+      return () => {};
+    });
+    const translated = segments.map((s) => ({ ...s, translation: `translated ${s.id}` }));
+    const result: TranscriptLlmJobResult = {
+      taskId: 'task-1',
+      taskType: 'translate',
+      jobHistoryId: 'history-123',
+      segments: translated,
+    };
+    const snapshots: (string | undefined)[][] = [];
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd !== 'run_transcript_llm_job') return null;
+      for (const segment of [...translated].reverse()) {
+        update?.({ ...result, segments: [segment] });
+        snapshots.push(useTranscriptStore.getState().segments.map((s) => s.translation));
+      }
+      return result;
+    });
+    await translationService.translateCurrentTranscript();
+    expect(snapshots).toEqual([
+      [undefined, 'translated two'],
+      ['translated one', 'translated two'],
+    ]);
+  });
+
   it('patches translations incrementally without overwriting newly added segments', async () => {
     useTranscriptStore.setState({
       config: buildTranslationTestConfig({ translationLanguage: 'zh' }),

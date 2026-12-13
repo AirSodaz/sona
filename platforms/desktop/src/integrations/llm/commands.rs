@@ -185,21 +185,20 @@ impl LlmTranslationPort for DesktopTaskRuntime {
     }
 }
 
-type PolishChunkCallback =
-    Box<dyn FnMut(&[PolishedSegment]) -> Result<(), String> + Send + 'static>;
-type TranslateChunkCallback =
-    Box<dyn FnMut(&[TranslatedSegment]) -> Result<(), String> + Send + 'static>;
+type PolishChunkCallback<'a> = Box<dyn FnMut(&[PolishedSegment]) -> Result<(), String> + Send + 'a>;
+type TranslateChunkCallback<'a> =
+    Box<dyn FnMut(&[TranslatedSegment]) -> Result<(), String> + Send + 'a>;
 
-struct CommandTaskObserver {
+struct CommandTaskObserver<'a> {
     events: CommandEventEmitter,
-    polish_chunk: Option<Mutex<PolishChunkCallback>>,
-    translate_chunk: Option<Mutex<TranslateChunkCallback>>,
+    polish_chunk: Option<Mutex<PolishChunkCallback<'a>>>,
+    translate_chunk: Option<Mutex<TranslateChunkCallback<'a>>>,
 }
 
-impl CommandTaskObserver {
+impl<'a> CommandTaskObserver<'a> {
     fn polish<F>(emitter: Arc<dyn EventEmitterPort>, on_chunk: F) -> Self
     where
-        F: FnMut(&[PolishedSegment]) -> Result<(), String> + Send + 'static,
+        F: FnMut(&[PolishedSegment]) -> Result<(), String> + Send + 'a,
     {
         Self {
             events: CommandEventEmitter::new(emitter),
@@ -210,7 +209,7 @@ impl CommandTaskObserver {
 
     fn translate<F>(emitter: Arc<dyn EventEmitterPort>, on_chunk: F) -> Self
     where
-        F: FnMut(&[TranslatedSegment]) -> Result<(), String> + Send + 'static,
+        F: FnMut(&[TranslatedSegment]) -> Result<(), String> + Send + 'a,
     {
         Self {
             events: CommandEventEmitter::new(emitter),
@@ -228,7 +227,7 @@ impl CommandTaskObserver {
     }
 }
 
-impl LlmTaskObserver for CommandTaskObserver {
+impl LlmTaskObserver for CommandTaskObserver<'_> {
     fn on_event(&self, event: LlmTaskEvent) -> Result<(), LlmTaskObserverError> {
         let result = (|| -> Result<(), String> {
             match event {
@@ -308,7 +307,7 @@ pub(super) async fn polish_transcript_segments_with_observer<F>(
     on_chunk_items: F,
 ) -> Result<Vec<PolishedSegment>, String>
 where
-    F: FnMut(&[PolishedSegment]) -> Result<(), String> + Send + 'static,
+    F: FnMut(&[PolishedSegment]) -> Result<(), String> + Send,
 {
     let runtime =
         DesktopTaskRuntime::new(services, request.config.clone(), LlmUsageCategory::Polish);
@@ -332,7 +331,7 @@ pub(super) async fn translate_transcript_segments_with_observer<F>(
     on_chunk_items: F,
 ) -> Result<Vec<TranslatedSegment>, String>
 where
-    F: FnMut(&[TranslatedSegment]) -> Result<(), String> + Send + 'static,
+    F: FnMut(&[TranslatedSegment]) -> Result<(), String> + Send,
 {
     let runtime = DesktopTaskRuntime::new(
         services,

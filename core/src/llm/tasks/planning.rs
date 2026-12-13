@@ -23,6 +23,36 @@ pub fn prompt_char_count(prompt: &str) -> usize {
     prompt.chars().count()
 }
 
+// Each production builder appends either JSON records or space-separated text.
+// Character, token and output costs are therefore monotone for a fixed start.
+// Grow exponentially before bisecting: probing half a long recording for every
+// short chunk would itself do quadratic work. Keep the last fitting prompt.
+fn longest_prompt(
+    max_len: usize,
+    mut try_len: impl FnMut(usize) -> Option<String>,
+) -> Option<(usize, String)> {
+    let mut accepted = (1, try_len(1)?);
+    while accepted.0 < max_len {
+        let mut upper = accepted.0.saturating_mul(2).min(max_len);
+        if let Some(prompt) = try_len(upper) {
+            accepted = (upper, prompt);
+            continue;
+        }
+        while upper - accepted.0 > 1 {
+            let mid = accepted.0 + (upper - accepted.0) / 2;
+            if let Some(prompt) = try_len(mid) {
+                accepted = (mid, prompt);
+            } else {
+                upper = mid;
+            }
+        }
+        break;
+    }
+    Some(accepted)
+}
+
+/// Dynamic planning requires a deterministic builder whose length never
+/// shrinks when more segments are appended. Fixed-size chunks ignore budgets.
 pub fn plan_segment_task_chunks<BuildPrompt>(
     _task_id: &str,
     _task_type: super::LlmTaskType,
@@ -56,55 +86,17 @@ where
 
     let prompt_char_budget = prompt_char_budget.max(1);
     let mut planned = Vec::new();
-    let mut chunk_start = 0usize;
-    let mut chunk_end = 0usize;
-    let mut current_prompt: Option<String> = None;
-
-    while chunk_start < segments.len() {
-        let candidate_end = chunk_end + 1;
-        let candidate_prompt = build_prompt(&segments[chunk_start..candidate_end]);
-        let candidate_prompt_chars = prompt_char_count(&candidate_prompt);
-
-        if candidate_prompt_chars <= prompt_char_budget {
-            chunk_end = candidate_end;
-            current_prompt = Some(candidate_prompt);
-
-            if chunk_end == segments.len() {
-                planned.push(PlannedSegmentChunk {
-                    start: chunk_start,
-                    end: chunk_end,
-                    prompt: current_prompt
-                        .take()
-                        .expect("accepted chunk should always have a prompt"),
-                });
-                break;
-            }
-
-            continue;
-        }
-
-        if chunk_end == chunk_start {
-            planned.push(PlannedSegmentChunk {
-                start: chunk_start,
-                end: candidate_end,
-                prompt: candidate_prompt,
-            });
-            chunk_start = candidate_end;
-            chunk_end = chunk_start;
-            current_prompt = None;
-            continue;
-        }
-
-        planned.push(PlannedSegmentChunk {
-            start: chunk_start,
-            end: chunk_end,
-            prompt: current_prompt
-                .take()
-                .expect("previous accepted chunk should always have a prompt"),
-        });
-        let next_chunk_start = chunk_end;
-        chunk_start = next_chunk_start;
-        chunk_end = next_chunk_start;
+    let mut start = 0;
+    while start < segments.len() {
+        let (len, prompt) = longest_prompt(segments.len() - start, |len| {
+            let prompt = build_prompt(&segments[start..start + len]);
+            // Legacy mobile planning always emits an oversized singleton.
+            (len == 1 || prompt_char_count(&prompt) <= prompt_char_budget).then_some(prompt)
+        })
+        .expect("a single segment is always accepted");
+        let end = start + len;
+        planned.push(PlannedSegmentChunk { start, end, prompt });
+        start = end;
     }
 
     planned
@@ -189,6 +181,8 @@ pub fn conservative_token_estimate(text: &str) -> u64 {
         .saturating_add(non_ascii.saturating_mul(2))
 }
 
+/// The prompt builder must be deterministic and nondecreasing in both
+/// character and estimated token cost when appending segments.
 pub fn plan_segment_chunks_with_budget<BuildPrompt>(
     segments: &[super::LlmSegmentInput],
     chunk_size: Option<usize>,
@@ -207,27 +201,23 @@ where
     let mut start = 0usize;
 
     while start < segments.len() {
-        let mut accepted: Option<(usize, String)> = None;
-        let max_end = start.saturating_add(max_items).min(segments.len());
-
-        for end in (start + 1)..=max_end {
-            let prompt = build_prompt(&segments[start..end]);
-            let within_chars = prompt.chars().count() <= budget.prompt_char_budget;
-            let within_tokens = budget
-                .prompt_token_budget
-                .map(|limit| conservative_token_estimate(&prompt) <= limit)
-                .unwrap_or(true);
-            let within_output = budget
+        let max_len = max_items.min(segments.len() - start);
+        let accepted = longest_prompt(max_len, |len| {
+            let candidate = &segments[start..start + len];
+            if budget
                 .max_output_tokens
-                .map(|limit| estimate_structured_output_tokens(&segments[start..end]) <= limit)
-                .unwrap_or(true);
-            if !within_chars || !within_tokens || !within_output {
-                break;
+                .is_some_and(|limit| estimate_structured_output_tokens(candidate) > limit)
+            {
+                return None;
             }
-            accepted = Some((end, prompt));
-        }
-
-        let Some((end, prompt)) = accepted else {
+            let prompt = build_prompt(candidate);
+            (prompt_char_count(&prompt) <= budget.prompt_char_budget
+                && budget
+                    .prompt_token_budget
+                    .is_none_or(|limit| conservative_token_estimate(&prompt) <= limit))
+            .then_some(prompt)
+        });
+        let Some((len, prompt)) = accepted else {
             return Err(super::LlmTaskError::InvalidRequest {
                 reason: format!(
                     "Segment '{}' exceeds the model context or output budget",
@@ -235,6 +225,7 @@ where
                 ),
             });
         };
+        let end = start + len;
         chunks.push(super::PlannedSegmentChunk { start, end, prompt });
         start = end;
     }
