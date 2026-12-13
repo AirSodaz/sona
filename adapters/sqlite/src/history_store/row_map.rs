@@ -13,7 +13,7 @@ use sona_core::transcription::transcript::{TranscriptSegment, normalize_transcri
 
 /// Most persisted rows already have the current schema. Avoid materializing an
 /// intermediate JSON tree or rebuilding search fields when only reading segments.
-pub(super) fn decode_stored_segments(json: &str) -> Result<Vec<TranscriptSegment>, DatabaseError> {
+pub(crate) fn decode_stored_segments(json: &str) -> Result<Vec<TranscriptSegment>, DatabaseError> {
     if let Ok(segments) = serde_json::from_str::<Vec<TranscriptSegment>>(json) {
         return Ok(normalize_transcript_segments(segments));
     }

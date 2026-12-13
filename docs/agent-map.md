@@ -87,7 +87,9 @@ The logits-copy and token-selection bit-preservation, ordering, scratch reuse, a
 | --- | --- |
 | Sync coordination | [application/sync/](../application/sync/), package `sona-sync`, with domain contracts in [core/sync/](../core/src/sync/). |
 | Sync persistence and remote I/O | [SQLite sync_repository.rs](../adapters/sqlite/src/sync_repository.rs), [sync_webdav/](../adapters/sync_webdav/), and [sync_s3/](../adapters/sync_s3/). Scope searches by operation before reading the repository implementation. |
-| Local outbox compaction | `record_sync_operation_with_force_publish_in_transaction` in [sync_repository.rs](../adapters/sqlite/src/sync_repository.rs) replaces pending fields. [schema.rs](../adapters/sqlite/src/schema.rs) installs `idx_sync_outbox_entity_field` on writable open. `outbox_compaction_uses_entity_index_on_fresh_and_existing_databases` checks the query plan. |
+| Initial sync and scope expansion | `seed_history_baseline_with_filter` in [sync_repository.rs](../adapters/sqlite/src/sync_repository.rs) streams completed history rows in dependency order. `measure_history_library_sync` exercises a disk-backed library. |
+| Incoming transcript edits | `apply_merged_remote_operation` resolves versions per operation. [TranscriptBatch](../adapters/sqlite/src/sync_repository/transcript_batch.rs) groups winning fields by history before writing JSON and search text. [Sync tests](../adapters/sqlite/tests/sync_repository.rs) compare sequential replay and transaction rollback. |
+| Local outbox compaction | `record_sync_operation_with_force_publish_in_transaction` in [sync_repository.rs](../adapters/sqlite/src/sync_repository.rs) replaces pending fields. [schema.rs](../adapters/sqlite/src/schema.rs) installs `idx_sync_outbox_entity_field` on writable open. `live_segment_entity_ids` uses a literal primary-key range for one history. Both queries have plan tests. |
 | CLI execution | [cli/src/lib.rs](../platforms/cli/src/lib.rs), then the matching command under [cli/src/](../platforms/cli/src/), such as `transcribe`, `transcribe_live`, `live_audio`, `models`, or `serve`. |
 | MCP tools and protocol | [mcp/src/main.rs](../platforms/mcp/src/main.rs), [tools.rs](../platforms/mcp/src/tools.rs), and [protocol.rs](../platforms/mcp/src/protocol.rs). |
 | UniFFI composition and exports | [application_context.rs](../platforms/uniffi/src/application_context.rs), [lib.rs](../platforms/uniffi/src/lib.rs), and domain `*_bridge.rs` modules under [uniffi/src/](../platforms/uniffi/src/). Context handles and generated operations live in [sona_context.rs](../platforms/uniffi/src/sona_context.rs). |
@@ -137,7 +139,8 @@ Existing ignored tests cover transcript diff matching/building, SentencePiece en
 
 ```powershell
 $env:CARGO_PROFILE_TEST_OPT_LEVEL='2'
-cargo test -p sona-sqlite --lib measure_history_writes -- --ignored --nocapture --test-threads=1
+cargo test -p sona-sqlite --test sync_repository measure_remote_transcript_edits -- --ignored --nocapture --test-threads=1
+cargo test -p sona-sqlite --lib measure_history_ -- --ignored --nocapture --test-threads=1
 cargo test -p sona-sherpa-onnx --lib measure_offline_snapshot -- --ignored --nocapture --test-threads=1
 cargo test -p sona-core -p sona-translation-onnx -p sona-vad --lib measure_ -- --ignored --nocapture --test-threads=1
 Remove-Item Env:CARGO_PROFILE_TEST_OPT_LEVEL

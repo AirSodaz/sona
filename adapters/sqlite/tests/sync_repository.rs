@@ -5134,3 +5134,270 @@ fn partial_delete_entity_converges_and_use_conflicting_preserves_live_sibling_fi
     assert_eq!(projects2[0].name, "Snap Name");
     assert_eq!(projects2[0].description, "Fresh Live Desc");
 }
+
+fn remote_edit_fixture(count: usize) -> (Arc<Database>, RealSqliteSyncRepository) {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let sync =
+        SqliteSyncRepository::initialize(Arc::clone(&db), "vault", "local", SyncPresetV1::Content)
+            .unwrap();
+    let segments = (0..count)
+        .map(|i| {
+            json!({
+                "id":format!("s{i}"), "text":format!("word {i}"), "isFinal":true,
+                "start":i, "end":i+1, "tokens":["a","b"], "timestamps":[i,i+1]
+            })
+        })
+        .collect::<Vec<_>>();
+    db.with_rw_transaction(|tx| {
+        tx.execute(
+            "INSERT INTO history_items (id, timestamp) VALUES ('h', 1)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO history_transcripts (history_id, segments) VALUES ('h', ?1)",
+            [serde_json::to_string(&segments)?],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let order = field_operation(
+        "order",
+        "remote",
+        1,
+        SyncEntityKind::HistoryTranscript,
+        "h",
+        "segmentOrder",
+        json!(
+            (0..count)
+                .rev()
+                .map(|i| format!("s{i}"))
+                .collect::<Vec<_>>()
+        ),
+    );
+    sync.apply_remote_segment(&remote_edits(1, vec![order]))
+        .unwrap();
+    (db, sync)
+}
+
+fn remote_edits(sequence: u64, operations: Vec<SyncOperation>) -> SyncRemoteSegment {
+    SyncRemoteSegment {
+        device_id: "remote".into(),
+        sequence,
+        cipher_hash: format!("hash-{sequence}"),
+        operations,
+    }
+}
+
+#[test]
+#[ignore = "manual remote transcript edit measurement"]
+fn measure_remote_transcript_edits() {
+    for count in [256, 2000] {
+        let (db, sync) = remote_edit_fixture(count);
+        let edits = remote_edits(
+            2,
+            (0..256)
+                .map(|i| {
+                    field_operation(
+                        &format!("edit-{i}"),
+                        "remote",
+                        2,
+                        SyncEntityKind::TranscriptSegment,
+                        &format!("h::s{i}"),
+                        "text",
+                        json!(format!("changed {i}")),
+                    )
+                })
+                .collect(),
+        );
+        let start = std::time::Instant::now();
+        let result = sync.apply_remote_segment(&edits).unwrap();
+        println!("segments={count} edits=256 elapsed={:?}", start.elapsed());
+        assert_eq!(result.applied_operation_count, 256);
+        let search = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT search_content FROM history_items WHERE id='h'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )?)
+            })
+            .unwrap();
+        assert!(search.ends_with("changed 1 changed 0"));
+    }
+}
+
+fn remote_document(db: &Database) -> (String, String) {
+    db.with_connection(|conn| Ok(conn.query_row(
+        "SELECT t.segments, h.search_content FROM history_items h JOIN history_transcripts t ON t.history_id=h.id WHERE h.id='h'",
+        [], |row| Ok((row.get(0)?,row.get(1)?)),
+    )?)).unwrap()
+}
+
+#[test]
+fn remote_edits_batch_matches_sequential_delete_resurrection_order_and_legacy_fallback() {
+    use SyncEntityKind::TranscriptSegment as Segment;
+    let field = |seq, id, name, value| {
+        field_operation(
+            &format!("edit-{seq}"),
+            "remote",
+            seq,
+            Segment,
+            id,
+            name,
+            value,
+        )
+    };
+    for (legacy, invalid) in [(false, false), (true, false), (false, true)] {
+        let (db, sync) = remote_edit_fixture(5);
+        let (reference, single) = remote_edit_fixture(5);
+        if legacy {
+            for conn in [&db, &reference] {
+                conn.with_rw_transaction(|tx| {
+                    tx.execute(
+                        "UPDATE history_transcripts SET segments=?1",
+                        [
+                            json!([{"id":"s0","text":"first"},{"id":"s0","text":"last"}])
+                                .to_string(),
+                        ],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            }
+        }
+        let mut edits = vec![
+            field(2, "h::s0", "text", json!("<i>edited</i>")),
+            field(3, "h::s2", "translation", json!("hello")),
+            delete_operation("delete", "remote", 4, Segment, "h::s2"),
+            field(5, "h::s2", "text", json!("back")),
+            field(6, "h::z", "text", json!("z")),
+            field(7, "h::a", "text", json!("a")),
+            delete_operation("remove", "remote", 8, Segment, "h::s1"),
+        ];
+        if invalid {
+            edits.push(field(9, "h::a", "timing", json!({"timestamps":"wrong"})));
+        }
+        for op in &edits {
+            single
+                .apply_remote_segment(&remote_edits(op.source_sequence, vec![op.clone()]))
+                .unwrap();
+        }
+        let batch = remote_edits(2, edits);
+        let applied = sync.apply_remote_segment(&batch).unwrap();
+        assert_eq!(
+            applied.applied_operation_count as usize,
+            batch.operations.len()
+        );
+        assert_eq!(applied.conflict_count, 0);
+        assert_eq!(remote_document(&db), remote_document(&reference));
+        assert_eq!(
+            sync.load_checkpoint_operations().unwrap(),
+            single.load_checkpoint_operations().unwrap()
+        );
+        assert_eq!(
+            sync.apply_remote_segment(&batch)
+                .unwrap()
+                .applied_operation_count,
+            0
+        );
+    }
+}
+
+#[test]
+fn remote_edits_write_once_and_rollback_versions_and_cursor_on_flush_error() {
+    let (db, sync) = remote_edit_fixture(4);
+    let before = remote_document(&db);
+    let versions = sync.load_checkpoint_operations().unwrap();
+    let batch = remote_edits(
+        2,
+        (0..4)
+            .map(|i| {
+                field_operation(
+                    &format!("edit-{i}"),
+                    "remote",
+                    2,
+                    SyncEntityKind::TranscriptSegment,
+                    &format!("h::s{i}"),
+                    "text",
+                    json!("updated"),
+                )
+            })
+            .collect(),
+    );
+    db.with_rw_transaction(|tx| {
+        tx.execute_batch("CREATE TABLE writes(n INTEGER); INSERT INTO writes VALUES(0);
+          CREATE TRIGGER count_writes AFTER UPDATE ON history_transcripts BEGIN UPDATE writes SET n=n+1; END;
+          CREATE TRIGGER reject_search BEFORE UPDATE OF search_content ON history_items BEGIN SELECT RAISE(ABORT, 'fail'); END;")?;
+        Ok(())
+    }).unwrap();
+    assert!(sync.apply_remote_segment(&batch).is_err());
+    assert_eq!(remote_document(&db), before);
+    assert_eq!(sync.load_checkpoint_operations().unwrap(), versions);
+    db.with_rw_transaction(|tx| {
+        tx.execute_batch("DROP TRIGGER reject_search")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        sync.apply_remote_segment(&batch)
+            .unwrap()
+            .applied_operation_count,
+        4
+    );
+    db.with_connection(|conn| {
+        assert_eq!(
+            conn.query_row("SELECT n FROM writes", [], |row| row.get::<_, i64>(0))?,
+            1
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn remote_missing_parent_defers_segment_fields_and_replays_them_together() {
+    let (db, sync) = remote_edit_fixture(1);
+    let edits = remote_edits(
+        2,
+        (0..3)
+            .map(|i| {
+                field_operation(
+                    &format!("late-{i}"),
+                    "remote",
+                    2,
+                    SyncEntityKind::TranscriptSegment,
+                    &format!("late::s{i}"),
+                    "text",
+                    json!(format!("word{i}")),
+                )
+            })
+            .collect(),
+    );
+    assert_eq!(
+        sync.apply_remote_segment(&edits)
+            .unwrap()
+            .applied_operation_count,
+        0
+    );
+    let parent = field_operation(
+        "parent",
+        "remote",
+        3,
+        SyncEntityKind::HistoryItem,
+        "late",
+        "title",
+        json!("Late"),
+    );
+    sync.apply_remote_segment(&remote_edits(3, vec![parent]))
+        .unwrap();
+    db.with_connection(|conn| {
+        let text: String = conn.query_row(
+            "SELECT search_content FROM history_items WHERE id='late'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(text, "word0 word1 word2");
+        Ok(())
+    })
+    .unwrap();
+}

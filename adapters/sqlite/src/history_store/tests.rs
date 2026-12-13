@@ -2357,3 +2357,135 @@ fn stored_segment_fast_path_matches_value_normalization_and_legacy_errors() {
         );
     }
 }
+
+#[test]
+#[ignore = "manual local transcript sync cost with unrelated entity versions"]
+fn measure_history_sync_isolation() {
+    use crate::sync_repository::SqliteSyncRepository;
+    use sona_core::sync::SyncPresetV1;
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let store = SqliteHistoryStore::with_environment(
+        root.path().into(),
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        Arc::new(TestHistoryIds),
+    );
+    store.ensure_ready().unwrap();
+    let _sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        "vault",
+        "device",
+        SyncPresetV1::Content,
+    )
+    .unwrap();
+    insert_workspace_item(&store, "target", 1000, 10., "Meeting", "recording");
+    insert_workspace_item(&store, "long", 1000, 10., "Long", "recording");
+    let short = vec![segment_value("a", "test", 0., 1.)];
+    store.update_transcript("target", short.clone()).unwrap();
+    for count in [0, 100_000] {
+        if count > 0 {
+            db.with_rw_transaction(|tx| {
+                tx.execute(
+                    "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<?1)
+                    INSERT INTO sync_entity_versions(entity_kind,entity_id,field_name,operation_json)
+                    SELECT ?2, 'unrelated::s'||i,'text','{}' FROM seq",
+                    rusqlite::params![count, serde_json::to_string(&SyncEntityKind::TranscriptSegment)?],
+                )?;
+                Ok(())
+            }).unwrap();
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..25 {
+            store.update_transcript("target", short.clone()).unwrap();
+        }
+        println!("unrelated={count} updates=25 elapsed={:?}", start.elapsed());
+    }
+    let mut long: Vec<_> = (0..2000)
+        .map(|i| {
+            segment_value(
+                &format!("s{i}"),
+                "example sentence",
+                i as f64,
+                i as f64 + 1.,
+            )
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    store.update_transcript("long", long.clone()).unwrap();
+    println!("insert 2000 elapsed={:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    for i in 0..5 {
+        long[i].text.push('!');
+        store.update_transcript("long", long.clone()).unwrap();
+    }
+    println!("single edit among 2000 x5 elapsed={:?}", start.elapsed());
+}
+
+fn history_library_fixture() -> (tempfile::TempDir, Arc<Database>) {
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open(root.path()).unwrap());
+    let mut segments: Vec<_> = (0..200)
+        .map(|i| {
+            let mut seg = segment_value(
+                &format!("seg{i}"),
+                "A sample meeting about speech recognition.",
+                i as f64,
+                i as f64 + 1.0,
+            );
+            seg.tokens = Some(
+                "A sample meeting about speech recognition."
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
+            );
+            seg.timestamps = Some((0..6).map(|j| i as f32 + j as f32 * 0.15).collect());
+            seg
+        })
+        .collect();
+    segments = normalize_transcript_segments(segments);
+    let json = serde_json::to_string(&segments).unwrap();
+    db.with_rw_transaction(|tx| {
+        for i in 0..64 {
+            let id = format!("h{i}");
+            tx.execute("INSERT INTO history_items (id,timestamp) VALUES (?1,?2)", rusqlite::params![id,i])?;
+            tx.execute("INSERT INTO history_transcripts (history_id,segments) VALUES (?1,?2)", rusqlite::params![id,json])?;
+            for rev in 0..2 {
+                tx.execute(
+                    "INSERT INTO transcript_snapshots (history_id,id,reason,created_at,segment_count,segments)
+                     VALUES (?1,?2,'polish',?3,200,?4)",
+                    rusqlite::params![id, format!("rev{rev}"), rev, json],
+                )?;
+            }
+        }
+        Ok(())
+    }).unwrap();
+    println!(
+        "histories=64 snapshots=128 segments_per_document=200 document_bytes={}",
+        json.len()
+    );
+    (root, db)
+}
+
+#[test]
+#[ignore = "manual cold sync baseline time and process peak memory"]
+fn measure_history_library_sync() {
+    use crate::sync_repository::SqliteSyncRepository;
+    use sona_core::sync::SyncPresetV1;
+    let (_root, db) = history_library_fixture();
+    let start = std::time::Instant::now();
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        "vault",
+        "device",
+        SyncPresetV1::Content,
+    )
+    .unwrap();
+    println!("sync seed={:?}", start.elapsed());
+    assert_eq!(
+        sync.pending_operation_count().unwrap(),
+        64 * (8 + 1 + 400 + 8)
+    );
+}

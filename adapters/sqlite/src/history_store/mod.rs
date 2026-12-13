@@ -16,3 +16,4 @@ pub(crate) use restore::{
     PreparedHistoryRestore, delete_history_in_transaction, insert_history_in_transaction,
     prepare_history_restore,
 };
+pub(crate) use row_map::decode_stored_segments;
