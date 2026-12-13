@@ -8,6 +8,7 @@ import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.data.TranscriptExportPort
 import com.sona.android.application.data.TranscriptExportRequest
 import com.sona.android.application.data.TranscriptExportResult
+import com.sona.android.application.library.BatchSummaryProgress
 import com.sona.android.application.library.CommitTranscriptEditRequest
 import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.application.library.HistoryItem
@@ -24,6 +25,12 @@ import com.sona.android.application.library.HistoryWorkspaceSummary
 import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
+import com.sona.android.application.library.SpeakerChange
+import com.sona.android.application.library.SpeakerFilter
+import com.sona.android.application.library.SpeakerGroup
+import com.sona.android.application.library.SpeakerProfileChoice
+import com.sona.android.application.library.SpeakerReview
+import com.sona.android.application.library.SpeakerReviewPort
 import com.sona.android.application.library.TranscriptDiffRow
 import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.application.library.TranscriptEditOperation
@@ -61,6 +68,7 @@ import com.sona.android.application.recording.OnlineBatchCredential
 import com.sona.android.application.recording.OnlineBatchTranscriptionResult
 import com.sona.android.application.recording.RecordingDraft
 import com.sona.android.application.recording.RecordingHistoryPort
+import com.sona.android.application.recording.SpeakerTag
 import com.sona.android.application.recording.TranscribeRecordingWithCloud
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.recovery.TranscriptEditDraft
@@ -166,6 +174,227 @@ class LibraryViewModelTest {
         assertEquals(null, vm.state.value.recordingProject)
         assertEquals(null, vm.state.value.detailItem?.projectId)
         assertEquals(null, (vm.state.value.detail as LibraryDetailUiState.Ready).projectId)
+    }
+
+    @Test
+    fun `batch summaries skip ineligible items preserve notes and isolate failures and stale writes`() = runTest {
+        val ids = linkedSetOf("notes", "gone", "trash", "empty", "broken", "race", "ok")
+        val library = FakeLibraryPort().apply {
+            for (id in ids) {
+                if (id != "gone") loadedItems[id] = item(id).copy(deletedAtEpochMillis = if (id == "trash") 1L else null)
+                transcripts[id] = if (id == "empty") emptyList() else listOf(segment(id))
+            }
+        }
+        val notes = LlmSummary("notes", "My notes", "now", "old")
+        val summaries = mutableMapOf("notes" to notes)
+        val history = object : LlmHistorySummaryPort by FakeLlmHistoryPort() {
+            override suspend fun loadSummary(historyId: String): LlmSummary? = summaries[historyId]
+            override suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean =
+                summaries.putIfAbsent(historyId, summary) == null
+        }
+        val calls = mutableListOf<String>()
+        val tasks = object : LlmTaskPort by RecordingLlmTaskPort() {
+            override suspend fun summarize(
+                historyId: String, segments: List<TranscriptSegment>, template: LlmSummaryTemplate, observer: LlmTaskObserver,
+            ): LlmSummary {
+                calls += historyId
+                assertEquals("Bullet instructions", template.instructions)
+                if (historyId == "broken") error("offline")
+                if (historyId == "race") summaries[historyId] = notes
+                return LlmSummary(template.id, "AI", "now", "fp")
+            }
+        }
+        val config = FakeFeatureLlmConfigurationPort()
+        val vm = libraryViewModel(library, llmTasks = tasks, llmHistory = history, llmConfiguration = config, vocabulary = FakeVocabPort())
+        ids.forEach(vm::toggleSelection)
+        vm.selectSummaryTemplate("tpl-custom")
+        advanceUntilIdle()
+        val template = vm.state.value.llm.vocabularySnapshot().resolveSummaryTemplate().toLlmSummaryTemplate()
+        vm.summarizeSelected(ids, template)
+        advanceUntilIdle()
+        assertTrue(calls.isEmpty())
+        config.enableSummaryAndPolish()
+        advanceUntilIdle()
+        vm.summarizeSelected(setOf("ok"), template)
+        vm.summarizeSelected(ids, template.copy(id = "other"))
+        advanceUntilIdle()
+        assertTrue(calls.isEmpty())
+        vm.summarizeSelected(ids, template)
+        advanceUntilIdle()
+        assertEquals(listOf("broken", "race", "ok"), calls)
+        assertEquals(notes, summaries["notes"])
+        assertEquals(notes, summaries["race"])
+        assertEquals("AI", summaries["ok"]?.content)
+        assertEquals(BatchSummaryProgress(7, saved = 1, skipped = 5, failed = 1), vm.state.value.batchSummary)
+        assertFalse(vm.state.value.batchSummaryRunning)
+        assertFalse(vm.state.value.operationInProgress)
+    }
+
+    @Test
+    fun `cancelling batch summaries keeps completed work and never starts remaining requests`() = runTest {
+        val ids = linkedSetOf("first", "second", "third")
+        val library = FakeLibraryPort().apply {
+            for (id in ids) {
+                loadedItems[id] = item(id)
+                transcripts[id] = listOf(segment(id))
+            }
+        }
+        val stored = mutableListOf<String>()
+        val history = object : LlmHistorySummaryPort by FakeLlmHistoryPort() {
+            override suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean = stored.add(historyId)
+        }
+        val calls = mutableListOf<String>()
+        val tasks = object : LlmTaskPort by RecordingLlmTaskPort() {
+            override suspend fun summarize(
+                historyId: String, segments: List<TranscriptSegment>, template: LlmSummaryTemplate, observer: LlmTaskObserver,
+            ): LlmSummary {
+                calls += historyId
+                if (historyId == "second") kotlinx.coroutines.awaitCancellation()
+                return LlmSummary(template.id, "AI", "now", "fp")
+            }
+        }
+        val vm = libraryViewModel(
+            library, llmTasks = tasks, llmHistory = history,
+            llmConfiguration = FakeFeatureLlmConfigurationPort().apply { enableSummaryAndPolish() },
+        )
+        ids.forEach(vm::toggleSelection)
+        advanceUntilIdle()
+        vm.summarizeSelected(ids, vm.state.value.llm.vocabularySnapshot().resolveSummaryTemplate().toLlmSummaryTemplate())
+        runCurrent()
+        assertTrue(vm.state.value.batchSummaryRunning)
+        vm.cancelBatchSummary()
+        advanceUntilIdle()
+        assertEquals(listOf("first", "second"), calls)
+        assertEquals(listOf("first"), stored)
+        assertEquals(BatchSummaryProgress(3, saved = 1), vm.state.value.batchSummary)
+        assertFalse(vm.state.value.operationInProgress)
+    }
+
+    @Test
+    fun `whole group review uses the project and current filter and creates one undo point`() = runTest {
+        val port = speakerLibrary()
+        val speakers = FakeSpeakers()
+        val vm = libraryViewModel(port, speakers = speakers)
+        vm.loadTranscript("h")
+        advanceUntilIdle()
+        vm.openSpeakerReview("h", filter = SpeakerFilter.PENDING)
+        advanceUntilIdle()
+        vm.applySpeakerChange(SpeakerChange.AssignProfile("g", "other-project"))
+        vm.applySpeakerChange(SpeakerChange.Confirm("unknown"))
+        vm.applySpeakerChange(SpeakerChange.Clear("a"))
+        assertTrue(speakers.changes.isEmpty())
+        vm.applySpeakerChange(SpeakerChange.AssignProfile("g", "alice"))
+        advanceUntilIdle()
+        assertEquals(listOf("p", "p"), speakers.projects)
+        assertEquals(listOf(SpeakerFilter.PENDING, SpeakerFilter.PENDING), speakers.filters)
+        assertEquals(1, port.changes)
+        assertEquals(listOf("Alice", "Alice"), port.transcripts["h"]?.map { it.speaker?.label })
+        assertEquals("undo", vm.state.value.snapshots.single().id)
+        assertEquals(SpeakerFilter.PENDING, vm.state.value.speakerReview?.filter)
+        assertEquals(port.transcripts["h"], (vm.state.value.detail as LibraryDetailUiState.Ready).segments)
+    }
+
+    @Test
+    fun `segment actions cannot change another segment and close after successful save`() = runTest {
+        val port = speakerLibrary()
+        val speakers = FakeSpeakers()
+        val vm = libraryViewModel(port, speakers = speakers)
+        vm.loadTranscript("h")
+        advanceUntilIdle()
+        vm.openSpeakerReview("h", "missing")
+        assertEquals(null, vm.state.value.speakerReview)
+        vm.openSpeakerReview("h", "a")
+        advanceUntilIdle()
+        vm.applySpeakerChange(SpeakerChange.Clear("b"))
+        vm.applySpeakerChange(SpeakerChange.AssignSegmentProfile("a", "disabled"))
+        vm.applySpeakerChange(SpeakerChange.JoinGroup("a", "missing"))
+        vm.applySpeakerChange(SpeakerChange.Confirm("g"))
+        vm.applySpeakerChange(SpeakerChange.NewGroup("a", "Host"))
+        advanceUntilIdle()
+        assertEquals(1, speakers.changes.size)
+        assertEquals(listOf("Host", null), port.transcripts["h"]?.map { it.speaker?.label })
+        assertEquals(null, vm.state.value.speakerReview)
+        assertEquals(1, port.changes)
+    }
+
+    @Test
+    fun `speaker conflicts reload persisted segments and do not leave obsolete controls`() = runTest {
+        val port = speakerLibrary().apply { conflict = true }
+        val vm = libraryViewModel(port, speakers = FakeSpeakers())
+        vm.loadTranscript("h")
+        advanceUntilIdle()
+        vm.openSpeakerReview("h")
+        advanceUntilIdle()
+        vm.applySpeakerChange(SpeakerChange.AssignProfile("g", "alice"))
+        advanceUntilIdle()
+        assertEquals(0, port.changes)
+        assertTrue(vm.state.value.transcriptConflict)
+        assertEquals(null, vm.state.value.speakerReview)
+        assertEquals(2, port.transcriptRequests.size)
+    }
+
+    @Test
+    fun `late speaker review cannot reopen after navigation or replace a new filter`() = runTest {
+        val port = speakerLibrary().apply { transcripts["other"] = listOf(segment("other")) }
+        val speakers = FakeSpeakers()
+        val vm = libraryViewModel(port, speakers = speakers)
+        vm.loadTranscript("h")
+        advanceUntilIdle()
+        val first = PendingResult<SpeakerReview>()
+        speakers.pending = first
+        vm.openSpeakerReview("h")
+        runCurrent()
+        speakers.pending = null
+        vm.openSpeakerReview("h", filter = SpeakerFilter.IDENTIFIED)
+        runCurrent()
+        first.complete(speakers.snapshot)
+        advanceUntilIdle()
+        assertEquals(SpeakerFilter.IDENTIFIED, vm.state.value.speakerReview?.filter)
+        val second = PendingResult<SpeakerReview>()
+        speakers.pending = second
+        vm.openSpeakerReview("h")
+        runCurrent()
+        vm.loadTranscript("other")
+        second.complete(speakers.snapshot)
+        advanceUntilIdle()
+        assertEquals(null, vm.state.value.speakerReview)
+        assertEquals("other", (vm.state.value.detail as LibraryDetailUiState.Ready).historyId)
+    }
+
+    private fun speakerLibrary() = FakeLibraryPort().apply {
+        val record = item("h").copy(projectId = "p")
+        loadedItems["h"] = record
+        transcripts["h"] = listOf(segment("a"), segment("b"))
+        expectedReason = TranscriptSnapshotReason.MANUAL_EDIT
+        pages += page(listOf(record), false)
+    }
+
+    private class FakeSpeakers : SpeakerReviewPort {
+        val projects = mutableListOf<String?>()
+        val filters = mutableListOf<SpeakerFilter>()
+        val changes = mutableListOf<SpeakerChange>()
+        val snapshot = SpeakerReview(
+            listOf(SpeakerGroup("g", "Speaker", "Speaker", "anonymous", false, true, 2, "2s", emptyList(), emptyList())),
+            mapOf(SpeakerFilter.ALL to 1), listOf(SpeakerProfileChoice("alice", "Alice")),
+        )
+        var pending: PendingResult<SpeakerReview>? = null
+        override suspend fun review(segments: List<TranscriptSegment>, projectId: String?, filter: SpeakerFilter): SpeakerReview {
+            projects += projectId
+            filters += filter
+            return pending?.await() ?: snapshot
+        }
+
+        override suspend fun correct(segments: List<TranscriptSegment>, projectId: String?, change: SpeakerChange): List<TranscriptSegment> {
+            assertEquals("p", projectId)
+            changes += change
+            return when (change) {
+                is SpeakerChange.AssignProfile -> segments.map { it.copy(speaker = SpeakerTag(change.profileId, "Alice", "identified")) }
+                is SpeakerChange.NewGroup -> segments.map {
+                    if (it.id == change.segmentId) it.copy(speaker = SpeakerTag("new", change.label, "anonymous")) else it
+                }
+                else -> error("unexpected change")
+            }
+        }
     }
 
     @Test
@@ -1256,6 +1485,7 @@ class LibraryViewModelTest {
             override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>) = error("Unexpected summary edit")
             override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>) = false
             override suspend fun loadSummary(historyId: String): LlmSummary? = null
+            override suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean = error("Unexpected batch")
             override suspend fun saveSummary(historyId: String, summary: LlmSummary) = Unit
             override suspend fun deleteSummary(historyId: String) = Unit
         }
@@ -1301,6 +1531,7 @@ class LibraryViewModelTest {
         llmTasks: LlmTaskPort? = null,
         llmHistory: LlmHistorySummaryPort? = null,
         llmConfiguration: LlmConfigurationPort? = null,
+        speakers: SpeakerReviewPort? = null,
         vocabulary: FakeVocabPort? = null,
         projects: ProjectWorkspacePort = FakeProjectWorkspace,
     ) = LibraryViewModel(
@@ -1316,6 +1547,7 @@ class LibraryViewModelTest {
         llmTasks = llmTasks,
         llmHistory = llmHistory,
         llmConfiguration = llmConfiguration,
+        speakerPort = speakers,
         vocabularyConfig = vocabulary,
     )
 

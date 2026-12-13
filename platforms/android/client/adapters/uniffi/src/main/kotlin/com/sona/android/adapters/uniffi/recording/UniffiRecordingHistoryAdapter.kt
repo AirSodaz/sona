@@ -330,10 +330,20 @@ class UniffiRecordingHistoryAdapter internal constructor(
 
     override suspend fun saveSummary(historyId: String, summary: LlmSummary) {
         withContext(ioDispatcher) {
-            bindings.saveSummary(appDataDir, historyId, FfiHistorySummaryPayloadV1(summary.templateId, FfiTranscriptSummaryRecordV1(summary.templateId, summary.content, summary.generatedAt, summary.sourceFingerprint)))
+            bindings.saveSummary(appDataDir, historyId, summary.toPayload())
         }
         onLocalChange()
     }
+
+    override suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean {
+        val saved = withContext(ioDispatcher) { bindings.saveMissingSummary(appDataDir, historyId, summary.toPayload()) }
+        if (saved) onLocalChange()
+        return saved
+    }
+
+    private fun LlmSummary.toPayload() = FfiHistorySummaryPayloadV1(
+        templateId, FfiTranscriptSummaryRecordV1(templateId, content, generatedAt, sourceFingerprint),
+    )
 
     override suspend fun deleteSummary(historyId: String) {
         withContext(ioDispatcher) { bindings.deleteSummary(appDataDir, historyId) }

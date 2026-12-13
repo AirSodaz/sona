@@ -1973,11 +1973,51 @@ where
         history_id: &str,
         summary_payload: HistorySummaryPayload,
     ) -> Result<(), HistoryStoreError> {
+        self.write_summary(history_id, summary_payload, false)
+            .map(|_| ())
+    }
+
+    fn write_summary(
+        &self,
+        history_id: &str,
+        summary_payload: HistorySummaryPayload,
+        only_if_missing: bool,
+    ) -> Result<bool, HistoryStoreError> {
         validate_id(history_id, "History ID").map_err(DatabaseError::Internal)?;
         let payload_str = serde_json::to_string(&summary_payload)?;
         let now_ms = self.query_now_ms()?;
 
         Ok(self.get_db()?.with_rw_transaction(|tx| {
+            if only_if_missing {
+                let Some(record) = summary_payload.record.as_ref() else {
+                    return Ok(false);
+                };
+                let mut statement = tx.prepare_cached(
+                    "SELECT t.segments, s.payload FROM history_items i
+                     JOIN history_transcripts t ON t.history_id = i.id
+                     LEFT JOIN history_summaries s ON s.history_id = i.id
+                     WHERE i.id = ?1 AND i.status = 'complete' AND i.deleted_at IS NULL",
+                )?;
+                let mut rows = statement.query([history_id])?;
+                let Some(row) = rows.next()? else {
+                    return Ok(false);
+                };
+                if let Some(raw) = row.get::<_, Option<String>>(1)?
+                    && serde_json::from_str::<HistorySummaryPayload>(&raw)?
+                        .record
+                        .is_some()
+                {
+                    return Ok(false);
+                }
+                let segments = decode_stored_segments(&row.get::<_, String>(0)?)?;
+                if segments.is_empty()
+                    || record.content.trim().is_empty()
+                    || sona_core::llm::jobs::compute_summary_source_fingerprint(&segments)
+                        != record.source_fingerprint
+                {
+                    return Ok(false);
+                }
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO history_summaries (history_id, payload) VALUES (?1, ?2)",
                 rusqlite::params![history_id, payload_str],
@@ -1990,7 +2030,7 @@ where
                 serde_json::to_value(summary_payload)?,
                 now_ms,
             )?;
-            Ok(())
+            Ok(true)
         })?)
     }
 
@@ -2296,6 +2336,14 @@ where
         summary_payload: HistorySummaryPayload,
     ) -> Result<(), HistoryStoreError> {
         SqliteHistoryStore::save_summary(self, history_id, summary_payload)
+    }
+
+    fn save_missing_summary(
+        &self,
+        history_id: &str,
+        summary_payload: HistorySummaryPayload,
+    ) -> Result<bool, HistoryStoreError> {
+        self.write_summary(history_id, summary_payload, true)
     }
 
     fn delete_summary(&self, history_id: &str) -> Result<(), HistoryStoreError> {

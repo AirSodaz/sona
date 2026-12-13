@@ -476,3 +476,90 @@ async fn history_v1_rejects_invalid_mutations_without_database_or_partial_writes
         .unwrap();
     assert_eq!(after.title, before);
 }
+
+#[tokio::test]
+async fn speaker_edits_invalidate_pending_summaries_and_restore_original_attribution() {
+    use sona_uniffi_bind::{
+        FfiHistoryCommitTranscriptEditResultV1::Committed, FfiHistorySummaryPayloadV1,
+        FfiSpeakerChangeV1, FfiTranscriptSummaryRecordV1, apply_speaker_change_v1,
+        commit_history_transcript_change_v1, save_missing_history_summary_v1,
+        summary_source_fingerprint_from_transcript_v1,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app_data_dir = dir.path().to_string_lossy().into_owned();
+
+    let item = save_history_recording_v1(
+        app_data_dir.clone(),
+        FfiHistorySaveRecordingRequestV1 {
+            segments: vec![segment()],
+            duration: 1.5,
+            project_id: None,
+            audio: Some(FfiAudioSourceV1::Bytes {
+                data: vec![1, 2, 3],
+                extension: Some("wav".to_string()),
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    let load = || load_history_transcript_v1(app_data_dir.clone(), item.id.clone());
+    let before = load().await.unwrap().unwrap();
+    let fingerprint = summary_source_fingerprint_from_transcript_v1(before.clone()).unwrap();
+    let proposal = FfiHistorySummaryPayloadV1 {
+        active_template_id: "general".into(),
+        record: Some(FfiTranscriptSummaryRecordV1 {
+            template_id: "general".into(),
+            content: "Original summary".into(),
+            generated_at: "2026-12-13T00:00:00Z".into(),
+            source_fingerprint: fingerprint,
+        }),
+    };
+    let renamed = apply_speaker_change_v1(
+        app_data_dir.clone(),
+        None,
+        before.clone(),
+        FfiSpeakerChangeV1::LabelGroup {
+            group_id: "group-1".into(),
+            label: "Guest".into(),
+        },
+    )
+    .unwrap();
+    let Committed { snapshot, .. } = commit_history_transcript_change_v1(
+        app_data_dir.clone(),
+        item.id.clone(),
+        FfiTranscriptSnapshotReasonV1::ManualEdit,
+        before.clone(),
+        renamed,
+    )
+    .await
+    .unwrap() else {
+        panic!("speaker edit did not create a snapshot")
+    };
+    let edited = load().await.unwrap().unwrap();
+    assert_eq!(edited[0].speaker.as_ref().unwrap().label, "Guest");
+    assert_eq!(edited[0].translation, before[0].translation);
+    assert_eq!(edited[0].timing, before[0].timing);
+    let publish =
+        || save_missing_history_summary_v1(app_data_dir.clone(), item.id.clone(), proposal.clone());
+    assert!(!publish().await.unwrap());
+    let undo =
+        load_history_transcript_snapshot_v1(app_data_dir.clone(), item.id.clone(), snapshot.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(matches!(
+        commit_history_transcript_change_v1(
+            app_data_dir.clone(),
+            item.id.clone(),
+            FfiTranscriptSnapshotReasonV1::Restore,
+            edited,
+            undo.segments,
+        )
+        .await
+        .unwrap(),
+        Committed { .. }
+    ));
+    assert_eq!(load().await.unwrap().unwrap(), before);
+    assert!(publish().await.unwrap());
+    assert!(!publish().await.unwrap());
+}

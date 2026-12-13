@@ -46,6 +46,7 @@ import uniffi.sona_uniffi_bind.updateHistoryItemMetaV1
 import uniffi.sona_uniffi_bind.updateHistoryProjectAssignmentsV1
 import uniffi.sona_uniffi_bind.updateHistoryTranscriptV1
 import uniffi.sona_uniffi_bind.volcengineDoubaoAsrConfigFromJson
+import uniffi.sona_uniffi_bind.saveMissingHistorySummaryV1
 
 internal data class UniffiStreamingProviderManifest(
     val providerId: String,
@@ -200,6 +201,8 @@ internal interface UniffiHistoryBindings {
     ): FfiHistoryCommitTranscriptEditResultV1
     suspend fun loadSummary(appDataDir: String, historyId: String): FfiHistorySummaryPayloadV1? = null
     suspend fun saveSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) {}
+    suspend fun saveMissingSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1): Boolean =
+        error("Conditional summary storage not available")
     suspend fun deleteSummary(appDataDir: String, historyId: String) {}
 
     suspend fun saveImported(
@@ -303,6 +306,8 @@ internal object GeneratedUniffiHistoryBindings : UniffiHistoryBindings {
     override suspend fun loadSummary(appDataDir: String, historyId: String) = loadHistorySummaryV1(appDataDir, historyId)
     override suspend fun saveSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) =
         saveHistorySummaryV1(appDataDir, historyId, payload)
+    override suspend fun saveMissingSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) =
+        saveMissingHistorySummaryV1(appDataDir, historyId, payload)
     override suspend fun deleteSummary(appDataDir: String, historyId: String) = deleteHistorySummaryV1(appDataDir, historyId)
 
     override suspend fun saveImported(

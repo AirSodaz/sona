@@ -85,7 +85,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
+import com.sona.android.app.feature.settings.summaryTemplateDisplayName
 import com.sona.android.app.navigation.SonaNavMotion
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.rememberSonaCollapsibleHeaderState
@@ -98,6 +100,7 @@ import com.sona.android.application.library.HistoryScope
 import com.sona.android.application.library.HistorySortOrder
 import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
+import com.sona.android.application.llm.LlmSummaryTemplate
 import com.sona.android.application.recording.AudioImportFailure
 import com.sona.android.application.recording.AudioImportJobState
 import com.sona.android.application.recording.AudioImportStage
@@ -128,6 +131,10 @@ internal fun LibraryScreen(
     onToggleSelection: (String) -> Unit,
     onClearSelection: () -> Unit,
     onSelectAllMatching: () -> Unit,
+    onSummarizeSelected: (Set<String>, LlmSummaryTemplate) -> Unit,
+    onCancelBatchSummary: () -> Unit,
+    onDismissBatchSummary: () -> Unit,
+    onConfigureLlm: () -> Unit,
     onPreviewRetranscription: () -> Unit,
     onConfirmRetranscription: () -> Unit,
     onDismissRetranscription: () -> Unit,
@@ -159,6 +166,24 @@ internal fun LibraryScreen(
     isTabActive: Boolean = true,
     extraBottomPadding: Dp = 0.dp,
 ) {
+    var showBatchSummary by remember(state.selectedIds, state.query.scope) { mutableStateOf(false) }
+    if (showBatchSummary) {
+        val template = state.llm.vocabularySnapshot().resolveSummaryTemplate().toLlmSummaryTemplate()
+        val ready = state.llm.summaryAvailable
+        SonaConfirmSheet(
+            title = stringResource(R.string.batch_summary_action),
+            message = if (ready) stringResource(
+                R.string.batch_summary_confirm, state.selectedIds.size, summaryTemplateDisplayName(template.id, template.name),
+            ) else stringResource(R.string.llm_configure_prompt),
+            confirmText = stringResource(if (ready) R.string.batch_summary_action else R.string.action_configure),
+            confirmEnabled = !state.operationInProgress && !state.llm.summarySaving && state.llm.summaryEnabled,
+            onConfirm = {
+                showBatchSummary = false
+                if (ready) onSummarizeSelected(state.selectedIds, template) else onConfigureLlm()
+            },
+            onDismiss = { showBatchSummary = false },
+        )
+    }
     var showExport by rememberSaveable { mutableStateOf(false) }
     var exportFormat by rememberSaveable { mutableStateOf(TranscriptExportFormat.TXT) }
     var exportMode by rememberSaveable { mutableStateOf(TranscriptExportMode.ORIGINAL) }
@@ -387,6 +412,7 @@ internal fun LibraryScreen(
                 onOpenProjectMoveSheet = { projectMenuVisible = true },
                 onTrashSelected = onTrashSelected,
                 onExportSelected = { if (!state.operationInProgress) showExport = true },
+                onSummarizeSelected = if (state.llm.summaryEnabled) { { showBatchSummary = true } } else null,
                 onRetranscribeSelected = onPreviewRetranscription,
             )
 
@@ -456,6 +482,24 @@ internal fun LibraryScreen(
                         )
                         IconButton(onClick = onDismissRetranscription) {
                             Icon(Icons.Rounded.Close, stringResource(R.string.action_dismiss))
+                        }
+                    }
+                }
+                state.batchSummary?.let { progress ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(
+                                R.string.batch_summary_progress, progress.done, progress.total, progress.saved,
+                                progress.skipped, progress.failed,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (state.batchSummaryRunning) {
+                            TextButton(onClick = onCancelBatchSummary) { Text(stringResource(R.string.action_cancel)) }
+                        } else {
+                            IconButton(onClick = onDismissBatchSummary) {
+                                Icon(Icons.Rounded.Close, stringResource(R.string.action_dismiss))
+                            }
                         }
                     }
                 }

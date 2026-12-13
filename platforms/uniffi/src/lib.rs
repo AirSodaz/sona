@@ -27,6 +27,7 @@ mod project_bridge;
 mod recovery_bridge;
 mod runtime_bridge;
 mod sona_context;
+mod speaker_bridge;
 mod storage_usage_bridge;
 mod sync_bridge;
 mod sync_secret_store_bridge;
@@ -99,27 +100,29 @@ pub use mapper::{
     FfiRecoverySnapshotV1, FfiRecoverySourceV1, FfiRequiredCompanionModels,
     FfiResolvedModelDownload, FfiRuntimeEnvironmentStatusV1, FfiRuntimePathKind,
     FfiRuntimePathStatus, FfiSecret, FfiSpeakerAttribution, FfiSpeakerCandidate,
-    FfiSpeakerLeaderV1, FfiSpeakerStatsV1, FfiSpeakerTag, FfiSqliteIndexUsageEntryV1,
-    FfiSqliteUsageSummaryV1, FfiStorageUsageCategoriesV1, FfiStorageUsageSnapshotV1,
-    FfiStringPatchV1, FfiSummarizeTranscriptRequest, FfiSummarySegmentInput,
-    FfiSummaryTemplateConfig, FfiSyncActivityEntryV1, FfiSyncActivityOutcomeV1,
-    FfiSyncActivityTriggerV1, FfiSyncCausalContextV1, FfiSyncChangePasswordRequestV1,
-    FfiSyncConflictDetailV1, FfiSyncConflictKindV1, FfiSyncConflictResolutionV1,
-    FfiSyncConflictSummaryV1, FfiSyncCreatePairingBundleRequestV1, FfiSyncCreateRequestV1,
-    FfiSyncCreateResultV1, FfiSyncCredentialScopesV1, FfiSyncDevicePlatformV1,
-    FfiSyncDeviceRecordV1, FfiSyncEntityKeyV1, FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1,
-    FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1, FfiSyncJoinWithPairingTokenRequestV1,
-    FfiSyncLifecycleStateV1, FfiSyncOperationKindV1, FfiSyncOperationV1, FfiSyncPairingInfoV1,
-    FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1, FfiSyncRunResultV1,
-    FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1, FfiSyncVersionV1,
-    FfiTaskLedgerKindV1, FfiTaskLedgerPatchV1, FfiTaskLedgerRecordV1, FfiTaskLedgerSnapshotV1,
-    FfiTaskLedgerStatusV1, FfiTimestampSupportHint, FfiTranscriptDiffRowV1,
-    FfiTranscriptDiffStatusV1, FfiTranscriptEditOperationV1, FfiTranscriptSegment,
-    FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1,
-    FfiTranscriptSummaryRecordV1, FfiTranscriptTiming, FfiTranscriptTimingLevel,
-    FfiTranscriptTimingSource, FfiTranscriptTimingUnit, FfiTranscriptUpdate,
-    FfiTranslateSegmentsRequest, FfiTranslatedSegment, FfiUsageBreakdownV1, FfiUsageTrendPointV1,
-    FfiVoiceTypingReadinessV1, FfiVolcengineDoubaoAsrConfig, FfiWebviewCacheUsageCategoryV1,
+    FfiSpeakerChangeV1, FfiSpeakerFilterV1, FfiSpeakerGroupV1, FfiSpeakerLeaderV1,
+    FfiSpeakerPreviewV1, FfiSpeakerProfileChoiceV1, FfiSpeakerReviewV1, FfiSpeakerStatsV1,
+    FfiSpeakerSuggestionV1, FfiSpeakerTag, FfiSqliteIndexUsageEntryV1, FfiSqliteUsageSummaryV1,
+    FfiStorageUsageCategoriesV1, FfiStorageUsageSnapshotV1, FfiStringPatchV1,
+    FfiSummarizeTranscriptRequest, FfiSummarySegmentInput, FfiSummaryTemplateConfig,
+    FfiSyncActivityEntryV1, FfiSyncActivityOutcomeV1, FfiSyncActivityTriggerV1,
+    FfiSyncCausalContextV1, FfiSyncChangePasswordRequestV1, FfiSyncConflictDetailV1,
+    FfiSyncConflictKindV1, FfiSyncConflictResolutionV1, FfiSyncConflictSummaryV1,
+    FfiSyncCreatePairingBundleRequestV1, FfiSyncCreateRequestV1, FfiSyncCreateResultV1,
+    FfiSyncCredentialScopesV1, FfiSyncDevicePlatformV1, FfiSyncDeviceRecordV1, FfiSyncEntityKeyV1,
+    FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1, FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1,
+    FfiSyncJoinWithPairingTokenRequestV1, FfiSyncLifecycleStateV1, FfiSyncOperationKindV1,
+    FfiSyncOperationV1, FfiSyncPairingInfoV1, FfiSyncPresetV1, FfiSyncProviderDescriptorV1,
+    FfiSyncProviderInputV1, FfiSyncRunResultV1, FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1,
+    FfiSyncUnlockRequestV1, FfiSyncVersionV1, FfiTaskLedgerKindV1, FfiTaskLedgerPatchV1,
+    FfiTaskLedgerRecordV1, FfiTaskLedgerSnapshotV1, FfiTaskLedgerStatusV1, FfiTimestampSupportHint,
+    FfiTranscriptDiffRowV1, FfiTranscriptDiffStatusV1, FfiTranscriptEditOperationV1,
+    FfiTranscriptSegment, FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1,
+    FfiTranscriptSnapshotRecordV1, FfiTranscriptSummaryRecordV1, FfiTranscriptTiming,
+    FfiTranscriptTimingLevel, FfiTranscriptTimingSource, FfiTranscriptTimingUnit,
+    FfiTranscriptUpdate, FfiTranslateSegmentsRequest, FfiTranslatedSegment, FfiUsageBreakdownV1,
+    FfiUsageTrendPointV1, FfiVoiceTypingReadinessV1, FfiVolcengineDoubaoAsrConfig,
+    FfiWebviewCacheUsageCategoryV1,
 };
 pub use model_bridge::{FfiModelDownloadObserver, FfiModelDownloadProgress, FfiModelDownloadStage};
 pub use sona_context::SonaContext;
@@ -1307,6 +1310,16 @@ pub async fn save_history_summary_v1(
 }
 
 #[uniffi::export(async_runtime = "tokio")]
+pub async fn save_missing_history_summary_v1(
+    app_data_dir: String,
+    history_id: String,
+    payload: FfiHistorySummaryPayloadV1,
+) -> SonaCoreBindingResult<bool> {
+    history_mutation_bridge::save_missing_history_summary_v1(app_data_dir, history_id, payload)
+        .await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
 pub async fn delete_history_summary_v1(
     app_data_dir: String,
     history_id: String,
@@ -1368,6 +1381,32 @@ pub async fn commit_history_transcript_change_v1(
         edited_segments,
     )
     .await
+}
+
+#[uniffi::export]
+pub fn build_speaker_review_v1(
+    segments: Vec<FfiTranscriptSegment>,
+    filter: FfiSpeakerFilterV1,
+) -> SonaCoreBindingResult<FfiSpeakerReviewV1> {
+    speaker_bridge::build_speaker_review_v1(segments, filter)
+}
+
+#[uniffi::export]
+pub fn list_speaker_choices_v1(
+    app_data_dir: String,
+    project_id: Option<String>,
+) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileChoiceV1>> {
+    speaker_bridge::list_speaker_choices_v1(app_data_dir, project_id)
+}
+
+#[uniffi::export]
+pub fn apply_speaker_change_v1(
+    app_data_dir: String,
+    project_id: Option<String>,
+    segments: Vec<FfiTranscriptSegment>,
+    change: FfiSpeakerChangeV1,
+) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
+    speaker_bridge::apply_speaker_change_v1(app_data_dir, project_id, segments, change)
 }
 
 #[uniffi::export]

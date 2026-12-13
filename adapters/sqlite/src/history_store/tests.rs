@@ -746,6 +746,85 @@ fn update_transcript_missing_history_returns_not_found() {
 }
 
 #[test]
+fn missing_summary_write_checks_source_lifecycle_and_existing_records_before_sync() {
+    let root = tempdir().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let store = SqliteHistoryStore::with_db(root.path().to_path_buf(), db);
+    store.ensure_ready().unwrap();
+    store.get_db().unwrap().with_connection(|connection| {
+        connection.execute(
+            "INSERT INTO sync_state (id, vault_id, device_id, preset) VALUES (1, 'vault-1', 'device-1', '\"full\"')",
+            [],
+        )?;
+        Ok(())
+    }).unwrap();
+    let base = vec![segment_value("seg-1", "Original", 0.0, 1.0)];
+    let recording = store
+        .save_recording(HistorySaveRecordingRequest {
+            segments: base.clone(),
+            duration: 1.0,
+            project_id: None,
+            audio_bytes: Some(vec![1, 2, 3]),
+            native_audio_path: None,
+            audio_extension: None,
+        })
+        .unwrap();
+    let outbox_count = || {
+        store
+            .get_db()
+            .unwrap()
+            .with_connection(|connection| {
+                Ok(
+                    connection.query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap()
+    };
+    let mut summary = HistorySummaryPayload {
+        active_template_id: "t".into(),
+        record: Some(sona_core::history::TranscriptSummaryRecordPayload {
+            template_id: "t".into(),
+            content: "First summary".into(),
+            thought: None,
+            generated_at: "now".into(),
+            source_fingerprint: "stale".into(),
+        }),
+    };
+    let before = outbox_count();
+    assert!(
+        !store
+            .save_missing_summary(&recording.id, summary.clone())
+            .unwrap()
+    );
+    assert_eq!(outbox_count(), before);
+    summary.record.as_mut().unwrap().source_fingerprint =
+        sona_core::llm::jobs::compute_summary_source_fingerprint(&base);
+    assert!(
+        store
+            .save_missing_summary(&recording.id, summary.clone())
+            .unwrap()
+    );
+    let saved = outbox_count();
+    assert!(saved > before);
+    let mut later = summary.clone();
+    later.record.as_mut().unwrap().content = "Must not overwrite".into();
+    assert!(!store.save_missing_summary(&recording.id, later).unwrap());
+    assert_eq!(
+        store.load_summary(&recording.id).unwrap(),
+        Some(summary.clone())
+    );
+    assert_eq!(outbox_count(), saved);
+    store.delete_summary(&recording.id).unwrap();
+    store
+        .trash_items(std::slice::from_ref(&recording.id), 42)
+        .unwrap();
+    assert!(!store.save_missing_summary(&recording.id, summary).unwrap());
+    assert_eq!(store.load_summary(&recording.id).unwrap(), None);
+}
+
+#[test]
 fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
     let root = tempdir().unwrap();
     let db = Database::open_in_memory().unwrap();

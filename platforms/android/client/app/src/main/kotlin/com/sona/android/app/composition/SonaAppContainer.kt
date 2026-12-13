@@ -31,6 +31,7 @@ import com.sona.android.adapters.uniffi.config.UniffiAppConfigStore
 import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository
 import com.sona.android.adapters.uniffi.data.UniffiTranscriptExportAdapter
 import com.sona.android.adapters.uniffi.library.UniffiProjectWorkspaceAdapter
+import com.sona.android.adapters.uniffi.library.UniffiSpeakerReviewAdapter
 import com.sona.android.adapters.uniffi.library.UniffiTranscriptEditorAdapter
 import com.sona.android.adapters.uniffi.llm.UniffiLlmAdapter
 import com.sona.android.adapters.uniffi.llm.UniffiLlmCatalogAdapter
@@ -64,6 +65,7 @@ import com.sona.android.application.data.TranscriptExportPort
 import com.sona.android.application.library.HistoryMediaSourcePort
 import com.sona.android.application.library.HistoryWorkspacePort
 import com.sona.android.application.library.ProjectWorkspacePort
+import com.sona.android.application.library.SpeakerReviewPort
 import com.sona.android.application.library.TranscriptEditorPort
 import com.sona.android.application.llm.LlmConfigurationPort
 import com.sona.android.application.llm.LlmFailureCategory
@@ -300,6 +302,7 @@ class SonaAppContainer(context: Context) {
     val projectWorkspace: ProjectWorkspacePort = projects
     val recordingLibrary: HistoryWorkspacePort = history
     val llmHistory: com.sona.android.application.llm.LlmHistorySummaryPort = history
+    val speakerReview: SpeakerReviewPort = UniffiSpeakerReviewAdapter(appDataDir)
     val transcriptEditor: TranscriptEditorPort = transcriptEditorAdapter
     val historyMediaSources: HistoryMediaSourcePort = history
     val audioPlayback: AudioPlaybackPort = audioPlaybackAdapter

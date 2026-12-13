@@ -151,6 +151,7 @@ internal fun LibraryDetailScreen(
     canApplyTranscriptChange: Boolean,
     transcriptConflict: Boolean,
     onApplyPreview: (Set<String>?) -> Unit,
+    onReviewSpeakers: (String?) -> Unit,
     onPreviewReplacements: () -> Unit,
     operationInProgress: Boolean,
     operationError: Boolean,
@@ -501,6 +502,7 @@ internal fun LibraryDetailScreen(
             }),
             onOpenProjects = { projectSheetVisible = true },
             onOpenSnapshots = { snapshotsSheetVisible = true },
+            onReviewSpeakers = if (canApplyTranscriptChange && currentSegments.isNotEmpty()) { { onReviewSpeakers(null) } } else null,
             onPreviewReplacements = onPreviewReplacements.takeIf { canApplyTranscriptChange },
             onRetranscribeCurrent = { item?.let(onTranscribeWithCurrentEngine) },
             onCloudTranscribe = { item?.let(onTranscribeWithCloud) },
@@ -522,6 +524,7 @@ internal fun LibraryDetailScreen(
         DetailSegmentActionsSheet(
             segment = targetSegment,
             hasAudio = hasAudioPlayer,
+            onSetSpeaker = if (canApplyTranscriptChange) { { onReviewSpeakers(targetSegment.id) } } else null,
             canEdit = canEditItem,
             onCopyPlain = {
                 val text = formatSegmentForCopy(

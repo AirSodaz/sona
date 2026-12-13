@@ -313,12 +313,8 @@ pub(crate) async fn history_audio_cleanup_v1(
     .map_err(history_mutation_error)?
 }
 
-pub(crate) async fn save_history_summary_v1(
-    context: impl Into<ContextSource>,
-    history_id: String,
-    payload: FfiHistorySummaryPayloadV1,
-) -> SonaCoreBindingResult<()> {
-    let payload = HistorySummaryPayload {
+fn summary_payload(payload: FfiHistorySummaryPayloadV1) -> HistorySummaryPayload {
+    HistorySummaryPayload {
         active_template_id: payload.active_template_id,
         record: payload.record.map(|record| TranscriptSummaryRecordPayload {
             template_id: record.template_id,
@@ -327,13 +323,39 @@ pub(crate) async fn save_history_summary_v1(
             generated_at: record.generated_at,
             source_fingerprint: record.source_fingerprint,
         }),
-    };
+    }
+}
+
+pub(crate) async fn save_history_summary_v1(
+    context: impl Into<ContextSource>,
+    history_id: String,
+    payload: FfiHistorySummaryPayloadV1,
+) -> SonaCoreBindingResult<()> {
+    let payload = summary_payload(payload);
     let context = context.into();
     tokio::task::spawn_blocking(move || {
         let resolved = context.resolve().map_err(history_mutation_error)?;
         resolved
             .history_store()
             .save_summary(&history_id, payload)
+            .map_err(history_mutation_error)
+    })
+    .await
+    .map_err(history_mutation_error)?
+}
+
+pub(crate) async fn save_missing_history_summary_v1(
+    context: impl Into<ContextSource>,
+    history_id: String,
+    payload: FfiHistorySummaryPayloadV1,
+) -> SonaCoreBindingResult<bool> {
+    let payload = summary_payload(payload);
+    let context = context.into();
+    tokio::task::spawn_blocking(move || {
+        let resolved = context.resolve().map_err(history_mutation_error)?;
+        resolved
+            .history_store()
+            .save_missing_summary(&history_id, payload)
             .map_err(history_mutation_error)
     })
     .await

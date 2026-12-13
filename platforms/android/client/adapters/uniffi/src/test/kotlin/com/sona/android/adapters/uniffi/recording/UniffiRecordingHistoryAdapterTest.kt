@@ -58,8 +58,34 @@ import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceSortOrderV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceSummaryV1
 import uniffi.sona_uniffi_bind.FfiLiveRecordingDraftResultV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSegment
+import com.sona.android.application.llm.LlmSummary
+import uniffi.sona_uniffi_bind.FfiHistorySummaryPayloadV1
 
 class UniffiRecordingHistoryAdapterTest {
+    @Test
+    fun `conditional summary signals sync only when the shared store accepts the write`() = runTest {
+        var notifications = 0
+        var accept = false
+        val bindings = object : UniffiHistoryBindings by FakeHistoryBindings() {
+            override suspend fun saveMissingSummary(
+                appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1,
+            ): Boolean {
+                assertEquals("h", historyId)
+                assertEquals("template", payload.activeTemplateId)
+                assertEquals("fp", payload.record?.sourceFingerprint)
+                assertEquals("content", payload.record?.content)
+                return accept
+            }
+        }
+        val adapter = UniffiRecordingHistoryAdapter("C:/app-data", bindings, onLocalChange = { notifications++ })
+        val summary = LlmSummary("template", "content", "now", "fp")
+        assertFalse(adapter.saveMissingSummary("h", summary))
+        assertEquals(0, notifications)
+        accept = true
+        assertEquals(true, adapter.saveMissingSummary("h", summary))
+        assertEquals(1, notifications)
+    }
+
     @Test
     fun `maps recording library pages and transcripts across the typed UniFFI boundary`() = runTest {
         val bindings = FakeHistoryBindings()

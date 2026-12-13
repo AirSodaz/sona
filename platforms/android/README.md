@@ -267,6 +267,23 @@ replacement processor proposes the changes; the same Core diff and row-selection
 operations used for snapshot restore preview them without writing. Confirming
 selected rows or the full proposal commits one MANUAL_EDIT undo point.
 
+In a completed transcript, More → Review speakers opens the same Core review
+snapshot used by desktop (filters, counts, suggestions, excerpts and times).
+Confirm or reset a group, give it a transcript-only name, or assign an enabled
+global or matching project profile. Long-press a segment to create a local
+group, join an existing one, assign a profile to just that segment, or clear
+the speaker. These changes use the conflict-checked MANUAL_EDIT transaction.
+They do not enroll a voice, change profile settings, or run automatic diarization.
+
+Library multi-select → Generate missing summaries asks before sending eligible
+transcripts to the configured summary service. The foreground batch uses the
+selected template and processes one record at a time. Cancel stops pending
+work; saved summaries remain. Existing summaries (including manual notes),
+active jobs, unfinished, trashed and empty items are skipped. Before publishing,
+SQLite checks for an existing record and compares the persisted transcript's
+Core fingerprint in the same transaction as the write and sync event. Retry
+by selecting the same items; completed records are skipped.
+
 Summary input, speaker-aware source fingerprints, and translation/polish merges
 come from Core. The Android binding recognizes legacy Android hashes and the
 Core comparison accepts older desktop fingerprints. Users can write a summary

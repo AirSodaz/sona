@@ -15,6 +15,13 @@ pub trait HistoryStore: HistoryQueryRepository + HistoryMutationRepository {
         history_id: &str,
         summary_payload: HistorySummaryPayload,
     ) -> Result<(), HistoryStoreError>;
+    /// Atomically publish only if a completed, non-trashed transcript still has
+    /// the supplied source fingerprint and no summary record.
+    fn save_missing_summary(
+        &self,
+        history_id: &str,
+        summary_payload: HistorySummaryPayload,
+    ) -> Result<bool, HistoryStoreError>;
     fn delete_summary(&self, history_id: &str) -> Result<(), HistoryStoreError>;
     fn resolve_audio_path(&self, history_id: &str) -> Result<Option<String>, HistoryStoreError>;
     fn preview_audio_cleanup(

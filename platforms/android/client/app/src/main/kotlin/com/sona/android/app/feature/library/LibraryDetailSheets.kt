@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
@@ -100,6 +101,7 @@ internal fun DetailMoreActionsSheet(
     onExportSummary: (() -> Unit)?,
     onOpenProjects: () -> Unit,
     onOpenSnapshots: () -> Unit,
+    onReviewSpeakers: (() -> Unit)?,
     onPreviewReplacements: (() -> Unit)?,
     onRetranscribeCurrent: () -> Unit,
     onCloudTranscribe: () -> Unit,
@@ -189,6 +191,14 @@ internal fun DetailMoreActionsSheet(
                 enabled = actionsReady,
                 onClick = { dispatchAfterDismiss(onOpenSnapshots) },
             )
+            if (onReviewSpeakers != null) {
+                DetailActionRow(
+                    icon = Icons.Rounded.Group,
+                    label = stringResource(R.string.speaker_review),
+                    enabled = actionsReady,
+                    onClick = { dispatchAfterDismiss(onReviewSpeakers) },
+                )
+            }
             if (onPreviewReplacements != null) {
                 DetailActionRow(
                     icon = Icons.Rounded.FindReplace,
@@ -862,6 +872,7 @@ internal fun DetailSegmentActionsSheet(
     onCopyWithTimestamp: () -> Unit,
     onShare: () -> Unit,
     onPlayFromHere: () -> Unit,
+    onSetSpeaker: (() -> Unit)?,
     onEditSegment: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -975,6 +986,14 @@ internal fun DetailSegmentActionsSheet(
                     label = stringResource(R.string.segment_play_from_here),
                     enabled = actionsReady,
                     onClick = { dispatchAfterDismiss(onPlayFromHere) },
+                )
+            }
+            if (onSetSpeaker != null) {
+                DetailActionRow(
+                    icon = Icons.Rounded.Group,
+                    label = stringResource(R.string.speaker_set),
+                    enabled = actionsReady,
+                    onClick = { dispatchAfterDismiss(onSetSpeaker) },
                 )
             }
             if (canEdit) {

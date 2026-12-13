@@ -32,6 +32,8 @@ mod recovery_mapper;
 mod runtime_mapper;
 #[path = "mapper/secret_mapper.rs"]
 mod secret_mapper;
+#[path = "mapper/speaker_mapper.rs"]
+mod speaker_mapper;
 #[path = "mapper/storage_usage_mapper.rs"]
 mod storage_usage_mapper;
 #[path = "mapper/sync_mapper.rs"]
@@ -102,6 +104,7 @@ pub use recovery_mapper::{
 };
 pub use runtime_mapper::*;
 pub use secret_mapper::FfiSecret;
+pub use speaker_mapper::*;
 pub use storage_usage_mapper::{
     FfiAudioUsageCategoryV1, FfiDatabaseUsageCategoryV1, FfiFileUsageCategoryV1,
     FfiSqliteIndexUsageEntryV1, FfiSqliteUsageSummaryV1, FfiStorageUsageCategoriesV1,
