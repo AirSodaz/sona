@@ -57,12 +57,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Tauri system dependencies
-        run: |
+        run: &install-tauri |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config libsoup-3.0-dev javascriptcoregtk-4.1 libjavascriptcoregtk-4.1-dev libnm-dev xdg-utils libasound2-dev llvm-dev libclang-dev clang mold
           echo "CC=clang" >> $GITHUB_ENV
           echo "CXX=clang++" >> $GITHUB_ENV
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> $GITHUB_ENV
+
       - name: Rust setup
         uses: dtolnay/rust-toolchain@stable
 
@@ -84,7 +85,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --exclude sona -- -D warnings
 
       - name: Sync llama.cpp runtime libraries
-        run: |
+        run: &sync-llama |
           mkdir -p target/debug/deps target/debug/build/deps
           rm -rf target/debug/examples
           shopt -s nullglob
@@ -109,9 +110,11 @@ jobs:
         run: |
           cargo build -p sona-mcp
           node --test scripts/mcp-integration.test.js
+
       - name: Show sccache statistics
         if: always()
         run: sccache --show-stats
+
   desktop-rust-tests:
     name: Desktop Rust Tests
     runs-on: ubuntu-22.04
@@ -126,12 +129,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install Tauri system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config libsoup-3.0-dev javascriptcoregtk-4.1 libjavascriptcoregtk-4.1-dev libnm-dev xdg-utils libasound2-dev llvm-dev libclang-dev clang mold
-          echo "CC=clang" >> $GITHUB_ENV
-          echo "CXX=clang++" >> $GITHUB_ENV
-          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> $GITHUB_ENV
+        run: *install-tauri
 
       - name: Rust setup
         uses: dtolnay/rust-toolchain@stable
@@ -154,20 +152,7 @@ jobs:
           cargo test --manifest-path platforms/desktop/Cargo.toml --no-run
 
       - name: Sync desktop llama.cpp runtime libraries
-        run: |
-          mkdir -p target/debug/deps target/debug/build/deps
-          rm -rf target/debug/examples
-          shopt -s nullglob
-          for out_lib in target/debug/build/llama-cpp-sys-2-*/out/lib target/debug/build/llama-cpp-sys-2/*/out/lib; do
-            if [ -d "$out_lib" ]; then
-              mkdir -p target/debug/deps target/debug/build/deps
-              cp -a --remove-destination "$out_lib"/* target/debug/ 2>/dev/null || true
-              cp -a --remove-destination "$out_lib"/* target/debug/deps/ 2>/dev/null || true
-              cp -a --remove-destination "$out_lib"/* target/debug/build/ 2>/dev/null || true
-              cp -a --remove-destination "$out_lib"/* target/debug/build/deps/ 2>/dev/null || true
-            fi
-          done
-          find target/debug -xtype l -delete 2>/dev/null || true
+        run: *sync-llama
 
       - name: Run desktop tests
         run: |
@@ -231,6 +216,7 @@ jobs:
       - name: Run Android client verification
         env:
           SONA_ANDROID_ABIS: arm64-v8a,x86_64
+          ORG_GRADLE_PROJECT_SONA_VERIFIED_UNIFFI_KOTLIN_DIR: ${{ github.workspace }}/platforms/android/sample-consumer/sample-library/build/generated/source/uniffi/main/kotlin
         run: pnpm run verify:android-client
 
       - name: Show sccache statistics
