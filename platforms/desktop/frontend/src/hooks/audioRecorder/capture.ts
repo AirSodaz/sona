@@ -58,8 +58,7 @@ export function createAudioRecorderCapture({
   setIsPaused,
 }: CreateAudioRecorderCaptureArgs) {
   type NativePeakEventName =
-    | typeof TauriEvent.audio.systemPeak
-    | typeof TauriEvent.audio.microphonePeak;
+    typeof TauriEvent.audio.systemPeak | typeof TauriEvent.audio.microphonePeak;
   let pendingWebRecordingStop: Promise<boolean> | null = null;
   let resolvePendingWebRecordingStop: ((persisted: boolean) => void) | null = null;
   let webCleanup: (() => void) | null = null;

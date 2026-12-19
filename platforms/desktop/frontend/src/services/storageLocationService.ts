@@ -119,9 +119,7 @@ export function buildStorageLocationPortsFromPlatform(
 }
 
 export type StorageLocationServiceInput =
-  | StorageLocationServicePorts
-  | PlatformContext
-  | { transport: ITransport; ports: IPlatformPorts };
+  StorageLocationServicePorts | PlatformContext | { transport: ITransport; ports: IPlatformPorts };
 
 export function createStorageLocationService(
   input?: StorageLocationServiceInput

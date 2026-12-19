@@ -4,7 +4,7 @@
   "version": "0.10.10",
   "license": "MIT",
   "type": "module",
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "dev": "pnpm --filter sona-desktop-frontend run dev",
     "prepare": "husky",

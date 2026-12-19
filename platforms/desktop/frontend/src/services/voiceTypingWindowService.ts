@@ -17,13 +17,7 @@ const VOICE_TYPING_WINDOW_SIZE = {
 };
 
 export type VoiceTypingOverlayPhase =
-  | 'preparing'
-  | 'listening'
-  | 'segment'
-  | 'polishing'
-  | 'translating'
-  | 'recall'
-  | 'error';
+  'preparing' | 'listening' | 'segment' | 'polishing' | 'translating' | 'recall' | 'error';
 
 export interface VoiceTypingOverlayPayload {
   sessionId: string;

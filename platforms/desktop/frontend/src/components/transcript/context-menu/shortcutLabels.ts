@@ -1,12 +1,5 @@
 export type EditorShortcutKey =
-  | 'cut'
-  | 'copy'
-  | 'paste'
-  | 'selectAll'
-  | 'bold'
-  | 'italic'
-  | 'underline'
-  | 'strikethrough';
+  'cut' | 'copy' | 'paste' | 'selectAll' | 'bold' | 'italic' | 'underline' | 'strikethrough';
 
 const SHORTCUT_KEYS: Record<EditorShortcutKey, string> = {
   cut: 'X',

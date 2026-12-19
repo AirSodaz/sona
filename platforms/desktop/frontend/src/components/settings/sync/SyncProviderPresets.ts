@@ -1,12 +1,7 @@
 export type SyncProtocolType = 'webdav' | 's3';
 
 export type WellKnownSyncProviderId =
-  | 'nutstore'
-  | 'nextcloud'
-  | 'infinicloud'
-  | 'synology'
-  | 'alist'
-  | 'custom';
+  'nutstore' | 'nextcloud' | 'infinicloud' | 'synology' | 'alist' | 'custom';
 
 export interface SyncProviderPreset {
   id: WellKnownSyncProviderId;
@@ -138,12 +133,7 @@ export function detectProviderPresetId(serverUrl: string): WellKnownSyncProvider
 }
 
 export type WellKnownS3ProviderId =
-  | 'cloudflare-r2'
-  | 'aws-s3'
-  | 'aliyun-oss'
-  | 'tencent-cos'
-  | 'minio'
-  | 's3-custom';
+  'cloudflare-r2' | 'aws-s3' | 'aliyun-oss' | 'tencent-cos' | 'minio' | 's3-custom';
 
 export interface S3ProviderPreset {
   id: WellKnownS3ProviderId;

@@ -48,10 +48,7 @@ export interface ApiServerInfo {
 }
 
 export type ApiServerJobStatus =
-  | 'Pending'
-  | 'Processing'
-  | { Completed: TranscriptSegment[] }
-  | { Failed: string };
+  'Pending' | 'Processing' | { Completed: TranscriptSegment[] } | { Failed: string };
 
 export interface ApiServerDashboardSnapshot {
   health: ApiServerHealth;

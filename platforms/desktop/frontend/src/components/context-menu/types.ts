@@ -1,14 +1,7 @@
 import type React from 'react';
 
 export type ContextMenuCloseReason =
-  | 'action'
-  | 'escape'
-  | 'outside'
-  | 'scroll'
-  | 'resize'
-  | 'blur'
-  | 'replaced'
-  | 'programmatic';
+  'action' | 'escape' | 'outside' | 'scroll' | 'resize' | 'blur' | 'replaced' | 'programmatic';
 
 export interface ContextMenuAction {
   id: string;

@@ -52,9 +52,7 @@ export interface HistoryDraftHandle<TItem = HistoryItemRecord>
 }
 
 export type HistoryWorkspaceQueryScope =
-  | HistoryWorkspaceScope
-  | { kind: 'inbox' }
-  | { kind: 'project'; projectId: string };
+  HistoryWorkspaceScope | { kind: 'inbox' } | { kind: 'project'; projectId: string };
 export type HistoryWorkspaceQueryRequest = Omit<CoreHistoryWorkspaceQueryRequest, 'scope'> & {
   scope: HistoryWorkspaceQueryScope;
 };
