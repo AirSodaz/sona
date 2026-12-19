@@ -16,7 +16,7 @@
   border-radius: var(--radius-lg);
   padding: 6px 8px;
   box-shadow: var(--shadow-lg);
-  animation: slideDown 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: editorToolbarSlideDown 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   max-width: calc(100% - 48px);
 }
 
@@ -178,7 +178,7 @@
   margin: 0 4px;
 }
 
-@keyframes slideDown {
+@keyframes editorToolbarSlideDown {
   from {
     opacity: 0;
     transform: translate(-50%, -10px);
