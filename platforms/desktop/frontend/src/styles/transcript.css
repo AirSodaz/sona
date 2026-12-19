@@ -15,7 +15,7 @@
 }
 
 .transcript-list-opening-spacer {
-  height: 42px;
+  height: 56px;
 }
 
 .transcript-list-footer-spacer {
@@ -225,7 +225,7 @@
 
 @media (max-width: 760px) {
   .transcript-list-opening-spacer {
-    height: 34px;
+    height: 50px;
   }
 }
 
