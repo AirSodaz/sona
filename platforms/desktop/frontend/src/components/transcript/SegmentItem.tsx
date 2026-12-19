@@ -41,6 +41,7 @@ export interface SegmentItemProps {
   segment: TranscriptSegment;
   index: number;
   showSpeakerLabel?: boolean;
+  canMergeWithPrev?: boolean;
   canMergeWithNext?: boolean;
   mergeDisabledReason?: MergeDisabledReason;
   initialCaret?: EditorInitialCaret;
@@ -51,6 +52,7 @@ export interface SegmentItemProps {
   onCancel?: (id: string) => void;
   onSaveTranslation?: (id: string, translation: string) => void;
   onDelete: (id: string) => void;
+  onMergeWithPrev?: (id: string, currentText: string) => void;
   onMergeWithNext: (id: string) => void;
   onSplit?: (id: string, leftText: string, rightText: string) => void;
   onEnrollSample?: (segment: TranscriptSegment) => void;
@@ -65,6 +67,7 @@ export function SegmentItem({
   segment,
   index,
   showSpeakerLabel = false,
+  canMergeWithPrev = false,
   canMergeWithNext = true,
   mergeDisabledReason = null,
   initialCaret = 'end',
@@ -75,6 +78,7 @@ export function SegmentItem({
   onCancel,
   onSaveTranslation,
   onDelete,
+  onMergeWithPrev,
   onMergeWithNext,
   onSplit,
   onEnrollSample,
@@ -130,10 +134,17 @@ export function SegmentItem({
   // Translation editing state
   const [isEditingTranslation, setIsEditingTranslation] = useState(false);
   const [translationDraft, setTranslationDraft] = useState('');
+  const [isMergePrevArmed, setIsMergePrevArmed] = useState(false);
   const translationInputRef = useRef<HTMLTextAreaElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isTranslationActionClickedRef = useRef(false);
   const isWindowBlurredRef = useRef(false);
+
+  useEffect(() => {
+    if (!isEditing && isMergePrevArmed) {
+      setIsMergePrevArmed(false);
+    }
+  }, [isEditing, isMergePrevArmed]);
 
   useEffect(() => {
     const handleWindowBlur = (event: Event) => {
@@ -357,6 +368,12 @@ export function SegmentItem({
   function handleSplitSegment(leftText: string, rightText: string): void {
     if (onSplit) {
       onSplit(segment.id, leftText, rightText);
+    }
+  }
+
+  function handleMergeWithPrev(currentText: string): void {
+    if (onMergeWithPrev) {
+      onMergeWithPrev(segment.id, currentText);
     }
   }
 
@@ -636,16 +653,27 @@ export function SegmentItem({
                 initialCaret={
                   initialCaret !== 'end' ? initialCaret : getPendingEditorCaret(segment.id, 'end')
                 }
+                canMergeWithPrev={canMergeWithPrev && Boolean(onMergeWithPrev)}
                 onSave={handleSave}
                 onSaveAndNavigate={handleSaveAndNavigate}
                 onCancel={handleCancel}
                 onSplit={handleSplitSegment}
+                onMergeWithPrev={onMergeWithPrev ? handleMergeWithPrev : undefined}
+                onMergeArmChange={setIsMergePrevArmed}
               />
-              <div className="segment-editing-hint" aria-hidden="true">
-                {t('editor.editing_shortcuts_hint', {
-                  mod: MOD_LABEL,
-                  defaultValue: `Enter save · Shift+Enter split · ${MOD_LABEL}+Enter next · Esc cancel`,
-                })}
+              <div
+                className={`segment-editing-hint${isMergePrevArmed ? ' is-merge-armed' : ''}`}
+                role={isMergePrevArmed ? 'status' : undefined}
+                aria-live={isMergePrevArmed ? 'polite' : undefined}
+              >
+                {isMergePrevArmed
+                  ? t('editor.merge_prev_armed_hint', {
+                      defaultValue: 'Press Backspace again to merge with previous segment',
+                    })
+                  : t('editor.editing_shortcuts_hint', {
+                      mod: MOD_LABEL,
+                      defaultValue: `Enter split · Shift+Enter save · ${MOD_LABEL}+Enter next · Esc cancel`,
+                    })}
               </div>
             </>
           ) : (

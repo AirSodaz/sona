@@ -287,6 +287,36 @@ export function resolvePlainTextOffsetFromPoint(
 }
 
 /**
+ * Must be called inside a Lexical read/update context.
+ * Returns true when the selection is a collapsed caret positioned at the very start
+ * of its top-level block (offset 0 before the first character).
+ */
+export function isLexicalCaretAtBlockStart(): boolean {
+  const selection = $getSelection();
+  if (!$isRangeSelection(selection) || !selection.isCollapsed()) {
+    return false;
+  }
+
+  const anchor = selection.anchor;
+  if (anchor.offset !== 0) {
+    return false;
+  }
+
+  const anchorNode = anchor.getNode();
+  const parentBlock = anchorNode.getTopLevelElement();
+  if (!parentBlock) {
+    return false;
+  }
+
+  if (anchor.type === 'element') {
+    return anchorNode.getKey() === parentBlock.getKey();
+  }
+
+  const firstTextNode = parentBlock.getAllTextNodes()[0];
+  return Boolean(firstTextNode && firstTextNode.getKey() === anchorNode.getKey());
+}
+
+/**
  * Checks whether the current Lexical selection can be split cleanly into two non-empty segments.
  */
 export function canSplitAtLexicalSelection(editor: LexicalEditor): boolean {

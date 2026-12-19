@@ -630,13 +630,18 @@
     "locate_playing": "再生中のセグメントを表示",
     "follow_bottom": "一番下までスクロールして追従を再開",
     "locked_merge_different_speaker": "話者が異なるセグメントは結合できません",
-    "editing_shortcuts_hint": "Enter 保存 · Shift+Enter 分割 · {{mod}}+Enter 次へ · Esc キャンセル",
+    "editing_shortcuts_hint": "Enter 分割 · Shift+Enter 保存 · {{mod}}+Enter 次へ · Esc キャンセル",
     "split_unavailable_hint": "分割するにはカーソルをテキスト内に置いてください",
     "deleted_segment": "セグメントを削除しました",
     "merged_segments": "セグメントを結合しました",
     "split_segment_action": "セグメントを分割しました",
     "action_edit_segment": "セグメントを編集しました",
-    "action_edit_translation": "翻訳を編集しました"
+    "action_edit_translation": "翻訳を編集しました",
+    "merge_prev_armed_hint": "もう一度 Backspace を押すと前のセグメントと結合します",
+    "discard_changes_title": "変更を破棄",
+    "discard_changes_message": "このセグメントの未保存の変更を破棄しますか？",
+    "discard_changes_confirm": "破棄する",
+    "keep_editing": "編集を続ける"
   },
   "export": {
     "button": "エクスポート",

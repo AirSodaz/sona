@@ -419,7 +419,7 @@ export function EditorToolbar(): React.JSX.Element | null {
             onClick={() => handleAction('insertLineBreak')}
             tooltip={
               canSplit
-                ? formatTooltip(splitLabel, 'Shift+Enter')
+                ? formatTooltip(splitLabel, 'Enter')
                 : t('editor.split_unavailable_hint', {
                     defaultValue: 'Place the cursor inside the text to split',
                   })

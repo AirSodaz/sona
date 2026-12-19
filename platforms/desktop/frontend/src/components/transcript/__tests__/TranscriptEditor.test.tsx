@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG } from '../../../stores/configStore';
 import { useSearchStore } from '../../../stores/searchStore';
 import { useTranscriptEditHistoryStore } from '../../../stores/transcriptEditHistoryStore';
+import { getPendingEditorCaret } from '../../../stores/transcriptRuntimeStore';
 import { useTranscriptStore } from '../../../test-utils/transcriptStoreTestUtils';
 import TranscriptEditor from '../TranscriptEditor';
 
@@ -416,5 +417,36 @@ describe('TranscriptEditor', () => {
     });
     expect(useTranscriptStore.getState().segments[0].text).toBe('<p>Updated text</p>');
     expect(useTranscriptStore.getState().editingSegmentId).toBe('2');
+  });
+
+  it('merges current edited segment into previous segment on merge-with-prev and places caret at join', () => {
+    useTranscriptStore.setState({
+      segments: [
+        { id: '1', start: 0, end: 1, text: '<p>Hello</p>', isFinal: true },
+        { id: '2', start: 1, end: 2, text: '<p>world</p>', isFinal: true },
+      ],
+      editingSegmentId: '2',
+    });
+
+    render(<TranscriptEditor />);
+
+    act(() => {
+      lastVirtuosoProps.current.context.onMergeWithPrev('2', '<p>everyone</p>');
+    });
+
+    const state = useTranscriptStore.getState();
+    expect(state.segments).toHaveLength(1);
+    expect(state.segments[0].id).toBe('1');
+    expect(state.segments[0].text).toContain('Hello');
+    expect(state.segments[0].text).toContain('everyone');
+    expect(state.editingSegmentId).toBe('1');
+    // 'Hello' (5) + ' ' (1) => caret offset 6
+    expect(getPendingEditorCaret('1')).toBe(6);
+
+    // Undo via toast restores both original segments
+    const toast = screen.getByRole('status');
+    fireEvent.click(within(toast).getByRole('button', { name: 'editor.undo' }));
+    expect(useTranscriptStore.getState().segments).toHaveLength(2);
+    expect(useTranscriptStore.getState().segments[1].text).toBe('<p>world</p>');
   });
 });

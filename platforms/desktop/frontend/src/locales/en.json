@@ -630,13 +630,18 @@
     "locate_playing": "Locate playing segment",
     "follow_bottom": "Scroll to bottom and resume follow",
     "locked_merge_different_speaker": "Cannot merge segments with different speakers",
-    "editing_shortcuts_hint": "Enter save · Shift+Enter split · {{mod}}+Enter next · Esc cancel",
+    "editing_shortcuts_hint": "Enter split · Shift+Enter save · {{mod}}+Enter next · Esc cancel",
     "split_unavailable_hint": "Place the cursor inside the text to split",
     "deleted_segment": "Segment deleted",
     "merged_segments": "Segments merged",
     "split_segment_action": "Segment split",
     "action_edit_segment": "Segment edited",
-    "action_edit_translation": "Translation edited"
+    "action_edit_translation": "Translation edited",
+    "merge_prev_armed_hint": "Press Backspace again to merge with previous segment",
+    "discard_changes_title": "Discard Changes",
+    "discard_changes_message": "Discard your unsaved changes to this segment?",
+    "discard_changes_confirm": "Discard",
+    "keep_editing": "Keep editing"
   },
   "export": {
     "button": "Export",

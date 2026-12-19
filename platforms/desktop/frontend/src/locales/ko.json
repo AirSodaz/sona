@@ -630,13 +630,18 @@
     "locate_playing": "재생 중인 세그먼트로 이동",
     "follow_bottom": "맨 아래로 스크롤하여 따라가기 재개",
     "locked_merge_different_speaker": "화자가 다른 세그먼트는 병합할 수 없습니다",
-    "editing_shortcuts_hint": "Enter 저장 · Shift+Enter 나누기 · {{mod}}+Enter 다음 · Esc 취소",
+    "editing_shortcuts_hint": "Enter 나누기 · Shift+Enter 저장 · {{mod}}+Enter 다음 · Esc 취소",
     "split_unavailable_hint": "나누려면 텍스트 안에 커서를 놓으세요",
     "deleted_segment": "세그먼트를 삭제했습니다",
     "merged_segments": "세그먼트를 병합했습니다",
     "split_segment_action": "세그먼트를 나누었습니다",
     "action_edit_segment": "세그먼트를 편집했습니다",
-    "action_edit_translation": "번역을 편집했습니다"
+    "action_edit_translation": "번역을 편집했습니다",
+    "merge_prev_armed_hint": "Backspace를 한 번 더 누르면 이전 세그먼트와 병합합니다",
+    "discard_changes_title": "변경 사항 버리기",
+    "discard_changes_message": "이 세그먼트의 저장되지 않은 변경 사항을 버릴까요?",
+    "discard_changes_confirm": "버리기",
+    "keep_editing": "계속 편집"
   },
   "export": {
     "button": "내보내기",

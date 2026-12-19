@@ -504,4 +504,30 @@ describe('SegmentItem Translation Display', () => {
     fireEvent.doubleClick(content);
     expect(onEdit).toHaveBeenCalledWith(segmentWithTranslation.id, 'end');
   });
+
+  it('shows merge-with-previous hint when Backspace is pressed once at segment start', () => {
+    const onMergeWithPrev = vi.fn();
+    uiStore.setState({ editingSegmentId: segmentWithTranslation.id });
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem
+            {...createProps(segmentWithTranslation)}
+            initialCaret="start"
+            canMergeWithPrev
+            onMergeWithPrev={onMergeWithPrev}
+          />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    const editable = container.querySelector('[contenteditable="true"]') as HTMLElement;
+    fireEvent.keyDown(editable, { key: 'Backspace' });
+
+    const hint = container.querySelector('.segment-editing-hint');
+    expect(hint?.classList.contains('is-merge-armed')).toBe(true);
+    expect(hint?.textContent).toBe('editor.merge_prev_armed_hint');
+    expect(onMergeWithPrev).not.toHaveBeenCalled();
+  });
 });

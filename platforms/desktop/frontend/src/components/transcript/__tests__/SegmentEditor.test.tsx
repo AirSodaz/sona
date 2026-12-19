@@ -8,7 +8,8 @@ import {
   SELECT_ALL_COMMAND,
 } from 'lexical';
 import { StrictMode, useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useDialogStore } from '../../../stores/dialogStore';
 import { getActiveEditor } from '../../../stores/transcriptRuntimeStore';
 import { ContextMenuProvider } from '../../context-menu/ContextMenuProvider';
 import { useContextMenu } from '../../context-menu/useContextMenu';
@@ -52,6 +53,22 @@ describe('SegmentEditor', () => {
         readText: vi.fn().mockResolvedValue(' pasted'),
         writeText: vi.fn().mockResolvedValue(undefined),
       },
+    });
+    useDialogStore.setState({
+      isOpen: false,
+      options: null,
+      resolveRef: null,
+      checkboxResolveRef: null,
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    useDialogStore.setState({
+      isOpen: false,
+      options: null,
+      resolveRef: null,
+      checkboxResolveRef: null,
     });
   });
 
@@ -106,11 +123,11 @@ describe('SegmentEditor', () => {
     expect(input.getAttribute('contenteditable')).toBe('true');
   });
 
-  it('calls onSave with HTML on Enter', async () => {
+  it('calls onSave with HTML on Shift+Enter', async () => {
     const { input } = renderEditor();
     expect(input).toBeTruthy();
 
-    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
 
     expect(onSave).toHaveBeenCalledOnce();
     const savedHtml = vi.mocked(onSave).mock.calls[0][0];
@@ -118,13 +135,57 @@ describe('SegmentEditor', () => {
     expect(savedHtml.length).toBeGreaterThan(0);
   });
 
-  it('calls onCancel on Escape', () => {
+  it('calls onCancel immediately on Escape when text is unchanged', () => {
     const { input } = renderEditor();
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(onCancel).toHaveBeenCalledOnce();
+    expect(useDialogStore.getState().isOpen).toBe(false);
   });
 
-  it('calls onSplit on Shift+Enter', async () => {
+  it('confirms before discarding dirty edits on Escape and suppresses blur save during dialog', async () => {
+    const { input } = renderEditor();
+    const editor = await waitFor(() => getActiveEditor()!);
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        editor.update(
+          () => {
+            const text = $getRoot().getFirstDescendant();
+            if ($isTextNode(text)) text.setTextContent('Modified text');
+          },
+          { onUpdate: resolve }
+        )
+      );
+    });
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(useDialogStore.getState().isOpen).toBe(true);
+
+    // Blur while dialog is open must not auto-commit the modified text
+    fireEvent.blur(input);
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Choosing "Keep editing" keeps the editor open and restores focus
+    await act(async () => {
+      useDialogStore.getState().close(false);
+      await Promise.resolve();
+    });
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+
+    // Confirming discard cancels without saving
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(useDialogStore.getState().isOpen).toBe(true);
+    await act(async () => {
+      useDialogStore.getState().close(true);
+      await Promise.resolve();
+    });
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('calls onSplit on Enter at an interior caret', async () => {
     const { input } = renderEditor();
     const editor = await waitFor(() => getActiveEditor()!);
     await act(async () => {
@@ -138,7 +199,7 @@ describe('SegmentEditor', () => {
         )
       );
     });
-    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter' });
     expect(onSplit).toHaveBeenCalledOnce();
     const [leftHtml, rightHtml] = vi.mocked(onSplit).mock.calls[0];
     expect(leftHtml).toContain('Hello');
@@ -159,7 +220,7 @@ describe('SegmentEditor', () => {
         )
       );
     });
-    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter' });
     expect(onSplit).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -172,8 +233,105 @@ describe('SegmentEditor', () => {
         )
       );
     });
-    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter' });
     expect(onSplit).not.toHaveBeenCalled();
+  });
+
+  it('merges with previous segment on double Backspace at block start and disarms on timeout or other keys', async () => {
+    const onMergeWithPrev = vi.fn();
+    const onMergeArmChange = vi.fn();
+    const result = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-merge-prev"
+          initialHtml="Second segment"
+          initialCaret="start"
+          canMergeWithPrev
+          onSave={onSave}
+          onCancel={onCancel}
+          onSplit={onSplit}
+          onMergeWithPrev={onMergeWithPrev}
+          onMergeArmChange={onMergeArmChange}
+        />
+      </ContextMenuProvider>
+    );
+    const input = result.container.querySelector('[contenteditable="true"]') as HTMLDivElement;
+
+    // Wait for Lexical init before using fake timers
+    await waitFor(() => expect(getActiveEditor()).toBeTruthy());
+    vi.useFakeTimers();
+
+    // 1st Backspace arms merge
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    expect(onMergeWithPrev).not.toHaveBeenCalled();
+    expect(onMergeArmChange).toHaveBeenLastCalledWith(true);
+
+    // Timeout disarms merge
+    act(() => {
+      vi.advanceTimersByTime(1600);
+    });
+    expect(onMergeArmChange).toHaveBeenLastCalledWith(false);
+
+    // Armed then interrupted by another key -> disarms without merging
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    expect(onMergeArmChange).toHaveBeenLastCalledWith(true);
+    fireEvent.keyDown(input, { key: 'a' });
+    expect(onMergeArmChange).toHaveBeenLastCalledWith(false);
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    expect(onMergeWithPrev).not.toHaveBeenCalled();
+
+    // 2nd Backspace while armed triggers merge with current HTML
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    expect(onMergeWithPrev).toHaveBeenCalledOnce();
+    expect(vi.mocked(onMergeWithPrev).mock.calls[0][0]).toContain('Second segment');
+    expect(onMergeArmChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('ignores double Backspace during IME composition or when canMergeWithPrev is false', async () => {
+    const onMergeWithPrev = vi.fn();
+    const result = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-no-merge"
+          initialHtml="Second segment"
+          initialCaret="start"
+          canMergeWithPrev={false}
+          onSave={onSave}
+          onCancel={onCancel}
+          onSplit={onSplit}
+          onMergeWithPrev={onMergeWithPrev}
+        />
+      </ContextMenuProvider>
+    );
+    const input = result.container.querySelector('[contenteditable="true"]') as HTMLDivElement;
+
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    expect(onMergeWithPrev).not.toHaveBeenCalled();
+
+    result.unmount();
+
+    const imeResult = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-ime-merge"
+          initialHtml="Second segment"
+          initialCaret="start"
+          canMergeWithPrev
+          onSave={onSave}
+          onCancel={onCancel}
+          onSplit={onSplit}
+          onMergeWithPrev={onMergeWithPrev}
+        />
+      </ContextMenuProvider>
+    );
+    const imeInput = imeResult.container.querySelector(
+      '[contenteditable="true"]'
+    ) as HTMLDivElement;
+
+    fireEvent.keyDown(imeInput, { key: 'Backspace', isComposing: true });
+    fireEvent.keyDown(imeInput, { key: 'Backspace', isComposing: true });
+    expect(onMergeWithPrev).not.toHaveBeenCalled();
   });
 
   it('auto-focuses on mount and respects initialCaret placement', async () => {

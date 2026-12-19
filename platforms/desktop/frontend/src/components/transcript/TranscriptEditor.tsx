@@ -15,8 +15,10 @@ import { setPendingEditorCaret } from '../../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
 import { areSpeakerTagsEqual } from '../../types/speakerNormalization';
 import type { TranscriptSegment } from '../../types/transcript';
+import { needsWordBoundarySpace } from '../../utils/cjkTypography';
 import {
   countTranscriptWords,
+  extractPlainTextFromHtml,
   hasTranscriptHtmlChanged,
   replaceAllInHtml,
   replaceRangeInHtml,
@@ -58,6 +60,7 @@ interface TranscriptContext {
   onCancel: (id: string) => void;
   onSaveTranslation: (id: string, translation: string) => void;
   onDelete: (id: string) => void;
+  onMergeWithPrev: (id: string, currentText: string) => void;
   onMergeWithNext: (id: string) => void;
   onSplit: (id: string, leftText: string, rightText: string) => void;
   onAnimationEnd: (id: string) => void;
@@ -339,6 +342,39 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     [deleteSegment, isDocumentLocked, pushHistorySnapshot]
   );
 
+  const handleMergeWithPrev = useCallback(
+    (id: string, currentText: string) => {
+      if (isDocumentLocked) return;
+      const currentSegments = segmentsRef.current;
+      const index = currentSegments.findIndex((s) => s.id === id);
+      if (index <= 0) return;
+      const prev = currentSegments[index - 1];
+      const current = currentSegments[index];
+      if (
+        !prev.isFinal ||
+        !current.isFinal ||
+        !areSpeakerTagsEqual(prev.speaker, current.speaker)
+      ) {
+        return;
+      }
+
+      const stripParagraph = (value: string) => value.replace(/<\/?p[^>]*>/gi, '');
+      const prevRaw = stripParagraph(prev.text);
+      const currRaw = stripParagraph(currentText);
+      const joinSpace = needsWordBoundarySpace(prevRaw, currRaw) ? 1 : 0;
+      const joinOffset = extractPlainTextFromHtml(prevRaw).length + joinSpace;
+
+      pushHistorySnapshot('editor.merged_segments', 'Segments merged', { showToast: true });
+      if (hasTranscriptHtmlChanged(current.text, currentText)) {
+        updateSegment(id, { text: currentText });
+      }
+      mergeSegments(prev.id, id);
+      setPendingEditorCaret(prev.id, joinOffset);
+      setEditingSegmentId(prev.id);
+    },
+    [isDocumentLocked, mergeSegments, pushHistorySnapshot, setEditingSegmentId, updateSegment]
+  );
+
   const handleMergeWithNext = useCallback(
     (id: string) => {
       if (isDocumentLocked) return;
@@ -382,6 +418,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       onCancel: handleCancel,
       onSaveTranslation: handleSaveTranslation,
       onDelete: handleDelete,
+      onMergeWithPrev: handleMergeWithPrev,
       onMergeWithNext: handleMergeWithNext,
       onSplit: handleSplit,
       onAnimationEnd: handleAnimationEnd,
@@ -394,6 +431,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       handleSaveAndNavigate,
       handleCancel,
       handleDelete,
+      handleMergeWithPrev,
       handleMergeWithNext,
       handleSplit,
       handleAnimationEnd,
@@ -422,6 +460,11 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
             Boolean(segment.speaker) &&
             !areSpeakerTagsEqual(previousSegment?.speaker, segment.speaker)
           }
+          canMergeWithPrev={Boolean(
+            previousSegment?.isFinal &&
+              segment.isFinal &&
+              areSpeakerTagsEqual(previousSegment.speaker, segment.speaker)
+          )}
           canMergeWithNext={segment.isFinal && mergeDisabledReason === null}
           mergeDisabledReason={mergeDisabledReason}
           onSeek={context.onSeek}
@@ -431,6 +474,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
           onCancel={context.onCancel}
           onSaveTranslation={context.onSaveTranslation}
           onDelete={context.onDelete}
+          onMergeWithPrev={context.onMergeWithPrev}
           onMergeWithNext={context.onMergeWithNext}
           onSplit={context.onSplit}
           onEnrollSample={context.onEnrollSample}
