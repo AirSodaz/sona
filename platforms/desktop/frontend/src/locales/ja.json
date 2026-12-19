@@ -3302,7 +3302,7 @@
     "editor_italic": "イタリック体",
     "editor_underline": "下線",
     "editor_strikethrough": "取り消し線",
-    "editor_split_segment": "分割セグメント",
+    "editor_split_segment": "カーソル位置でセグメントを分割",
     "section_live": "ライブレコーディング",
     "record_start_stop": "録音の開始/停止",
     "record_pause_resume": "録音の一時停止/再開",
@@ -3319,7 +3319,15 @@
     "next_prev_transcript_match": "次/前のトランスクリプトの一致",
     "navigate_workspace_results": "ワークスペースの検索結果をナビゲートする",
     "clear_or_close_search": "現在の検索をクリアまたは閉じる",
-    "close": "閉じる"
+    "close": "閉じる",
+    "play_pause_while_editing": "編集中の再生 / 一時停止",
+    "seek_while_editing": "編集中に3秒戻す / 進める",
+    "find_and_replace": "文字起こし内を検索して置換",
+    "editor_save_exit": "保存して編集を終了",
+    "editor_save_navigate": "保存して次 / 前のセグメントを編集",
+    "editor_merge_prev": "先頭で Backspace を2回押して前と結合",
+    "editor_undo_redo": "変更を元に戻す / やり直す",
+    "editor_cancel": "編集をキャンセル（変更時は確認）"
   },
   "search": {
     "placeholder": "トランスクリプトで検索...",

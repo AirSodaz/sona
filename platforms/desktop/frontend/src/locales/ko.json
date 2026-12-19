@@ -3302,7 +3302,7 @@
     "editor_italic": "Italic",
     "editor_underline": "Underline",
     "editor_strikethrough": "취소선",
-    "editor_split_segment": "Split 세그먼트",
+    "editor_split_segment": "커서 위치에서 세그먼트 나누기",
     "section_live": "Live Record",
     "record_start_stop": "녹음 시작 / 중지",
     "record_pause_resume": "녹음 일시정지 / 재개",
@@ -3319,7 +3319,15 @@
     "next_prev_transcript_match": "전사에서 다음 / 이전 일치 항목",
     "navigate_workspace_results": "Workspace 검색 결과 이동",
     "clear_or_close_search": "현재 검색 지우기 또는 닫기",
-    "close": "닫기"
+    "close": "닫기",
+    "play_pause_while_editing": "편집 중 재생 / 일시정지",
+    "seek_while_editing": "편집 중 3초 뒤로 / 앞으로 이동",
+    "find_and_replace": "전사 내용에서 찾기 및 바꾸기",
+    "editor_save_exit": "저장하고 편집 종료",
+    "editor_save_navigate": "저장하고 다음 / 이전 세그먼트 편집",
+    "editor_merge_prev": "맨 앞에서 Backspace 두 번 눌러 이전과 병합",
+    "editor_undo_redo": "변경 사항 실행 취소 / 다시 실행",
+    "editor_cancel": "편집 취소 (수정 시 확인)"
   },
   "search": {
     "placeholder": "전사에서 찾기...",

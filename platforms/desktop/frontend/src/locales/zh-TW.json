@@ -3302,7 +3302,7 @@
     "editor_italic": "斜體",
     "editor_underline": "底線",
     "editor_strikethrough": "刪除線",
-    "editor_split_segment": "拆分段落",
+    "editor_split_segment": "在游標處拆分段落",
     "section_live": "即時錄音",
     "record_start_stop": "開始 / 停止錄音",
     "record_pause_resume": "暫停 / 恢復錄音",
@@ -3319,7 +3319,15 @@
     "next_prev_transcript_match": "正文中下一個 / 上一個匹配",
     "navigate_workspace_results": "在工作區搜尋結果中導航",
     "clear_or_close_search": "清空或關閉目前搜索",
-    "close": "關閉"
+    "close": "關閉",
+    "play_pause_while_editing": "編輯時播放 / 暫停",
+    "seek_while_editing": "編輯時倒退 / 前進 3 秒",
+    "find_and_replace": "在轉寫中尋找並取代",
+    "editor_save_exit": "儲存並結束編輯",
+    "editor_save_navigate": "儲存並編輯下一段 / 上一段",
+    "editor_merge_prev": "段首連按兩次退格與上一段合併",
+    "editor_undo_redo": "復原 / 重做轉寫變更",
+    "editor_cancel": "取消編輯（有修改時二次確認）"
   },
   "search": {
     "placeholder": "在轉錄中查找...",

@@ -66,6 +66,18 @@ export function SettingsShortcutsTab(): React.JSX.Element {
           description: `${t('shortcuts.volume_up')} / ${t('shortcuts.volume_down')}`,
         },
         { key: 'M', description: t('shortcuts.toggle_mute') },
+        {
+          key: 'Alt + K',
+          description: t('shortcuts.play_pause_while_editing', {
+            defaultValue: 'Play / pause while editing',
+          }),
+        },
+        {
+          key: 'Alt + ← / Alt + →',
+          description: t('shortcuts.seek_while_editing', {
+            defaultValue: 'Seek backward / forward 3s while editing',
+          }),
+        },
       ],
     },
     {
@@ -77,6 +89,12 @@ export function SettingsShortcutsTab(): React.JSX.Element {
           key: 'Ctrl + F',
           description: t('shortcuts.find_current_context', {
             defaultValue: 'Find in current context',
+          }),
+        },
+        {
+          key: 'Ctrl + H',
+          description: t('shortcuts.find_and_replace', {
+            defaultValue: 'Find and replace in transcript',
           }),
         },
         {
@@ -108,7 +126,37 @@ export function SettingsShortcutsTab(): React.JSX.Element {
         { key: 'Ctrl + I', description: t('shortcuts.editor_italic') },
         { key: 'Ctrl + U', description: t('shortcuts.editor_underline') },
         { key: 'Ctrl + Shift + S', description: t('shortcuts.editor_strikethrough') },
-        { key: 'Shift + Enter', description: t('shortcuts.editor_split_segment') },
+        { key: 'Enter', description: t('shortcuts.editor_split_segment') },
+        {
+          key: 'Shift + Enter',
+          description: t('shortcuts.editor_save_exit', {
+            defaultValue: 'Save and exit editing',
+          }),
+        },
+        {
+          key: 'Ctrl + Enter / Ctrl + Shift + Enter',
+          description: t('shortcuts.editor_save_navigate', {
+            defaultValue: 'Save and edit next / previous segment',
+          }),
+        },
+        {
+          key: 'Backspace × 2',
+          description: t('shortcuts.editor_merge_prev', {
+            defaultValue: 'Merge with previous segment (at start)',
+          }),
+        },
+        {
+          key: 'Ctrl + Z / Ctrl + Shift + Z',
+          description: t('shortcuts.editor_undo_redo', {
+            defaultValue: 'Undo / redo transcript changes',
+          }),
+        },
+        {
+          key: 'Esc',
+          description: t('shortcuts.editor_cancel', {
+            defaultValue: 'Cancel editing (confirms if modified)',
+          }),
+        },
       ],
     },
   ];
