@@ -281,6 +281,11 @@
   border-radius: var(--radius-md);
 }
 
+.transcript-segment.is-delete-confirm-open {
+  position: relative;
+  z-index: 20;
+}
+
 /* Timestamp in the gutter - visible on hover or active */
 .segment-timestamp {
   font-family: var(--font-mono);
@@ -708,46 +713,38 @@
 
 .transcript-segment:hover .segment-actions,
 .transcript-segment.editing .segment-actions,
+.transcript-segment.is-delete-confirm-open .segment-actions,
 .segment-actions:focus-within {
   opacity: 1;
 }
 
-/* ===========================
-   Editor Undo Toast
-   =========================== */
-
-.editor-undo-toast {
-  position: absolute;
-  bottom: var(--spacing-md);
-  left: var(--spacing-lg);
-  z-index: 95;
+.segment-delete-shell {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px 6px 12px;
+}
+
+.segment-delete-confirm-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
   background: var(--color-bg-elevated);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
-  color: var(--color-text-primary);
-  font-size: 0.78rem;
-  line-height: 1.2;
-  animation: editor-undo-toast-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.editor-undo-toast-label {
   white-space: nowrap;
+  animation: segmentDeleteConfirmIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.editor-undo-toast-action {
-  color: var(--color-accent-primary);
-  font-weight: 500;
-}
-
-@keyframes editor-undo-toast-in {
+@keyframes segmentDeleteConfirmIn {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(-4px);
   }
   to {
     opacity: 1;

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG } from '../../../stores/configStore';
 import { useSearchStore } from '../../../stores/searchStore';
@@ -81,7 +81,7 @@ vi.mock('../SegmentItem', async () => {
 describe('TranscriptEditor', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useTranscriptEditHistoryStore.setState({ stacks: {}, toast: null });
+    useTranscriptEditHistoryStore.setState({ stacks: {} });
     act(() => {
       useTranscriptStore.setState({
         segments: [],
@@ -329,7 +329,7 @@ describe('TranscriptEditor', () => {
     expect(useSearchStore.getState().isOpen).toBe(true);
   });
 
-  it('opens search with replace expanded on Ctrl+H and supports instant delete undo via toast and Ctrl+Z', () => {
+  it('opens search with replace expanded on Ctrl+H and supports Ctrl+Z / Ctrl+Shift+Z undo and redo', () => {
     useSearchStore.setState({ isOpen: false, isReplaceOpen: false });
     useTranscriptStore.setState({
       segments: [
@@ -364,18 +364,17 @@ describe('TranscriptEditor', () => {
     expect(useSearchStore.getState().isOpen).toBe(true);
     expect(useSearchStore.getState().isReplaceOpen).toBe(true);
 
-    // Delete first segment without confirm modal and undo via toast
+    // Delete first segment without showing an undo toast
     act(() => {
       lastVirtuosoProps.current.context.onDelete('1');
     });
     expect(useTranscriptStore.getState().segments).toHaveLength(1);
-    const toast = screen.getByRole('status');
-    expect(toast.textContent).toContain('editor.deleted_segment');
+    expect(screen.queryByRole('status')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'editor.undo' }));
+    // Undo via Ctrl+Z, redo via Ctrl+Shift+Z, then undo again
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
     expect(useTranscriptStore.getState().segments).toHaveLength(2);
 
-    // Redo via Ctrl+Shift+Z, then Undo via Ctrl+Z
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true });
     expect(useTranscriptStore.getState().segments).toHaveLength(1);
 
@@ -443,9 +442,9 @@ describe('TranscriptEditor', () => {
     // 'Hello' (5) + ' ' (1) => caret offset 6
     expect(getPendingEditorCaret('1')).toBe(6);
 
-    // Undo via toast restores both original segments
-    const toast = screen.getByRole('status');
-    fireEvent.click(within(toast).getByRole('button', { name: 'editor.undo' }));
+    // Undo via Ctrl+Z restores both original segments without showing a toast
+    expect(screen.queryByRole('status')).toBeNull();
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
     expect(useTranscriptStore.getState().segments).toHaveLength(2);
     expect(useTranscriptStore.getState().segments[1].text).toBe('<p>world</p>');
   });

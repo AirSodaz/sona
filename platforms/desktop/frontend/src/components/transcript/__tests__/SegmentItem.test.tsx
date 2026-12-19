@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import { useTranscriptStore } from '../../../test-utils/transcriptStoreTestUtils';
@@ -530,5 +530,47 @@ describe('SegmentItem Translation Display', () => {
     expect(hint?.classList.contains('is-merge-armed')).toBe(true);
     expect(hint?.textContent).toBe('editor.merge_prev_armed_hint');
     expect(onMergeWithPrev).not.toHaveBeenCalled();
+  });
+
+  it('expands a lightweight inline confirm popover under the delete button', () => {
+    const onDelete = vi.fn();
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem {...createProps(segmentWithTranslation)} onDelete={onDelete} />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    const deleteBtn = screen.getByRole('button', { name: 'editor.delete_label' });
+    fireEvent.click(deleteBtn);
+
+    expect(onDelete).not.toHaveBeenCalled();
+    const popover = container.querySelector('.segment-delete-confirm-popover') as HTMLElement;
+    expect(popover).not.toBeNull();
+    expect(container.querySelector('.transcript-segment.is-delete-confirm-open')).not.toBeNull();
+
+    // Cancel closes popover without deleting and restores focus
+    fireEvent.click(within(popover).getByRole('button', { name: 'common.cancel' }));
+    expect(container.querySelector('.segment-delete-confirm-popover')).toBeNull();
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(deleteBtn);
+
+    // Escape closes popover without deleting
+    fireEvent.click(deleteBtn);
+    expect(container.querySelector('.segment-delete-confirm-popover')).not.toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(container.querySelector('.segment-delete-confirm-popover')).toBeNull();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    // Confirm triggers deletion and closes popover
+    fireEvent.click(deleteBtn);
+    const confirmPopover = container.querySelector(
+      '.segment-delete-confirm-popover'
+    ) as HTMLElement;
+    fireEvent.click(within(confirmPopover).getByRole('button', { name: 'common.delete' }));
+    expect(onDelete).toHaveBeenCalledWith(segmentWithTranslation.id);
+    expect(container.querySelector('.segment-delete-confirm-popover')).toBeNull();
   });
 });

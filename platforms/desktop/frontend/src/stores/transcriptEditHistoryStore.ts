@@ -12,16 +12,6 @@ export interface TranscriptHistoryEntry {
   timestamp: number;
 }
 
-export interface EditorUndoToast {
-  id: number;
-  sessionId: string;
-  sourceHistoryId: string | null;
-  labelKey: string;
-  labelDefault: string;
-  labelParams?: Record<string, string | number>;
-  timestamp: number;
-}
-
 interface SessionHistoryStack {
   sourceHistoryId: string | null;
   undo: TranscriptHistoryEntry[];
@@ -30,14 +20,12 @@ interface SessionHistoryStack {
 
 interface TranscriptEditHistoryState {
   stacks: Record<string, SessionHistoryStack>;
-  toast: EditorUndoToast | null;
   pushSnapshot: (
     sessionId: string,
     sourceHistoryId: string | null,
     entry: Omit<TranscriptHistoryEntry, 'segments' | 'timestamp'> & {
       segments: TranscriptSegment[];
-    },
-    options?: { showToast?: boolean }
+    }
   ) => void;
   popUndo: (
     sessionId: string,
@@ -52,10 +40,7 @@ interface TranscriptEditHistoryState {
     currentEditingSegmentId: string | null
   ) => TranscriptHistoryEntry | null;
   clearSession: (sessionId: string) => void;
-  dismissToast: (toastId?: number) => void;
 }
-
-let nextToastId = 1;
 
 function cloneSegments(segments: TranscriptSegment[]): TranscriptSegment[] {
   return structuredClone(segments);
@@ -83,31 +68,17 @@ function getScopedStack(
  */
 export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>((set, get) => ({
   stacks: {},
-  toast: null,
 
-  pushSnapshot: (sessionId, sourceHistoryId, entry, options) => {
+  pushSnapshot: (sessionId, sourceHistoryId, entry) => {
     const timestamp = Date.now();
-    const clonedSegments = cloneSegments(entry.segments);
     const snapshot: TranscriptHistoryEntry = {
-      segments: clonedSegments,
+      segments: cloneSegments(entry.segments),
       editingSegmentId: entry.editingSegmentId,
       labelKey: entry.labelKey,
       labelDefault: entry.labelDefault,
       labelParams: entry.labelParams,
       timestamp,
     };
-
-    const toast: EditorUndoToast | null = options?.showToast
-      ? {
-          id: nextToastId++,
-          sessionId,
-          sourceHistoryId,
-          labelKey: entry.labelKey,
-          labelDefault: entry.labelDefault,
-          labelParams: entry.labelParams,
-          timestamp,
-        }
-      : get().toast;
 
     set((state) => {
       const stack = getScopedStack(state.stacks, sessionId, sourceHistoryId);
@@ -121,7 +92,6 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
             redo: [],
           },
         },
-        toast,
       };
     });
   },
@@ -152,7 +122,6 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
           redo: [...stack.redo, redoEntry].slice(-MAX_HISTORY_ENTRIES),
         },
       },
-      toast: state.toast?.sessionId === sessionId ? null : state.toast,
     });
 
     return {
@@ -187,7 +156,6 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
           redo: stack.redo.slice(0, -1),
         },
       },
-      toast: state.toast?.sessionId === sessionId ? null : state.toast,
     });
 
     return {
@@ -202,17 +170,7 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
       delete nextStacks[sessionId];
       return {
         stacks: nextStacks,
-        toast: state.toast?.sessionId === sessionId ? null : state.toast,
       };
-    });
-  },
-
-  dismissToast: (toastId) => {
-    set((state) => {
-      if (toastId !== undefined && state.toast?.id !== toastId) {
-        return state;
-      }
-      return { toast: null };
     });
   },
 }));

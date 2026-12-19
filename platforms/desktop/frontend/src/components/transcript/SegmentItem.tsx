@@ -23,7 +23,7 @@ import { formatDisplayTime } from '../../utils/exportFormats';
 import { renderHighlightedPlainText } from '../../utils/searchHighlight';
 import { resolvePlainTextOffsetFromPoint } from '../../utils/transcriptEditorUtils';
 import { CheckIcon, CloseIcon, EditIcon, MergeIcon, TrashIcon } from '../Icons';
-import { IconButton } from '../ui/Button';
+import { Button, IconButton } from '../ui/Button';
 import { Tooltip } from '../ui/Tooltip';
 import { type EditorInitialCaret, SegmentEditor } from './SegmentEditor';
 import { SegmentTimestamp } from './SegmentTimestamp';
@@ -286,8 +286,48 @@ export function SegmentItem({
   const [isSpeakerMenuOpen, setIsSpeakerMenuOpen] = useState(false);
   const [showAllSpeakerProfiles, setShowAllSpeakerProfiles] = useState(false);
   const [isApplyingSpeakerProfile, setIsApplyingSpeakerProfile] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
   const speakerMenuRef = useRef<HTMLDivElement>(null);
+  const deleteConfirmRef = useRef<HTMLDivElement>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
+  const deleteConfirmBtnRef = useRef<HTMLButtonElement>(null);
   const currentProjectId = useTaskProjectId(boundSessionId, sourceHistoryId);
+
+  useEffect(() => {
+    if (isLocked && isDeleteConfirmOpen) {
+      setIsDeleteConfirmOpen(false);
+    }
+  }, [isDeleteConfirmOpen, isLocked]);
+
+  useEffect(() => {
+    if (!isDeleteConfirmOpen) {
+      return undefined;
+    }
+
+    deleteConfirmBtnRef.current?.focus({ preventScroll: true });
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (!deleteConfirmRef.current?.contains(event.target as Node)) {
+        setIsDeleteConfirmOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsDeleteConfirmOpen(false);
+        deleteButtonRef.current?.focus({ preventScroll: true });
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [isDeleteConfirmOpen]);
 
   const speakerProfileSections = useMemo(
     () => buildSpeakerCorrectionProfileSections(speakerProfiles, currentProjectId),
@@ -458,6 +498,7 @@ export function SegmentItem({
     isActive ? 'active' : '',
     isEditing ? 'editing' : '',
     isNew ? 'segment-new' : '',
+    isDeleteConfirmOpen ? 'is-delete-confirm-open' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -856,25 +897,69 @@ export function SegmentItem({
               })}
             />
           )}
-          <IconButton
-            tier="ghost"
-            tone="danger"
-            size="sm"
-            icon={<TrashIcon />}
-            onClick={(e) => {
-              e.stopPropagation();
-              onDelete(segment.id);
-            }}
-            disabled={isLocked}
-            tooltip={
-              !segment.isFinal
-                ? t('editor.locked_not_final')
-                : isDocumentLocked
-                  ? t('editor.locked_processing', { defaultValue: 'Processing...' })
-                  : t('editor.delete_tooltip')
-            }
-            aria-label={t('editor.delete_label', { time: formatDisplayTime(segment.start) })}
-          />
+          <div className="segment-delete-shell" ref={deleteConfirmRef}>
+            <IconButton
+              ref={deleteButtonRef}
+              tier="ghost"
+              tone="danger"
+              size="sm"
+              active={isDeleteConfirmOpen}
+              icon={<TrashIcon />}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isLocked) return;
+                closeSpeakerMenu();
+                setIsDeleteConfirmOpen((open) => !open);
+              }}
+              disabled={isLocked}
+              aria-expanded={isDeleteConfirmOpen}
+              aria-haspopup="true"
+              tooltip={
+                isDeleteConfirmOpen
+                  ? false
+                  : !segment.isFinal
+                    ? t('editor.locked_not_final')
+                    : isDocumentLocked
+                      ? t('editor.locked_processing', { defaultValue: 'Processing...' })
+                      : t('editor.delete_tooltip')
+              }
+              aria-label={t('editor.delete_label', { time: formatDisplayTime(segment.start) })}
+            />
+            {isDeleteConfirmOpen && (
+              <div
+                className="segment-delete-confirm-popover"
+                role="group"
+                aria-label={t('editor.delete_confirm_title', { defaultValue: 'Confirm Delete' })}
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                <Button
+                  ref={deleteConfirmBtnRef}
+                  tier="primary"
+                  tone="danger"
+                  size="xs"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsDeleteConfirmOpen(false);
+                    onDelete(segment.id);
+                  }}
+                >
+                  {t('common.delete', { defaultValue: 'Delete' })}
+                </Button>
+                <Button
+                  tier="ghost"
+                  size="xs"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsDeleteConfirmOpen(false);
+                    deleteButtonRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  {t('common.cancel', { defaultValue: 'Cancel' })}
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

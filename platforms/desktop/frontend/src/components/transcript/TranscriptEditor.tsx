@@ -26,7 +26,6 @@ import {
 import { EditorToolbar } from '../EditorToolbar';
 import { PlusCircleIcon } from '../Icons';
 import { SearchUI } from '../SearchUI';
-import { EditorUndoToast } from './EditorUndoToast';
 import { EnrollSpeakerSampleModal } from './EnrollSpeakerSampleModal';
 import type { EditorInitialCaret } from './SegmentEditor';
 import { type MergeDisabledReason, SegmentItem } from './SegmentItem';
@@ -181,20 +180,17 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     (
       labelKey: string,
       labelDefault: string,
-      options?: { showToast?: boolean; labelParams?: Record<string, string | number> }
+      options?: { labelParams?: Record<string, string | number> }
     ) => {
-      useTranscriptEditHistoryStore.getState().pushSnapshot(
-        boundSessionId,
-        sourceHistoryIdRef.current,
-        {
+      useTranscriptEditHistoryStore
+        .getState()
+        .pushSnapshot(boundSessionId, sourceHistoryIdRef.current, {
           segments: segmentsRef.current,
           editingSegmentId: editingSegmentIdRef.current,
           labelKey,
           labelDefault,
           labelParams: options?.labelParams,
-        },
-        { showToast: options?.showToast }
-      );
+        });
     },
     [boundSessionId]
   );
@@ -336,7 +332,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       if (isDocumentLocked) return;
       const exists = segmentsRef.current.some((segment) => segment.id === id);
       if (!exists) return;
-      pushHistorySnapshot('editor.deleted_segment', 'Segment deleted', { showToast: true });
+      pushHistorySnapshot('editor.deleted_segment', 'Segment deleted');
       deleteSegment(id);
     },
     [deleteSegment, isDocumentLocked, pushHistorySnapshot]
@@ -364,7 +360,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       const joinSpace = needsWordBoundarySpace(prevRaw, currRaw) ? 1 : 0;
       const joinOffset = extractPlainTextFromHtml(prevRaw).length + joinSpace;
 
-      pushHistorySnapshot('editor.merged_segments', 'Segments merged', { showToast: true });
+      pushHistorySnapshot('editor.merged_segments', 'Segments merged');
       if (hasTranscriptHtmlChanged(current.text, currentText)) {
         updateSegment(id, { text: currentText });
       }
@@ -390,7 +386,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       ) {
         return;
       }
-      pushHistorySnapshot('editor.merged_segments', 'Segments merged', { showToast: true });
+      pushHistorySnapshot('editor.merged_segments', 'Segments merged');
       mergeSegments(id, next.id);
     },
     [isDocumentLocked, mergeSegments, pushHistorySnapshot]
@@ -559,7 +555,6 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
 
     if (totalReplaced === 0) return;
     pushHistorySnapshot('search.replaced_all', 'Replaced {{count}} matches', {
-      showToast: true,
       labelParams: { count: totalReplaced },
     });
     setSegments(nextSegments);
@@ -648,7 +643,6 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       <div className="empty-state">
         <PlusCircleIcon />
         <p style={{ whiteSpace: 'pre-line' }}>{t('editor.empty_state')}</p>
-        {isActive && <EditorUndoToast onUndo={handleUndo} />}
       </div>
     );
   }
@@ -683,7 +677,6 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
           onReplaceAll={handleReplaceAll}
         />
       )}
-      {isActive && <EditorUndoToast onUndo={handleUndo} />}
       <EnrollSpeakerSampleModal
         isOpen={Boolean(enrollTargetSegment)}
         onClose={() => setEnrollTargetSegment(null)}
