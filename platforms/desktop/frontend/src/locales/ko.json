@@ -628,7 +628,15 @@
     "code": "코드",
     "split_segment": "세그먼트 나누기",
     "locate_playing": "재생 중인 세그먼트로 이동",
-    "follow_bottom": "맨 아래로 스크롤하여 따라가기 재개"
+    "follow_bottom": "맨 아래로 스크롤하여 따라가기 재개",
+    "locked_merge_different_speaker": "화자가 다른 세그먼트는 병합할 수 없습니다",
+    "editing_shortcuts_hint": "Enter 저장 · Shift+Enter 나누기 · {{mod}}+Enter 다음 · Esc 취소",
+    "split_unavailable_hint": "나누려면 텍스트 안에 커서를 놓으세요",
+    "deleted_segment": "세그먼트를 삭제했습니다",
+    "merged_segments": "세그먼트를 병합했습니다",
+    "split_segment_action": "세그먼트를 나누었습니다",
+    "action_edit_segment": "세그먼트를 편집했습니다",
+    "action_edit_translation": "번역을 편집했습니다"
   },
   "export": {
     "button": "내보내기",
@@ -3313,7 +3321,15 @@
     "placeholder": "전사에서 찾기...",
     "previous": "이전 일치 항목",
     "next": "다음 일치 항목",
-    "close": "닫기"
+    "close": "닫기",
+    "toggle_replace": "바꾸기 열기/닫기",
+    "case_sensitive": "대소문자 구분",
+    "include_translation": "번역 포함",
+    "replace_placeholder": "바꿀 내용...",
+    "replace": "바꾸기",
+    "replace_all": "모두 바꾸기",
+    "replaced_one": "1개 항목을 바꾸었습니다",
+    "replaced_all": "{{count}}개 항목을 바꾸었습니다"
   },
   "first_run": {
     "badge": "첫 실행 설정",

@@ -177,6 +177,10 @@ describe('SegmentItem Translation Display', () => {
   });
 
   beforeEach(() => {
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: vi.fn(() => new DOMRect()),
+    });
     useTranscriptStore.setState({
       sourceHistoryId: null,
       llmStates: {},
@@ -411,5 +415,93 @@ describe('SegmentItem Translation Display', () => {
 
     expect(onSaveTranslation).toHaveBeenCalledWith('trans-seg', '失焦保存的译文');
     expect(container.querySelector('.segment-translation-editor')).toBeNull();
+  });
+
+  it('ignores Enter and Escape while IME is composing in translation editor', () => {
+    const onSaveTranslation = vi.fn();
+    const props = { ...createProps(segmentWithTranslation), onSaveTranslation };
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem {...props} />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    fireEvent.click(container.querySelector('.segment-translation-edit-btn')!);
+    const inputEl = container.querySelector('.segment-translation-input') as HTMLTextAreaElement;
+    fireEvent.change(inputEl, { target: { value: '拼音中' } });
+
+    fireEvent.keyDown(inputEl, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(inputEl, { key: 'Escape', isComposing: true });
+
+    expect(onSaveTranslation).not.toHaveBeenCalled();
+    expect(container.querySelector('.segment-translation-editor')).not.toBeNull();
+  });
+
+  it('skips saving translation when value is unchanged', () => {
+    const onSaveTranslation = vi.fn();
+    const props = { ...createProps(segmentWithTranslation), onSaveTranslation };
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem {...props} />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    fireEvent.click(container.querySelector('.segment-translation-edit-btn')!);
+    const inputEl = container.querySelector('.segment-translation-input') as HTMLTextAreaElement;
+    fireEvent.keyDown(inputEl, { key: 'Enter' });
+
+    expect(onSaveTranslation).not.toHaveBeenCalled();
+    expect(container.querySelector('.segment-translation-editor')).toBeNull();
+  });
+
+  it('calls onCancel instead of onSave when Escape is pressed during text editing', () => {
+    const onSave = vi.fn();
+    const onCancel = vi.fn();
+    uiStore.setState({ editingSegmentId: segmentWithTranslation.id });
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem
+            {...createProps(segmentWithTranslation)}
+            onSave={onSave}
+            onCancel={onCancel}
+          />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    const editable = container.querySelector('[contenteditable="true"]') as HTMLElement;
+    expect(editable).not.toBeNull();
+    fireEvent.keyDown(editable, { key: 'Escape' });
+
+    expect(onCancel).toHaveBeenCalledWith(segmentWithTranslation.id);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('skips onSeek on double-click and non-empty selection', () => {
+    const onSeek = vi.fn();
+    const onEdit = vi.fn();
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem {...createProps(segmentWithTranslation)} onSeek={onSeek} onEdit={onEdit} />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    const content = container.querySelector('.segment-content') as HTMLElement;
+    fireEvent.click(content, { detail: 2 });
+    expect(onSeek).not.toHaveBeenCalled();
+
+    fireEvent.doubleClick(content);
+    expect(onEdit).toHaveBeenCalledWith(segmentWithTranslation.id, 'end');
   });
 });

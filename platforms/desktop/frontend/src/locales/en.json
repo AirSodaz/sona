@@ -628,7 +628,15 @@
     "code": "Code",
     "split_segment": "Split segment",
     "locate_playing": "Locate playing segment",
-    "follow_bottom": "Scroll to bottom and resume follow"
+    "follow_bottom": "Scroll to bottom and resume follow",
+    "locked_merge_different_speaker": "Cannot merge segments with different speakers",
+    "editing_shortcuts_hint": "Enter save · Shift+Enter split · {{mod}}+Enter next · Esc cancel",
+    "split_unavailable_hint": "Place the cursor inside the text to split",
+    "deleted_segment": "Segment deleted",
+    "merged_segments": "Segments merged",
+    "split_segment_action": "Segment split",
+    "action_edit_segment": "Segment edited",
+    "action_edit_translation": "Translation edited"
   },
   "export": {
     "button": "Export",
@@ -3313,7 +3321,15 @@
     "placeholder": "Find in transcript...",
     "previous": "Previous match",
     "next": "Next match",
-    "close": "Close"
+    "close": "Close",
+    "toggle_replace": "Toggle replace",
+    "case_sensitive": "Match case",
+    "include_translation": "Include translations",
+    "replace_placeholder": "Replace with...",
+    "replace": "Replace",
+    "replace_all": "Replace All",
+    "replaced_one": "Match replaced",
+    "replaced_all": "Replaced {{count}} matches"
   },
   "first_run": {
     "badge": "First Run Setup",

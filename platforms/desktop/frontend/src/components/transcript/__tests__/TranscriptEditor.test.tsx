@@ -1,7 +1,8 @@
-import { act, fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CONFIG } from '../../../stores/configStore';
 import { useSearchStore } from '../../../stores/searchStore';
+import { useTranscriptEditHistoryStore } from '../../../stores/transcriptEditHistoryStore';
 import { useTranscriptStore } from '../../../test-utils/transcriptStoreTestUtils';
 import TranscriptEditor from '../TranscriptEditor';
 
@@ -47,7 +48,7 @@ vi.mock('react-virtuoso', async () => {
 });
 
 // Mock i18n
-const t = (key: string) => key;
+const t = vi.fn((key: string, _options?: Record<string, unknown>) => key);
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t,
@@ -79,6 +80,7 @@ vi.mock('../SegmentItem', async () => {
 describe('TranscriptEditor', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useTranscriptEditHistoryStore.setState({ stacks: {}, toast: null });
     act(() => {
       useTranscriptStore.setState({
         segments: [],
@@ -324,5 +326,95 @@ describe('TranscriptEditor', () => {
     });
     rerender(<TranscriptEditor isActive={false} />);
     expect(useSearchStore.getState().isOpen).toBe(true);
+  });
+
+  it('opens search with replace expanded on Ctrl+H and supports instant delete undo via toast and Ctrl+Z', () => {
+    useSearchStore.setState({ isOpen: false, isReplaceOpen: false });
+    useTranscriptStore.setState({
+      segments: [
+        {
+          id: '1',
+          start: 0,
+          end: 1,
+          text: '<p><span class="editor-bold"><strong>Hello</strong></span> world</p>',
+          isFinal: true,
+        },
+        {
+          id: '2',
+          start: 1,
+          end: 2,
+          text: 'Second segment',
+          isFinal: true,
+        },
+      ],
+    });
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'panel-right';
+    document.body.appendChild(wrapper);
+
+    render(<TranscriptEditor />, { container: wrapper });
+
+    // Word count strips HTML markup (Hello, world, Second, segment => 4)
+    expect(t).toHaveBeenCalledWith('editor.word_count', expect.objectContaining({ count: 4 }));
+
+    // Ctrl+H opens search with replace expanded
+    fireEvent.keyDown(window, { key: 'h', ctrlKey: true });
+    expect(useSearchStore.getState().isOpen).toBe(true);
+    expect(useSearchStore.getState().isReplaceOpen).toBe(true);
+
+    // Delete first segment without confirm modal and undo via toast
+    act(() => {
+      lastVirtuosoProps.current.context.onDelete('1');
+    });
+    expect(useTranscriptStore.getState().segments).toHaveLength(1);
+    const toast = screen.getByRole('status');
+    expect(toast.textContent).toContain('editor.deleted_segment');
+
+    fireEvent.click(screen.getByRole('button', { name: 'editor.undo' }));
+    expect(useTranscriptStore.getState().segments).toHaveLength(2);
+
+    // Redo via Ctrl+Shift+Z, then Undo via Ctrl+Z
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: true });
+    expect(useTranscriptStore.getState().segments).toHaveLength(1);
+
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(useTranscriptStore.getState().segments).toHaveLength(2);
+
+    document.body.removeChild(wrapper);
+  });
+
+  it('skips updateSegment on cancel or unchanged save, and navigates on save-and-navigate', () => {
+    const originalSegments = [
+      { id: '1', start: 0, end: 1, text: 'Hello <b>world</b>', isFinal: true },
+      { id: '2', start: 1, end: 2, text: 'Next segment', isFinal: true },
+    ];
+    useTranscriptStore.setState({ segments: originalSegments, editingSegmentId: '1' });
+
+    render(<TranscriptEditor />);
+    const refAfterMount = useTranscriptStore.getState().segments;
+
+    // Cancel leaves segments untouched
+    act(() => {
+      lastVirtuosoProps.current.context.onCancel('1');
+    });
+    expect(useTranscriptStore.getState().editingSegmentId).toBeNull();
+    expect(useTranscriptStore.getState().segments).toBe(refAfterMount);
+
+    // Saving equivalent Lexical HTML leaves segments untouched
+    act(() => {
+      lastVirtuosoProps.current.context.onSave(
+        '1',
+        '<p><span style="white-space: pre-wrap;">Hello </span><strong>world</strong></p>'
+      );
+    });
+    expect(useTranscriptStore.getState().segments).toBe(refAfterMount);
+
+    // Save and navigate moves editing focus to segment 2
+    act(() => {
+      lastVirtuosoProps.current.context.onSaveAndNavigate('1', '<p>Updated text</p>', 'next');
+    });
+    expect(useTranscriptStore.getState().segments[0].text).toBe('<p>Updated text</p>');
+    expect(useTranscriptStore.getState().editingSegmentId).toBe('2');
   });
 });

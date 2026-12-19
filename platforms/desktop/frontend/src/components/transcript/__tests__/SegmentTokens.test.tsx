@@ -129,6 +129,64 @@ describe('SegmentTokens', () => {
     expect(mockOnSeek).toHaveBeenCalledWith(0);
   });
 
+  it('skips token seek on double click or non-empty text selection', () => {
+    render(<SegmentTokens segment={mockSegment} isActive={false} onSeek={mockOnSeek} />);
+
+    const token = screen.getByText('Hello');
+    fireEvent.click(token, { detail: 2 });
+    expect(mockOnSeek).not.toHaveBeenCalled();
+
+    const textNode = token.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 3);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    fireEvent.click(token, { detail: 1 });
+    expect(mockOnSeek).not.toHaveBeenCalled();
+  });
+
+  it('keeps individual timed tokens out of the Tab order', () => {
+    const { container } = render(
+      <SegmentTokens segment={mockSegment} isActive={false} onSeek={mockOnSeek} />
+    );
+
+    const root = getSegmentRoot(container);
+    expect(root.tabIndex).toBe(0);
+    const token = screen.getByText('Hello');
+    expect(token.tabIndex).toBe(-1);
+  });
+
+  it('preserves search highlights when edited or formatted text diverges from token timings', () => {
+    const matches: Match[] = [
+      { startIndex: 6, length: 5, globalIndex: 2, segmentId: 'seg-1', text: 'world' },
+    ];
+    const activeMatch = matches[0];
+
+    render(
+      <SegmentTokens
+        segment={{
+          ...mockSegment,
+          text: '<p>Hello <strong>world</strong>!</p>',
+        }}
+        isActive={false}
+        onSeek={mockOnSeek}
+        matches={matches}
+        activeMatch={activeMatch}
+        onMatchClick={mockOnMatchClick}
+      />
+    );
+
+    const highlighted = screen.getByText('world');
+    expect(highlighted.classList.contains('search-match-active')).toBe(true);
+    expect(highlighted.parentElement?.tagName).toBe('STRONG');
+
+    fireEvent.click(highlighted);
+    expect(mockOnMatchClick).toHaveBeenCalledWith(2);
+  });
+
   it('uses the standard custom tooltip for timed tokens on focus and hover', () => {
     vi.useFakeTimers();
     try {

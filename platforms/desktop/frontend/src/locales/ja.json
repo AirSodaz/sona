@@ -628,7 +628,15 @@
     "code": "コード",
     "split_segment": "分割セグメント",
     "locate_playing": "再生中のセグメントを表示",
-    "follow_bottom": "一番下までスクロールして追従を再開"
+    "follow_bottom": "一番下までスクロールして追従を再開",
+    "locked_merge_different_speaker": "話者が異なるセグメントは結合できません",
+    "editing_shortcuts_hint": "Enter 保存 · Shift+Enter 分割 · {{mod}}+Enter 次へ · Esc キャンセル",
+    "split_unavailable_hint": "分割するにはカーソルをテキスト内に置いてください",
+    "deleted_segment": "セグメントを削除しました",
+    "merged_segments": "セグメントを結合しました",
+    "split_segment_action": "セグメントを分割しました",
+    "action_edit_segment": "セグメントを編集しました",
+    "action_edit_translation": "翻訳を編集しました"
   },
   "export": {
     "button": "エクスポート",
@@ -3313,7 +3321,15 @@
     "placeholder": "トランスクリプトで検索...",
     "previous": "前回の試合",
     "next": "次の試合",
-    "close": "閉じる"
+    "close": "閉じる",
+    "toggle_replace": "置換の表示を切り替え",
+    "case_sensitive": "大文字と小文字を区別",
+    "include_translation": "翻訳も含める",
+    "replace_placeholder": "置換後の文字列...",
+    "replace": "置換",
+    "replace_all": "すべて置換",
+    "replaced_one": "1件置換しました",
+    "replaced_all": "{{count}}件置換しました"
   },
   "first_run": {
     "badge": "初回実行時のセットアップ",

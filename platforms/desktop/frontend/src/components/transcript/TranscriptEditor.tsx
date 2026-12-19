@@ -3,20 +3,31 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import { useStore } from 'zustand';
+import { useBoundSessionId } from '../../contexts/TranscriptSessionContext';
 import { useTranscriptScrollFollow } from '../../hooks/useTranscriptScrollFollow';
 import { useTranscriptUIState } from '../../hooks/useTranscriptUIState';
 import { resolveCurrentSessionAudioPath } from '../../services/sessionAudioService';
-import { useDialogStore } from '../../stores/dialogStore';
+import { isAnyDialogOpen } from '../../stores/dialogStore';
 import { useSearchStore } from '../../stores/searchStore';
+import { useTranscriptEditHistoryStore } from '../../stores/transcriptEditHistoryStore';
 import { useTranscriptPlaybackStore } from '../../stores/transcriptPlaybackStore';
+import { setPendingEditorCaret } from '../../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
 import { areSpeakerTagsEqual } from '../../types/speakerNormalization';
 import type { TranscriptSegment } from '../../types/transcript';
+import {
+  countTranscriptWords,
+  hasTranscriptHtmlChanged,
+  replaceAllInHtml,
+  replaceRangeInHtml,
+} from '../../utils/transcriptEditorUtils';
 import { EditorToolbar } from '../EditorToolbar';
 import { PlusCircleIcon } from '../Icons';
 import { SearchUI } from '../SearchUI';
+import { EditorUndoToast } from './EditorUndoToast';
 import { EnrollSpeakerSampleModal } from './EnrollSpeakerSampleModal';
-import { SegmentItem } from './SegmentItem';
+import type { EditorInitialCaret } from './SegmentEditor';
+import { type MergeDisabledReason, SegmentItem } from './SegmentItem';
 import { TranscriptAnticipationIndicator } from './TranscriptAnticipationIndicator';
 import { TranscriptScrollFollowBadge } from './TranscriptScrollFollowBadge';
 import { TranscriptUIContext } from './TranscriptUIContext';
@@ -41,8 +52,10 @@ function TranscriptListFooter(): React.JSX.Element {
 /** Context passed to virtualized list items via Virtuoso. */
 interface TranscriptContext {
   onSeek: (time: number) => void;
-  onEdit: (id: string) => void;
+  onEdit: (id: string, caret?: EditorInitialCaret) => void;
   onSave: (id: string, text: string) => void;
+  onSaveAndNavigate: (id: string, text: string, direction: 'next' | 'prev') => void;
+  onCancel: (id: string) => void;
   onSaveTranslation: (id: string, translation: string) => void;
   onDelete: (id: string) => void;
   onMergeWithNext: (id: string) => void;
@@ -56,6 +69,48 @@ interface TranscriptEditorProps {
   isActive?: boolean;
 }
 
+function isFocusedInEditorShell(activeElement: Element | null): boolean {
+  if (!activeElement || activeElement === document.body) {
+    return true;
+  }
+  if (!(activeElement instanceof HTMLElement)) {
+    return false;
+  }
+  return Boolean(
+    activeElement.closest('.projects-detail-pane') || activeElement.closest('.panel-right')
+  );
+}
+
+function replaceAllInPlainText(
+  text: string,
+  query: string,
+  replacement: string,
+  caseSensitive: boolean
+): { text: string; count: number } {
+  if (!text || !query) return { text, count: 0 };
+  const haystack = caseSensitive ? text : text.toLowerCase();
+  const needle = caseSensitive ? query : query.toLowerCase();
+
+  let count = 0;
+  let cursor = 0;
+  let result = '';
+
+  while (cursor <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, cursor);
+    if (idx === -1) break;
+    result += text.slice(cursor, idx) + replacement;
+    cursor = idx + needle.length;
+    count++;
+  }
+
+  if (count === 0) {
+    return { text, count: 0 };
+  }
+
+  result += text.slice(cursor);
+  return { text: result, count };
+}
+
 /**
  * Editor component for displaying and managing transcript segments.
  *
@@ -66,12 +121,14 @@ interface TranscriptEditorProps {
  */
 export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): React.JSX.Element {
   const { t } = useTranslation();
-  const { confirm } = useDialogStore();
+  const boundSessionId = useBoundSessionId();
   const virtuosoRef = useRef<VirtuosoHandle>(null);
 
   const segments = useTranscriptSessionStore((state) => state.segments);
+  const sourceHistoryId = useTranscriptSessionStore((state) => state.sourceHistoryId);
   const editingSegmentId = useTranscriptSessionStore((state) => state.editingSegmentId);
   const setEditingSegmentId = useTranscriptSessionStore((state) => state.setEditingSegmentId);
+  const setSegments = useTranscriptSessionStore((state) => state.setSegments);
   const updateSegment = useTranscriptSessionStore((state) => state.updateSegment);
   const deleteSegment = useTranscriptSessionStore((state) => state.deleteSegment);
   const mergeSegments = useTranscriptSessionStore((state) => state.mergeSegments);
@@ -99,12 +156,75 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     setResolvedAudioPath(audioPath);
     setEnrollTargetSegment(segment);
   }, []);
-  // Keep a ref to segments to make callbacks stable where needed
+
+  // Keep refs to live values so Virtuoso item callbacks remain stable
   const segmentsRef = useRef(segments);
+  const editingSegmentIdRef = useRef(editingSegmentId);
+  const sourceHistoryIdRef = useRef(sourceHistoryId);
 
   useEffect(() => {
     segmentsRef.current = segments;
   }, [segments]);
+
+  useEffect(() => {
+    editingSegmentIdRef.current = editingSegmentId;
+  }, [editingSegmentId]);
+
+  useEffect(() => {
+    sourceHistoryIdRef.current = sourceHistoryId;
+  }, [sourceHistoryId]);
+
+  const pushHistorySnapshot = useCallback(
+    (
+      labelKey: string,
+      labelDefault: string,
+      options?: { showToast?: boolean; labelParams?: Record<string, string | number> }
+    ) => {
+      useTranscriptEditHistoryStore.getState().pushSnapshot(
+        boundSessionId,
+        sourceHistoryIdRef.current,
+        {
+          segments: segmentsRef.current,
+          editingSegmentId: editingSegmentIdRef.current,
+          labelKey,
+          labelDefault,
+          labelParams: options?.labelParams,
+        },
+        { showToast: options?.showToast }
+      );
+    },
+    [boundSessionId]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (isDocumentLocked) return;
+    const entry = useTranscriptEditHistoryStore
+      .getState()
+      .popUndo(
+        boundSessionId,
+        sourceHistoryIdRef.current,
+        segmentsRef.current,
+        editingSegmentIdRef.current
+      );
+    if (!entry) return;
+    setSegments(entry.segments);
+    setEditingSegmentId(entry.editingSegmentId);
+  }, [boundSessionId, isDocumentLocked, setEditingSegmentId, setSegments]);
+
+  const handleRedo = useCallback(() => {
+    if (isDocumentLocked) return;
+    const entry = useTranscriptEditHistoryStore
+      .getState()
+      .popRedo(
+        boundSessionId,
+        sourceHistoryIdRef.current,
+        segmentsRef.current,
+        editingSegmentIdRef.current
+      );
+    if (!entry) return;
+    setSegments(entry.segments);
+    setEditingSegmentId(entry.editingSegmentId);
+  }, [boundSessionId, isDocumentLocked, setEditingSegmentId, setSegments]);
 
   // Unified scroll follow: streaming output auto-scroll + playback active centering
   const { detachMode, resumeFollow, atBottomStateChange, onUserInteraction, scrollerRef } =
@@ -122,79 +242,134 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
   );
 
   const handleEdit = useCallback(
-    (id: string) => {
+    (id: string, caret: EditorInitialCaret = 'end') => {
       if (isDocumentLocked) return;
+      setPendingEditorCaret(id, caret);
       setEditingSegmentId(id);
     },
     [isDocumentLocked, setEditingSegmentId]
   );
 
+  const commitSegmentText = useCallback(
+    (id: string, text: string) => {
+      const current = segmentsRef.current.find((segment) => segment.id === id);
+      if (!current) return;
+      if (!hasTranscriptHtmlChanged(current.text, text)) {
+        return;
+      }
+      pushHistorySnapshot('editor.action_edit_segment', 'Segment edited');
+      updateSegment(id, { text });
+    },
+    [pushHistorySnapshot, updateSegment]
+  );
+
   const handleSave = useCallback(
     (id: string, text: string) => {
-      updateSegment(id, { text });
+      commitSegmentText(id, text);
       setEditingSegmentId(null);
     },
-    [setEditingSegmentId, updateSegment]
+    [commitSegmentText, setEditingSegmentId]
+  );
+
+  const handleSaveAndNavigate = useCallback(
+    (id: string, text: string, direction: 'next' | 'prev') => {
+      commitSegmentText(id, text);
+      if (isDocumentLocked) {
+        setEditingSegmentId(null);
+        return;
+      }
+
+      const currentSegments = segmentsRef.current;
+      const currentIndex = currentSegments.findIndex((segment) => segment.id === id);
+      if (currentIndex === -1) {
+        setEditingSegmentId(null);
+        return;
+      }
+
+      const step = direction === 'next' ? 1 : -1;
+      for (let i = currentIndex + step; i >= 0 && i < currentSegments.length; i += step) {
+        const candidate = currentSegments[i];
+        if (candidate.isFinal) {
+          setPendingEditorCaret(candidate.id, direction === 'next' ? 'start' : 'end');
+          setEditingSegmentId(candidate.id);
+          virtuosoRef.current?.scrollToIndex({
+            index: i,
+            align: 'center',
+            behavior: 'smooth',
+          });
+          return;
+        }
+      }
+
+      setEditingSegmentId(null);
+    },
+    [commitSegmentText, isDocumentLocked, setEditingSegmentId]
+  );
+
+  const handleCancel = useCallback(
+    (_id: string) => {
+      setEditingSegmentId(null);
+    },
+    [setEditingSegmentId]
   );
 
   const handleSaveTranslation = useCallback(
     (id: string, translation: string) => {
       if (isDocumentLocked) return;
+      const current = segmentsRef.current.find((segment) => segment.id === id);
+      if (!current) return;
+      const previous = (current.translation ?? '').trim();
+      if (translation === previous && !current.draftTranslation) {
+        return;
+      }
+      pushHistorySnapshot('editor.action_edit_translation', 'Translation edited');
       updateSegment(id, { translation, draftTranslation: undefined });
     },
-    [isDocumentLocked, updateSegment]
+    [isDocumentLocked, pushHistorySnapshot, updateSegment]
   );
 
   const handleDelete = useCallback(
-    async (id: string) => {
+    (id: string) => {
       if (isDocumentLocked) return;
-      const confirmed = await confirm(
-        t('editor.delete_confirm_message', {
-          defaultValue: 'Are you sure you want to delete this segment?',
-        }),
-        {
-          title: t('editor.delete_confirm_title', { defaultValue: 'Confirm Delete' }),
-          variant: 'warning',
-        }
-      );
-
-      if (confirmed) {
-        deleteSegment(id);
-      }
+      const exists = segmentsRef.current.some((segment) => segment.id === id);
+      if (!exists) return;
+      pushHistorySnapshot('editor.deleted_segment', 'Segment deleted', { showToast: true });
+      deleteSegment(id);
     },
-    [t, confirm, deleteSegment, isDocumentLocked]
+    [deleteSegment, isDocumentLocked, pushHistorySnapshot]
   );
 
   const handleMergeWithNext = useCallback(
-    async (id: string) => {
+    (id: string) => {
       if (isDocumentLocked) return;
-      const confirmed = await confirm(
-        t('editor.merge_confirm_message', {
-          defaultValue: 'Merge this segment with the next one?',
-        }),
-        {
-          title: t('editor.merge_confirm_title', { defaultValue: 'Confirm Merge' }),
-          variant: 'info',
-        }
-      );
-
-      if (confirmed) {
-        const currentSegments = segmentsRef.current;
-        const index = currentSegments.findIndex((s) => s.id === id);
-        if (index !== -1 && index < currentSegments.length - 1) {
-          mergeSegments(id, currentSegments[index + 1].id);
-        }
+      const currentSegments = segmentsRef.current;
+      const index = currentSegments.findIndex((s) => s.id === id);
+      if (index === -1 || index >= currentSegments.length - 1) return;
+      const current = currentSegments[index];
+      const next = currentSegments[index + 1];
+      if (
+        !current.isFinal ||
+        !next.isFinal ||
+        !areSpeakerTagsEqual(current.speaker, next.speaker)
+      ) {
+        return;
       }
+      pushHistorySnapshot('editor.merged_segments', 'Segments merged', { showToast: true });
+      mergeSegments(id, next.id);
     },
-    [confirm, isDocumentLocked, mergeSegments, t]
+    [isDocumentLocked, mergeSegments, pushHistorySnapshot]
   );
 
   const handleSplit = useCallback(
     (id: string, leftText: string, rightText: string) => {
       if (isDocumentLocked) return;
-      splitTranscriptSegment(id, leftText, rightText);
+      pushHistorySnapshot('editor.split_segment_action', 'Segment split');
+      const newSegmentId = splitTranscriptSegment(id, leftText, rightText);
+      if (newSegmentId) {
+        setPendingEditorCaret(newSegmentId, 'start');
+      }
     },
-    [isDocumentLocked, splitTranscriptSegment]
+    [isDocumentLocked, pushHistorySnapshot, splitTranscriptSegment]
   );
 
   // Stable context for Virtuoso items (callbacks only)
@@ -203,6 +378,8 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       onSeek: handleSeek,
       onEdit: handleEdit,
       onSave: handleSave,
+      onSaveAndNavigate: handleSaveAndNavigate,
+      onCancel: handleCancel,
       onSaveTranslation: handleSaveTranslation,
       onDelete: handleDelete,
       onMergeWithNext: handleMergeWithNext,
@@ -214,6 +391,8 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       handleSeek,
       handleEdit,
       handleSave,
+      handleSaveAndNavigate,
+      handleCancel,
       handleDelete,
       handleMergeWithNext,
       handleSplit,
@@ -228,6 +407,12 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       const previousSegment = index > 0 ? segmentsRef.current[index - 1] : null;
       const nextSegment =
         index < segmentsRef.current.length - 1 ? segmentsRef.current[index + 1] : null;
+      let mergeDisabledReason: MergeDisabledReason = null;
+      if (nextSegment && !nextSegment.isFinal) {
+        mergeDisabledReason = 'not-final';
+      } else if (nextSegment && !areSpeakerTagsEqual(segment.speaker, nextSegment.speaker)) {
+        mergeDisabledReason = 'different-speaker';
+      }
       return (
         <SegmentItem
           key={segment.id}
@@ -237,14 +422,13 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
             Boolean(segment.speaker) &&
             !areSpeakerTagsEqual(previousSegment?.speaker, segment.speaker)
           }
-          canMergeWithNext={
-            segment.isFinal &&
-            (!nextSegment ||
-              (nextSegment.isFinal && areSpeakerTagsEqual(segment.speaker, nextSegment.speaker)))
-          }
+          canMergeWithNext={segment.isFinal && mergeDisabledReason === null}
+          mergeDisabledReason={mergeDisabledReason}
           onSeek={context.onSeek}
           onEdit={context.onEdit}
           onSave={context.onSave}
+          onSaveAndNavigate={context.onSaveAndNavigate}
+          onCancel={context.onCancel}
           onSaveTranslation={context.onSaveTranslation}
           onDelete={context.onDelete}
           onMergeWithNext={context.onMergeWithNext}
@@ -274,54 +458,122 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     prevIsActiveRef.current = isActive;
   }, [isActive, isSearchOpen, closeSearch]);
 
+  const handleReplaceCurrent = useCallback(() => {
+    if (isDocumentLocked) return;
+    const { matches, currentMatchIndex, replaceQuery } = useSearchStore.getState();
+    const activeMatch = matches[currentMatchIndex];
+    if (!activeMatch) return;
+    const segment = segmentsRef.current.find((s) => s.id === activeMatch.segmentId);
+    if (!segment?.isFinal) return;
+
+    if (activeMatch.field === 'translation') {
+      if (!segment.translation) return;
+      const nextTranslation =
+        segment.translation.slice(0, activeMatch.startIndex) +
+        replaceQuery +
+        segment.translation.slice(activeMatch.startIndex + activeMatch.length);
+      if (nextTranslation === segment.translation) return;
+      pushHistorySnapshot('search.replaced_one', 'Match replaced');
+      updateSegment(segment.id, { translation: nextTranslation });
+      return;
+    }
+
+    const nextText = replaceRangeInHtml(
+      segment.text,
+      activeMatch.startIndex,
+      activeMatch.length,
+      replaceQuery
+    );
+    if (nextText === segment.text) return;
+    pushHistorySnapshot('search.replaced_one', 'Match replaced');
+    updateSegment(segment.id, { text: nextText });
+  }, [isDocumentLocked, pushHistorySnapshot, updateSegment]);
+
+  const handleReplaceAll = useCallback(() => {
+    if (isDocumentLocked) return;
+    const { query, replaceQuery, caseSensitive, includeTranslation } = useSearchStore.getState();
+    if (!query.trim()) return;
+
+    let totalReplaced = 0;
+    const nextSegments = segmentsRef.current.map((segment) => {
+      if (!segment.isFinal) return segment;
+      const textResult = replaceAllInHtml(segment.text, query, replaceQuery, caseSensitive);
+      const transResult =
+        includeTranslation && segment.translation
+          ? replaceAllInPlainText(segment.translation, query, replaceQuery, caseSensitive)
+          : { text: segment.translation, count: 0 };
+
+      const segmentCount = textResult.count + transResult.count;
+      if (segmentCount === 0) return segment;
+      totalReplaced += segmentCount;
+      return {
+        ...segment,
+        text: textResult.html,
+        translation: transResult.text,
+      };
+    });
+
+    if (totalReplaced === 0) return;
+    pushHistorySnapshot('search.replaced_all', 'Replaced {{count}} matches', {
+      showToast: true,
+      labelParams: { count: totalReplaced },
+    });
+    setSegments(nextSegments);
+  }, [isDocumentLocked, pushHistorySnapshot, setSegments]);
+
   useEffect(() => {
     if (!isActive) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'f') {
-        const activeElement = document.activeElement;
-        const isBodyFocus = activeElement === document.body;
-        if (
-          !isBodyFocus &&
-          (!(activeElement instanceof HTMLElement) ||
-            (!activeElement.closest('.projects-detail-pane') &&
-              !activeElement.closest('.panel-right')))
-        ) {
-          return;
-        }
+      const hasMod = e.ctrlKey || e.metaKey;
+      if (!hasMod) return;
 
+      const key = e.key.toLowerCase();
+      const activeElement = document.activeElement;
+
+      if (key === 'f' && !e.shiftKey && !e.altKey) {
+        if (!isFocusedInEditorShell(activeElement)) return;
         e.preventDefault();
-        openSearch();
+        openSearch({ replace: false });
+        return;
+      }
+
+      if (key === 'h' && !e.shiftKey && !e.altKey) {
+        if (!isFocusedInEditorShell(activeElement)) return;
+        e.preventDefault();
+        openSearch({ replace: true });
+        return;
+      }
+
+      if (isDocumentLocked || isAnyDialogOpen()) return;
+      if (
+        activeElement instanceof HTMLElement &&
+        (activeElement.tagName === 'INPUT' ||
+          activeElement.tagName === 'TEXTAREA' ||
+          activeElement.isContentEditable)
+      ) {
+        return;
+      }
+      if (!isFocusedInEditorShell(activeElement)) return;
+
+      if (key === 'z' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+
+      if (((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) && !e.altKey) {
+        e.preventDefault();
+        handleRedo();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isActive, openSearch]);
+  }, [handleRedo, handleUndo, isActive, isDocumentLocked, openSearch]);
 
-  // Calculate total words/characters
-  const wordCount = useMemo(() => {
-    if (!segments || segments.length === 0) return 0;
-
-    // Count CJK characters + words using Unicode properties
-    let count = 0;
-    for (const segment of segments) {
-      if (!segment.text) continue;
-      // \p{sc=Han} matches Chinese characters
-      // \p{sc=Hiragana} matches Hiragana
-      // \p{sc=Katakana} matches Katakana
-      // \p{sc=Hangul} matches Korean Hangul
-      // \p{L}+ matches a sequence of letters (words)
-      // \d+ matches a sequence of numbers
-      const matches = segment.text.match(
-        /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]|[\p{L}\d]+/gu
-      );
-      if (matches) {
-        count += matches.length;
-      }
-    }
-    return count;
-  }, [segments]);
+  // Calculate total words/characters ignoring HTML markup
+  const wordCount = useMemo(() => countTranscriptWords(segments), [segments]);
 
   const virtuosoComponents = useMemo(
     () => ({
@@ -352,6 +604,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       <div className="empty-state">
         <PlusCircleIcon />
         <p style={{ whiteSpace: 'pre-line' }}>{t('editor.empty_state')}</p>
+        {isActive && <EditorUndoToast onUndo={handleUndo} />}
       </div>
     );
   }
@@ -379,7 +632,14 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
           atBottomThreshold={60}
         />
       </TranscriptUIContext.Provider>
-      {isActive && <SearchUI />}
+      {isActive && (
+        <SearchUI
+          isDocumentLocked={isDocumentLocked}
+          onReplaceCurrent={handleReplaceCurrent}
+          onReplaceAll={handleReplaceAll}
+        />
+      )}
+      {isActive && <EditorUndoToast onUndo={handleUndo} />}
       <EnrollSpeakerSampleModal
         isOpen={Boolean(enrollTargetSegment)}
         onClose={() => setEnrollTargetSegment(null)}

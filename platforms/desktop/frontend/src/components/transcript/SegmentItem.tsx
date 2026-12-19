@@ -13,28 +13,42 @@ import { useTaskProjectId } from '../../services/task/taskProjectContext';
 import { useConfigStore } from '../../stores/configStore';
 import { useDialogStore } from '../../stores/dialogStore';
 import { getSegmentMatches, useSearchStore } from '../../stores/searchStore';
+import { getPendingEditorCaret } from '../../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
 import { DEFAULT_LLM_STATE, resolveSidecarKey } from '../../stores/transcriptSidecarState';
 import { useTranscriptSidecarStore } from '../../stores/transcriptSidecarStore';
 import type { TranscriptSegment } from '../../types/transcript';
 import { needsWordBoundarySpace } from '../../utils/cjkTypography';
 import { formatDisplayTime } from '../../utils/exportFormats';
+import { renderHighlightedPlainText } from '../../utils/searchHighlight';
+import { resolvePlainTextOffsetFromPoint } from '../../utils/transcriptEditorUtils';
 import { CheckIcon, CloseIcon, EditIcon, MergeIcon, TrashIcon } from '../Icons';
 import { IconButton } from '../ui/Button';
 import { Tooltip } from '../ui/Tooltip';
-import { SegmentEditor } from './SegmentEditor';
+import { type EditorInitialCaret, SegmentEditor } from './SegmentEditor';
 import { SegmentTimestamp } from './SegmentTimestamp';
 import { SegmentTokens } from './SegmentTokens';
 import { TranscriptUIContext } from './TranscriptUIContext';
+
+export type MergeDisabledReason = 'not-final' | 'different-speaker' | null;
+
+const isMacPlatform =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+const MOD_LABEL = isMacPlatform ? 'Cmd' : 'Ctrl';
+
 /** Props for SegmentItem component. */
 export interface SegmentItemProps {
   segment: TranscriptSegment;
   index: number;
   showSpeakerLabel?: boolean;
   canMergeWithNext?: boolean;
+  mergeDisabledReason?: MergeDisabledReason;
+  initialCaret?: EditorInitialCaret;
   onSeek: (time: number) => void;
-  onEdit: (id: string) => void;
+  onEdit: (id: string, caret?: EditorInitialCaret) => void;
   onSave: (id: string, text: string) => void;
+  onSaveAndNavigate?: (id: string, text: string, direction: 'next' | 'prev') => void;
+  onCancel?: (id: string) => void;
   onSaveTranslation?: (id: string, translation: string) => void;
   onDelete: (id: string) => void;
   onMergeWithNext: (id: string) => void;
@@ -52,9 +66,13 @@ export function SegmentItem({
   index,
   showSpeakerLabel = false,
   canMergeWithNext = true,
+  mergeDisabledReason = null,
+  initialCaret = 'end',
   onSeek,
   onEdit,
   onSave,
+  onSaveAndNavigate,
+  onCancel,
   onSaveTranslation,
   onDelete,
   onMergeWithNext,
@@ -113,7 +131,26 @@ export function SegmentItem({
   const [isEditingTranslation, setIsEditingTranslation] = useState(false);
   const [translationDraft, setTranslationDraft] = useState('');
   const translationInputRef = useRef<HTMLTextAreaElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const isTranslationActionClickedRef = useRef(false);
+  const isWindowBlurredRef = useRef(false);
+
+  useEffect(() => {
+    const handleWindowBlur = (event: Event) => {
+      if (event.target === window) {
+        isWindowBlurredRef.current = true;
+      }
+    };
+    const handleWindowFocus = () => {
+      isWindowBlurredRef.current = false;
+    };
+    window.addEventListener('blur', handleWindowBlur, true);
+    window.addEventListener('focus', handleWindowFocus);
+    return () => {
+      window.removeEventListener('blur', handleWindowBlur, true);
+      window.removeEventListener('focus', handleWindowFocus);
+    };
+  }, []);
 
   useEffect(() => {
     if (isLocked && isEditingTranslation) {
@@ -145,14 +182,18 @@ export function SegmentItem({
   const handleSaveTranslation = useCallback(
     (text: string) => {
       const trimmed = text.trim();
-      if (onSaveTranslation) {
-        onSaveTranslation(segment.id, trimmed);
-      } else {
-        updateSegment(segment.id, { translation: trimmed, draftTranslation: undefined });
+      const previous = (segment.translation ?? '').trim();
+      const hasChange = trimmed !== previous || Boolean(segment.draftTranslation);
+      if (hasChange) {
+        if (onSaveTranslation) {
+          onSaveTranslation(segment.id, trimmed);
+        } else {
+          updateSegment(segment.id, { translation: trimmed, draftTranslation: undefined });
+        }
       }
       setIsEditingTranslation(false);
     },
-    [onSaveTranslation, segment.id, updateSegment]
+    [onSaveTranslation, segment.draftTranslation, segment.id, segment.translation, updateSegment]
   );
 
   const handleCancelTranslation = useCallback(() => {
@@ -171,6 +212,9 @@ export function SegmentItem({
 
   const handleTranslationKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.nativeEvent.isComposing) {
+        return;
+      }
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -187,17 +231,32 @@ export function SegmentItem({
     [handleSaveTranslation, handleCancelTranslation, translationDraft]
   );
 
-  const handleTranslationBlur = useCallback(() => {
-    if (isTranslationActionClickedRef.current) {
-      return;
-    }
-    handleSaveTranslation(translationDraft);
-  }, [handleSaveTranslation, translationDraft]);
+  const handleTranslationBlur = useCallback(
+    (e: React.FocusEvent<HTMLTextAreaElement>) => {
+      if (isTranslationActionClickedRef.current || isWindowBlurredRef.current) {
+        return;
+      }
+      const nextTarget = e.relatedTarget;
+      if (
+        nextTarget instanceof HTMLElement &&
+        nextTarget.closest('.audio-player, .search-ui-container')
+      ) {
+        return;
+      }
+      handleSaveTranslation(translationDraft);
+    },
+    [handleSaveTranslation, translationDraft]
+  );
 
   // Search matches
   // Optimize: Select only what we need to avoid re-renders on every store change
   const matches = useSearchStore(
     useShallow((state) => getSegmentMatches(state.matches, segment.id))
+  );
+  const textMatches = useMemo(() => matches.filter((m) => m.field !== 'translation'), [matches]);
+  const translationMatches = useMemo(
+    () => matches.filter((m) => m.field === 'translation'),
+    [matches]
   );
   const setActiveMatch = useSearchStore(useCallback((state) => state.setActiveMatch, []));
 
@@ -212,6 +271,9 @@ export function SegmentItem({
       [segment.id]
     )
   );
+  const activeTextMatch = activeMatch && activeMatch.field !== 'translation' ? activeMatch : null;
+  const activeTranslationMatch =
+    activeMatch && activeMatch.field === 'translation' ? activeMatch : null;
 
   // Local state stores HTML for the editor
   const [isSpeakerMenuOpen, setIsSpeakerMenuOpen] = useState(false);
@@ -249,16 +311,26 @@ export function SegmentItem({
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [isSpeakerMenuOpen]);
 
-  function handleTextClick(): void {
-    if (!isEditing) {
-      onSeek(segment.start);
+  function handleTextClick(e: React.MouseEvent): void {
+    if (isEditing || e.detail >= 2) {
+      return;
     }
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.toString().length > 0) {
+      return;
+    }
+    onSeek(segment.start);
   }
 
   function handleTextDoubleClick(e: React.MouseEvent): void {
     if (!isEditing && !isLocked) {
       e.stopPropagation();
-      onEdit(segment.id);
+      const targetRoot =
+        contentRef.current?.querySelector<HTMLElement>('.segment-text') ?? contentRef.current;
+      const offset = targetRoot
+        ? resolvePlainTextOffsetFromPoint(targetRoot, e.clientX, e.clientY)
+        : null;
+      onEdit(segment.id, offset ?? 'end');
     }
   }
 
@@ -266,8 +338,20 @@ export function SegmentItem({
     onSave(segment.id, text);
   }
 
+  function handleSaveAndNavigate(text: string, direction: 'next' | 'prev'): void {
+    if (onSaveAndNavigate) {
+      onSaveAndNavigate(segment.id, text, direction);
+    } else {
+      onSave(segment.id, text);
+    }
+  }
+
   function handleCancel(): void {
-    onSave(segment.id, segment.text);
+    if (onCancel) {
+      onCancel(segment.id);
+    } else {
+      onSave(segment.id, segment.text);
+    }
   }
 
   function handleSplitSegment(leftText: string, rightText: string): void {
@@ -539,25 +623,38 @@ export function SegmentItem({
         <SegmentTimestamp start={segment.start} onSeek={onSeek} />
 
         <div
+          ref={contentRef}
           className="segment-content"
           onClick={handleTextClick}
           onDoubleClick={handleTextDoubleClick}
         >
           {isEditing ? (
-            <SegmentEditor
-              segmentId={segment.id}
-              initialHtml={segment.text}
-              onSave={handleSave}
-              onCancel={handleCancel}
-              onSplit={handleSplitSegment}
-            />
+            <>
+              <SegmentEditor
+                segmentId={segment.id}
+                initialHtml={segment.text}
+                initialCaret={
+                  initialCaret !== 'end' ? initialCaret : getPendingEditorCaret(segment.id, 'end')
+                }
+                onSave={handleSave}
+                onSaveAndNavigate={handleSaveAndNavigate}
+                onCancel={handleCancel}
+                onSplit={handleSplitSegment}
+              />
+              <div className="segment-editing-hint" aria-hidden="true">
+                {t('editor.editing_shortcuts_hint', {
+                  mod: MOD_LABEL,
+                  defaultValue: `Enter save · Shift+Enter split · ${MOD_LABEL}+Enter next · Esc cancel`,
+                })}
+              </div>
+            </>
           ) : (
             <SegmentTokens
               segment={segment}
               isActive={isActive}
               onSeek={onSeek}
-              matches={matches}
-              activeMatch={activeMatch}
+              matches={textMatches}
+              activeMatch={activeTextMatch}
               onMatchClick={setActiveMatch}
               onEditTranslation={!isLocked ? handleStartTranslationEdit : undefined}
               onEnrollSample={showEnrollAction ? () => onEnrollSample?.(segment) : undefined}
@@ -639,7 +736,16 @@ export function SegmentItem({
                   }
                 }}
               >
-                <span className="segment-translation-text">{segment.translation}</span>
+                <span className="segment-translation-text">
+                  {translationMatches.length > 0
+                    ? renderHighlightedPlainText(
+                        segment.translation ?? '',
+                        translationMatches,
+                        activeTranslationMatch,
+                        setActiveMatch
+                      )
+                    : segment.translation}
+                </span>
                 {segment.draftTranslation && (
                   <>
                     {needsWordBoundarySpace(segment.translation, segment.draftTranslation)
@@ -704,7 +810,11 @@ export function SegmentItem({
                   : isDocumentLocked
                     ? t('editor.locked_processing', { defaultValue: 'Processing...' })
                     : !canMergeWithNext
-                      ? t('editor.locked_merge_not_final')
+                      ? mergeDisabledReason === 'different-speaker'
+                        ? t('editor.locked_merge_different_speaker', {
+                            defaultValue: 'Cannot merge segments with different speakers',
+                          })
+                        : t('editor.locked_merge_not_final')
                       : t('editor.merge_tooltip')
               }
               aria-label={t('editor.merge_label', { time: formatDisplayTime(segment.start) })}

@@ -628,7 +628,15 @@
     "code": "行內程式碼",
     "split_segment": "拆分段落",
     "locate_playing": "定位至正在播放段落",
-    "follow_bottom": "回到最底並恢復跟隨"
+    "follow_bottom": "回到最底並恢復跟隨",
+    "locked_merge_different_speaker": "說話者不同的分段無法合併",
+    "editing_shortcuts_hint": "Enter 儲存 · Shift+Enter 拆分 · {{mod}}+Enter 下一段 · Esc 取消",
+    "split_unavailable_hint": "請將游標置於文字中間後再拆分",
+    "deleted_segment": "已刪除分段",
+    "merged_segments": "已合併分段",
+    "split_segment_action": "已拆分分段",
+    "action_edit_segment": "已編輯分段",
+    "action_edit_translation": "已編輯譯文"
   },
   "export": {
     "button": "匯出",
@@ -3313,7 +3321,15 @@
     "placeholder": "在轉錄中查找...",
     "previous": "上一個匹配項",
     "next": "下一個匹配項",
-    "close": "關閉"
+    "close": "關閉",
+    "toggle_replace": "展開或收合取代",
+    "case_sensitive": "區分大小寫",
+    "include_translation": "包含譯文",
+    "replace_placeholder": "取代為...",
+    "replace": "取代",
+    "replace_all": "全部取代",
+    "replaced_one": "已取代 1 處",
+    "replaced_all": "已取代 {{count}} 處"
   },
   "first_run": {
     "badge": "首次執行設定",

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { getSegmentMatches, type Match } from '../searchStore';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { getSegmentMatches, type Match, useSearchStore } from '../searchStore';
 
 describe('getSegmentMatches', () => {
   it('groups matches in their original order and reuses the index', () => {
@@ -18,5 +18,62 @@ describe('getSegmentMatches', () => {
     const updated = [matches[1]];
     expect(getSegmentMatches(updated, 'a')).toEqual([]);
     expect(getSegmentMatches(updated, 'b')).toEqual([matches[1]]);
+  });
+});
+
+describe('useSearchStore.performSearch', () => {
+  beforeEach(() => {
+    useSearchStore.setState({
+      isOpen: true,
+      query: '',
+      replaceQuery: '',
+      isReplaceOpen: false,
+      caseSensitive: false,
+      includeTranslation: false,
+      matches: [],
+      currentMatchIndex: -1,
+    });
+  });
+
+  it('finds non-overlapping matches only', () => {
+    useSearchStore.setState({ query: 'aa' });
+    useSearchStore
+      .getState()
+      .performSearch([{ id: '1', start: 0, end: 1, text: 'aaa', isFinal: true }]);
+
+    expect(useSearchStore.getState().matches).toHaveLength(1);
+    expect(useSearchStore.getState().matches[0].startIndex).toBe(0);
+  });
+
+  it('respects case sensitivity and includeTranslation options', () => {
+    const segments = [
+      { id: '1', start: 0, end: 1, text: 'Hello hello', translation: '你好 Hello', isFinal: true },
+    ];
+
+    useSearchStore.setState({ query: 'Hello', caseSensitive: true, includeTranslation: true });
+    useSearchStore.getState().performSearch(segments);
+
+    expect(useSearchStore.getState().matches).toEqual([
+      { segmentId: '1', startIndex: 0, length: 5, text: 'Hello', globalIndex: 0, field: 'text' },
+      {
+        segmentId: '1',
+        startIndex: 3,
+        length: 5,
+        text: 'Hello',
+        globalIndex: 1,
+        field: 'translation',
+      },
+    ]);
+  });
+
+  it('clamps currentMatchIndex when preserveIndex is enabled', () => {
+    useSearchStore.setState({ query: 'foo', currentMatchIndex: 2 });
+    useSearchStore
+      .getState()
+      .performSearch([{ id: '1', start: 0, end: 1, text: 'foo bar foo', isFinal: true }], {
+        preserveIndex: true,
+      });
+
+    expect(useSearchStore.getState().currentMatchIndex).toBe(1);
   });
 });

@@ -126,28 +126,172 @@ describe('SegmentEditor', () => {
 
   it('calls onSplit on Shift+Enter', async () => {
     const { input } = renderEditor();
-    await waitFor(() => {
-      expect(getActiveEditor()).toBeTruthy();
+    const editor = await waitFor(() => getActiveEditor()!);
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        editor.update(
+          () => {
+            const text = $getRoot().getFirstDescendant();
+            if ($isTextNode(text)) text.select(5, 5);
+          },
+          { onUpdate: resolve }
+        )
+      );
     });
-    // Focus and set cursor at middle of text
-    input.focus();
-    const textSpan = input.querySelector('[data-lexical-text="true"]');
-    const textNode = textSpan?.firstChild;
-    if (
-      textNode &&
-      textNode.nodeType === Node.TEXT_NODE &&
-      textNode.textContent &&
-      textNode.textContent.length > 5
-    ) {
-      const range = document.createRange();
-      range.setStart(textNode, 5);
-      range.collapse(true);
-      const sel = window.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(range);
-    }
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     expect(onSplit).toHaveBeenCalledOnce();
+    const [leftHtml, rightHtml] = vi.mocked(onSplit).mock.calls[0];
+    expect(leftHtml).toContain('Hello');
+    expect(rightHtml).toContain('world');
+  });
+
+  it('does not split at the start or end of a segment', async () => {
+    const { input } = renderEditor();
+    const editor = await waitFor(() => getActiveEditor()!);
+
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        editor.update(
+          () => {
+            $getRoot().selectStart();
+          },
+          { onUpdate: resolve }
+        )
+      );
+    });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(onSplit).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        editor.update(
+          () => {
+            $getRoot().selectEnd();
+          },
+          { onUpdate: resolve }
+        )
+      );
+    });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(onSplit).not.toHaveBeenCalled();
+  });
+
+  it('auto-focuses on mount and respects initialCaret placement', async () => {
+    const result = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-start"
+          initialHtml="Hello world"
+          initialCaret="start"
+          onSave={onSave}
+          onCancel={onCancel}
+          onSplit={onSplit}
+        />
+      </ContextMenuProvider>
+    );
+    const input = result.container.querySelector('[contenteditable="true"]') as HTMLDivElement;
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    const editor = await waitFor(() => getActiveEditor()!);
+    await waitFor(() =>
+      editor.getEditorState().read(() => {
+        const selection = $getSelection();
+        expect($isRangeSelection(selection) && selection.anchor.offset === 0).toBe(true);
+      })
+    );
+    result.unmount();
+
+    const offsetResult = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-mid"
+          initialHtml="Hello world"
+          initialCaret={5}
+          onSave={onSave}
+          onCancel={onCancel}
+          onSplit={onSplit}
+        />
+      </ContextMenuProvider>
+    );
+    const offsetEditor = await waitFor(() => getActiveEditor()!);
+    await waitFor(() =>
+      offsetEditor.getEditorState().read(() => {
+        const selection = $getSelection();
+        expect($isRangeSelection(selection) && selection.anchor.offset === 5).toBe(true);
+      })
+    );
+    offsetResult.unmount();
+  });
+
+  it('ignores Enter, Shift+Enter, Ctrl+Enter, and Escape during IME composition', async () => {
+    const onSaveAndNavigate = vi.fn();
+    const result = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-ime"
+          initialHtml="Hello world"
+          onSave={onSave}
+          onSaveAndNavigate={onSaveAndNavigate}
+          onCancel={onCancel}
+          onSplit={onSplit}
+        />
+      </ContextMenuProvider>
+    );
+    const input = result.container.querySelector('[contenteditable="true"]') as HTMLDivElement;
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true, isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true, isComposing: true });
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onSplit).not.toHaveBeenCalled();
+    expect(onSaveAndNavigate).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('calls onSaveAndNavigate on Ctrl/Cmd+Enter and Ctrl/Cmd+Shift+Enter', () => {
+    const onSaveAndNavigate = vi.fn();
+    const result = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-nav"
+          initialHtml="Hello world"
+          onSave={onSave}
+          onSaveAndNavigate={onSaveAndNavigate}
+          onCancel={onCancel}
+          onSplit={onSplit}
+        />
+      </ContextMenuProvider>
+    );
+    const input = result.container.querySelector('[contenteditable="true"]') as HTMLDivElement;
+
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(onSaveAndNavigate).toHaveBeenLastCalledWith(expect.any(String), 'next');
+
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true, shiftKey: true });
+    expect(onSaveAndNavigate).toHaveBeenLastCalledWith(expect.any(String), 'prev');
+  });
+
+  it('keeps editing open when focus moves to audio player or when window blurs', () => {
+    const { input } = renderEditor();
+    const audioPlayer = document.createElement('div');
+    audioPlayer.className = 'audio-player';
+    const playButton = document.createElement('button');
+    audioPlayer.appendChild(playButton);
+    document.body.appendChild(audioPlayer);
+
+    fireEvent.blur(input, { relatedTarget: playButton });
+    expect(onSave).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event('blur'));
+    fireEvent.blur(input);
+    expect(onSave).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event('focus'));
+    fireEvent.blur(input);
+    expect(onSave).toHaveBeenCalledOnce();
+
+    document.body.removeChild(audioPlayer);
   });
   it('toggles strikethrough formatting on Ctrl+Shift+S or Cmd+Shift+S', async () => {
     const { input } = renderEditor();

@@ -14,11 +14,15 @@ interface AudioShortcutsProps {
 /**
  * Hook to handle keyboard shortcuts for audio playback.
  *
- * Supported keys:
+ * Supported keys outside text inputs:
  * - Space/K: Play/Pause
  * - ArrowLeft/Right: Seek -/+ 5s
  * - ArrowUp/Down: Volume +/- 10%
  * - M: Mute toggle
+ *
+ * Supported Alt-modified keys while editing segments:
+ * - Alt+K: Play/Pause
+ * - Alt+ArrowLeft/Right: Seek -/+ 3s
  *
  * @param props - Dependencies required for shortcut handling.
  */
@@ -36,13 +40,53 @@ export function useAudioShortcuts({
       return;
     }
 
+    const togglePlayPause = (audio: HTMLAudioElement) => {
+      if (audio.paused) {
+        audio.play().catch(logger.error);
+        setIsPlaying(true);
+      } else {
+        audio.pause();
+        setIsPlaying(false);
+      }
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const audio = audioRef.current;
       if (!audio) return;
 
-      // Ignore if user is typing in an input or textarea
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      const target = e.target as HTMLElement | null;
+      const isTextTarget = Boolean(
+        target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      );
+
+      if (isTextTarget) {
+        const isSegmentEditorTarget = Boolean(
+          target &&
+            (target.isContentEditable || target.classList.contains('segment-translation-input'))
+        );
+        if (!isSegmentEditorTarget || !e.altKey || e.ctrlKey || e.metaKey) {
+          return;
+        }
+        if (e.code === 'KeyK' || e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          togglePlayPause(audio);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          seekTo(Math.max(0, audio.currentTime - 3));
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          seekTo(Math.min(audio.duration || 0, audio.currentTime + 3));
+          return;
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) {
         return;
       }
 
@@ -50,13 +94,7 @@ export function useAudioShortcuts({
         case ' ':
         case 'k': // YouTube style pause
           e.preventDefault();
-          if (audio.paused) {
-            audio.play().catch(logger.error);
-            setIsPlaying(true);
-          } else {
-            audio.pause();
-            setIsPlaying(false);
-          }
+          togglePlayPause(audio);
           break;
         case 'ArrowLeft':
           e.preventDefault();

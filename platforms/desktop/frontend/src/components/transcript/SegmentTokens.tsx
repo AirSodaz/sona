@@ -4,6 +4,7 @@ import type { Match } from '../../stores/searchStore';
 import { useTranscriptPlaybackStore } from '../../stores/transcriptPlaybackStore';
 import type { TranscriptSegment, TranscriptTimingUnit } from '../../types/transcript';
 import { formatDisplayTime } from '../../utils/exportFormats';
+import { renderHighlightedHtmlNodes } from '../../utils/searchHighlight';
 import { sanitizeTranscriptHtml } from '../../utils/transcriptTextUtils';
 import { useTooltipController } from '../ui/Tooltip';
 import { useReadonlySegmentContextMenu } from './context-menu/useReadonlySegmentContextMenu';
@@ -94,6 +95,11 @@ function doTimingUnitsMatchSegmentText(
 
   const timingText = alignedUnits.map((unit) => unit.text).join('');
   return timingText === segmentText;
+}
+
+function hasNonEmptySelection(): boolean {
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
 }
 
 /**
@@ -243,13 +249,18 @@ function TokenList({
                 key={tokenKey}
                 className={className}
                 role="button"
-                tabIndex={0}
+                tabIndex={-1}
                 data-token-key={tokenKey}
                 data-token-time={formatDisplayTime(tokenObj.start)}
                 aria-describedby={isTooltipTarget ? tooltipId : undefined}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onSeek(tokenObj.start);
+                  if (hasNonEmptySelection()) {
+                    return;
+                  }
+                  if (e.detail < 2) {
+                    onSeek(tokenObj.start);
+                  }
                   if (isMatch && matchIndex !== -1 && onMatchClick) {
                     onMatchClick(matchIndex);
                   }
@@ -269,6 +280,8 @@ function TokenList({
               />
             );
           })
+        ) : matches && matches.length > 0 ? (
+          <span>{renderHighlightedHtmlNodes(segmentText, matches, activeMatch, onMatchClick)}</span>
         ) : (
           // biome-ignore lint/security/noDangerouslySetInnerHtml: segmentText is sanitized via sanitizeTranscriptHtml
           <span dangerouslySetInnerHTML={{ __html: sanitizeTranscriptHtml(segmentText) }} />

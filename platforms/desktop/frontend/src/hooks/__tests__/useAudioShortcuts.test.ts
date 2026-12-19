@@ -1,0 +1,74 @@
+import { renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { useAudioShortcuts } from '../useAudioShortcuts';
+
+describe('useAudioShortcuts', () => {
+  function setup() {
+    const audio = {
+      paused: true,
+      currentTime: 10,
+      duration: 60,
+      play: vi.fn().mockResolvedValue(undefined),
+      pause: vi.fn(),
+    } as unknown as HTMLAudioElement;
+    const seekTo = vi.fn();
+    const setIsPlaying = vi.fn();
+    const setVolume = vi.fn();
+    const toggleMute = vi.fn();
+
+    renderHook(() =>
+      useAudioShortcuts({
+        audioRef: { current: audio },
+        seekTo,
+        setIsPlaying,
+        volume: 0.8,
+        setVolume,
+        toggleMute,
+      })
+    );
+
+    return { audio, seekTo, setIsPlaying, setVolume, toggleMute };
+  }
+
+  it('ignores plain playback keys inside contenteditable while allowing Alt+K and Alt+Arrows', () => {
+    const { audio, seekTo, setIsPlaying } = setup();
+    const editable = document.createElement('div');
+    editable.contentEditable = 'true';
+    Object.defineProperty(editable, 'isContentEditable', { configurable: true, value: true });
+    document.body.appendChild(editable);
+
+    editable.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }));
+    editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(seekTo).not.toHaveBeenCalled();
+
+    editable.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', altKey: true, bubbles: true })
+    );
+    expect(audio.play).toHaveBeenCalledOnce();
+    expect(setIsPlaying).toHaveBeenCalledWith(true);
+
+    editable.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true })
+    );
+    expect(seekTo).toHaveBeenLastCalledWith(7);
+
+    editable.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true })
+    );
+    expect(seekTo).toHaveBeenLastCalledWith(13);
+
+    document.body.removeChild(editable);
+  });
+
+  it('ignores regular shortcuts when Ctrl/Cmd/Alt modifiers are held outside inputs', () => {
+    const { audio, toggleMute } = setup();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', metaKey: true }));
+
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(toggleMute).not.toHaveBeenCalled();
+  });
+});
