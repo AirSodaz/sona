@@ -63,8 +63,8 @@ function createSessionActionsForSession(sessionId: string): SessionStoreActions 
     patchSegmentTranslations: (updates) =>
       useTranscriptStore.getState().patchSegmentTranslationsForSession(sessionId, updates),
     deleteSegment: (id) => useTranscriptStore.getState().deleteSegmentForSession(sessionId, id),
-    mergeSegments: (id1, id2) =>
-      useTranscriptStore.getState().mergeSegmentsForSession(sessionId, id1, id2),
+    mergeSegments: (id1, id2, textOverrides) =>
+      useTranscriptStore.getState().mergeSegmentsForSession(sessionId, id1, id2, textOverrides),
     splitTranscriptSegment: (id, leftText, rightText, leftTranslation, rightTranslation) =>
       useTranscriptStore
         .getState()
@@ -130,7 +130,8 @@ export const sessionActions: SessionStoreActions = {
   patchSegmentTranslations: (updates) =>
     useTranscriptStore.getState().patchSegmentTranslations(updates),
   deleteSegment: (id) => useTranscriptStore.getState().deleteSegment(id),
-  mergeSegments: (id1, id2) => useTranscriptStore.getState().mergeSegments(id1, id2),
+  mergeSegments: (id1, id2, textOverrides) =>
+    useTranscriptStore.getState().mergeSegments(id1, id2, textOverrides),
   splitTranscriptSegment: (id, leftText, rightText, leftTranslation, rightTranslation) =>
     useTranscriptStore
       .getState()
@@ -248,6 +249,14 @@ useTranscriptStore.subscribe((state, prevState) => {
     }
   }
 });
+
+export function getBoundSessionState(sessionId: string): SessionData {
+  return useTranscriptStore.getState().sessions[sessionId] || DEFAULT_SESSION_DATA;
+}
+
+export function getBoundSessionSegments(sessionId: string): SessionData['segments'] {
+  return getBoundSessionState(sessionId).segments;
+}
 
 export function getSessionStoreState(
   state: TranscriptStore,

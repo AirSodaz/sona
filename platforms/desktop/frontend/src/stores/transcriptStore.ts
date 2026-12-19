@@ -266,8 +266,13 @@ export interface TranscriptStore {
   ) => void;
   deleteSegment: (id: string) => void;
   deleteSegmentForSession: (sessionId: string, id: string) => void;
-  mergeSegments: (id1: string, id2: string) => void;
-  mergeSegmentsForSession: (sessionId: string, id1: string, id2: string) => void;
+  mergeSegments: (id1: string, id2: string, textOverrides?: Record<string, string>) => void;
+  mergeSegmentsForSession: (
+    sessionId: string,
+    id1: string,
+    id2: string,
+    textOverrides?: Record<string, string>
+  ) => void;
   splitTranscriptSegment: (
     id: string,
     leftText: string,
@@ -1146,21 +1151,29 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       activeSegmentId: session.activeSegmentId === id ? null : session.activeSegmentId,
     })),
   deleteSegment: (id) => get().deleteSegmentForSession(get().activeSessionId, id),
-  mergeSegmentsForSession: (sessionId, id1, id2) => {
+  mergeSegmentsForSession: (sessionId, id1, id2, textOverrides) => {
     updateSession(set, sessionId, (session) => {
       const seg1 = session.segments.find((s) => s.id === id1);
       const seg2 = session.segments.find((s) => s.id === id2);
       if (!seg1 || !seg2) return {};
-      const [first, second] = seg1.start <= seg2.start ? [seg1, seg2] : [seg2, seg1];
+      const seg1Text = textOverrides?.[seg1.id] ?? seg1.text;
+      const seg2Text = textOverrides?.[seg2.id] ?? seg2.text;
+      const [first, second, firstRawText, secondRawText] =
+        seg1.start <= seg2.start
+          ? [seg1, seg2, seg1Text, seg2Text]
+          : [seg2, seg1, seg2Text, seg1Text];
       if (!areSpeakerTagsEqual(first.speaker, second.speaker)) return {};
       const stripParagraph = (t: string) => t.replace(/<\/?p[^>]*>/gi, '');
       const t1 = first.translation?.trim();
       const t2 = second.translation?.trim();
       const mergedTranslation =
         t1 && t2 ? `${t1}${needsWordBoundarySpace(t1, t2) ? ' ' : ''}${t2}` : t1 || t2 || undefined;
-      const text1 = stripParagraph(first.text);
-      const text2 = stripParagraph(second.text);
-      const textSpace = needsWordBoundarySpace(text1, text2) ? ' ' : '';
+      const text1 = stripParagraph(firstRawText);
+      const text2 = stripParagraph(secondRawText);
+      // Compare plain text boundaries so HTML wrapper tags (e.g. `<span>`) do not trigger bogus spaces.
+      const plain1 = stripHtmlTags(text1).replace(/&nbsp;/gi, ' ');
+      const plain2 = stripHtmlTags(text2).replace(/&nbsp;/gi, ' ');
+      const textSpace = needsWordBoundarySpace(plain1, plain2) ? ' ' : '';
       const merged: TranscriptSegment = {
         id: first.id,
         start: first.start,
@@ -1176,10 +1189,13 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
         segments: session.segments
           .filter((s) => s.id !== second.id)
           .map((s) => (s.id === first.id ? normalizeTranscriptSegment(merged) : s)),
+        editingSegmentId: session.editingSegmentId === second.id ? null : session.editingSegmentId,
+        activeSegmentId: session.activeSegmentId === second.id ? first.id : session.activeSegmentId,
       };
     });
   },
-  mergeSegments: (id1, id2) => get().mergeSegmentsForSession(get().activeSessionId, id1, id2),
+  mergeSegments: (id1, id2, textOverrides) =>
+    get().mergeSegmentsForSession(get().activeSessionId, id1, id2, textOverrides),
   splitTranscriptSegmentForSession: (
     sessionId,
     id,

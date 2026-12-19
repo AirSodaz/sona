@@ -51,6 +51,8 @@ export interface SegmentItemProps {
   onMergeWithPrev?: (id: string, currentText: string) => void;
   onMergeWithNext: (id: string) => void;
   onSplit?: (id: string, leftText: string, rightText: string) => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
   onEnrollSample?: (segment: TranscriptSegment) => void;
   onAnimationEnd: (id: string) => void;
 }
@@ -77,6 +79,8 @@ export function SegmentItem({
   onMergeWithPrev,
   onMergeWithNext,
   onSplit,
+  onUndo,
+  onRedo,
   onEnrollSample,
   onAnimationEnd,
 }: SegmentItemProps): React.JSX.Element {
@@ -108,6 +112,17 @@ export function SegmentItem({
   const boundSessionId = useBoundSessionId();
   const sourceHistoryId = useTranscriptSessionStore((state) => state.sourceHistoryId);
   const updateSegment = useTranscriptSessionStore((state) => state.updateSegment);
+  // Read live canonical text from the session store while editing so SegmentEditor never mounts
+  // with a stale Virtuoso item prop when segments and editingSegmentId change in the same tick
+  // (e.g. double-Backspace merge or undo/redo into edit mode).
+  const liveEditingText = useTranscriptSessionStore(
+    useCallback(
+      (state) =>
+        isEditing ? state.segments.find((item) => item.id === segment.id)?.text : undefined,
+      [isEditing, segment.id]
+    )
+  );
+  const editorInitialHtml = liveEditingText ?? segment.text;
   const sidecarKey = resolveSidecarKey(boundSessionId, sourceHistoryId);
   const isTranslationVisible = useTranscriptSidecarStore(
     (state) =>
@@ -686,7 +701,7 @@ export function SegmentItem({
             <>
               <SegmentEditor
                 segmentId={segment.id}
-                initialHtml={segment.text}
+                initialHtml={editorInitialHtml}
                 initialCaret={
                   initialCaret !== 'end' ? initialCaret : getPendingEditorCaret(segment.id, 'end')
                 }
@@ -697,6 +712,8 @@ export function SegmentItem({
                 onSplit={handleSplitSegment}
                 onMergeWithPrev={onMergeWithPrev ? handleMergeWithPrev : undefined}
                 onMergeArmChange={setIsMergePrevArmed}
+                onDocumentUndo={onUndo}
+                onDocumentRedo={onRedo}
               />
               {isMergePrevArmed && (
                 <div

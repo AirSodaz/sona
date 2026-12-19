@@ -18,6 +18,7 @@ import {
   selectIsDocumentEditorLocked,
   useDocumentMutationLockStore,
 } from '../services/task/documentMutationCoordinator';
+import { useTranscriptEditHistoryStore } from '../stores/transcriptEditHistoryStore';
 import {
   getActiveEditor,
   setPendingEditorCaret,
@@ -93,7 +94,17 @@ function formatTooltip(label: string, shortcut: string): string {
   return `${label} (${shortcut})`;
 }
 
-export function EditorToolbar(): React.JSX.Element | null {
+export interface EditorToolbarProps {
+  onDocumentUndo?: () => void;
+  onDocumentRedo?: () => void;
+  onSplit?: (id: string, leftText: string, rightText: string) => void;
+}
+
+export function EditorToolbar({
+  onDocumentUndo,
+  onDocumentRedo,
+  onSplit,
+}: EditorToolbarProps = {}): React.JSX.Element | null {
   const { t } = useTranslation();
   const boundSessionId = useBoundSessionId();
   const editingSegmentId = useTranscriptSessionStore((state) => state.editingSegmentId);
@@ -105,6 +116,16 @@ export function EditorToolbar(): React.JSX.Element | null {
   const autoSaveState = useTranscriptSidecarStore((state) =>
     sourceHistoryId ? state.autoSaveStates[sourceHistoryId] : undefined
   );
+  const canDocumentUndo = useTranscriptEditHistoryStore((state) => {
+    if (!onDocumentUndo) return false;
+    const stack = state.stacks[boundSessionId];
+    return Boolean(stack && stack.sourceHistoryId === sourceHistoryId && stack.undo.length > 0);
+  });
+  const canDocumentRedo = useTranscriptEditHistoryStore((state) => {
+    if (!onDocumentRedo) return false;
+    const stack = state.stacks[boundSessionId];
+    return Boolean(stack && stack.sourceHistoryId === sourceHistoryId && stack.redo.length > 0);
+  });
 
   const isEditing = Boolean(editingSegmentId) && !isDocumentLocked;
   const [isSavedVisible, setIsSavedVisible] = useState(false);
@@ -191,41 +212,52 @@ export function EditorToolbar(): React.JSX.Element | null {
   const handleAction = (command: string) => {
     if (isDocumentLocked) return;
     const editor = getActiveEditor() ?? activeEditor;
-    if (!editor) return;
 
     switch (command) {
       case 'undo':
-        editor.dispatchCommand(UNDO_COMMAND, undefined);
+        if (canUndo && editor) {
+          editor.dispatchCommand(UNDO_COMMAND, undefined);
+        } else {
+          onDocumentUndo?.();
+        }
         break;
       case 'redo':
-        editor.dispatchCommand(REDO_COMMAND, undefined);
+        if (canRedo && editor) {
+          editor.dispatchCommand(REDO_COMMAND, undefined);
+        } else {
+          onDocumentRedo?.();
+        }
         break;
       case 'bold':
-        editor.dispatchCommand(FORMAT_TEXT_COMMAND, 'bold');
+        editor?.dispatchCommand(FORMAT_TEXT_COMMAND, 'bold');
         break;
       case 'italic':
-        editor.dispatchCommand(FORMAT_TEXT_COMMAND, 'italic');
+        editor?.dispatchCommand(FORMAT_TEXT_COMMAND, 'italic');
         break;
       case 'underline':
-        editor.dispatchCommand(FORMAT_TEXT_COMMAND, 'underline');
+        editor?.dispatchCommand(FORMAT_TEXT_COMMAND, 'underline');
         break;
       case 'strikethrough':
-        editor.dispatchCommand(FORMAT_TEXT_COMMAND, 'strikethrough');
+        editor?.dispatchCommand(FORMAT_TEXT_COMMAND, 'strikethrough');
         break;
       case 'code':
-        editor.dispatchCommand(FORMAT_TEXT_COMMAND, 'code');
+        editor?.dispatchCommand(FORMAT_TEXT_COMMAND, 'code');
         break;
       case 'insertLineBreak':
-        if (editingSegmentId) {
+        if (editor && editingSegmentId) {
           const result = serializeSplitBlocks(editor);
           if (result) {
-            const newSegmentId = splitTranscriptSegment(
-              editingSegmentId,
-              result.leftHtml,
-              result.rightHtml
-            );
-            if (newSegmentId) {
-              setPendingEditorCaret(newSegmentId, 'start');
+            if (onSplit) {
+              onSplit(editingSegmentId, result.leftHtml, result.rightHtml);
+            } else {
+              const newSegmentId = splitTranscriptSegment(
+                editingSegmentId,
+                result.leftHtml,
+                result.rightHtml
+              );
+              if (newSegmentId) {
+                setPendingEditorCaret(newSegmentId, 'start');
+              }
             }
           }
         }
@@ -287,6 +319,9 @@ export function EditorToolbar(): React.JSX.Element | null {
   const splitLabel = t('editor.split_segment', 'Split segment');
   const redoShortcut = isMacPlatform ? `${MOD_LABEL}+Shift+Z` : `${MOD_LABEL}+Y`;
 
+  const effectiveCanUndo = canUndo || canDocumentUndo;
+  const effectiveCanRedo = canRedo || canDocumentRedo;
+
   return (
     <>
       {saveStatus && saveStatusLabel && (
@@ -319,7 +354,7 @@ export function EditorToolbar(): React.JSX.Element | null {
             size="sm"
             className="toolbar-btn"
             icon={<UndoIcon />}
-            disabled={!canUndo}
+            disabled={!effectiveCanUndo}
             onMouseDown={handleMouseDown}
             onClick={() => handleAction('undo')}
             tooltip={formatTooltip(undoLabel, `${MOD_LABEL}+Z`)}
@@ -331,7 +366,7 @@ export function EditorToolbar(): React.JSX.Element | null {
             size="sm"
             className="toolbar-btn"
             icon={<RedoIcon />}
-            disabled={!canRedo}
+            disabled={!effectiveCanRedo}
             onMouseDown={handleMouseDown}
             onClick={() => handleAction('redo')}
             tooltip={formatTooltip(redoLabel, redoShortcut)}

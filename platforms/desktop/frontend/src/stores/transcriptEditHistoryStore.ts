@@ -3,9 +3,12 @@ import type { TranscriptSegment } from '../types/transcript';
 
 const MAX_HISTORY_ENTRIES = 30;
 
+export type TranscriptHistoryCaret = 'start' | 'end' | number;
+
 export interface TranscriptHistoryEntry {
   segments: TranscriptSegment[];
   editingSegmentId: string | null;
+  editingCaret?: TranscriptHistoryCaret;
   labelKey: string;
   labelDefault: string;
   labelParams?: Record<string, string | number>;
@@ -31,13 +34,15 @@ interface TranscriptEditHistoryState {
     sessionId: string,
     sourceHistoryId: string | null,
     currentSegments: TranscriptSegment[],
-    currentEditingSegmentId: string | null
+    currentEditingSegmentId: string | null,
+    currentEditingCaret?: TranscriptHistoryCaret
   ) => TranscriptHistoryEntry | null;
   popRedo: (
     sessionId: string,
     sourceHistoryId: string | null,
     currentSegments: TranscriptSegment[],
-    currentEditingSegmentId: string | null
+    currentEditingSegmentId: string | null,
+    currentEditingCaret?: TranscriptHistoryCaret
   ) => TranscriptHistoryEntry | null;
   clearSession: (sessionId: string) => void;
 }
@@ -74,6 +79,7 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
     const snapshot: TranscriptHistoryEntry = {
       segments: cloneSegments(entry.segments),
       editingSegmentId: entry.editingSegmentId,
+      editingCaret: entry.editingCaret,
       labelKey: entry.labelKey,
       labelDefault: entry.labelDefault,
       labelParams: entry.labelParams,
@@ -96,7 +102,13 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
     });
   },
 
-  popUndo: (sessionId, sourceHistoryId, currentSegments, currentEditingSegmentId) => {
+  popUndo: (
+    sessionId,
+    sourceHistoryId,
+    currentSegments,
+    currentEditingSegmentId,
+    currentEditingCaret
+  ) => {
     const state = get();
     const stack = state.stacks[sessionId];
     if (!stack || stack.sourceHistoryId !== sourceHistoryId || stack.undo.length === 0) {
@@ -107,6 +119,7 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
     const redoEntry: TranscriptHistoryEntry = {
       segments: cloneSegments(currentSegments),
       editingSegmentId: currentEditingSegmentId,
+      editingCaret: currentEditingCaret,
       labelKey: target.labelKey,
       labelDefault: target.labelDefault,
       labelParams: target.labelParams,
@@ -130,7 +143,13 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
     };
   },
 
-  popRedo: (sessionId, sourceHistoryId, currentSegments, currentEditingSegmentId) => {
+  popRedo: (
+    sessionId,
+    sourceHistoryId,
+    currentSegments,
+    currentEditingSegmentId,
+    currentEditingCaret
+  ) => {
     const state = get();
     const stack = state.stacks[sessionId];
     if (!stack || stack.sourceHistoryId !== sourceHistoryId || stack.redo.length === 0) {
@@ -141,6 +160,7 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
     const undoEntry: TranscriptHistoryEntry = {
       segments: cloneSegments(currentSegments),
       editingSegmentId: currentEditingSegmentId,
+      editingCaret: currentEditingCaret,
       labelKey: target.labelKey,
       labelDefault: target.labelDefault,
       labelParams: target.labelParams,

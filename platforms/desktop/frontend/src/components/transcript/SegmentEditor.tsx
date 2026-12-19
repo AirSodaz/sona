@@ -10,7 +10,11 @@ import {
   $createRangeSelection,
   $getRoot,
   $setSelection,
+  CAN_REDO_COMMAND,
+  CAN_UNDO_COMMAND,
+  CLEAR_HISTORY_COMMAND,
   COMMAND_PRIORITY_HIGH,
+  COMMAND_PRIORITY_LOW,
   type EditorState,
   FORMAT_TEXT_COMMAND,
   HISTORY_MERGE_TAG,
@@ -18,7 +22,9 @@ import {
   KEY_ENTER_COMMAND,
   KEY_ESCAPE_COMMAND,
   type LexicalEditor,
+  REDO_COMMAND,
   SELECTION_CHANGE_COMMAND,
+  UNDO_COMMAND,
 } from 'lexical';
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
@@ -93,6 +99,52 @@ function applyInitialCaretSelection(initialCaret: EditorInitialCaret): void {
   root.selectEnd();
 }
 
+function applyHtmlToEditorRoot(
+  editor: LexicalEditor,
+  lexicalHtml: string,
+  initialCaret: EditorInitialCaret
+): void {
+  const dom = new DOMParser().parseFromString(lexicalHtml, 'text/html');
+  const nodes = $generateNodesFromDOM(editor, dom);
+  const root = $getRoot();
+  root.clear();
+  for (const node of nodes) {
+    root.append(node);
+  }
+  applyInitialCaretSelection(initialCaret);
+}
+
+interface SyncExternalHtmlPluginProps {
+  lexicalHtml: string;
+  initialCaret: EditorInitialCaret;
+}
+
+/**
+ * Keeps an already-mounted Lexical editor synchronized when `initialHtml` changes externally
+ * (for example, merging when the currently-edited segment is the surviving segment, or undo/redo).
+ */
+function SyncExternalHtmlPlugin({ lexicalHtml, initialCaret }: SyncExternalHtmlPluginProps): null {
+  const [editor] = useLexicalComposerContext();
+  const lastSyncedHtmlRef = useRef(lexicalHtml);
+
+  useEffect(() => {
+    if (lastSyncedHtmlRef.current === lexicalHtml) {
+      return;
+    }
+    lastSyncedHtmlRef.current = lexicalHtml;
+
+    editor.update(
+      () => {
+        applyHtmlToEditorRoot(editor, lexicalHtml, initialCaret);
+      },
+      { discrete: true, tag: HISTORY_MERGE_TAG }
+    );
+    editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+  }, [editor, initialCaret, lexicalHtml]);
+
+  return null;
+}
+
 interface AutoFocusCaretPluginProps {
   initialCaret: EditorInitialCaret;
 }
@@ -123,12 +175,14 @@ function AutoFocusCaretPlugin({ initialCaret }: AutoFocusCaretPluginProps): null
 
 interface SegmentEditorCommandsPluginProps {
   canMergeWithPrev: boolean;
-  onSaveExit: () => void;
+  onSaveExit: (editor: LexicalEditor) => void;
   onSplitAtCaret: (editor: LexicalEditor) => void;
-  onSaveAndNavigate: (direction: 'next' | 'prev') => void;
-  onEscape: () => void;
-  onBackspaceAtStart: () => void;
+  onSaveAndNavigate: (direction: 'next' | 'prev', editor: LexicalEditor) => void;
+  onEscape: (editor: LexicalEditor) => void;
+  onBackspaceAtStart: (editor: LexicalEditor) => void;
   onCaretMovedFromStart: () => void;
+  onDocumentUndo?: () => void;
+  onDocumentRedo?: () => void;
 }
 
 /**
@@ -147,8 +201,12 @@ function SegmentEditorCommandsPlugin({
   onEscape,
   onBackspaceAtStart,
   onCaretMovedFromStart,
+  onDocumentUndo,
+  onDocumentRedo,
 }: SegmentEditorCommandsPluginProps): null {
   const [editor] = useLexicalComposerContext();
+  const canLexicalUndoRef = useRef(false);
+  const canLexicalRedoRef = useRef(false);
 
   useEffect(() => {
     const unregisterEnter = editor.registerCommand(
@@ -160,13 +218,13 @@ function SegmentEditorCommandsPlugin({
         if (event && (event.ctrlKey || event.metaKey)) {
           event.preventDefault();
           event.stopPropagation();
-          onSaveAndNavigate(event.shiftKey ? 'prev' : 'next');
+          onSaveAndNavigate(event.shiftKey ? 'prev' : 'next', editor);
           return true;
         }
         if (event?.shiftKey) {
           event.preventDefault();
           event.stopPropagation();
-          onSaveExit();
+          onSaveExit(editor);
           return true;
         }
         event?.preventDefault();
@@ -185,7 +243,7 @@ function SegmentEditorCommandsPlugin({
         }
         event?.preventDefault();
         event?.stopPropagation();
-        onEscape();
+        onEscape(editor);
         return true;
       },
       COMMAND_PRIORITY_HIGH
@@ -200,7 +258,7 @@ function SegmentEditorCommandsPlugin({
         if (isLexicalCaretAtBlockStart()) {
           event?.preventDefault();
           event?.stopPropagation();
-          onBackspaceAtStart();
+          onBackspaceAtStart(editor);
           return true;
         }
         onCaretMovedFromStart();
@@ -220,17 +278,65 @@ function SegmentEditorCommandsPlugin({
       COMMAND_PRIORITY_HIGH
     );
 
+    const unregisterCanUndo = editor.registerCommand(
+      CAN_UNDO_COMMAND,
+      (payload) => {
+        canLexicalUndoRef.current = payload;
+        return false;
+      },
+      COMMAND_PRIORITY_LOW
+    );
+
+    const unregisterCanRedo = editor.registerCommand(
+      CAN_REDO_COMMAND,
+      (payload) => {
+        canLexicalRedoRef.current = payload;
+        return false;
+      },
+      COMMAND_PRIORITY_LOW
+    );
+
+    const unregisterUndo = editor.registerCommand(
+      UNDO_COMMAND,
+      () => {
+        if (!canLexicalUndoRef.current && onDocumentUndo) {
+          onDocumentUndo();
+          return true;
+        }
+        return false;
+      },
+      COMMAND_PRIORITY_HIGH
+    );
+
+    const unregisterRedo = editor.registerCommand(
+      REDO_COMMAND,
+      () => {
+        if (!canLexicalRedoRef.current && onDocumentRedo) {
+          onDocumentRedo();
+          return true;
+        }
+        return false;
+      },
+      COMMAND_PRIORITY_HIGH
+    );
+
     return () => {
       unregisterEnter();
       unregisterEscape();
       unregisterBackspace();
       unregisterSelection();
+      unregisterCanUndo();
+      unregisterCanRedo();
+      unregisterUndo();
+      unregisterRedo();
     };
   }, [
     canMergeWithPrev,
     editor,
     onBackspaceAtStart,
     onCaretMovedFromStart,
+    onDocumentRedo,
+    onDocumentUndo,
     onEscape,
     onSaveAndNavigate,
     onSaveExit,
@@ -261,6 +367,10 @@ export interface SegmentEditorProps {
   onMergeWithPrev?: (currentHtml: string) => void;
   /** Notifies parent when merge-with-previous is armed (1st Backspace pressed). */
   onMergeArmChange?: (armed: boolean) => void;
+  /** Falls back to document-level undo when Lexical's local undo stack is empty. */
+  onDocumentUndo?: () => void;
+  /** Falls back to document-level redo when Lexical's local redo stack is empty. */
+  onDocumentRedo?: () => void;
 }
 
 /**
@@ -279,6 +389,8 @@ export function SegmentEditor({
   onSplit,
   onMergeWithPrev,
   onMergeArmChange,
+  onDocumentUndo,
+  onDocumentRedo,
 }: SegmentEditorProps): React.JSX.Element {
   const { t } = useTranslation();
   const editorRef = useRef<LexicalEditor | null>(null);
@@ -335,14 +447,7 @@ export function SegmentEditor({
       namespace: `Segment-${segmentId}`,
       editorState: (editor: LexicalEditor) => {
         editorRef.current = editor;
-        const dom = new DOMParser().parseFromString(lexicalHtml, 'text/html');
-        const nodes = $generateNodesFromDOM(editor, dom);
-        const root = $getRoot();
-        root.clear();
-        for (const node of nodes) {
-          root.append(node);
-        }
-        applyInitialCaretSelection(initialCaret);
+        applyHtmlToEditorRoot(editor, lexicalHtml, initialCaret);
       },
       theme: {
         text: {
@@ -416,17 +521,25 @@ export function SegmentEditor({
     onSave(getHtml());
   }, [disarmMerge, onSave, getHtml]);
 
-  const handleSaveAndNavigateCommand = useCallback(
-    (direction: 'next' | 'prev') => {
+  const handleSaveExitCommand = useCallback(
+    (editor: LexicalEditor) => {
       disarmMerge();
-      const html = getHtml();
+      onSave($generateHtmlFromNodes(editor));
+    },
+    [disarmMerge, onSave]
+  );
+
+  const handleSaveAndNavigateCommand = useCallback(
+    (direction: 'next' | 'prev', editor: LexicalEditor) => {
+      disarmMerge();
+      const html = $generateHtmlFromNodes(editor);
       if (onSaveAndNavigate) {
         onSaveAndNavigate(html, direction);
       } else {
         onSave(html);
       }
     },
-    [disarmMerge, getHtml, onSave, onSaveAndNavigate]
+    [disarmMerge, onSave, onSaveAndNavigate]
   );
 
   const handleSplitAtCaret = useCallback(
@@ -440,77 +553,85 @@ export function SegmentEditor({
     [disarmMerge, onSplit]
   );
 
-  const handleBackspaceAtStart = useCallback(() => {
-    if (!canMergeWithPrev || !onMergeWithPrev) {
-      return;
-    }
-
-    if (isMergeArmedRef.current) {
-      disarmMerge();
-      onMergeWithPrev(getHtml());
-      return;
-    }
-
-    isMergeArmedRef.current = true;
-    onMergeArmChange?.(true);
-    if (mergeArmTimerRef.current !== null) {
-      window.clearTimeout(mergeArmTimerRef.current);
-    }
-    mergeArmTimerRef.current = window.setTimeout(() => {
-      mergeArmTimerRef.current = null;
-      if (isMergeArmedRef.current) {
-        isMergeArmedRef.current = false;
-        onMergeArmChange?.(false);
+  const handleBackspaceAtStart = useCallback(
+    (editor: LexicalEditor) => {
+      if (!canMergeWithPrev || !onMergeWithPrev) {
+        return;
       }
-    }, MERGE_ARM_TIMEOUT_MS);
-  }, [canMergeWithPrev, disarmMerge, getHtml, onMergeArmChange, onMergeWithPrev]);
 
-  const handleCancelCommand = useCallback(() => {
-    disarmMerge();
-    const currentHtml = getHtml();
-    if (!hasTranscriptHtmlChanged(initialHtml, currentHtml)) {
-      isCancelledRef.current = true;
-      onCancel();
-      return;
-    }
+      if (isMergeArmedRef.current) {
+        disarmMerge();
+        // Serialize directly inside Lexical's active command update instead of calling
+        // editor.read(), which triggers a mid-command force-commit.
+        onMergeWithPrev($generateHtmlFromNodes(editor));
+        return;
+      }
 
-    if (isConfirmingDiscardRef.current) {
-      return;
-    }
+      isMergeArmedRef.current = true;
+      onMergeArmChange?.(true);
+      if (mergeArmTimerRef.current !== null) {
+        window.clearTimeout(mergeArmTimerRef.current);
+      }
+      mergeArmTimerRef.current = window.setTimeout(() => {
+        mergeArmTimerRef.current = null;
+        if (isMergeArmedRef.current) {
+          isMergeArmedRef.current = false;
+          onMergeArmChange?.(false);
+        }
+      }, MERGE_ARM_TIMEOUT_MS);
+    },
+    [canMergeWithPrev, disarmMerge, onMergeArmChange, onMergeWithPrev]
+  );
 
-    isConfirmingDiscardRef.current = true;
-    void useDialogStore
-      .getState()
-      .confirm(
-        t('editor.discard_changes_message', {
-          defaultValue: 'Discard your unsaved changes to this segment?',
-        }),
-        {
-          title: t('editor.discard_changes_title', {
-            defaultValue: 'Discard Changes',
+  const handleCancelCommand = useCallback(
+    (editor: LexicalEditor) => {
+      disarmMerge();
+      const currentHtml = $generateHtmlFromNodes(editor);
+      if (!hasTranscriptHtmlChanged(initialHtml, currentHtml)) {
+        isCancelledRef.current = true;
+        onCancel();
+        return;
+      }
+
+      if (isConfirmingDiscardRef.current) {
+        return;
+      }
+
+      isConfirmingDiscardRef.current = true;
+      void useDialogStore
+        .getState()
+        .confirm(
+          t('editor.discard_changes_message', {
+            defaultValue: 'Discard your unsaved changes to this segment?',
           }),
-          variant: 'warning',
-          confirmLabel: t('editor.discard_changes_confirm', {
-            defaultValue: 'Discard',
-          }),
-          cancelLabel: t('editor.keep_editing', {
-            defaultValue: 'Keep editing',
-          }),
-        }
-      )
-      .then((confirmed) => {
-        isConfirmingDiscardRef.current = false;
-        if (!mountedRef.current) {
-          return;
-        }
-        if (confirmed) {
-          isCancelledRef.current = true;
-          onCancel();
-        } else {
-          editorRef.current?.getRootElement()?.focus({ preventScroll: true });
-        }
-      });
-  }, [disarmMerge, getHtml, initialHtml, onCancel, t]);
+          {
+            title: t('editor.discard_changes_title', {
+              defaultValue: 'Discard Changes',
+            }),
+            variant: 'warning',
+            confirmLabel: t('editor.discard_changes_confirm', {
+              defaultValue: 'Discard',
+            }),
+            cancelLabel: t('editor.keep_editing', {
+              defaultValue: 'Keep editing',
+            }),
+          }
+        )
+        .then((confirmed) => {
+          isConfirmingDiscardRef.current = false;
+          if (!mountedRef.current) {
+            return;
+          }
+          if (confirmed) {
+            isCancelledRef.current = true;
+            onCancel();
+          } else {
+            editorRef.current?.getRootElement()?.focus({ preventScroll: true });
+          }
+        });
+    },
+    [disarmMerge, initialHtml, onCancel, t]
+  );
 
   const handleBlur = useCallback(
     (e: React.FocusEvent<HTMLDivElement>) => {
@@ -560,14 +681,17 @@ export function SegmentEditor({
       <OnChangePlugin onChange={handleEditorReady} />
       <ActiveEditorPlugin onReady={handleActiveEditor} />
       <AutoFocusCaretPlugin initialCaret={initialCaret} />
+      <SyncExternalHtmlPlugin lexicalHtml={lexicalHtml} initialCaret={initialCaret} />
       <SegmentEditorCommandsPlugin
         canMergeWithPrev={Boolean(canMergeWithPrev && onMergeWithPrev)}
-        onSaveExit={handleCommit}
+        onSaveExit={handleSaveExitCommand}
         onSplitAtCaret={handleSplitAtCaret}
         onSaveAndNavigate={handleSaveAndNavigateCommand}
         onEscape={handleCancelCommand}
         onBackspaceAtStart={handleBackspaceAtStart}
         onCaretMovedFromStart={disarmMerge}
+        onDocumentUndo={onDocumentUndo}
+        onDocumentRedo={onDocumentRedo}
       />
       <SegmentEditorContextMenuPlugin
         segmentId={segmentId}
