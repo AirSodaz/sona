@@ -222,9 +222,7 @@ export interface HistoryServiceTransportDependencies {
 }
 
 export type HistoryServiceInput =
-  | HistoryServiceTransportDependencies
-  | PlatformContext
-  | HistoryServiceLegacyPorts;
+  HistoryServiceTransportDependencies | PlatformContext | HistoryServiceLegacyPorts;
 
 export type HistoryServicePorts = HistoryServiceInput;
 

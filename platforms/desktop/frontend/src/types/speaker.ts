@@ -73,12 +73,7 @@ export type SpeakerReviewRiskReason =
   | 'auto_identified'
   | 'reviewed';
 export type SpeakerReviewFilter =
-  | 'pending'
-  | 'suggested'
-  | 'anonymous'
-  | 'identified'
-  | 'reviewed'
-  | 'all';
+  'pending' | 'suggested' | 'anonymous' | 'identified' | 'reviewed' | 'all';
 
 export interface SpeakerReviewSegmentPreview {
   id: string;

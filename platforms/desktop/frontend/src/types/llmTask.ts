@@ -102,9 +102,7 @@ export interface SummaryTranscriptLlmJobRequest extends TranscriptLlmJobRequestB
 }
 
 export type TranscriptLlmJobRequest =
-  | TranslateTranscriptLlmJobRequest
-  | PolishTranscriptLlmJobRequest
-  | SummaryTranscriptLlmJobRequest;
+  TranslateTranscriptLlmJobRequest | PolishTranscriptLlmJobRequest | SummaryTranscriptLlmJobRequest;
 
 export interface TranscriptLlmJobResult {
   taskId: string;

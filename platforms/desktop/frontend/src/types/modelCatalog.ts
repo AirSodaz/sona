@@ -84,12 +84,7 @@ export interface ModelInfo {
 }
 
 export type ModelCatalogSectionType =
-  | 'asr'
-  | 'punctuation'
-  | 'vad'
-  | 'speaker-segmentation'
-  | 'speaker-embedding'
-  | 'alignment';
+  'asr' | 'punctuation' | 'vad' | 'speaker-segmentation' | 'speaker-embedding' | 'alignment';
 
 export interface ModelCatalogModel extends ModelInfo {
   installPath: string;

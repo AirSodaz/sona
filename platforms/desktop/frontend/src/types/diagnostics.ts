@@ -65,11 +65,7 @@ export type DiagnosticsCoreFactsSnapshot = Omit<
 export type DiagnosticStatus = 'ready' | 'warning' | 'missing' | 'failed' | 'info';
 
 export type DiagnosticCategory =
-  | 'models'
-  | 'input-capture'
-  | 'hardware'
-  | 'runtime-environment'
-  | 'asr-performance';
+  'models' | 'input-capture' | 'hardware' | 'runtime-environment' | 'asr-performance';
 
 export type DiagnosticAction =
   | {

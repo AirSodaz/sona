@@ -1,10 +1,7 @@
 export type VoiceTypingRuntimeLifecycleStatus = 'idle' | 'preparing' | 'ready' | 'error';
 
 export type VoiceTypingRuntimeErrorSource =
-  | 'shortcut_registration'
-  | 'warmup'
-  | 'microphone'
-  | 'session';
+  'shortcut_registration' | 'warmup' | 'microphone' | 'session';
 
 export interface VoiceTypingRuntimeStatus {
   shortcutRegistration: Exclude<VoiceTypingRuntimeLifecycleStatus, 'preparing'>;
@@ -15,13 +12,7 @@ export interface VoiceTypingRuntimeStatus {
 }
 
 export type VoiceTypingReadinessState =
-  | 'off'
-  | 'needs_shortcut'
-  | 'needs_live_model'
-  | 'needs_vad'
-  | 'failed'
-  | 'preparing'
-  | 'ready';
+  'off' | 'needs_shortcut' | 'needs_live_model' | 'needs_vad' | 'failed' | 'preparing' | 'ready';
 
 export interface VoiceTypingReadinessSnapshot {
   state: VoiceTypingReadinessState;

@@ -63,10 +63,7 @@ export type LlmProviderStrategy =
   | 'openai_compatible_custom_path';
 
 export type CustomLlmProviderStrategy =
-  | 'openai_compatible'
-  | 'openai_responses'
-  | 'anthropic'
-  | 'gemini';
+  'openai_compatible' | 'openai_responses' | 'anthropic' | 'gemini';
 
 export interface CustomLlmProvider {
   /** Stable custom provider id generated from the user-visible name. */
@@ -251,12 +248,7 @@ export interface LlmConfig {
 }
 
 export type LlmJsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | LlmJsonValue[]
-  | { [key: string]: LlmJsonValue };
+  null | boolean | number | string | LlmJsonValue[] | { [key: string]: LlmJsonValue };
 
 export type LlmResponseFormat =
   | { type: 'text' }

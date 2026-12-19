@@ -6,13 +6,7 @@ import type { TranscriptSegment } from '../../types/transcript';
 export type InputSource = 'microphone' | 'desktop';
 
 export type RecordSessionPhase =
-  | 'idle'
-  | 'starting'
-  | 'recording'
-  | 'pausing'
-  | 'paused'
-  | 'resuming'
-  | 'stopping';
+  'idle' | 'starting' | 'recording' | 'pausing' | 'paused' | 'resuming' | 'stopping';
 
 export interface RecordSegmentDeliveryMeta {
   sessionId: string | null;

@@ -13,12 +13,7 @@ import type {
 import type { LlmConfig, LlmProvider } from './transcript';
 
 export type LlmUsageCategory =
-  | 'summary'
-  | 'translation'
-  | 'polish'
-  | 'title_generation'
-  | 'connection_test'
-  | 'generic';
+  'summary' | 'translation' | 'polish' | 'title_generation' | 'connection_test' | 'generic';
 
 export type LlmGenerateUsageSource = 'title_generation' | 'connection_test' | 'generic';
 
