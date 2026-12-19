@@ -158,6 +158,11 @@ export function SegmentItem({
   }, [isEditing, isMergePrevArmed]);
 
   useEffect(() => {
+    if (!isEditingTranslation) {
+      isWindowBlurredRef.current = false;
+      return undefined;
+    }
+
     const handleWindowBlur = (event: Event) => {
       if (event.target === window) {
         isWindowBlurredRef.current = true;
@@ -172,7 +177,7 @@ export function SegmentItem({
       window.removeEventListener('blur', handleWindowBlur, true);
       window.removeEventListener('focus', handleWindowFocus);
     };
-  }, []);
+  }, [isEditingTranslation]);
 
   useEffect(() => {
     if (isLocked && isEditingTranslation) {

@@ -71,4 +71,81 @@ describe('useAudioShortcuts', () => {
     expect(audio.play).not.toHaveBeenCalled();
     expect(toggleMute).not.toHaveBeenCalled();
   });
+
+  it('ignores IME composing keydowns and avoids clamping forward seek to 0 when duration is unavailable', () => {
+    const audio = {
+      paused: true,
+      currentTime: 10,
+      duration: Number.NaN,
+      play: vi.fn().mockResolvedValue(undefined),
+      pause: vi.fn(),
+    } as unknown as HTMLAudioElement;
+    const seekTo = vi.fn();
+    const setIsPlaying = vi.fn();
+
+    renderHook(() =>
+      useAudioShortcuts({
+        audioRef: { current: audio },
+        seekTo,
+        setIsPlaying,
+        volume: 0.8,
+        setVolume: vi.fn(),
+        toggleMute: vi.fn(),
+      })
+    );
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', isComposing: true }));
+    expect(audio.play).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(seekTo).toHaveBeenLastCalledWith(15);
+  });
+
+  it('preserves Option+Arrow word navigation on macOS while supporting Ctrl+Alt+Arrows and Alt+K', () => {
+    const originalPlatform = navigator.platform;
+    Object.defineProperty(navigator, 'platform', {
+      configurable: true,
+      value: 'MacIntel',
+    });
+
+    try {
+      const { audio, seekTo } = setup();
+      const editable = document.createElement('div');
+      editable.contentEditable = 'true';
+      Object.defineProperty(editable, 'isContentEditable', { configurable: true, value: true });
+      document.body.appendChild(editable);
+
+      const optionLeft = new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      editable.dispatchEvent(optionLeft);
+      expect(seekTo).not.toHaveBeenCalled();
+      expect(optionLeft.defaultPrevented).toBe(false);
+
+      editable.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowLeft',
+          altKey: true,
+          ctrlKey: true,
+          bubbles: true,
+        })
+      );
+      expect(seekTo).toHaveBeenLastCalledWith(7);
+
+      editable.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', altKey: true, bubbles: true })
+      );
+      expect(audio.play).toHaveBeenCalledOnce();
+
+      document.body.removeChild(editable);
+    } finally {
+      Object.defineProperty(navigator, 'platform', {
+        configurable: true,
+        value: originalPlatform,
+      });
+    }
+  });
 });

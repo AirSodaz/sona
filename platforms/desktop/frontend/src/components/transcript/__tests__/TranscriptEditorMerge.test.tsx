@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { VirtuosoMockContext } from 'react-virtuoso';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TranscriptSessionProvider } from '../../../contexts/TranscriptSessionContext';
+import { useSearchStore } from '../../../stores/searchStore';
 import { useTranscriptEditHistoryStore } from '../../../stores/transcriptEditHistoryStore';
 import { getActiveEditor } from '../../../stores/transcriptRuntimeStore';
 import { useTranscriptStore } from '../../../stores/transcriptStore';
@@ -502,5 +503,61 @@ describe('TranscriptEditor double-Backspace merge with real Virtuoso', () => {
       expect(session.segments).toHaveLength(1);
       expect(container.querySelector('[contenteditable="true"]')?.textContent).toBe('先段后段');
     });
+  });
+
+  it('flushes dirty active editor edits before Replace All so unsaved typing is preserved', async () => {
+    useSearchStore.setState({
+      isOpen: false,
+      isReplaceOpen: false,
+      query: '',
+      replaceQuery: '',
+      caseSensitive: false,
+      includeTranslation: false,
+      matches: [],
+      currentMatchIndex: -1,
+    });
+    useTranscriptStore.getState().setSegmentsForSession('hist-merge', [
+      { id: '1', start: 0, end: 2, text: '<p>foo one</p>', isFinal: true },
+      { id: '2', start: 2, end: 4, text: '<p>foo two</p>', isFinal: true },
+    ]);
+    useTranscriptStore.getState().setEditingSegmentIdForSession('hist-merge', '1');
+
+    const { container } = renderRealVirtuosoEditor();
+    const editor = await waitFor(() => getActiveEditor()!);
+
+    // Edit segment 1 without blurring.
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        editor.update(
+          () => {
+            const first = $getRoot().getFirstDescendant();
+            if ($isTextNode(first)) {
+              first.setTextContent('foo one custom');
+            }
+          },
+          { onUpdate: resolve }
+        )
+      );
+    });
+
+    act(() => {
+      useSearchStore.getState().open({ replace: true });
+      useSearchStore.getState().setQuery('foo');
+      useSearchStore.getState().setReplaceQuery('bar');
+    });
+
+    const replaceAllBtn = await screen.findByRole('button', { name: 'search.replace_all' });
+    fireEvent.click(replaceAllBtn);
+
+    await waitFor(() => {
+      const segments = useTranscriptStore.getState().sessions['hist-merge'].segments;
+      expect(segments[0].text).toContain('bar one custom');
+      expect(segments[1].text).toContain('bar two');
+      expect(container.querySelector('[contenteditable="true"]')?.textContent).toBe(
+        'bar one custom'
+      );
+    });
+
+    useSearchStore.getState().close();
   });
 });

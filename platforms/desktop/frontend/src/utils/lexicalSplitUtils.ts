@@ -49,14 +49,26 @@ export function $splitCurrentBlockToHtml(
     return null;
   }
 
+  let splitIndex = -1;
   if ($isTextNode(anchorNode)) {
-    anchorNode.splitText(anchorOffset);
+    const nodeSize = anchorNode.getTextContentSize();
+    if (anchorOffset <= 0) {
+      splitIndex = parentBlock.getChildren().indexOf(anchorNode);
+    } else if (anchorOffset >= nodeSize) {
+      splitIndex = parentBlock.getChildren().indexOf(anchorNode) + 1;
+    } else {
+      const [leftNode] = anchorNode.splitText(anchorOffset);
+      splitIndex = parentBlock.getChildren().indexOf(leftNode) + 1;
+    }
+  } else if (anchorNode.getKey() === parentBlock.getKey()) {
+    splitIndex = anchorOffset;
+  } else {
+    const rightSibling = anchorNode.getNextSibling();
+    const blockChildren = parentBlock.getChildren();
+    splitIndex = rightSibling ? blockChildren.indexOf(rightSibling) : blockChildren.length;
   }
 
   const blockChildren = parentBlock.getChildren();
-  const rightSibling = anchorNode.getNextSibling();
-  const splitIndex = rightSibling ? blockChildren.indexOf(rightSibling) : blockChildren.length;
-
   if (splitIndex <= 0 || splitIndex >= blockChildren.length) return null;
 
   const [leftBlock, rightBlock] = $splitNode(parentBlock, splitIndex);

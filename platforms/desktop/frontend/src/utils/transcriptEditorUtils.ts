@@ -3,8 +3,9 @@ import { sanitizeTranscriptHtml, stripHtmlTags } from './transcriptTextUtils';
 
 const WORD_COUNT_REGEX = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]|[\p{L}\d]+/gu;
 
-const HTML_ENTITY_REGEX = /&(?:nbsp|amp|lt|gt|quot|#39|apos);/gi;
+const HTML_ENTITY_REGEX = /&(?:nbsp|amp|lt|gt|quot|#39|apos|#x[0-9a-f]+|#[0-9]+);/gi;
 const HTML_TAG_TOKEN_REGEX = /(<\/?[a-zA-Z0-9]+(?:"[^"]*"|'[^']*'|[^'">])*>)/g;
+const HTML_ENTITY_SPLIT_REGEX = /(&(?:nbsp|amp|lt|gt|quot|#39|apos|#x[0-9a-f]+|#[0-9]+);)/gi;
 const HTML_ENTITY_MAP: Record<string, string> = {
   '&nbsp;': ' ',
   '&amp;': '&',
@@ -15,13 +16,30 @@ const HTML_ENTITY_MAP: Record<string, string> = {
   '&apos;': "'",
 };
 
+function decodeHtmlEntity(entity: string): string {
+  const lower = entity.toLowerCase();
+  const mapped = HTML_ENTITY_MAP[lower];
+  if (mapped !== undefined) {
+    return mapped;
+  }
+  if (lower.startsWith('&#x')) {
+    const codePoint = Number.parseInt(lower.slice(3, -1), 16);
+    if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+      return codePoint === 0xa0 ? ' ' : String.fromCodePoint(codePoint);
+    }
+  } else if (lower.startsWith('&#')) {
+    const codePoint = Number.parseInt(lower.slice(2, -1), 10);
+    if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+      return codePoint === 0xa0 ? ' ' : String.fromCodePoint(codePoint);
+    }
+  }
+  return entity;
+}
+
 /** Decodes common HTML entities in plain text fragments. */
 export function decodeBasicHtmlEntities(text: string): string {
   if (!text.includes('&')) return text;
-  return text.replace(
-    HTML_ENTITY_REGEX,
-    (entity) => HTML_ENTITY_MAP[entity.toLowerCase()] ?? entity
-  );
+  return text.replace(HTML_ENTITY_REGEX, (entity) => decodeHtmlEntity(entity));
 }
 
 /** Extracts normalized plain text from transcript HTML for search, counts, and empty checks. */
@@ -155,7 +173,7 @@ function escapeHtmlText(text: string): string {
 
 /**
  * Replaces a single plain-text range `[startIndex, startIndex + length)` inside HTML
- * while keeping existing inline formatting tags intact.
+ * while keeping existing inline formatting tags and HTML entities intact.
  */
 export function replaceRangeInHtml(
   html: string,
@@ -176,25 +194,42 @@ export function replaceRangeInHtml(
       return part;
     }
 
-    const partStart = cursor;
-    const partEnd = cursor + part.length;
-    cursor = partEnd;
+    const subparts = part.includes('&') ? part.split(HTML_ENTITY_SPLIT_REGEX) : [part];
+    return subparts
+      .map((subpart) => {
+        if (!subpart) return '';
+        const isEntity =
+          subpart.startsWith('&') && subpart.endsWith(';') && decodeHtmlEntity(subpart) !== subpart;
+        const decodedLen = isEntity ? decodeHtmlEntity(subpart).length : subpart.length;
+        const partStart = cursor;
+        const partEnd = cursor + decodedLen;
+        cursor = partEnd;
 
-    if (partEnd <= startIndex || partStart >= targetEnd) {
-      return part;
-    }
+        if (partEnd <= startIndex || partStart >= targetEnd) {
+          return subpart;
+        }
 
-    const localStart = Math.max(0, startIndex - partStart);
-    const localEnd = Math.min(part.length, targetEnd - partStart);
-    const prefix = part.slice(0, localStart);
-    const suffix = part.slice(localEnd);
+        if (isEntity) {
+          if (!inserted) {
+            inserted = true;
+            return escapedReplacement;
+          }
+          return '';
+        }
 
-    if (!inserted) {
-      inserted = true;
-      return `${prefix}${escapedReplacement}${suffix}`;
-    }
+        const localStart = Math.max(0, startIndex - partStart);
+        const localEnd = Math.min(subpart.length, targetEnd - partStart);
+        const prefix = subpart.slice(0, localStart);
+        const suffix = subpart.slice(localEnd);
 
-    return `${prefix}${suffix}`;
+        if (!inserted) {
+          inserted = true;
+          return `${prefix}${escapedReplacement}${suffix}`;
+        }
+
+        return `${prefix}${suffix}`;
+      })
+      .join('');
   });
 
   return updated.join('');
@@ -213,7 +248,7 @@ export function replaceAllInHtml(
     return { html, count: 0 };
   }
 
-  const plainText = stripHtmlTags(html);
+  const plainText = extractPlainTextFromHtml(html);
   const haystack = caseSensitive ? plainText : plainText.toLowerCase();
   const needle = caseSensitive ? query : query.toLowerCase();
 
@@ -304,7 +339,7 @@ export function isLexicalCaretAtBlockStart(): boolean {
 
   const anchorNode = anchor.getNode();
   const parentBlock = anchorNode.getTopLevelElement();
-  if (!parentBlock) {
+  if (!parentBlock || parentBlock.getPreviousSibling() !== null) {
     return false;
   }
 

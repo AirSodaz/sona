@@ -11,6 +11,17 @@ interface AudioShortcutsProps {
   enabled?: boolean;
 }
 
+function isMacPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+}
+
+function clampForwardSeek(audio: HTMLAudioElement, deltaSeconds: number): number {
+  const nextTime = audio.currentTime + deltaSeconds;
+  return Number.isFinite(audio.duration) && audio.duration > 0
+    ? Math.min(audio.duration, nextTime)
+    : nextTime;
+}
+
 /**
  * Hook to handle keyboard shortcuts for audio playback.
  *
@@ -22,7 +33,7 @@ interface AudioShortcutsProps {
  *
  * Supported Alt-modified keys while editing segments:
  * - Alt+K: Play/Pause
- * - Alt+ArrowLeft/Right: Seek -/+ 3s
+ * - Alt+ArrowLeft/Right (Ctrl+Alt+ArrowLeft/Right on macOS to preserve Option word navigation): Seek -/+ 3s
  *
  * @param props - Dependencies required for shortcut handling.
  */
@@ -51,6 +62,7 @@ export function useAudioShortcuts({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       const audio = audioRef.current;
       if (!audio) return;
 
@@ -65,12 +77,17 @@ export function useAudioShortcuts({
           target &&
             (target.isContentEditable || target.classList.contains('segment-translation-input'))
         );
-        if (!isSegmentEditorTarget || !e.altKey || e.ctrlKey || e.metaKey) {
+        if (!isSegmentEditorTarget || !e.altKey || e.metaKey) {
           return;
         }
-        if (e.code === 'KeyK' || e.key.toLowerCase() === 'k') {
+        if (!e.ctrlKey && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
           e.preventDefault();
           togglePlayPause(audio);
+          return;
+        }
+        // Preserve native Option+Arrow word navigation on macOS by requiring Ctrl+Alt there.
+        const allowsSeekArrows = isMacPlatform() ? e.ctrlKey : !e.ctrlKey;
+        if (!allowsSeekArrows) {
           return;
         }
         if (e.key === 'ArrowLeft') {
@@ -80,7 +97,7 @@ export function useAudioShortcuts({
         }
         if (e.key === 'ArrowRight') {
           e.preventDefault();
-          seekTo(Math.min(audio.duration || 0, audio.currentTime + 3));
+          seekTo(clampForwardSeek(audio, 3));
           return;
         }
         return;
@@ -102,7 +119,7 @@ export function useAudioShortcuts({
           break;
         case 'ArrowRight':
           e.preventDefault();
-          seekTo(Math.min(audio.duration || 0, audio.currentTime + 5));
+          seekTo(clampForwardSeek(audio, 5));
           break;
         case 'ArrowUp':
           e.preventDefault();

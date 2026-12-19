@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
+  $createParagraphNode,
+  $createTextNode,
   $getRoot,
   $getSelection,
   $isRangeSelection,
@@ -235,6 +237,77 @@ describe('SegmentEditor', () => {
     });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onSplit).not.toHaveBeenCalled();
+  });
+
+  it('splits accurately when caret is at offset 0 of a second formatted text node', async () => {
+    const { input } = renderEditor('<p>Hello <strong>World</strong>!</p>');
+    const editor = await waitFor(() => getActiveEditor()!);
+
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        editor.update(
+          () => {
+            const textNodes = $getRoot().getAllTextNodes();
+            expect(textNodes.length).toBeGreaterThanOrEqual(2);
+            // Place caret at offset 0 of the bold "World" node.
+            textNodes[1].select(0, 0);
+          },
+          { onUpdate: resolve }
+        )
+      );
+    });
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSplit).toHaveBeenCalledOnce();
+    const [leftHtml, rightHtml] = vi.mocked(onSplit).mock.calls[0];
+    expect(leftHtml).toContain('Hello');
+    expect(leftHtml).not.toContain('World');
+    expect(rightHtml).toContain('World');
+    expect(rightHtml).toContain('!');
+  });
+
+  it('does not trigger merge-with-previous when Backspace is pressed at start of a second paragraph block', async () => {
+    const onMergeWithPrev = vi.fn();
+    const onMergeArmChange = vi.fn();
+    const result = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-multi-block"
+          initialHtml="First"
+          initialCaret="end"
+          canMergeWithPrev
+          onSave={onSave}
+          onCancel={onCancel}
+          onSplit={onSplit}
+          onMergeWithPrev={onMergeWithPrev}
+          onMergeArmChange={onMergeArmChange}
+        />
+      </ContextMenuProvider>
+    );
+    const input = result.container.querySelector('[contenteditable="true"]') as HTMLDivElement;
+    const editor = await waitFor(() => getActiveEditor()!);
+
+    await act(async () => {
+      await new Promise<void>((resolve) =>
+        editor.update(
+          () => {
+            const root = $getRoot();
+            const secondP = $createParagraphNode();
+            const secondText = $createTextNode('Second');
+            secondP.append(secondText);
+            root.append(secondP);
+            secondText.select(0, 0);
+          },
+          { onUpdate: resolve }
+        )
+      );
+    });
+
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    fireEvent.keyDown(input, { key: 'Backspace' });
+
+    expect(onMergeWithPrev).not.toHaveBeenCalled();
+    expect(onMergeArmChange).not.toHaveBeenCalledWith(true);
   });
 
   it('merges with previous segment on double Backspace at block start and disarms on timeout or other keys', async () => {

@@ -76,4 +76,32 @@ describe('useSearchStore.performSearch', () => {
 
     expect(useSearchStore.getState().currentMatchIndex).toBe(1);
   });
+
+  it('matches decoded HTML entities at plain-text offsets without matching entity names', () => {
+    const segments = [
+      {
+        id: '1',
+        start: 0,
+        end: 1,
+        text: '<p>A &amp; <strong>B</strong></p>',
+        isFinal: true,
+      },
+    ];
+
+    useSearchStore.setState({ query: 'A & B' });
+    useSearchStore.getState().performSearch(segments);
+    expect(useSearchStore.getState().matches).toEqual([
+      { segmentId: '1', startIndex: 0, length: 5, text: 'A & B', globalIndex: 0, field: 'text' },
+    ]);
+
+    useSearchStore.setState({ query: 'B' });
+    useSearchStore.getState().performSearch(segments);
+    expect(useSearchStore.getState().matches).toEqual([
+      { segmentId: '1', startIndex: 4, length: 1, text: 'B', globalIndex: 0, field: 'text' },
+    ]);
+
+    useSearchStore.setState({ query: 'amp' });
+    useSearchStore.getState().performSearch(segments);
+    expect(useSearchStore.getState().matches).toEqual([]);
+  });
 });

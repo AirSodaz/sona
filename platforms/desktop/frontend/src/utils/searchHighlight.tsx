@@ -1,5 +1,6 @@
 import React from 'react';
 import type { Match } from '../stores/searchStore';
+import { extractPlainTextFromHtml } from './transcriptEditorUtils';
 import { sanitizeTranscriptHtml } from './transcriptTextUtils';
 
 interface TextMatchRange {
@@ -144,7 +145,7 @@ export function renderHighlightedHtmlNodes(
 
   if (typeof DOMParser === 'undefined' || ranges.length === 0) {
     return renderTextWithRanges(
-      sanitized.replace(/<\/?[^>]+(>|$)/g, ''),
+      extractPlainTextFromHtml(sanitized),
       0,
       ranges,
       'html',

@@ -78,5 +78,24 @@ describe('transcriptEditorUtils', () => {
         count: 1,
       });
     });
+
+    it('uses decoded plain-text offsets for HTML entities without corrupting them', () => {
+      // Plain text is "A & B" (length 5): "B" starts at index 4.
+      expect(replaceRangeInHtml('<p>A &amp; <strong>B</strong></p>', 4, 1, 'C')).toBe(
+        '<p>A &amp; <strong>C</strong></p>'
+      );
+
+      // Replacing literal "&" replaces the &amp; entity atomically.
+      expect(replaceAllInHtml('<p>A &amp; B</p>', 'A & B', 'X & Y', false)).toEqual({
+        html: '<p>X &amp; Y</p>',
+        count: 1,
+      });
+
+      // Searching for entity name text ("amp") must not match or corrupt "&amp;".
+      expect(replaceAllInHtml('<p>A &amp; B</p>', 'amp', 'BROKEN', false)).toEqual({
+        html: '<p>A &amp; B</p>',
+        count: 0,
+      });
+    });
   });
 });

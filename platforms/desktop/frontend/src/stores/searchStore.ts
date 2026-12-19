@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { TranscriptSegment } from '../types/transcript';
-import { stripHtmlTags } from '../utils/transcriptTextUtils';
+import { extractPlainTextFromHtml } from '../utils/transcriptEditorUtils';
 
 export type SearchMatchField = 'text' | 'translation';
 
@@ -153,7 +153,7 @@ export const useSearchStore = create<SearchState>((set, get) => ({
     const matches: Match[] = [];
 
     for (const segment of segments) {
-      const text = stripHtmlTags(segment.text);
+      const text = extractPlainTextFromHtml(segment.text);
       collectFieldMatches(matches, segment.id, text, query, caseSensitive, 'text');
       if (includeTranslation && segment.translation) {
         collectFieldMatches(

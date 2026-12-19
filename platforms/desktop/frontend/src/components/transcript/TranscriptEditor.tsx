@@ -1,3 +1,4 @@
+import { $generateHtmlFromNodes } from '@lexical/html';
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -14,7 +15,11 @@ import {
   useTranscriptEditHistoryStore,
 } from '../../stores/transcriptEditHistoryStore';
 import { useTranscriptPlaybackStore } from '../../stores/transcriptPlaybackStore';
-import { getPendingEditorCaret, setPendingEditorCaret } from '../../stores/transcriptRuntimeStore';
+import {
+  getActiveEditor,
+  getPendingEditorCaret,
+  setPendingEditorCaret,
+} from '../../stores/transcriptRuntimeStore';
 import {
   getBoundSessionSegments,
   getBoundSessionState,
@@ -293,9 +298,14 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     [isDocumentLocked, setEditingSegmentId]
   );
 
+  const getLiveSegments = useCallback(() => {
+    const storeSegments = getBoundSessionSegments(boundSessionId);
+    return storeSegments.length > 0 ? storeSegments : segmentsRef.current;
+  }, [boundSessionId]);
+
   const commitSegmentText = useCallback(
     (id: string, text: string) => {
-      const current = segmentsRef.current.find((segment) => segment.id === id);
+      const current = getLiveSegments().find((segment) => segment.id === id);
       if (!current) return;
       if (!hasTranscriptHtmlChanged(current.text, text)) {
         return;
@@ -303,8 +313,32 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       pushHistorySnapshot('editor.action_edit_segment', 'Segment edited');
       updateSegment(id, { text });
     },
-    [pushHistorySnapshot, updateSegment]
+    [getLiveSegments, pushHistorySnapshot, updateSegment]
   );
+
+  const flushDirtyActiveEditor = useCallback((): string | null => {
+    const activeEditingId = getBoundSessionState(boundSessionId).editingSegmentId;
+    if (!activeEditingId) return null;
+    const editor = getActiveEditor();
+    if (!editor || typeof editor.read !== 'function') return null;
+    const current = getLiveSegments().find((segment) => segment.id === activeEditingId);
+    if (!current) return null;
+
+    let currentHtml: string | null = null;
+    try {
+      editor.read(() => {
+        currentHtml = $generateHtmlFromNodes(editor);
+      });
+    } catch {
+      return null;
+    }
+
+    if (currentHtml !== null && hasTranscriptHtmlChanged(current.text, currentHtml)) {
+      commitSegmentText(activeEditingId, currentHtml);
+      return activeEditingId;
+    }
+    return null;
+  }, [boundSessionId, commitSegmentText, getLiveSegments]);
 
   const handleSave = useCallback(
     (id: string, text: string) => {
@@ -329,7 +363,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
         return;
       }
 
-      const currentSegments = segmentsRef.current;
+      const currentSegments = getLiveSegments();
       const currentIndex = currentSegments.findIndex((segment) => segment.id === id);
       if (currentIndex === -1) {
         setEditingSegmentId(null);
@@ -353,7 +387,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
 
       setEditingSegmentId(null);
     },
-    [commitSegmentText, isDocumentLocked, setEditingSegmentId]
+    [commitSegmentText, getLiveSegments, isDocumentLocked, setEditingSegmentId]
   );
 
   const handleCancel = useCallback(
@@ -367,7 +401,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
   const handleSaveTranslation = useCallback(
     (id: string, translation: string) => {
       if (isDocumentLocked) return;
-      const current = segmentsRef.current.find((segment) => segment.id === id);
+      const current = getLiveSegments().find((segment) => segment.id === id);
       if (!current) return;
       const previous = (current.translation ?? '').trim();
       if (translation === previous && !current.draftTranslation) {
@@ -376,18 +410,18 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       pushHistorySnapshot('editor.action_edit_translation', 'Translation edited');
       updateSegment(id, { translation, draftTranslation: undefined });
     },
-    [isDocumentLocked, pushHistorySnapshot, updateSegment]
+    [getLiveSegments, isDocumentLocked, pushHistorySnapshot, updateSegment]
   );
 
   const handleDelete = useCallback(
     (id: string) => {
       if (isDocumentLocked) return;
-      const exists = segmentsRef.current.some((segment) => segment.id === id);
+      const exists = getLiveSegments().some((segment) => segment.id === id);
       if (!exists) return;
       pushHistorySnapshot('editor.deleted_segment', 'Segment deleted');
       deleteSegment(id);
     },
-    [deleteSegment, isDocumentLocked, pushHistorySnapshot]
+    [deleteSegment, getLiveSegments, isDocumentLocked, pushHistorySnapshot]
   );
 
   const handleMergeWithPrev = useCallback(
@@ -598,7 +632,15 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     const { matches, currentMatchIndex, replaceQuery } = useSearchStore.getState();
     const activeMatch = matches[currentMatchIndex];
     if (!activeMatch) return;
-    const segment = segmentsRef.current.find((s) => s.id === activeMatch.segmentId);
+
+    const flushedEditingId = flushDirtyActiveEditor();
+    // If the currently-edited segment had unsaved changes, flushing them invalidates the stale
+    // match offsets for that segment; let SearchUI recompute matches before replacing it.
+    if (flushedEditingId && flushedEditingId === activeMatch.segmentId) {
+      return;
+    }
+
+    const segment = getLiveSegments().find((s) => s.id === activeMatch.segmentId);
     if (!segment?.isFinal) return;
 
     if (activeMatch.field === 'translation') {
@@ -622,15 +664,23 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     if (nextText === segment.text) return;
     pushHistorySnapshot('search.replaced_one', 'Match replaced');
     updateSegment(segment.id, { text: nextText });
-  }, [isDocumentLocked, pushHistorySnapshot, updateSegment]);
+  }, [
+    flushDirtyActiveEditor,
+    getLiveSegments,
+    isDocumentLocked,
+    pushHistorySnapshot,
+    updateSegment,
+  ]);
 
   const handleReplaceAll = useCallback(() => {
     if (isDocumentLocked) return;
     const { query, replaceQuery, caseSensitive, includeTranslation } = useSearchStore.getState();
     if (!query.trim()) return;
 
+    flushDirtyActiveEditor();
+
     let totalReplaced = 0;
-    const nextSegments = segmentsRef.current.map((segment) => {
+    const nextSegments = getLiveSegments().map((segment) => {
       if (!segment.isFinal) return segment;
       const textResult = replaceAllInHtml(segment.text, query, replaceQuery, caseSensitive);
       const transResult =
@@ -653,7 +703,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       labelParams: { count: totalReplaced },
     });
     setSegments(nextSegments);
-  }, [isDocumentLocked, pushHistorySnapshot, setSegments]);
+  }, [flushDirtyActiveEditor, getLiveSegments, isDocumentLocked, pushHistorySnapshot, setSegments]);
 
   useEffect(() => {
     if (!isActive) return;

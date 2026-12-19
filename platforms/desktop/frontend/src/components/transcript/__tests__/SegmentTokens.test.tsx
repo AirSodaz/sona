@@ -187,6 +187,30 @@ describe('SegmentTokens', () => {
     expect(mockOnMatchClick).toHaveBeenCalledWith(2);
   });
 
+  it('aligns search highlights after HTML entities in formatted HTML', () => {
+    const matches: Match[] = [
+      { startIndex: 4, length: 1, globalIndex: 0, segmentId: 'seg-1', text: 'B' },
+    ];
+
+    render(
+      <SegmentTokens
+        segment={{
+          ...mockSegment,
+          text: '<p>A &amp; <strong>B</strong></p>',
+        }}
+        isActive={false}
+        onSeek={mockOnSeek}
+        matches={matches}
+        activeMatch={matches[0]}
+        onMatchClick={mockOnMatchClick}
+      />
+    );
+
+    const highlighted = screen.getByText('B');
+    expect(highlighted.classList.contains('search-match-active')).toBe(true);
+    expect(highlighted.parentElement?.tagName).toBe('STRONG');
+  });
+
   it('uses the standard custom tooltip for timed tokens on focus and hover', () => {
     vi.useFakeTimers();
     try {
