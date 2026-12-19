@@ -628,7 +628,18 @@
     "code": "Code",
     "split_segment": "Split segment",
     "locate_playing": "Locate playing segment",
-    "follow_bottom": "Scroll to bottom and resume follow"
+    "follow_bottom": "Scroll to bottom and resume follow",
+    "locked_merge_different_speaker": "Cannot merge segments with different speakers",
+    "split_unavailable_hint": "Place the cursor inside the text to split",
+    "deleted_segment": "Segment deleted",
+    "merged_segments": "Segments merged",
+    "split_segment_action": "Segment split",
+    "action_edit_segment": "Segment edited",
+    "action_edit_translation": "Translation edited",
+    "discard_changes_title": "Discard Changes",
+    "discard_changes_message": "Discard your unsaved changes to this segment?",
+    "discard_changes_confirm": "Discard",
+    "keep_editing": "Keep editing"
   },
   "export": {
     "button": "Export",
@@ -3290,7 +3301,7 @@
     "editor_italic": "Italic",
     "editor_underline": "Underline",
     "editor_strikethrough": "Strikethrough",
-    "editor_split_segment": "Split Segment",
+    "editor_split_segment": "Split segment at cursor",
     "section_live": "Live Recording",
     "record_start_stop": "Start / Stop Recording",
     "record_pause_resume": "Pause / Resume Recording",
@@ -3307,13 +3318,29 @@
     "next_prev_transcript_match": "Next / previous transcript match",
     "navigate_workspace_results": "Navigate workspace search results",
     "clear_or_close_search": "Clear or close current search",
-    "close": "Close"
+    "close": "Close",
+    "play_pause_while_editing": "Play / pause while editing",
+    "seek_while_editing": "Seek backward / forward 3s while editing",
+    "find_and_replace": "Find and replace in transcript",
+    "editor_save_exit": "Save and exit editing",
+    "editor_save_navigate": "Save and edit next / previous segment",
+    "editor_merge_prev": "Merge with previous segment (at start)",
+    "editor_undo_redo": "Undo / redo transcript changes",
+    "editor_cancel": "Cancel editing (confirms if modified)"
   },
   "search": {
     "placeholder": "Find in transcript...",
     "previous": "Previous match",
     "next": "Next match",
-    "close": "Close"
+    "close": "Close",
+    "toggle_replace": "Toggle replace",
+    "case_sensitive": "Match case",
+    "include_translation": "Include translations",
+    "replace_placeholder": "Replace with...",
+    "replace": "Replace",
+    "replace_all": "Replace All",
+    "replaced_one": "Match replaced",
+    "replaced_all": "Replaced {{count}} matches"
   },
   "first_run": {
     "badge": "First Run Setup",

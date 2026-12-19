@@ -628,7 +628,18 @@
     "code": "코드",
     "split_segment": "세그먼트 나누기",
     "locate_playing": "재생 중인 세그먼트로 이동",
-    "follow_bottom": "맨 아래로 스크롤하여 따라가기 재개"
+    "follow_bottom": "맨 아래로 스크롤하여 따라가기 재개",
+    "locked_merge_different_speaker": "화자가 다른 세그먼트는 병합할 수 없습니다",
+    "split_unavailable_hint": "나누려면 텍스트 안에 커서를 놓으세요",
+    "deleted_segment": "세그먼트를 삭제했습니다",
+    "merged_segments": "세그먼트를 병합했습니다",
+    "split_segment_action": "세그먼트를 나누었습니다",
+    "action_edit_segment": "세그먼트를 편집했습니다",
+    "action_edit_translation": "번역을 편집했습니다",
+    "discard_changes_title": "변경 사항 버리기",
+    "discard_changes_message": "이 세그먼트의 저장되지 않은 변경 사항을 버릴까요?",
+    "discard_changes_confirm": "버리기",
+    "keep_editing": "계속 편집"
   },
   "export": {
     "button": "내보내기",
@@ -3290,7 +3301,7 @@
     "editor_italic": "Italic",
     "editor_underline": "Underline",
     "editor_strikethrough": "취소선",
-    "editor_split_segment": "Split 세그먼트",
+    "editor_split_segment": "커서 위치에서 세그먼트 나누기",
     "section_live": "Live Record",
     "record_start_stop": "녹음 시작 / 중지",
     "record_pause_resume": "녹음 일시정지 / 재개",
@@ -3307,13 +3318,29 @@
     "next_prev_transcript_match": "전사에서 다음 / 이전 일치 항목",
     "navigate_workspace_results": "Workspace 검색 결과 이동",
     "clear_or_close_search": "현재 검색 지우기 또는 닫기",
-    "close": "닫기"
+    "close": "닫기",
+    "play_pause_while_editing": "편집 중 재생 / 일시정지",
+    "seek_while_editing": "편집 중 3초 뒤로 / 앞으로 이동",
+    "find_and_replace": "전사 내용에서 찾기 및 바꾸기",
+    "editor_save_exit": "저장하고 편집 종료",
+    "editor_save_navigate": "저장하고 다음 / 이전 세그먼트 편집",
+    "editor_merge_prev": "맨 앞에서 Backspace 두 번 눌러 이전과 병합",
+    "editor_undo_redo": "변경 사항 실행 취소 / 다시 실행",
+    "editor_cancel": "편집 취소 (수정 시 확인)"
   },
   "search": {
     "placeholder": "전사에서 찾기...",
     "previous": "이전 일치 항목",
     "next": "다음 일치 항목",
-    "close": "닫기"
+    "close": "닫기",
+    "toggle_replace": "바꾸기 열기/닫기",
+    "case_sensitive": "대소문자 구분",
+    "include_translation": "번역 포함",
+    "replace_placeholder": "바꿀 내용...",
+    "replace": "바꾸기",
+    "replace_all": "모두 바꾸기",
+    "replaced_one": "1개 항목을 바꾸었습니다",
+    "replaced_all": "{{count}}개 항목을 바꾸었습니다"
   },
   "first_run": {
     "badge": "첫 실행 설정",

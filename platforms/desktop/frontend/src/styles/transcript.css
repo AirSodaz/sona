@@ -15,7 +15,7 @@
 }
 
 .transcript-list-opening-spacer {
-  height: 42px;
+  height: 56px;
 }
 
 .transcript-list-footer-spacer {
@@ -225,7 +225,7 @@
 
 @media (max-width: 760px) {
   .transcript-list-opening-spacer {
-    height: 34px;
+    height: 50px;
   }
 }
 
@@ -277,7 +277,13 @@
 }
 
 .transcript-segment.editing {
-  background: transparent;
+  background: color-mix(in srgb, var(--color-accent-primary) 5%, var(--color-bg-tertiary));
+  border-radius: var(--radius-md);
+}
+
+.transcript-segment.is-delete-confirm-open {
+  position: relative;
+  z-index: 20;
 }
 
 /* Timestamp in the gutter - visible on hover or active */
@@ -301,6 +307,7 @@
 
 .transcript-segment:hover .segment-timestamp,
 .transcript-segment.active .segment-timestamp,
+.transcript-segment.editing .segment-timestamp,
 .segment-timestamp:focus-visible {
   opacity: 1;
 }
@@ -628,8 +635,9 @@
 }
 
 .segment-input {
-  width: 100%;
-  padding: 0;
+  width: calc(100% + 12px);
+  padding: 2px 6px;
+  margin: -2px -6px;
   background: transparent;
   border: none;
   color: var(--color-text-primary);
@@ -641,6 +649,7 @@
   /* Ensure at least one line height */
   overflow-y: auto;
   font-variant-numeric: lining-nums;
+  border-radius: var(--radius-sm);
 }
 
 .editor-bold {
@@ -673,9 +682,8 @@
 
 .segment-input:focus {
   outline: none;
-  box-shadow: none;
-  background: var(--color-bg-tertiary);
-  /* Subtle highlight when editing */
+  box-shadow: var(--apple-control-focus-ring);
+  background: var(--color-bg-elevated);
   border-radius: var(--radius-sm);
 }
 
@@ -690,8 +698,44 @@
 }
 
 .transcript-segment:hover .segment-actions,
+.transcript-segment.editing .segment-actions,
+.transcript-segment.is-delete-confirm-open .segment-actions,
 .segment-actions:focus-within {
   opacity: 1;
+}
+
+.segment-delete-shell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.segment-delete-confirm-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  white-space: nowrap;
+  animation: segmentDeleteConfirmIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes segmentDeleteConfirmIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* ==========================================================================

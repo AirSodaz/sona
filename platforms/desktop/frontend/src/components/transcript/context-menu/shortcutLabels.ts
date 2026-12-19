@@ -1,3 +1,5 @@
+import { isMacPlatform } from '../../../utils/platform';
+
 export type EditorShortcutKey =
   'cut' | 'copy' | 'paste' | 'selectAll' | 'bold' | 'italic' | 'underline' | 'strikethrough';
 
@@ -13,7 +15,6 @@ const SHORTCUT_KEYS: Record<EditorShortcutKey, string> = {
 };
 
 export function getEditorShortcut(key: EditorShortcutKey): string {
-  const platform = typeof navigator === 'undefined' ? '' : navigator.platform;
-  const modifier = /Mac|iPhone|iPad|iPod/i.test(platform) ? 'Cmd' : 'Ctrl';
+  const modifier = isMacPlatform() ? 'Cmd' : 'Ctrl';
   return `${modifier}+${SHORTCUT_KEYS[key]}`;
 }

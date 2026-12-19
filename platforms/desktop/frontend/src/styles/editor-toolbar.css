@@ -4,25 +4,25 @@
 
 .editor-toolbar {
   position: absolute;
-  top: 16px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 90;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   background: var(--color-bg-elevated);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  padding: 6px 8px;
+  padding: 3px 6px;
   box-shadow: var(--shadow-lg);
-  animation: slideDown 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: editorToolbarSlideDown 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   max-width: calc(100% - 48px);
 }
 
 .editor-autosave-status {
   position: absolute;
-  top: 20px;
+  top: 14px;
   right: var(--spacing-lg);
   z-index: 85;
   color: var(--color-text-muted);
@@ -142,23 +142,23 @@
 }
 
 .btn.toolbar-btn {
-  width: 32px;
-  height: 32px;
-  min-inline-size: 32px;
-  min-block-size: 32px;
-  border-radius: 11px;
+  width: 28px;
+  height: 28px;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  border-radius: 9px;
 }
 
 @supports (corner-shape: squircle) {
   .btn.toolbar-btn {
     corner-shape: squircle;
-    border-radius: 14px;
+    border-radius: 12px;
   }
 }
 
 .btn.toolbar-btn svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 
 .btn-parameter-settings:disabled,
@@ -173,12 +173,12 @@
 
 .toolbar-divider {
   width: 1px;
-  height: 20px;
+  height: 16px;
   background: var(--color-border);
-  margin: 0 4px;
+  margin: 0 3px;
 }
 
-@keyframes slideDown {
+@keyframes editorToolbarSlideDown {
   from {
     opacity: 0;
     transform: translate(-50%, -10px);

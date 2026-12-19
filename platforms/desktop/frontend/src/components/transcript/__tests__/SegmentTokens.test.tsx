@@ -129,6 +129,88 @@ describe('SegmentTokens', () => {
     expect(mockOnSeek).toHaveBeenCalledWith(0);
   });
 
+  it('skips token seek on double click or non-empty text selection', () => {
+    render(<SegmentTokens segment={mockSegment} isActive={false} onSeek={mockOnSeek} />);
+
+    const token = screen.getByText('Hello');
+    fireEvent.click(token, { detail: 2 });
+    expect(mockOnSeek).not.toHaveBeenCalled();
+
+    const textNode = token.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, 3);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+
+    fireEvent.click(token, { detail: 1 });
+    expect(mockOnSeek).not.toHaveBeenCalled();
+  });
+
+  it('keeps individual timed tokens out of the Tab order', () => {
+    const { container } = render(
+      <SegmentTokens segment={mockSegment} isActive={false} onSeek={mockOnSeek} />
+    );
+
+    const root = getSegmentRoot(container);
+    expect(root.tabIndex).toBe(0);
+    const token = screen.getByText('Hello');
+    expect(token.tabIndex).toBe(-1);
+  });
+
+  it('preserves search highlights when edited or formatted text diverges from token timings', () => {
+    const matches: Match[] = [
+      { startIndex: 6, length: 5, globalIndex: 2, segmentId: 'seg-1', text: 'world' },
+    ];
+    const activeMatch = matches[0];
+
+    render(
+      <SegmentTokens
+        segment={{
+          ...mockSegment,
+          text: '<p>Hello <strong>world</strong>!</p>',
+        }}
+        isActive={false}
+        onSeek={mockOnSeek}
+        matches={matches}
+        activeMatch={activeMatch}
+        onMatchClick={mockOnMatchClick}
+      />
+    );
+
+    const highlighted = screen.getByText('world');
+    expect(highlighted.classList.contains('search-match-active')).toBe(true);
+    expect(highlighted.parentElement?.tagName).toBe('STRONG');
+
+    fireEvent.click(highlighted);
+    expect(mockOnMatchClick).toHaveBeenCalledWith(2);
+  });
+
+  it('aligns search highlights after HTML entities in formatted HTML', () => {
+    const matches: Match[] = [
+      { startIndex: 4, length: 1, globalIndex: 0, segmentId: 'seg-1', text: 'B' },
+    ];
+
+    render(
+      <SegmentTokens
+        segment={{
+          ...mockSegment,
+          text: '<p>A &amp; <strong>B</strong></p>',
+        }}
+        isActive={false}
+        onSeek={mockOnSeek}
+        matches={matches}
+        activeMatch={matches[0]}
+        onMatchClick={mockOnMatchClick}
+      />
+    );
+
+    const highlighted = screen.getByText('B');
+    expect(highlighted.classList.contains('search-match-active')).toBe(true);
+    expect(highlighted.parentElement?.tagName).toBe('STRONG');
+  });
+
   it('uses the standard custom tooltip for timed tokens on focus and hover', () => {
     vi.useFakeTimers();
     try {
@@ -366,5 +448,36 @@ describe('SegmentTokens', () => {
     );
 
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('unwraps paragraph tags when rendering search highlights inside segment-text', () => {
+    const { container } = render(
+      <SegmentTokens
+        segment={{
+          id: 'seg-html',
+          text: '<p>Hello <strong>world</strong></p>',
+          start: 0,
+          end: 2,
+          isFinal: true,
+        }}
+        isActive={false}
+        onSeek={mockOnSeek}
+        matches={[
+          { segmentId: 'seg-html', startIndex: 6, length: 5, text: 'world', globalIndex: 0 },
+        ]}
+        activeMatch={{
+          segmentId: 'seg-html',
+          startIndex: 6,
+          length: 5,
+          text: 'world',
+          globalIndex: 0,
+        }}
+        onMatchClick={mockOnMatchClick}
+      />
+    );
+
+    const root = getSegmentRoot(container);
+    expect(root.querySelector('p')).toBeNull();
+    expect(root.querySelector('.search-match-active')?.textContent).toBe('world');
   });
 });

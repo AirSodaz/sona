@@ -14,6 +14,7 @@ import {
   syncSavedRecordingMeta,
   updateTranscriptSegmentForSession,
 } from '../transcriptCoordinator';
+import { useTranscriptEditHistoryStore } from '../transcriptEditHistoryStore';
 import { useTranscriptPlaybackStore } from '../transcriptPlaybackStore';
 import { useTranscriptRuntimeStore } from '../transcriptRuntimeStore';
 import { getSessionStoreState, useTranscriptSessionStore } from '../transcriptSessionStore';
@@ -1029,6 +1030,76 @@ describe('Transcript Stores', () => {
       } finally {
         registerBatchActiveItemIdResolver(() => null);
       }
+    });
+
+    it('clears edit history on openSession, evictSession, and clearTranscriptSession', () => {
+      const segments: TranscriptSegment[] = [
+        { id: 's1', start: 0, end: 1, text: '<p>Hello</p>', isFinal: true },
+      ];
+      useCanonicalTranscriptStore.getState().openSession({
+        segments,
+        sourceHistoryId: 'hist-clear',
+      });
+      useTranscriptEditHistoryStore.getState().pushSnapshot('hist-clear', 'hist-clear', {
+        segments,
+        editingSegmentId: null,
+        labelKey: 'editor.action_edit_segment',
+        labelDefault: 'Segment edited',
+      });
+      expect(useTranscriptEditHistoryStore.getState().stacks['hist-clear']).toBeDefined();
+
+      // Reopening clears stale undo stack so external updates cannot be reverted.
+      useCanonicalTranscriptStore.getState().openSession({
+        segments: [{ id: 's1', start: 0, end: 1, text: '<p>Updated</p>', isFinal: true }],
+        sourceHistoryId: 'hist-clear',
+      });
+      expect(useTranscriptEditHistoryStore.getState().stacks['hist-clear']).toBeUndefined();
+
+      useTranscriptEditHistoryStore.getState().pushSnapshot('hist-clear', 'hist-clear', {
+        segments,
+        editingSegmentId: null,
+        labelKey: 'editor.action_edit_segment',
+        labelDefault: 'Segment edited',
+      });
+      useCanonicalTranscriptStore.getState().clearTranscriptSession('hist-clear');
+      expect(useTranscriptEditHistoryStore.getState().stacks['hist-clear']).toBeUndefined();
+
+      useTranscriptEditHistoryStore.getState().pushSnapshot('hist-clear', null, {
+        segments,
+        editingSegmentId: null,
+        labelKey: 'editor.action_edit_segment',
+        labelDefault: 'Segment edited',
+      });
+      useCanonicalTranscriptStore.getState().evictSession('hist-clear');
+      expect(useTranscriptEditHistoryStore.getState().stacks['hist-clear']).toBeUndefined();
+    });
+
+    it('rekeys edit history when a live draft receives its sourceHistoryId and ignores self-merge', () => {
+      const segments: TranscriptSegment[] = [
+        { id: 's1', start: 0, end: 1, text: '<p>Draft</p>', isFinal: true },
+      ];
+      useCanonicalTranscriptStore.getState().openLiveDraftSession({
+        segments,
+        sourceHistoryId: null,
+      });
+      const sessionId = useCanonicalTranscriptStore.getState().activeSessionId;
+      useTranscriptEditHistoryStore.getState().pushSnapshot(sessionId, null, {
+        segments,
+        editingSegmentId: null,
+        labelKey: 'editor.action_edit_segment',
+        labelDefault: 'Segment edited',
+      });
+
+      useCanonicalTranscriptStore
+        .getState()
+        .syncSavedRecordingMeta('Saved Title', 'hist-saved-1', null, undefined, sessionId);
+      expect(useTranscriptEditHistoryStore.getState().stacks[sessionId]?.sourceHistoryId).toBe(
+        'hist-saved-1'
+      );
+
+      // Calling mergeSegmentsForSession with identical ids must be a no-op.
+      useCanonicalTranscriptStore.getState().mergeSegmentsForSession(sessionId, 's1', 's1');
+      expect(useCanonicalTranscriptStore.getState().sessions[sessionId]?.segments).toHaveLength(1);
     });
   });
 });

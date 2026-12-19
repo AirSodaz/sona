@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import type { TranscriptSegment } from '../types/transcript';
-import { stripHtmlTags } from '../utils/transcriptTextUtils';
+import { extractPlainTextFromHtml, findPlainTextRanges } from '../utils/transcriptEditorUtils';
+
+export type SearchMatchField = 'text' | 'translation';
 
 export interface Match {
   segmentId: string;
@@ -8,6 +10,7 @@ export interface Match {
   length: number;
   text: string; // The actual matched text (useful for case-insensitive display)
   globalIndex?: number; // Optional index in the global matches array
+  field?: SearchMatchField; // Defaults to 'text' when omitted
 }
 
 const matchesBySegmentCache = new WeakMap<Match[], Map<string, Match[]>>();
@@ -30,24 +33,59 @@ export function getSegmentMatches(matches: Match[], segmentId: string): Match[] 
   return matchesBySegment.get(segmentId) ?? emptyMatches;
 }
 
+interface SearchAnchor {
+  segmentId: string;
+  field: SearchMatchField;
+  minStartIndex: number;
+}
+
 interface SearchState {
   isOpen: boolean;
   query: string;
   replaceQuery: string;
   isReplaceOpen: boolean;
+  replaceFocusTick: number;
+  caseSensitive: boolean;
+  includeTranslation: boolean;
   matches: Match[];
   currentMatchIndex: number;
+  pendingAnchor: SearchAnchor | null;
 
   // Actions
-  open: () => void;
+  open: (options?: { replace?: boolean }) => void;
   close: () => void;
   setQuery: (query: string) => void;
   setReplaceQuery: (query: string) => void;
   toggleReplace: () => void;
+  toggleCaseSensitive: () => void;
+  toggleIncludeTranslation: () => void;
   nextMatch: () => void;
   prevMatch: () => void;
   setActiveMatch: (index: number) => void;
-  performSearch: (segments: TranscriptSegment[]) => void;
+  setPendingAnchor: (anchor: SearchAnchor | null) => void;
+  performSearch: (segments: TranscriptSegment[], options?: { preserveIndex?: boolean }) => void;
+}
+
+function collectFieldMatches(
+  matches: Match[],
+  segmentId: string,
+  text: string,
+  query: string,
+  caseSensitive: boolean,
+  field: SearchMatchField
+): void {
+  if (!text || !query) return;
+  const ranges = findPlainTextRanges(text, query, caseSensitive);
+  for (const range of ranges) {
+    matches.push({
+      segmentId,
+      startIndex: range.start,
+      length: range.end - range.start,
+      text: text.substring(range.start, range.end),
+      globalIndex: matches.length,
+      field,
+    });
+  }
 }
 
 export const useSearchStore = create<SearchState>((set, get) => ({
@@ -55,24 +93,41 @@ export const useSearchStore = create<SearchState>((set, get) => ({
   query: '',
   replaceQuery: '',
   isReplaceOpen: false,
+  replaceFocusTick: 0,
+  caseSensitive: false,
+  includeTranslation: false,
   matches: [],
   currentMatchIndex: -1,
+  pendingAnchor: null,
 
-  open: () => set({ isOpen: true }),
-  close: () => set({ isOpen: false, query: '', matches: [], currentMatchIndex: -1 }),
+  open: (options) =>
+    set((state) => ({
+      isOpen: true,
+      isReplaceOpen: options?.replace !== undefined ? options.replace : state.isReplaceOpen,
+      replaceFocusTick: options?.replace ? state.replaceFocusTick + 1 : state.replaceFocusTick,
+    })),
+  close: () =>
+    set({
+      isOpen: false,
+      isReplaceOpen: false,
+      query: '',
+      matches: [],
+      currentMatchIndex: -1,
+      pendingAnchor: null,
+    }),
 
   setQuery: (query: string) => {
     set({ query });
-    // Note: performSearch needs to be called by the component with segments,
-    // or we need a way to access segments here.
-    // For now, we'll rely on the consuming component to trigger search,
-    // or we can subscribe to the active transcript session store if we want to couple them.
-    // Decoupled is better for testing.
   },
 
   setReplaceQuery: (replaceQuery: string) => set({ replaceQuery }),
 
   toggleReplace: () => set((state) => ({ isReplaceOpen: !state.isReplaceOpen })),
+
+  toggleCaseSensitive: () => set((state) => ({ caseSensitive: !state.caseSensitive })),
+
+  toggleIncludeTranslation: () =>
+    set((state) => ({ includeTranslation: !state.includeTranslation })),
 
   nextMatch: () => {
     const { matches, currentMatchIndex } = get();
@@ -95,38 +150,59 @@ export const useSearchStore = create<SearchState>((set, get) => ({
     }
   },
 
-  performSearch: (segments: TranscriptSegment[]) => {
-    const { query } = get();
+  setPendingAnchor: (pendingAnchor) => set({ pendingAnchor }),
+
+  performSearch: (segments: TranscriptSegment[], options?: { preserveIndex?: boolean }) => {
+    const { query, caseSensitive, includeTranslation, currentMatchIndex, pendingAnchor } = get();
     if (!query.trim()) {
-      set({ matches: [], currentMatchIndex: -1 });
+      set({ matches: [], currentMatchIndex: -1, pendingAnchor: null });
       return;
     }
 
     const matches: Match[] = [];
-    const lowerQuery = query.toLowerCase();
 
-    segments.forEach((segment) => {
-      const text = stripHtmlTags(segment.text);
-      const lowerText = text.toLowerCase();
-      let startIndex = 0;
-      let index = lowerText.indexOf(lowerQuery, startIndex);
-
-      while (index !== -1) {
-        matches.push({
-          segmentId: segment.id,
-          startIndex: index,
-          length: query.length,
-          text: text.substring(index, index + query.length),
-          globalIndex: matches.length,
-        });
-        startIndex = index + 1;
-        index = lowerText.indexOf(lowerQuery, startIndex);
+    for (const segment of segments) {
+      const text = extractPlainTextFromHtml(segment.text);
+      collectFieldMatches(matches, segment.id, text, query, caseSensitive, 'text');
+      if (includeTranslation && segment.translation) {
+        collectFieldMatches(
+          matches,
+          segment.id,
+          segment.translation,
+          query,
+          caseSensitive,
+          'translation'
+        );
       }
-    });
+    }
+
+    let nextIndex = -1;
+    if (matches.length > 0) {
+      if (pendingAnchor) {
+        const segmentOrder = new Map(segments.map((segment, idx) => [segment.id, idx]));
+        const anchorSegIdx = segmentOrder.get(pendingAnchor.segmentId) ?? -1;
+        const anchorFieldOrder = pendingAnchor.field === 'translation' ? 1 : 0;
+        const foundIdx = matches.findIndex((m) => {
+          const mSegIdx = segmentOrder.get(m.segmentId) ?? -1;
+          if (mSegIdx > anchorSegIdx) return true;
+          if (mSegIdx < anchorSegIdx) return false;
+          const mFieldOrder = (m.field ?? 'text') === 'translation' ? 1 : 0;
+          if (mFieldOrder > anchorFieldOrder) return true;
+          if (mFieldOrder < anchorFieldOrder) return false;
+          return m.startIndex >= pendingAnchor.minStartIndex;
+        });
+        nextIndex = Math.max(foundIdx, 0);
+      } else if (options?.preserveIndex && currentMatchIndex >= 0) {
+        nextIndex = Math.min(currentMatchIndex, matches.length - 1);
+      } else {
+        nextIndex = 0;
+      }
+    }
 
     set({
       matches,
-      currentMatchIndex: matches.length > 0 ? 0 : -1,
+      currentMatchIndex: nextIndex,
+      pendingAnchor: null,
     });
   },
 }));

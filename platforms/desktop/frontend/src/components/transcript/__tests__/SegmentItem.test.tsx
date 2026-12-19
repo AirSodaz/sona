@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import { useTranscriptStore } from '../../../test-utils/transcriptStoreTestUtils';
@@ -177,6 +177,10 @@ describe('SegmentItem Translation Display', () => {
   });
 
   beforeEach(() => {
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value: vi.fn(() => new DOMRect()),
+    });
     useTranscriptStore.setState({
       sourceHistoryId: null,
       llmStates: {},
@@ -411,5 +415,166 @@ describe('SegmentItem Translation Display', () => {
 
     expect(onSaveTranslation).toHaveBeenCalledWith('trans-seg', '失焦保存的译文');
     expect(container.querySelector('.segment-translation-editor')).toBeNull();
+  });
+
+  it('ignores Enter and Escape while IME is composing in translation editor', () => {
+    const onSaveTranslation = vi.fn();
+    const props = { ...createProps(segmentWithTranslation), onSaveTranslation };
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem {...props} />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    fireEvent.click(container.querySelector('.segment-translation-edit-btn')!);
+    const inputEl = container.querySelector('.segment-translation-input') as HTMLTextAreaElement;
+    fireEvent.change(inputEl, { target: { value: '拼音中' } });
+
+    fireEvent.keyDown(inputEl, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(inputEl, { key: 'Escape', isComposing: true });
+
+    expect(onSaveTranslation).not.toHaveBeenCalled();
+    expect(container.querySelector('.segment-translation-editor')).not.toBeNull();
+  });
+
+  it('skips saving translation when value is unchanged', () => {
+    const onSaveTranslation = vi.fn();
+    const props = { ...createProps(segmentWithTranslation), onSaveTranslation };
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem {...props} />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    fireEvent.click(container.querySelector('.segment-translation-edit-btn')!);
+    const inputEl = container.querySelector('.segment-translation-input') as HTMLTextAreaElement;
+    fireEvent.keyDown(inputEl, { key: 'Enter' });
+
+    expect(onSaveTranslation).not.toHaveBeenCalled();
+    expect(container.querySelector('.segment-translation-editor')).toBeNull();
+  });
+
+  it('calls onCancel instead of onSave when Escape is pressed during text editing', () => {
+    const onSave = vi.fn();
+    const onCancel = vi.fn();
+    uiStore.setState({ editingSegmentId: segmentWithTranslation.id });
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem
+            {...createProps(segmentWithTranslation)}
+            onSave={onSave}
+            onCancel={onCancel}
+          />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    const editable = container.querySelector('[contenteditable="true"]') as HTMLElement;
+    expect(editable).not.toBeNull();
+    fireEvent.keyDown(editable, { key: 'Escape' });
+
+    expect(onCancel).toHaveBeenCalledWith(segmentWithTranslation.id);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('skips onSeek on double-click and non-empty selection', () => {
+    const onSeek = vi.fn();
+    const onEdit = vi.fn();
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem {...createProps(segmentWithTranslation)} onSeek={onSeek} onEdit={onEdit} />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    const content = container.querySelector('.segment-content') as HTMLElement;
+    fireEvent.click(content, { detail: 2 });
+    expect(onSeek).not.toHaveBeenCalled();
+
+    fireEvent.doubleClick(content);
+    expect(onEdit).toHaveBeenCalledWith(segmentWithTranslation.id, 'end');
+  });
+
+  it('does not show merge-with-previous hint when Backspace is pressed once at segment start', () => {
+    const onMergeWithPrev = vi.fn();
+    uiStore.setState({ editingSegmentId: segmentWithTranslation.id });
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem
+            {...createProps(segmentWithTranslation)}
+            initialCaret="start"
+            canMergeWithPrev
+            onMergeWithPrev={onMergeWithPrev}
+          />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    const editable = container.querySelector('[contenteditable="true"]') as HTMLElement;
+    expect(container.querySelector('.segment-editing-hint')).toBeNull();
+    fireEvent.keyDown(editable, { key: 'Backspace' });
+
+    expect(container.querySelector('.segment-editing-hint')).toBeNull();
+    expect(onMergeWithPrev).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(editable, { key: 'Backspace' });
+    expect(onMergeWithPrev).toHaveBeenCalledTimes(1);
+  });
+
+  it('expands a lightweight inline confirm popover under the delete button', () => {
+    const onDelete = vi.fn();
+
+    const { container } = render(
+      <ContextMenuProvider>
+        <TranscriptUIContext.Provider value={uiStore}>
+          <SegmentItem {...createProps(segmentWithTranslation)} onDelete={onDelete} />
+        </TranscriptUIContext.Provider>
+      </ContextMenuProvider>
+    );
+
+    const deleteBtn = screen.getByRole('button', { name: 'editor.delete_label' });
+    fireEvent.click(deleteBtn);
+
+    expect(onDelete).not.toHaveBeenCalled();
+    const popover = container.querySelector('.segment-delete-confirm-popover') as HTMLElement;
+    expect(popover).not.toBeNull();
+    expect(container.querySelector('.transcript-segment.is-delete-confirm-open')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      within(popover).getByRole('button', { name: 'common.cancel' })
+    );
+
+    // Cancel closes popover without deleting and restores focus
+    fireEvent.click(within(popover).getByRole('button', { name: 'common.cancel' }));
+    expect(container.querySelector('.segment-delete-confirm-popover')).toBeNull();
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(deleteBtn);
+
+    // Escape closes popover without deleting
+    fireEvent.click(deleteBtn);
+    expect(container.querySelector('.segment-delete-confirm-popover')).not.toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(container.querySelector('.segment-delete-confirm-popover')).toBeNull();
+    expect(onDelete).not.toHaveBeenCalled();
+
+    // Confirm triggers deletion and closes popover
+    fireEvent.click(deleteBtn);
+    const confirmPopover = container.querySelector(
+      '.segment-delete-confirm-popover'
+    ) as HTMLElement;
+    fireEvent.click(within(confirmPopover).getByRole('button', { name: 'common.delete' }));
+    expect(onDelete).toHaveBeenCalledWith(segmentWithTranslation.id);
+    expect(container.querySelector('.segment-delete-confirm-popover')).toBeNull();
   });
 });

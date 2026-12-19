@@ -133,4 +133,75 @@ describe('SearchUI', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(defaultSearchState.close).toHaveBeenCalled();
   });
+
+  it('ignores Enter while IME is composing', () => {
+    render(<SearchUI />);
+    const input = screen.getByPlaceholderText('Find in transcript...');
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(defaultSearchState.nextMatch).not.toHaveBeenCalled();
+  });
+
+  it('renders replace row and triggers replace actions when expanded', () => {
+    const onReplaceCurrent = vi.fn();
+    const onReplaceAll = vi.fn();
+    const setReplaceQuery = vi.fn();
+    const toggleReplace = vi.fn();
+    mockUseTranscriptSessionStore.mockImplementation((selector: any) =>
+      typeof selector === 'function'
+        ? selector({
+            segments: [{ id: '1', start: 0, end: 1, text: 'hello world', isFinal: true }],
+          })
+        : []
+    );
+    mockUseSearchStore.mockReturnValue({
+      ...defaultSearchState,
+      query: 'hello',
+      replaceQuery: 'world',
+      isReplaceOpen: true,
+      matches: [{ segmentId: '1', startIndex: 0, length: 5, text: 'hello' }],
+      currentMatchIndex: 0,
+      setReplaceQuery,
+      toggleReplace,
+    });
+
+    render(<SearchUI onReplaceCurrent={onReplaceCurrent} onReplaceAll={onReplaceAll} />);
+
+    const replaceInput = screen.getByPlaceholderText('Replace with...');
+    fireEvent.change(replaceInput, { target: { value: 'sona' } });
+    expect(setReplaceQuery).toHaveBeenCalledWith('sona');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    expect(onReplaceCurrent).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Replace All' }));
+    expect(onReplaceAll).toHaveBeenCalledOnce();
+
+    fireEvent.keyDown(replaceInput, { key: 'Enter', isComposing: true });
+    expect(onReplaceCurrent).toHaveBeenCalledOnce();
+
+    fireEvent.keyDown(replaceInput, { key: 'Enter' });
+    expect(onReplaceCurrent).toHaveBeenCalledTimes(2);
+  });
+
+  it('disables Replace actions when a match references a missing segment', () => {
+    mockUseSearchStore.mockReturnValue({
+      ...defaultSearchState,
+      query: 'hello',
+      replaceQuery: 'world',
+      isReplaceOpen: true,
+      matches: [{ segmentId: 'missing', startIndex: 0, length: 5, text: 'hello' }],
+      currentMatchIndex: 0,
+      setReplaceQuery: vi.fn(),
+      toggleReplace: vi.fn(),
+    });
+
+    render(<SearchUI onReplaceCurrent={vi.fn()} onReplaceAll={vi.fn()} />);
+
+    expect((screen.getByRole('button', { name: 'Replace' }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Replace All' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
 });

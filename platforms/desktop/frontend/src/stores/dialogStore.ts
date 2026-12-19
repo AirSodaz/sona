@@ -141,126 +141,146 @@ interface DialogState {
 /**
  * Zustand store for managing global dialogs.
  */
-export const useDialogStore = create<DialogState>((set, get) => ({
-  isOpen: false,
-  options: null,
-  resolveRef: null,
-  checkboxResolveRef: null,
-  alert: (message, options) => {
-    return new Promise<void>((resolve) => {
-      set({
-        isOpen: true,
-        options: {
-          message,
-          type: 'alert',
-          variant: 'info',
-          ...options,
-        },
-        resolveRef: () => resolve(),
-        checkboxResolveRef: null,
-      });
-    });
-  },
-
-  showError: async (input) => {
-    const normalized = input.cause === undefined ? undefined : normalizeError(input.cause);
-    const { title, message, details } = buildErrorDialogOptions(i18n.t.bind(i18n), input);
-
-    void logger.error(`[DialogError:${input.code}] ${message}`, {
-      input,
-      normalized,
-    });
-
-    return get().alert(message, {
-      title,
-      details,
-      variant: 'error',
-    });
-  },
-
-  confirm: (message, options) => {
-    return new Promise<boolean>((resolve) => {
-      set({
-        isOpen: true,
-        options: {
-          message,
-          type: 'confirm',
-          variant: 'warning', // Default to warning for confirmations usually
-          ...options,
-        },
-        resolveRef: (value) => resolve(value === true),
-        checkboxResolveRef: null,
-      });
-    });
-  },
-
-  checkboxConfirm: (message, options) => {
-    return new Promise<CheckboxConfirmResult>((resolve) => {
-      set({
-        isOpen: true,
-        options: {
-          message,
-          type: 'confirm',
-          variant: 'warning',
-          ...options,
-        },
-        resolveRef: null,
-        checkboxResolveRef: resolve,
-      });
-    });
-  },
-
-  prompt: (message, options) => {
-    return new Promise<string | null>((resolve) => {
-      set({
-        isOpen: true,
-        options: {
-          message,
-          type: 'prompt',
-          variant: 'info',
-          ...options,
-        },
-        resolveRef: (value) => resolve(typeof value === 'string' || value === null ? value : null),
-        checkboxResolveRef: null,
-      });
-    });
-  },
-
-  close: (result) => {
+export const useDialogStore = create<DialogState>((set, get) => {
+  const dismissPendingResolvers = () => {
     const { resolveRef, checkboxResolveRef } = get();
     if (resolveRef) {
-      resolveRef(result);
+      resolveRef(null);
     }
     if (checkboxResolveRef) {
       checkboxResolveRef({
-        confirmed: result === true,
+        confirmed: false,
         checked: false,
       });
     }
-    set({
-      isOpen: false,
-      options: null,
-      resolveRef: null,
-      checkboxResolveRef: null,
-    });
-  },
+  };
 
-  closeCheckboxConfirm: (result) => {
-    const { checkboxResolveRef, resolveRef } = get();
-    if (checkboxResolveRef) {
-      checkboxResolveRef(result);
-    }
-    if (resolveRef) {
-      resolveRef(result.confirmed);
-    }
-    set({
-      isOpen: false,
-      options: null,
-      resolveRef: null,
-      checkboxResolveRef: null,
-    });
-  },
-}));
+  return {
+    isOpen: false,
+    options: null,
+    resolveRef: null,
+    checkboxResolveRef: null,
+    alert: (message, options) => {
+      dismissPendingResolvers();
+      return new Promise<void>((resolve) => {
+        set({
+          isOpen: true,
+          options: {
+            message,
+            type: 'alert',
+            variant: 'info',
+            ...options,
+          },
+          resolveRef: () => resolve(),
+          checkboxResolveRef: null,
+        });
+      });
+    },
+
+    showError: async (input) => {
+      const normalized = input.cause === undefined ? undefined : normalizeError(input.cause);
+      const { title, message, details } = buildErrorDialogOptions(i18n.t.bind(i18n), input);
+
+      void logger.error(`[DialogError:${input.code}] ${message}`, {
+        input,
+        normalized,
+      });
+
+      return get().alert(message, {
+        title,
+        details,
+        variant: 'error',
+      });
+    },
+
+    confirm: (message, options) => {
+      dismissPendingResolvers();
+      return new Promise<boolean>((resolve) => {
+        set({
+          isOpen: true,
+          options: {
+            message,
+            type: 'confirm',
+            variant: 'warning', // Default to warning for confirmations usually
+            ...options,
+          },
+          resolveRef: (value) => resolve(value === true),
+          checkboxResolveRef: null,
+        });
+      });
+    },
+
+    checkboxConfirm: (message, options) => {
+      dismissPendingResolvers();
+      return new Promise<CheckboxConfirmResult>((resolve) => {
+        set({
+          isOpen: true,
+          options: {
+            message,
+            type: 'confirm',
+            variant: 'warning',
+            ...options,
+          },
+          resolveRef: null,
+          checkboxResolveRef: resolve,
+        });
+      });
+    },
+
+    prompt: (message, options) => {
+      dismissPendingResolvers();
+      return new Promise<string | null>((resolve) => {
+        set({
+          isOpen: true,
+          options: {
+            message,
+            type: 'prompt',
+            variant: 'info',
+            ...options,
+          },
+          resolveRef: (value) =>
+            resolve(typeof value === 'string' || value === null ? value : null),
+          checkboxResolveRef: null,
+        });
+      });
+    },
+
+    close: (result) => {
+      const { resolveRef, checkboxResolveRef } = get();
+      if (resolveRef) {
+        resolveRef(result);
+      }
+      if (checkboxResolveRef) {
+        checkboxResolveRef({
+          confirmed: result === true,
+          checked: false,
+        });
+      }
+      set({
+        isOpen: false,
+        options: null,
+        resolveRef: null,
+        checkboxResolveRef: null,
+      });
+    },
+
+    closeCheckboxConfirm: (result) => {
+      const { checkboxResolveRef, resolveRef } = get();
+      if (checkboxResolveRef) {
+        checkboxResolveRef(result);
+      }
+      if (resolveRef) {
+        resolveRef(result.confirmed);
+      }
+      set({
+        isOpen: false,
+        options: null,
+        resolveRef: null,
+        checkboxResolveRef: null,
+      });
+    },
+  };
+});
 
 /** Returns true if either a global dialog (alert/confirm/prompt) or a dedicated error dialog is open. */
 export function isAnyDialogOpen(): boolean {

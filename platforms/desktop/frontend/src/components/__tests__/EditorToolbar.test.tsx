@@ -1,5 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { FORMAT_TEXT_COMMAND, REDO_COMMAND, UNDO_COMMAND } from 'lexical';
+import {
+  CAN_REDO_COMMAND,
+  CAN_UNDO_COMMAND,
+  FORMAT_TEXT_COMMAND,
+  REDO_COMMAND,
+  UNDO_COMMAND,
+} from 'lexical';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   resetTranscriptStores,
@@ -24,10 +30,11 @@ vi.mock('../../stores/transcriptRuntimeStore', async (importOriginal) => {
   return {
     ...actual,
     getActiveEditor: vi.fn(),
+    getActiveEditorForOwner: vi.fn(),
   };
 });
 
-import { getActiveEditor } from '../../stores/transcriptRuntimeStore';
+import { getActiveEditor, getActiveEditorForOwner } from '../../stores/transcriptRuntimeStore';
 
 describe('EditorToolbar', () => {
   let dispatchMock: ReturnType<typeof vi.fn>;
@@ -43,10 +50,12 @@ describe('EditorToolbar', () => {
     resetTranscriptStores();
     dispatchMock = vi.fn();
     updateMock = vi.fn();
-    vi.mocked(getActiveEditor).mockReturnValue({
+    const mockEditor = {
       dispatchCommand: dispatchMock,
       update: updateMock,
-    } as any);
+    } as any;
+    vi.mocked(getActiveEditor).mockReturnValue(mockEditor);
+    vi.mocked(getActiveEditorForOwner).mockReturnValue(mockEditor);
   });
 
   afterEach(() => {
@@ -225,5 +234,58 @@ describe('EditorToolbar', () => {
     fireEvent(boldButton, event);
 
     expect(preventDefaultSpy).toHaveBeenCalled();
+  });
+
+  it('tracks Undo/Redo disabled states from reactive lexical commands', () => {
+    const commandHandlers = new Map<unknown, (payload: any) => boolean>();
+    const unregister = vi.fn();
+    const reactiveEditor = {
+      dispatchCommand: dispatchMock,
+      update: updateMock,
+      getEditorState: () => ({ read: () => undefined }),
+      registerUpdateListener: () => unregister,
+      registerCommand: (command: unknown, handler: (payload: any) => boolean) => {
+        commandHandlers.set(command, handler);
+        return unregister;
+      },
+    } as any;
+    vi.mocked(getActiveEditor).mockReturnValue(reactiveEditor);
+    vi.mocked(getActiveEditorForOwner).mockReturnValue(reactiveEditor);
+
+    useTranscriptStore.setState({ editingSegmentId: 'seg-1' });
+    render(<EditorToolbar />);
+
+    const undoButton = screen.getByRole('button', { name: 'Undo' }) as HTMLButtonElement;
+    const redoButton = screen.getByRole('button', { name: 'Redo' }) as HTMLButtonElement;
+    expect(undoButton.disabled).toBe(true);
+    expect(redoButton.disabled).toBe(true);
+
+    act(() => {
+      commandHandlers.get(CAN_UNDO_COMMAND)?.(true);
+      commandHandlers.get(CAN_REDO_COMMAND)?.(true);
+    });
+    expect((screen.getByRole('button', { name: 'Undo' }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+    expect((screen.getByRole('button', { name: 'Redo' }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+  });
+
+  it('ignores an active editor owned by a different session', () => {
+    const registerUpdateListener = vi.fn(() => vi.fn());
+    vi.mocked(getActiveEditor).mockReturnValue({
+      dispatchCommand: dispatchMock,
+      update: updateMock,
+      registerUpdateListener,
+    } as any);
+    vi.mocked(getActiveEditorForOwner).mockReturnValue(null);
+
+    useTranscriptStore.setState({ editingSegmentId: 'seg-1' });
+    render(<EditorToolbar />);
+
+    expect(registerUpdateListener).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Bold' }));
+    expect(dispatchMock).not.toHaveBeenCalled();
   });
 });
