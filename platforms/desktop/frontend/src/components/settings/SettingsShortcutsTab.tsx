@@ -2,6 +2,7 @@ import { FilePenLine, Mic, Play, Search } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSetConfig, useShortcutConfig } from '../../stores/configStore';
+import { isMacPlatform } from '../../utils/platform';
 import { KeyboardIcon } from '../Icons';
 import {
   SettingsItem,
@@ -30,9 +31,7 @@ export function SettingsShortcutsTab(): React.JSX.Element {
   const { t } = useTranslation();
   const config = useShortcutConfig();
   const updateConfig = useSetConfig();
-  const isMac =
-    typeof navigator !== 'undefined' &&
-    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  const isMac = isMacPlatform();
   const modKey = isMac ? 'Cmd' : 'Ctrl';
   const seekEditingKey = isMac ? 'Ctrl + Alt + ← / Ctrl + Alt + →' : 'Alt + ← / Alt + →';
   const replaceShortcutKey = isMac ? 'Cmd + Option + F' : 'Ctrl + H';

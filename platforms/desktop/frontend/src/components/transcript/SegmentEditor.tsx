@@ -30,7 +30,12 @@ import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isAnyDialogOpen, useDialogStore } from '../../stores/dialogStore';
-import { clearActiveEditor, setActiveEditor } from '../../stores/transcriptRuntimeStore';
+import {
+  clearActiveEditor,
+  consumePendingEditorCaret,
+  getPendingEditorCaret,
+  setActiveEditor,
+} from '../../stores/transcriptRuntimeStore';
 import { convertOldFormatToLexical } from '../../utils/dataMigrationUtils';
 import { $splitCurrentBlockToHtml } from '../../utils/lexicalSplitUtils';
 import { logger } from '../../utils/logger';
@@ -115,15 +120,22 @@ function applyHtmlToEditorRoot(
 }
 
 interface SyncExternalHtmlPluginProps {
+  segmentId: string;
+  sessionId: string | null;
   lexicalHtml: string;
-  initialCaret: EditorInitialCaret;
+  initialCaret?: EditorInitialCaret;
 }
 
 /**
  * Keeps an already-mounted Lexical editor synchronized when `initialHtml` changes externally
  * (for example, merging when the currently-edited segment is the surviving segment, or undo/redo).
  */
-function SyncExternalHtmlPlugin({ lexicalHtml, initialCaret }: SyncExternalHtmlPluginProps): null {
+function SyncExternalHtmlPlugin({
+  segmentId,
+  sessionId,
+  lexicalHtml,
+  initialCaret,
+}: SyncExternalHtmlPluginProps): null {
   const [editor] = useLexicalComposerContext();
   const lastSyncedHtmlRef = useRef(lexicalHtml);
 
@@ -133,23 +145,30 @@ function SyncExternalHtmlPlugin({ lexicalHtml, initialCaret }: SyncExternalHtmlP
     }
     lastSyncedHtmlRef.current = lexicalHtml;
 
+    const nextCaret = consumePendingEditorCaret(segmentId, initialCaret ?? 'end', sessionId);
     editor.update(
       () => {
-        applyHtmlToEditorRoot(editor, lexicalHtml, initialCaret);
+        applyHtmlToEditorRoot(editor, lexicalHtml, nextCaret);
       },
       { discrete: true, tag: HISTORY_MERGE_TAG }
     );
     editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
-  }, [editor, initialCaret, lexicalHtml]);
+  }, [editor, initialCaret, lexicalHtml, segmentId, sessionId]);
 
   return null;
 }
 
 interface AutoFocusCaretPluginProps {
-  initialCaret: EditorInitialCaret;
+  segmentId: string;
+  sessionId: string | null;
+  initialCaret?: EditorInitialCaret;
 }
 
-function AutoFocusCaretPlugin({ initialCaret }: AutoFocusCaretPluginProps): null {
+function AutoFocusCaretPlugin({
+  segmentId,
+  sessionId,
+  initialCaret,
+}: AutoFocusCaretPluginProps): null {
   const [editor] = useLexicalComposerContext();
   const hasFocusedRef = useRef(false);
 
@@ -162,13 +181,17 @@ function AutoFocusCaretPlugin({ initialCaret }: AutoFocusCaretPluginProps): null
       rootElement.focus({ preventScroll: true });
     }
 
+    const caretToApply =
+      initialCaret !== undefined
+        ? initialCaret
+        : consumePendingEditorCaret(segmentId, 'end', sessionId);
     editor.update(
       () => {
-        applyInitialCaretSelection(initialCaret);
+        applyInitialCaretSelection(caretToApply);
       },
       { discrete: true, tag: HISTORY_MERGE_TAG }
     );
-  }, [editor, initialCaret]);
+  }, [editor, initialCaret, segmentId, sessionId]);
 
   return null;
 }
@@ -367,8 +390,6 @@ export interface SegmentEditorProps {
   onSplit: (leftHtml: string, rightHtml: string) => void;
   /** Called on double Backspace at segment start — merge into the previous segment. */
   onMergeWithPrev?: (currentHtml: string) => void;
-  /** Notifies parent when merge-with-previous is armed (1st Backspace pressed). */
-  onMergeArmChange?: (armed: boolean) => void;
   /** Falls back to document-level undo when Lexical's local undo stack is empty. */
   onDocumentUndo?: () => void;
   /** Falls back to document-level redo when Lexical's local redo stack is empty. */
@@ -384,14 +405,13 @@ export function SegmentEditor({
   segmentId,
   sessionId = null,
   initialHtml,
-  initialCaret = 'end',
+  initialCaret,
   canMergeWithPrev = false,
   onSave,
   onSaveAndNavigate,
   onCancel,
   onSplit,
   onMergeWithPrev,
-  onMergeArmChange,
   onDocumentUndo,
   onDocumentRedo,
 }: SegmentEditorProps): React.JSX.Element {
@@ -404,18 +424,13 @@ export function SegmentEditor({
   const isConfirmingDiscardRef = useRef(false);
   const isMergeArmedRef = useRef(false);
   const mergeArmTimerRef = useRef<number | null>(null);
-  const onMergeArmChangeRef = useRef(onMergeArmChange);
-  onMergeArmChangeRef.current = onMergeArmChange;
 
   const disarmMerge = useCallback(() => {
     if (mergeArmTimerRef.current !== null) {
       window.clearTimeout(mergeArmTimerRef.current);
       mergeArmTimerRef.current = null;
     }
-    if (isMergeArmedRef.current) {
-      isMergeArmedRef.current = false;
-      onMergeArmChangeRef.current?.(false);
-    }
+    isMergeArmedRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -437,7 +452,6 @@ export function SegmentEditor({
         mergeArmTimerRef.current = null;
       }
       isMergeArmedRef.current = false;
-      onMergeArmChangeRef.current?.(false);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);
       clearActiveEditor(editorRef.current);
@@ -452,7 +466,11 @@ export function SegmentEditor({
     namespace: `Segment-${segmentId}`,
     editorState: (editor: LexicalEditor) => {
       editorRef.current = editor;
-      applyHtmlToEditorRoot(editor, lexicalHtml, initialCaret);
+      const mountCaret =
+        initialCaret !== undefined
+          ? initialCaret
+          : getPendingEditorCaret(segmentId, 'end', sessionId);
+      applyHtmlToEditorRoot(editor, lexicalHtml, mountCaret);
     },
     theme: {
       text: {
@@ -574,16 +592,12 @@ export function SegmentEditor({
       }
 
       isMergeArmedRef.current = true;
-      onMergeArmChangeRef.current?.(true);
       if (mergeArmTimerRef.current !== null) {
         window.clearTimeout(mergeArmTimerRef.current);
       }
       mergeArmTimerRef.current = window.setTimeout(() => {
         mergeArmTimerRef.current = null;
-        if (isMergeArmedRef.current) {
-          isMergeArmedRef.current = false;
-          onMergeArmChangeRef.current?.(false);
-        }
+        isMergeArmedRef.current = false;
       }, MERGE_ARM_TIMEOUT_MS);
     },
     [canMergeWithPrev, disarmMerge, onMergeWithPrev]
@@ -687,8 +701,17 @@ export function SegmentEditor({
       <HistoryPlugin />
       <OnChangePlugin onChange={handleEditorReady} />
       <ActiveEditorPlugin onReady={handleActiveEditor} />
-      <AutoFocusCaretPlugin initialCaret={initialCaret} />
-      <SyncExternalHtmlPlugin lexicalHtml={lexicalHtml} initialCaret={initialCaret} />
+      <AutoFocusCaretPlugin
+        segmentId={segmentId}
+        sessionId={sessionId}
+        initialCaret={initialCaret}
+      />
+      <SyncExternalHtmlPlugin
+        segmentId={segmentId}
+        sessionId={sessionId}
+        lexicalHtml={lexicalHtml}
+        initialCaret={initialCaret}
+      />
       <SegmentEditorCommandsPlugin
         canMergeWithPrev={Boolean(canMergeWithPrev && onMergeWithPrev)}
         onSaveExit={handleSaveExitCommand}

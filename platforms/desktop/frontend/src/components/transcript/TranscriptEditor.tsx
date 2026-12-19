@@ -18,7 +18,6 @@ import {
 import { useTranscriptPlaybackStore } from '../../stores/transcriptPlaybackStore';
 import {
   getActiveEditorForOwner,
-  getPendingEditorCaret,
   setPendingEditorCaret,
 } from '../../stores/transcriptRuntimeStore';
 import {
@@ -29,10 +28,12 @@ import { useTranscriptStore } from '../../stores/transcriptStore';
 import { areSpeakerTagsEqual } from '../../types/speakerNormalization';
 import type { TranscriptSegment } from '../../types/transcript';
 import { needsWordBoundarySpace } from '../../utils/cjkTypography';
+import { isMacPlatform } from '../../utils/platform';
 import {
   countTranscriptWords,
   extractPlainTextFromHtml,
   findPlainTextRanges,
+  getLexicalCaretTextOffset,
   hasTranscriptHtmlChanged,
   replaceAllInHtml,
   replaceRangeInHtml,
@@ -102,13 +103,6 @@ function isFocusedInEditorShell(activeElement: Element | null): boolean {
     activeElement.closest('.transcript-editor') ||
       activeElement.closest('.projects-detail-pane') ||
       activeElement.closest('.panel-right')
-  );
-}
-
-function isMacPlatform(): boolean {
-  return (
-    typeof navigator !== 'undefined' &&
-    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
   );
 }
 
@@ -251,13 +245,26 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     [boundSessionId, getLiveSegments]
   );
 
+  const readCurrentEditingCaret = useCallback(
+    (editingId: string | null): TranscriptHistoryCaret | undefined => {
+      if (!editingId) return undefined;
+      const activeEditor = getActiveEditorForOwner(boundSessionId, editingId);
+      if (activeEditor) {
+        const offset = getLexicalCaretTextOffset(activeEditor);
+        if (offset !== null) {
+          return offset;
+        }
+      }
+      return 'end';
+    },
+    [boundSessionId]
+  );
+
   const handleUndo = useCallback(() => {
     if (isDocumentLocked) return;
     const liveSession = getBoundSessionState(boundSessionId);
     const liveSegments = getLiveSegments();
-    const currentEditingCaret = liveSession.editingSegmentId
-      ? getPendingEditorCaret(liveSession.editingSegmentId, 'end', boundSessionId)
-      : undefined;
+    const currentEditingCaret = readCurrentEditingCaret(liveSession.editingSegmentId);
     const entry = useTranscriptEditHistoryStore
       .getState()
       .popUndo(
@@ -284,6 +291,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     boundSessionId,
     getLiveSegments,
     isDocumentLocked,
+    readCurrentEditingCaret,
     scrollToSegmentIfNeeded,
     setEditingSegmentId,
     setSegments,
@@ -293,9 +301,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     if (isDocumentLocked) return;
     const liveSession = getBoundSessionState(boundSessionId);
     const liveSegments = getLiveSegments();
-    const currentEditingCaret = liveSession.editingSegmentId
-      ? getPendingEditorCaret(liveSession.editingSegmentId, 'end', boundSessionId)
-      : undefined;
+    const currentEditingCaret = readCurrentEditingCaret(liveSession.editingSegmentId);
     const entry = useTranscriptEditHistoryStore
       .getState()
       .popRedo(
@@ -322,6 +328,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     boundSessionId,
     getLiveSegments,
     isDocumentLocked,
+    readCurrentEditingCaret,
     scrollToSegmentIfNeeded,
     setEditingSegmentId,
     setSegments,
@@ -428,7 +435,11 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       for (let i = currentIndex + step; i >= 0 && i < currentSegments.length; i += step) {
         const candidate = currentSegments[i];
         if (candidate.isFinal) {
-          setPendingEditorCaret(candidate.id, direction === 'next' ? 'start' : 'end');
+          setPendingEditorCaret(
+            candidate.id,
+            direction === 'next' ? 'start' : 'end',
+            boundSessionId
+          );
           setEditingSegmentId(candidate.id);
           virtuosoRef.current?.scrollToIndex({
             index: i,
@@ -441,7 +452,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
 
       setEditingSegmentId(null);
     },
-    [commitSegmentText, getLiveSegments, isDocumentLocked, setEditingSegmentId]
+    [boundSessionId, commitSegmentText, getLiveSegments, isDocumentLocked, setEditingSegmentId]
   );
 
   const handleCancel = useCallback(
@@ -681,6 +692,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     // If the currently-edited segment had unsaved changes, flushing them invalidates the stale
     // match offsets for that segment; let SearchUI recompute matches before replacing it.
     if (flushedEditingId && flushedEditingId === activeMatch.segmentId) {
+      useSearchStore.getState().performSearch(getLiveSegments(), { preserveIndex: true });
       return;
     }
 

@@ -1,5 +1,6 @@
 import { type RefObject, useEffect } from 'react';
 import { logger } from '../utils/logger';
+import { isMacPlatform } from '../utils/platform';
 
 interface AudioShortcutsProps {
   audioRef: RefObject<HTMLAudioElement | null>;
@@ -9,10 +10,6 @@ interface AudioShortcutsProps {
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   enabled?: boolean;
-}
-
-function isMacPlatform(): boolean {
-  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
 }
 
 function clampForwardSeek(audio: HTMLAudioElement, deltaSeconds: number): number {

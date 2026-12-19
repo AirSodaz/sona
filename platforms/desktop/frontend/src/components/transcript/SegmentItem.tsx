@@ -13,7 +13,6 @@ import { useTaskProjectId } from '../../services/task/taskProjectContext';
 import { useConfigStore } from '../../stores/configStore';
 import { isAnyDialogOpen, useDialogStore } from '../../stores/dialogStore';
 import { getSegmentMatches, useSearchStore } from '../../stores/searchStore';
-import { consumePendingEditorCaret } from '../../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
 import { DEFAULT_LLM_STATE, resolveSidecarKey } from '../../stores/transcriptSidecarState';
 import { useTranscriptSidecarStore } from '../../stores/transcriptSidecarStore';
@@ -150,16 +149,6 @@ export function SegmentItem({
   const contentRef = useRef<HTMLDivElement>(null);
   const isTranslationActionClickedRef = useRef(false);
   const isWindowBlurredRef = useRef(false);
-  const resolvedInitialCaretRef = useRef<EditorInitialCaret>('end');
-  const prevIsEditingRef = useRef(false);
-
-  if (isEditing && !prevIsEditingRef.current) {
-    resolvedInitialCaretRef.current =
-      initialCaret !== undefined
-        ? initialCaret
-        : consumePendingEditorCaret(segment.id, 'end', boundSessionId);
-  }
-  prevIsEditingRef.current = isEditing;
 
   // Keep open translation draft in sync if external actions (e.g. Find & Replace) update it.
   useEffect(() => {
@@ -336,7 +325,7 @@ export function SegmentItem({
   const speakerMenuRef = useRef<HTMLDivElement>(null);
   const deleteConfirmRef = useRef<HTMLDivElement>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
-  const deleteConfirmBtnRef = useRef<HTMLButtonElement>(null);
+  const deleteCancelBtnRef = useRef<HTMLButtonElement>(null);
   const currentProjectId = useTaskProjectId(boundSessionId, sourceHistoryId);
 
   useEffect(() => {
@@ -350,7 +339,7 @@ export function SegmentItem({
       return undefined;
     }
 
-    deleteConfirmBtnRef.current?.focus({ preventScroll: true });
+    deleteCancelBtnRef.current?.focus({ preventScroll: true });
 
     const handlePointerDown = (event: MouseEvent) => {
       if (!deleteConfirmRef.current?.contains(event.target as Node)) {
@@ -733,7 +722,7 @@ export function SegmentItem({
               segmentId={segment.id}
               sessionId={boundSessionId}
               initialHtml={editorInitialHtml}
-              initialCaret={resolvedInitialCaretRef.current}
+              initialCaret={initialCaret}
               canMergeWithPrev={canMergeWithPrev && Boolean(onMergeWithPrev)}
               onSave={handleSave}
               onSaveAndNavigate={handleSaveAndNavigate}
@@ -967,7 +956,6 @@ export function SegmentItem({
                 onDoubleClick={(e) => e.stopPropagation()}
               >
                 <Button
-                  ref={deleteConfirmBtnRef}
                   tier="primary"
                   tone="danger"
                   size="xs"
@@ -980,6 +968,7 @@ export function SegmentItem({
                   {t('common.delete', { defaultValue: 'Delete' })}
                 </Button>
                 <Button
+                  ref={deleteCancelBtnRef}
                   tier="ghost"
                   size="xs"
                   onClick={(e) => {

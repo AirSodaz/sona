@@ -119,12 +119,12 @@ export function SearchUI({
     ? segments.find((segment) => segment.id === activeMatch.segmentId)
     : undefined;
   const canReplaceCurrent =
-    !isDocumentLocked && Boolean(activeMatch) && activeSegment?.isFinal !== false;
+    !isDocumentLocked && Boolean(activeMatch) && Boolean(activeSegment?.isFinal);
   const canReplaceAll =
     !isDocumentLocked &&
     matches.some((match) => {
       const segment = segments.find((item) => item.id === match.segmentId);
-      return segment?.isFinal !== false;
+      return Boolean(segment?.isFinal);
     });
 
   const handleReplaceKeyDown = (e: React.KeyboardEvent) => {

@@ -110,5 +110,13 @@ describe('transcriptEditorUtils', () => {
         count: 0,
       });
     });
+
+    it('keeps replace offsets aligned with extractPlainTextFromHtml for disallowed tags and comments', () => {
+      const raw = '<p><!-- note -->Hello <script>x</script> world</p>';
+      expect(replaceAllInHtml(raw, 'world', 'there', false)).toEqual({
+        html: '<p>&lt;!-- note --&gt;Hello &lt;script&gt;x&lt;/script&gt; there</p>',
+        count: 1,
+      });
+    });
   });
 });

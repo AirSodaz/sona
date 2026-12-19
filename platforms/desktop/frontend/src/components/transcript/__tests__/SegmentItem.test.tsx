@@ -551,6 +551,9 @@ describe('SegmentItem Translation Display', () => {
     const popover = container.querySelector('.segment-delete-confirm-popover') as HTMLElement;
     expect(popover).not.toBeNull();
     expect(container.querySelector('.transcript-segment.is-delete-confirm-open')).not.toBeNull();
+    expect(document.activeElement).toBe(
+      within(popover).getByRole('button', { name: 'common.cancel' })
+    );
 
     // Cancel closes popover without deleting and restores focus
     fireEvent.click(within(popover).getByRole('button', { name: 'common.cancel' }));

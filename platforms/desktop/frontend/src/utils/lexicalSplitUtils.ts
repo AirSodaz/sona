@@ -104,27 +104,69 @@ export function $splitCurrentBlockToHtml(
     return null;
   }
 
-  let splitIndex = -1;
-  if ($isTextNode(anchorNode)) {
+  // Verify the ancestor chain reaches parentBlock before performing any node splits.
+  const initialParent = anchorNode.getParent();
+  if (anchorNode.getKey() !== parentBlock.getKey()) {
+    let cursor: LexicalNode | null = anchorNode;
+    while (cursor && cursor.getKey() !== parentBlock.getKey()) {
+      cursor = cursor.getParent();
+    }
+    if (!cursor || !initialParent) return null;
+  }
+
+  const liftSplitIndexToBlock = (
+    startContainer: ElementNode,
+    startSplitIndex: number
+  ): number | null => {
+    let container: ElementNode = startContainer;
+    let childSplitIdx = startSplitIndex;
+    while (container.getKey() !== parentBlock.getKey()) {
+      const outerParent = container.getParent();
+      if (!outerParent) return null;
+      const children = container.getChildren();
+      const containerPos = outerParent.getChildren().indexOf(container);
+      if (containerPos === -1) return null;
+      if (childSplitIdx <= 0) {
+        childSplitIdx = containerPos;
+      } else if (childSplitIdx >= children.length) {
+        childSplitIdx = containerPos + 1;
+      } else {
+        const [leftInline] = $splitNode(container, childSplitIdx);
+        if (!leftInline) return null;
+        childSplitIdx = outerParent.getChildren().indexOf(leftInline) + 1;
+      }
+      container = outerParent;
+    }
+    return childSplitIdx;
+  };
+
+  let splitIndex: number | null = null;
+  if ($isTextNode(anchorNode) && initialParent) {
+    const nodePos = initialParent.getChildren().indexOf(anchorNode);
+    if (nodePos === -1) return null;
     const nodeSize = anchorNode.getTextContentSize();
+    let localSplitIdx: number;
     if (anchorOffset <= 0) {
-      splitIndex = parentBlock.getChildren().indexOf(anchorNode);
+      localSplitIdx = nodePos;
     } else if (anchorOffset >= nodeSize) {
-      splitIndex = parentBlock.getChildren().indexOf(anchorNode) + 1;
+      localSplitIdx = nodePos + 1;
     } else {
       const [leftNode] = anchorNode.splitText(anchorOffset);
-      splitIndex = parentBlock.getChildren().indexOf(leftNode) + 1;
+      localSplitIdx = initialParent.getChildren().indexOf(leftNode) + 1;
     }
+    splitIndex = liftSplitIndexToBlock(initialParent, localSplitIdx);
   } else if (anchorNode.getKey() === parentBlock.getKey()) {
     splitIndex = anchorOffset;
-  } else {
-    const rightSibling = anchorNode.getNextSibling();
-    const blockChildren = parentBlock.getChildren();
-    splitIndex = rightSibling ? blockChildren.indexOf(rightSibling) : blockChildren.length;
+  } else if (anchor.type === 'element' && $isElementNode(anchorNode)) {
+    splitIndex = liftSplitIndexToBlock(anchorNode, anchorOffset);
+  } else if (initialParent) {
+    const nodePos = initialParent.getChildren().indexOf(anchorNode);
+    if (nodePos === -1) return null;
+    splitIndex = liftSplitIndexToBlock(initialParent, nodePos + 1);
   }
 
   const blockChildren = parentBlock.getChildren();
-  if (splitIndex <= 0 || splitIndex >= blockChildren.length) return null;
+  if (splitIndex === null || splitIndex <= 0 || splitIndex >= blockChildren.length) return null;
 
   const root = $getRoot();
   const allBlocks = root.getChildren();

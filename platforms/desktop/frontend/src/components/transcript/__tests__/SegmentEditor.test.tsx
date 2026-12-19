@@ -12,7 +12,7 @@ import {
 import { StrictMode, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDialogStore } from '../../../stores/dialogStore';
-import { getActiveEditor } from '../../../stores/transcriptRuntimeStore';
+import { getActiveEditor, setPendingEditorCaret } from '../../../stores/transcriptRuntimeStore';
 import { ContextMenuProvider } from '../../context-menu/ContextMenuProvider';
 import { useContextMenu } from '../../context-menu/useContextMenu';
 import { SegmentEditor } from '../SegmentEditor';
@@ -268,7 +268,6 @@ describe('SegmentEditor', () => {
 
   it('does not trigger merge-with-previous when Backspace is pressed at start of a second paragraph block', async () => {
     const onMergeWithPrev = vi.fn();
-    const onMergeArmChange = vi.fn();
     const result = render(
       <ContextMenuProvider>
         <SegmentEditor
@@ -280,7 +279,6 @@ describe('SegmentEditor', () => {
           onCancel={onCancel}
           onSplit={onSplit}
           onMergeWithPrev={onMergeWithPrev}
-          onMergeArmChange={onMergeArmChange}
         />
       </ContextMenuProvider>
     );
@@ -307,12 +305,10 @@ describe('SegmentEditor', () => {
     fireEvent.keyDown(input, { key: 'Backspace' });
 
     expect(onMergeWithPrev).not.toHaveBeenCalled();
-    expect(onMergeArmChange).not.toHaveBeenCalledWith(true);
   });
 
   it('merges with previous segment on double Backspace at block start and disarms on timeout or other keys', async () => {
     const onMergeWithPrev = vi.fn();
-    const onMergeArmChange = vi.fn();
     const result = render(
       <ContextMenuProvider>
         <SegmentEditor
@@ -324,7 +320,6 @@ describe('SegmentEditor', () => {
           onCancel={onCancel}
           onSplit={onSplit}
           onMergeWithPrev={onMergeWithPrev}
-          onMergeArmChange={onMergeArmChange}
         />
       </ContextMenuProvider>
     );
@@ -334,22 +329,17 @@ describe('SegmentEditor', () => {
     await waitFor(() => expect(getActiveEditor()).toBeTruthy());
     vi.useFakeTimers();
 
-    // 1st Backspace arms merge
+    // 1st Backspace arms merge; timeout disarms so next Backspace only re-arms
     fireEvent.keyDown(input, { key: 'Backspace' });
     expect(onMergeWithPrev).not.toHaveBeenCalled();
-    expect(onMergeArmChange).toHaveBeenLastCalledWith(true);
-
-    // Timeout disarms merge
     act(() => {
       vi.advanceTimersByTime(1600);
     });
-    expect(onMergeArmChange).toHaveBeenLastCalledWith(false);
-
-    // Armed then interrupted by another key -> disarms without merging
     fireEvent.keyDown(input, { key: 'Backspace' });
-    expect(onMergeArmChange).toHaveBeenLastCalledWith(true);
+    expect(onMergeWithPrev).not.toHaveBeenCalled();
+
+    // Interrupted by another key -> disarms without merging
     fireEvent.keyDown(input, { key: 'a' });
-    expect(onMergeArmChange).toHaveBeenLastCalledWith(false);
     fireEvent.keyDown(input, { key: 'Backspace' });
     expect(onMergeWithPrev).not.toHaveBeenCalled();
 
@@ -357,7 +347,6 @@ describe('SegmentEditor', () => {
     fireEvent.keyDown(input, { key: 'Backspace' });
     expect(onMergeWithPrev).toHaveBeenCalledOnce();
     expect(vi.mocked(onMergeWithPrev).mock.calls[0][0]).toContain('Second segment');
-    expect(onMergeArmChange).toHaveBeenLastCalledWith(false);
   });
 
   it('ignores double Backspace during IME composition or when canMergeWithPrev is false', async () => {
@@ -955,5 +944,46 @@ describe('SegmentEditor', () => {
 
     second.unmount();
     expect(getActiveEditor()).toBeNull();
+  });
+
+  it('consumes pending caret when initialHtml updates externally on the same mounted segment', async () => {
+    const view = render(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-sync-caret"
+          sessionId="sess-1"
+          initialHtml="Hello world"
+          onSave={onSave}
+          onCancel={onCancel}
+          onSplit={onSplit}
+        />
+      </ContextMenuProvider>
+    );
+    const editor = await waitFor(() => getActiveEditor()!);
+
+    setPendingEditorCaret('seg-sync-caret', 3, 'sess-1');
+    view.rerender(
+      <ContextMenuProvider>
+        <SegmentEditor
+          segmentId="seg-sync-caret"
+          sessionId="sess-1"
+          initialHtml="Updated text"
+          onSave={onSave}
+          onCancel={onCancel}
+          onSplit={onSplit}
+        />
+      </ContextMenuProvider>
+    );
+
+    await waitFor(() => {
+      let caretOffset: number | null = null;
+      editor.getEditorState().read(() => {
+        const selection = $getSelection();
+        if ($isRangeSelection(selection) && selection.isCollapsed()) {
+          caretOffset = selection.anchor.offset;
+        }
+      });
+      expect(caretOffset).toBe(3);
+    });
   });
 });

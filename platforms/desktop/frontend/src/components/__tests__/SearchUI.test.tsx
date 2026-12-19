@@ -146,6 +146,13 @@ describe('SearchUI', () => {
     const onReplaceAll = vi.fn();
     const setReplaceQuery = vi.fn();
     const toggleReplace = vi.fn();
+    mockUseTranscriptSessionStore.mockImplementation((selector: any) =>
+      typeof selector === 'function'
+        ? selector({
+            segments: [{ id: '1', start: 0, end: 1, text: 'hello world', isFinal: true }],
+          })
+        : []
+    );
     mockUseSearchStore.mockReturnValue({
       ...defaultSearchState,
       query: 'hello',
@@ -174,5 +181,27 @@ describe('SearchUI', () => {
 
     fireEvent.keyDown(replaceInput, { key: 'Enter' });
     expect(onReplaceCurrent).toHaveBeenCalledTimes(2);
+  });
+
+  it('disables Replace actions when a match references a missing segment', () => {
+    mockUseSearchStore.mockReturnValue({
+      ...defaultSearchState,
+      query: 'hello',
+      replaceQuery: 'world',
+      isReplaceOpen: true,
+      matches: [{ segmentId: 'missing', startIndex: 0, length: 5, text: 'hello' }],
+      currentMatchIndex: 0,
+      setReplaceQuery: vi.fn(),
+      toggleReplace: vi.fn(),
+    });
+
+    render(<SearchUI onReplaceCurrent={vi.fn()} onReplaceAll={vi.fn()} />);
+
+    expect((screen.getByRole('button', { name: 'Replace' }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Replace All' }) as HTMLButtonElement).disabled
+    ).toBe(true);
   });
 });

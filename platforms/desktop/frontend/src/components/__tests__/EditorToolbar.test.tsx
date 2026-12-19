@@ -30,10 +30,11 @@ vi.mock('../../stores/transcriptRuntimeStore', async (importOriginal) => {
   return {
     ...actual,
     getActiveEditor: vi.fn(),
+    getActiveEditorForOwner: vi.fn(),
   };
 });
 
-import { getActiveEditor } from '../../stores/transcriptRuntimeStore';
+import { getActiveEditor, getActiveEditorForOwner } from '../../stores/transcriptRuntimeStore';
 
 describe('EditorToolbar', () => {
   let dispatchMock: ReturnType<typeof vi.fn>;
@@ -49,10 +50,12 @@ describe('EditorToolbar', () => {
     resetTranscriptStores();
     dispatchMock = vi.fn();
     updateMock = vi.fn();
-    vi.mocked(getActiveEditor).mockReturnValue({
+    const mockEditor = {
       dispatchCommand: dispatchMock,
       update: updateMock,
-    } as any);
+    } as any;
+    vi.mocked(getActiveEditor).mockReturnValue(mockEditor);
+    vi.mocked(getActiveEditorForOwner).mockReturnValue(mockEditor);
   });
 
   afterEach(() => {
@@ -236,7 +239,7 @@ describe('EditorToolbar', () => {
   it('tracks Undo/Redo disabled states from reactive lexical commands', () => {
     const commandHandlers = new Map<unknown, (payload: any) => boolean>();
     const unregister = vi.fn();
-    vi.mocked(getActiveEditor).mockReturnValue({
+    const reactiveEditor = {
       dispatchCommand: dispatchMock,
       update: updateMock,
       getEditorState: () => ({ read: () => undefined }),
@@ -245,7 +248,9 @@ describe('EditorToolbar', () => {
         commandHandlers.set(command, handler);
         return unregister;
       },
-    } as any);
+    } as any;
+    vi.mocked(getActiveEditor).mockReturnValue(reactiveEditor);
+    vi.mocked(getActiveEditorForOwner).mockReturnValue(reactiveEditor);
 
     useTranscriptStore.setState({ editingSegmentId: 'seg-1' });
     render(<EditorToolbar />);
@@ -265,5 +270,22 @@ describe('EditorToolbar', () => {
     expect((screen.getByRole('button', { name: 'Redo' }) as HTMLButtonElement).disabled).toBe(
       false
     );
+  });
+
+  it('ignores an active editor owned by a different session', () => {
+    const registerUpdateListener = vi.fn(() => vi.fn());
+    vi.mocked(getActiveEditor).mockReturnValue({
+      dispatchCommand: dispatchMock,
+      update: updateMock,
+      registerUpdateListener,
+    } as any);
+    vi.mocked(getActiveEditorForOwner).mockReturnValue(null);
+
+    useTranscriptStore.setState({ editingSegmentId: 'seg-1' });
+    render(<EditorToolbar />);
+
+    expect(registerUpdateListener).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Bold' }));
+    expect(dispatchMock).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,10 @@
-import { $getSelection, $isRangeSelection, type LexicalEditor } from 'lexical';
+import {
+  $getRoot,
+  $getSelection,
+  $isRangeSelection,
+  $isTextNode,
+  type LexicalEditor,
+} from 'lexical';
 import { getBlockCaretTextOffset } from './lexicalSplitUtils';
 import {
   decodeBasicHtmlEntities,
@@ -263,9 +269,11 @@ export function replaceRangeInHtml(
   replacement: string
 ): string {
   if (!html || length <= 0 || startIndex < 0) return html;
+  // Sanitize first so non-whitelisted tags/comments match extractPlainTextFromHtml offsets.
+  const sanitizedHtml = sanitizeTranscriptHtml(html);
   const escapedReplacement = escapeHtmlText(replacement);
   const targetEnd = startIndex + length;
-  const parts = html.split(HTML_TAG_TOKEN_REGEX);
+  const parts = sanitizedHtml.split(HTML_TAG_TOKEN_REGEX);
   let cursor = 0;
   let inserted = false;
 
@@ -336,7 +344,7 @@ export function replaceAllInHtml(
     return { html, count: 0 };
   }
 
-  let nextHtml = html;
+  let nextHtml = sanitizeTranscriptHtml(html);
   for (let i = ranges.length - 1; i >= 0; i--) {
     const range = ranges[i];
     nextHtml = replaceRangeInHtml(nextHtml, range.start, range.end - range.start, replacement);
@@ -427,6 +435,71 @@ export function isLexicalCaretAtBlockStart(): boolean {
     current = current.getParent();
   }
   return Boolean(current);
+}
+
+/**
+ * Reads the current collapsed caret offset across `root.getAllTextNodes()` so it round-trips
+ * cleanly with `applyInitialCaretSelection` during undo/redo. Returns `null` when unavailable.
+ */
+export function getLexicalCaretTextOffset(editor: LexicalEditor): number | null {
+  if (typeof editor.getEditorState !== 'function') {
+    return null;
+  }
+  let result: number | null = null;
+  try {
+    editor.getEditorState().read(() => {
+      const selection = $getSelection();
+      if (!$isRangeSelection(selection) || !selection.isCollapsed()) {
+        return;
+      }
+
+      const anchor = selection.anchor;
+      const anchorNode = anchor.getNode();
+      const textNodes = $getRoot().getAllTextNodes();
+      if (textNodes.length === 0) {
+        result = 0;
+        return;
+      }
+
+      if ($isTextNode(anchorNode)) {
+        let cursor = 0;
+        for (const textNode of textNodes) {
+          if (textNode.getKey() === anchorNode.getKey()) {
+            result = cursor + anchor.offset;
+            return;
+          }
+          cursor += textNode.getTextContentSize();
+        }
+        return;
+      }
+
+      const parentBlock = anchorNode.getTopLevelElement();
+      if (!parentBlock) {
+        return;
+      }
+      const blockOffset = getBlockCaretTextOffset(
+        parentBlock,
+        anchor.type,
+        anchorNode,
+        anchor.offset
+      );
+      if (blockOffset === null) {
+        return;
+      }
+      // Compute exact preceding TextNode lengths before `parentBlock`.
+      let priorLength = 0;
+      for (const block of $getRoot().getChildren()) {
+        if (block.getKey() === parentBlock.getKey()) {
+          break;
+        }
+        priorLength += block.getTextContentSize();
+      }
+      result = priorLength + blockOffset;
+    });
+  } catch {
+    return null;
+  }
+  return result;
 }
 
 /**

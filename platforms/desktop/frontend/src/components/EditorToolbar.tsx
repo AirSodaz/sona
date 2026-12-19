@@ -20,14 +20,14 @@ import {
 } from '../services/task/documentMutationCoordinator';
 import { useTranscriptEditHistoryStore } from '../stores/transcriptEditHistoryStore';
 import {
-  getActiveEditor,
-  getActiveEditorEntry,
+  getActiveEditorForOwner,
   setPendingEditorCaret,
   subscribeActiveEditor,
 } from '../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import { useTranscriptSidecarStore } from '../stores/transcriptSidecarStore';
 import { serializeSplitBlocks } from '../utils/lexicalSplitUtils';
+import { isMacPlatform } from '../utils/platform';
 import { canSplitAtLexicalSelection } from '../utils/transcriptEditorUtils';
 import {
   BoldIcon,
@@ -43,9 +43,6 @@ import { getEditorShortcut } from './transcript/context-menu/shortcutLabels';
 import { IconButton } from './ui/Button';
 
 const SAVED_STATUS_VISIBLE_MS = 1500;
-const isMacPlatform =
-  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
-const MOD_LABEL = isMacPlatform ? 'Cmd' : 'Ctrl';
 
 interface ActiveFormats {
   bold: boolean;
@@ -131,7 +128,7 @@ export function EditorToolbar({
   const isEditing = Boolean(editingSegmentId) && !isDocumentLocked;
   const [isSavedVisible, setIsSavedVisible] = useState(false);
   const [activeEditor, setActiveEditorState] = useState<LexicalEditor | null>(() =>
-    getActiveEditor()
+    getActiveEditorForOwner(boundSessionId, editingSegmentId)
   );
   const [activeFormats, setActiveFormats] = useState<ActiveFormats>(EMPTY_FORMATS);
   const [canUndo, setCanUndo] = useState(false);
@@ -139,11 +136,12 @@ export function EditorToolbar({
   const [canSplit, setCanSplit] = useState(false);
 
   useEffect(() => {
-    setActiveEditorState(getActiveEditor());
-    return subscribeActiveEditor((editor) => {
-      setActiveEditorState(editor);
-    });
-  }, []);
+    const syncOwnedEditor = () => {
+      setActiveEditorState(getActiveEditorForOwner(boundSessionId, editingSegmentId));
+    };
+    syncOwnedEditor();
+    return subscribeActiveEditor(syncOwnedEditor);
+  }, [boundSessionId, editingSegmentId]);
 
   const syncFromEditor = useCallback((editor: LexicalEditor) => {
     if (typeof editor.getEditorState !== 'function') {
@@ -219,15 +217,7 @@ export function EditorToolbar({
 
   const handleAction = (command: string) => {
     if (isDocumentLocked) return;
-    const rawEditor = getActiveEditor() ?? activeEditor;
-    const entry = getActiveEditorEntry();
-    const isOwnedEditor =
-      !entry ||
-      !rawEditor ||
-      entry.editor !== rawEditor ||
-      ((entry.sessionId === null || entry.sessionId === boundSessionId) &&
-        (entry.segmentId === null || entry.segmentId === editingSegmentId));
-    const editor = isOwnedEditor ? rawEditor : null;
+    const editor = getActiveEditorForOwner(boundSessionId, editingSegmentId);
 
     switch (command) {
       case 'undo':
@@ -272,7 +262,7 @@ export function EditorToolbar({
                 result.rightHtml
               );
               if (newSegmentId) {
-                setPendingEditorCaret(newSegmentId, 'start');
+                setPendingEditorCaret(newSegmentId, 'start', boundSessionId);
               }
             }
           }
@@ -333,7 +323,9 @@ export function EditorToolbar({
   const strikethroughLabel = t('editor.strikethrough', 'Strikethrough');
   const codeLabel = t('editor.code', 'Code');
   const splitLabel = t('editor.split_segment', 'Split segment');
-  const redoShortcut = isMacPlatform ? `${MOD_LABEL}+Shift+Z` : `${MOD_LABEL}+Y`;
+  const isMac = isMacPlatform();
+  const modLabel = isMac ? 'Cmd' : 'Ctrl';
+  const redoShortcut = isMac ? `${modLabel}+Shift+Z` : `${modLabel}+Y`;
 
   const effectiveCanUndo = canUndo || canDocumentUndo;
   const effectiveCanRedo = canRedo || canDocumentRedo;
@@ -373,7 +365,7 @@ export function EditorToolbar({
             disabled={!effectiveCanUndo}
             onMouseDown={handleMouseDown}
             onClick={() => handleAction('undo')}
-            tooltip={formatTooltip(undoLabel, `${MOD_LABEL}+Z`)}
+            tooltip={formatTooltip(undoLabel, `${modLabel}+Z`)}
             tooltipPos="bottom"
             aria-label={undoLabel}
           />
