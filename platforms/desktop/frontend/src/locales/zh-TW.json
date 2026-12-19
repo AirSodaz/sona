@@ -630,7 +630,6 @@
     "locate_playing": "定位至正在播放段落",
     "follow_bottom": "回到最底並恢復跟隨",
     "locked_merge_different_speaker": "說話者不同的分段無法合併",
-    "editing_shortcuts_hint": "Enter 拆分 · Shift+Enter 儲存 · {{mod}}+Enter 下一段 · Esc 取消",
     "split_unavailable_hint": "請將游標置於文字中間後再拆分",
     "deleted_segment": "已刪除分段",
     "merged_segments": "已合併分段",

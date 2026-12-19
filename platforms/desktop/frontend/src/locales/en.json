@@ -630,7 +630,6 @@
     "locate_playing": "Locate playing segment",
     "follow_bottom": "Scroll to bottom and resume follow",
     "locked_merge_different_speaker": "Cannot merge segments with different speakers",
-    "editing_shortcuts_hint": "Enter split · Shift+Enter save · {{mod}}+Enter next · Esc cancel",
     "split_unavailable_hint": "Place the cursor inside the text to split",
     "deleted_segment": "Segment deleted",
     "merged_segments": "Segments merged",

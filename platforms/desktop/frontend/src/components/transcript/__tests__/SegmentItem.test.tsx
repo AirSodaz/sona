@@ -523,6 +523,7 @@ describe('SegmentItem Translation Display', () => {
     );
 
     const editable = container.querySelector('[contenteditable="true"]') as HTMLElement;
+    expect(container.querySelector('.segment-editing-hint')).toBeNull();
     fireEvent.keyDown(editable, { key: 'Backspace' });
 
     const hint = container.querySelector('.segment-editing-hint');

@@ -32,10 +32,6 @@ import { TranscriptUIContext } from './TranscriptUIContext';
 
 export type MergeDisabledReason = 'not-final' | 'different-speaker' | null;
 
-const isMacPlatform =
-  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
-const MOD_LABEL = isMacPlatform ? 'Cmd' : 'Ctrl';
-
 /** Props for SegmentItem component. */
 export interface SegmentItemProps {
   segment: TranscriptSegment;
@@ -661,20 +657,17 @@ export function SegmentItem({
                 onMergeWithPrev={onMergeWithPrev ? handleMergeWithPrev : undefined}
                 onMergeArmChange={setIsMergePrevArmed}
               />
-              <div
-                className={`segment-editing-hint${isMergePrevArmed ? ' is-merge-armed' : ''}`}
-                role={isMergePrevArmed ? 'status' : undefined}
-                aria-live={isMergePrevArmed ? 'polite' : undefined}
-              >
-                {isMergePrevArmed
-                  ? t('editor.merge_prev_armed_hint', {
-                      defaultValue: 'Press Backspace again to merge with previous segment',
-                    })
-                  : t('editor.editing_shortcuts_hint', {
-                      mod: MOD_LABEL,
-                      defaultValue: `Enter split · Shift+Enter save · ${MOD_LABEL}+Enter next · Esc cancel`,
-                    })}
-              </div>
+              {isMergePrevArmed && (
+                <div
+                  className="segment-editing-hint is-merge-armed"
+                  role="status"
+                  aria-live="polite"
+                >
+                  {t('editor.merge_prev_armed_hint', {
+                    defaultValue: 'Press Backspace again to merge with previous segment',
+                  })}
+                </div>
+              )}
             </>
           ) : (
             <SegmentTokens

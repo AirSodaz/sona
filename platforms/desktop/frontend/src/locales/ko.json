@@ -630,7 +630,6 @@
     "locate_playing": "재생 중인 세그먼트로 이동",
     "follow_bottom": "맨 아래로 스크롤하여 따라가기 재개",
     "locked_merge_different_speaker": "화자가 다른 세그먼트는 병합할 수 없습니다",
-    "editing_shortcuts_hint": "Enter 나누기 · Shift+Enter 저장 · {{mod}}+Enter 다음 · Esc 취소",
     "split_unavailable_hint": "나누려면 텍스트 안에 커서를 놓으세요",
     "deleted_segment": "세그먼트를 삭제했습니다",
     "merged_segments": "세그먼트를 병합했습니다",
