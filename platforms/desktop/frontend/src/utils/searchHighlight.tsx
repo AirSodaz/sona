@@ -10,18 +10,7 @@ interface TextMatchRange {
   matchIndex: number;
 }
 
-const ALLOWED_ELEMENT_TAGS = new Set([
-  'strong',
-  'em',
-  'u',
-  'b',
-  'i',
-  's',
-  'code',
-  'span',
-  'p',
-  'br',
-]);
+const ALLOWED_ELEMENT_TAGS = new Set(['strong', 'em', 'u', 'b', 'i', 's', 'code', 'span', 'br']);
 
 function buildSortedMatchRanges(
   matches: Match[] | undefined,
@@ -143,7 +132,7 @@ export function renderHighlightedHtmlNodes(
   const ranges = buildSortedMatchRanges(matches, activeMatch);
   const sanitized = sanitizeTranscriptHtml(html);
 
-  if (typeof DOMParser === 'undefined' || ranges.length === 0) {
+  if (typeof DOMParser === 'undefined') {
     return renderTextWithRanges(
       extractPlainTextFromHtml(sanitized),
       0,
@@ -159,7 +148,7 @@ export function renderHighlightedHtmlNodes(
 
   const visit = (node: Node): React.ReactNode => {
     if (node.nodeType === Node.TEXT_NODE) {
-      const value = node.textContent ?? '';
+      const value = (node.textContent ?? '').replace(/\u00a0/g, ' ');
       const start = cursor;
       cursor += value.length;
       return renderTextWithRanges(value, start, ranges, `t-${keyCounter++}`, onMatchClick);
@@ -179,6 +168,7 @@ export function renderHighlightedHtmlNodes(
 
     const children = Array.from(el.childNodes).map(visit);
 
+    // Unwrap `p` (rendered inside `<p className="segment-text">`) and unknown tags to keep DOM nesting valid.
     if (!ALLOWED_ELEMENT_TAGS.has(tag)) {
       return React.createElement(React.Fragment, { key }, ...children);
     }

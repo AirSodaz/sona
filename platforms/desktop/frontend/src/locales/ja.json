@@ -636,7 +636,6 @@
     "split_segment_action": "セグメントを分割しました",
     "action_edit_segment": "セグメントを編集しました",
     "action_edit_translation": "翻訳を編集しました",
-    "merge_prev_armed_hint": "もう一度 Backspace を押すと前のセグメントと結合します",
     "discard_changes_title": "変更を破棄",
     "discard_changes_message": "このセグメントの未保存の変更を破棄しますか？",
     "discard_changes_confirm": "破棄する",

@@ -44,7 +44,9 @@ interface TranscriptEditHistoryState {
     currentEditingSegmentId: string | null,
     currentEditingCaret?: TranscriptHistoryCaret
   ) => TranscriptHistoryEntry | null;
+  rekeySourceHistoryId: (sessionId: string, nextSourceHistoryId: string | null) => void;
   clearSession: (sessionId: string) => void;
+  clearSessions: (sessionIds: ReadonlyArray<string>) => void;
 }
 
 function cloneSegments(segments: TranscriptSegment[]): TranscriptSegment[] {
@@ -184,13 +186,56 @@ export const useTranscriptEditHistoryStore = create<TranscriptEditHistoryState>(
     };
   },
 
-  clearSession: (sessionId) => {
+  rekeySourceHistoryId: (sessionId, nextSourceHistoryId) => {
+    if (!sessionId) return;
     set((state) => {
+      const existing = state.stacks[sessionId];
+      if (!existing || existing.sourceHistoryId === nextSourceHistoryId) {
+        return state;
+      }
+      // Only migrate an unsaved draft stack (null -> saved id) or matching history id;
+      // replacing one saved history id with another would mix unrelated documents.
+      if (existing.sourceHistoryId !== null) {
+        return state;
+      }
+      return {
+        stacks: {
+          ...state.stacks,
+          [sessionId]: {
+            ...existing,
+            sourceHistoryId: nextSourceHistoryId,
+          },
+        },
+      };
+    });
+  },
+
+  clearSession: (sessionId) => {
+    if (!sessionId) return;
+    set((state) => {
+      if (!(sessionId in state.stacks)) {
+        return state;
+      }
       const nextStacks = { ...state.stacks };
       delete nextStacks[sessionId];
       return {
         stacks: nextStacks,
       };
+    });
+  },
+
+  clearSessions: (sessionIds) => {
+    if (sessionIds.length === 0) return;
+    set((state) => {
+      let changed = false;
+      const nextStacks = { ...state.stacks };
+      for (const sessionId of sessionIds) {
+        if (sessionId && sessionId in nextStacks) {
+          delete nextStacks[sessionId];
+          changed = true;
+        }
+      }
+      return changed ? { stacks: nextStacks } : state;
     });
   },
 }));

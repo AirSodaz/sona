@@ -449,4 +449,35 @@ describe('SegmentTokens', () => {
 
     expect(screen.queryByRole('menu')).toBeNull();
   });
+
+  it('unwraps paragraph tags when rendering search highlights inside segment-text', () => {
+    const { container } = render(
+      <SegmentTokens
+        segment={{
+          id: 'seg-html',
+          text: '<p>Hello <strong>world</strong></p>',
+          start: 0,
+          end: 2,
+          isFinal: true,
+        }}
+        isActive={false}
+        onSeek={mockOnSeek}
+        matches={[
+          { segmentId: 'seg-html', startIndex: 6, length: 5, text: 'world', globalIndex: 0 },
+        ]}
+        activeMatch={{
+          segmentId: 'seg-html',
+          startIndex: 6,
+          length: 5,
+          text: 'world',
+          globalIndex: 0,
+        }}
+        onMatchClick={mockOnMatchClick}
+      />
+    );
+
+    const root = getSegmentRoot(container);
+    expect(root.querySelector('p')).toBeNull();
+    expect(root.querySelector('.search-match-active')?.textContent).toBe('world');
+  });
 });

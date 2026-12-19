@@ -27,7 +27,7 @@ import {
   UNDO_COMMAND,
 } from 'lexical';
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isAnyDialogOpen, useDialogStore } from '../../stores/dialogStore';
 import { clearActiveEditor, setActiveEditor } from '../../stores/transcriptRuntimeStore';
@@ -349,6 +349,8 @@ function SegmentEditorCommandsPlugin({
 /** Props for SegmentEditor. */
 export interface SegmentEditorProps {
   segmentId: string;
+  /** Owning transcript session ID for scoping activeEditor state across multiple editors. */
+  sessionId?: string | null;
   /** Initial segment.text — can be old format (<b>/<i>/<u>) or Lexical HTML. */
   initialHtml: string;
   /** Initial caret placement when entering edit mode. Defaults to 'end'. */
@@ -380,6 +382,7 @@ export interface SegmentEditorProps {
  */
 export function SegmentEditor({
   segmentId,
+  sessionId = null,
   initialHtml,
   initialCaret = 'end',
   canMergeWithPrev = false,
@@ -401,6 +404,8 @@ export function SegmentEditor({
   const isConfirmingDiscardRef = useRef(false);
   const isMergeArmedRef = useRef(false);
   const mergeArmTimerRef = useRef<number | null>(null);
+  const onMergeArmChangeRef = useRef(onMergeArmChange);
+  onMergeArmChangeRef.current = onMergeArmChange;
 
   const disarmMerge = useCallback(() => {
     if (mergeArmTimerRef.current !== null) {
@@ -409,9 +414,9 @@ export function SegmentEditor({
     }
     if (isMergeArmedRef.current) {
       isMergeArmedRef.current = false;
-      onMergeArmChange?.(false);
+      onMergeArmChangeRef.current?.(false);
     }
-  }, [onMergeArmChange]);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -432,44 +437,45 @@ export function SegmentEditor({
         mergeArmTimerRef.current = null;
       }
       isMergeArmedRef.current = false;
-      onMergeArmChange?.(false);
+      onMergeArmChangeRef.current?.(false);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);
       clearActiveEditor(editorRef.current);
     };
-  }, [disarmMerge, onMergeArmChange]);
+  }, [disarmMerge]);
 
   // Detect and convert old format (<b>/<i>/<u>) to Lexical format
   const lexicalHtml = useMemo(() => convertOldFormatToLexical(initialHtml), [initialHtml]);
 
-  const initialConfig = useMemo<InitialConfigType>(
-    () => ({
-      namespace: `Segment-${segmentId}`,
-      editorState: (editor: LexicalEditor) => {
-        editorRef.current = editor;
-        applyHtmlToEditorRoot(editor, lexicalHtml, initialCaret);
+  // LexicalComposer only reads initialConfig on mount; capture once via lazy state.
+  const [initialConfig] = useState<InitialConfigType>(() => ({
+    namespace: `Segment-${segmentId}`,
+    editorState: (editor: LexicalEditor) => {
+      editorRef.current = editor;
+      applyHtmlToEditorRoot(editor, lexicalHtml, initialCaret);
+    },
+    theme: {
+      text: {
+        bold: 'editor-bold',
+        italic: 'editor-italic',
+        underline: 'editor-underline',
+        strikethrough: 'editor-strikethrough',
+        underlineStrikethrough: 'editor-underline-strikethrough',
+        code: 'editor-code',
       },
-      theme: {
-        text: {
-          bold: 'editor-bold',
-          italic: 'editor-italic',
-          underline: 'editor-underline',
-          strikethrough: 'editor-strikethrough',
-          underlineStrikethrough: 'editor-underline-strikethrough',
-          code: 'editor-code',
-        },
-      },
-      onError: (error: Error) => {
-        logger.error('[SegmentEditor] Lexical error:', error);
-      },
-    }),
-    [initialCaret, lexicalHtml, segmentId]
-  );
+    },
+    onError: (error: Error) => {
+      logger.error('[SegmentEditor] Lexical error:', error);
+    },
+  }));
 
-  const handleActiveEditor = useCallback((editor: LexicalEditor) => {
-    editorRef.current = editor;
-    setActiveEditor(editor);
-  }, []);
+  const handleActiveEditor = useCallback(
+    (editor: LexicalEditor) => {
+      editorRef.current = editor;
+      setActiveEditor(editor, { sessionId, segmentId });
+    },
+    [segmentId, sessionId]
+  );
 
   const handleEditorReady = useCallback(
     (_editorState: EditorState, editor: LexicalEditor) => handleActiveEditor(editor),
@@ -568,7 +574,7 @@ export function SegmentEditor({
       }
 
       isMergeArmedRef.current = true;
-      onMergeArmChange?.(true);
+      onMergeArmChangeRef.current?.(true);
       if (mergeArmTimerRef.current !== null) {
         window.clearTimeout(mergeArmTimerRef.current);
       }
@@ -576,11 +582,11 @@ export function SegmentEditor({
         mergeArmTimerRef.current = null;
         if (isMergeArmedRef.current) {
           isMergeArmedRef.current = false;
-          onMergeArmChange?.(false);
+          onMergeArmChangeRef.current?.(false);
         }
       }, MERGE_ARM_TIMEOUT_MS);
     },
-    [canMergeWithPrev, disarmMerge, onMergeArmChange, onMergeWithPrev]
+    [canMergeWithPrev, disarmMerge, onMergeWithPrev]
   );
 
   const handleCancelCommand = useCallback(
@@ -639,6 +645,7 @@ export function SegmentEditor({
       if (
         isContextMenuOpenRef.current ||
         isWindowBlurredRef.current ||
+        (typeof document !== 'undefined' && !document.hasFocus()) ||
         isCancelledRef.current ||
         isConfirmingDiscardRef.current ||
         isAnyDialogOpen()

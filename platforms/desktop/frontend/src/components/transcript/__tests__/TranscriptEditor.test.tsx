@@ -442,10 +442,10 @@ describe('TranscriptEditor', () => {
     // 'Hello' (5) + ' ' (1) => caret offset 6
     expect(getPendingEditorCaret('1')).toBe(6);
 
-    // Undo via Ctrl+Z restores both original segments without showing a toast
+    // Undo via Ctrl+Z restores both segments while preserving the user's pre-merge text
     expect(screen.queryByRole('status')).toBeNull();
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
     expect(useTranscriptStore.getState().segments).toHaveLength(2);
-    expect(useTranscriptStore.getState().segments[1].text).toBe('<p>world</p>');
+    expect(useTranscriptStore.getState().segments[1].text).toBe('<p>everyone</p>');
   });
 });

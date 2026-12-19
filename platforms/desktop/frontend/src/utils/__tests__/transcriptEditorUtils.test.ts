@@ -44,6 +44,19 @@ describe('transcriptEditorUtils', () => {
       ).toBe(true);
       expect(hasTranscriptHtmlChanged('<p>Hello world</p>', '<p>Hello Sona</p>')).toBe(true);
     });
+
+    it('preserves paragraph boundaries and canonicalizes empty/nested formatting', () => {
+      expect(hasTranscriptHtmlChanged('<p>Hello</p><p>World</p>', '<p>HelloWorld</p>')).toBe(true);
+      expect(
+        hasTranscriptHtmlChanged(
+          '<p><b><i>Hi</i></b></p>',
+          '<p><span class="editor-italic editor-bold">Hi</span></p>'
+        )
+      ).toBe(false);
+      expect(
+        hasTranscriptHtmlChanged('<p><b></b>Hi</p>', '<p><span class="editor-bold"></span>Hi</p>')
+      ).toBe(false);
+    });
   });
 
   describe('replaceRangeInHtml / replaceAllInHtml', () => {

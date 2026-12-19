@@ -636,7 +636,6 @@
     "split_segment_action": "Segment split",
     "action_edit_segment": "Segment edited",
     "action_edit_translation": "Translation edited",
-    "merge_prev_armed_hint": "Press Backspace again to merge with previous segment",
     "discard_changes_title": "Discard Changes",
     "discard_changes_message": "Discard your unsaved changes to this segment?",
     "discard_changes_confirm": "Discard",

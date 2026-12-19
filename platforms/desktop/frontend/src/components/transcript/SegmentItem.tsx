@@ -11,9 +11,9 @@ import {
 } from '../../services/speakerCorrectionService';
 import { useTaskProjectId } from '../../services/task/taskProjectContext';
 import { useConfigStore } from '../../stores/configStore';
-import { useDialogStore } from '../../stores/dialogStore';
+import { isAnyDialogOpen, useDialogStore } from '../../stores/dialogStore';
 import { getSegmentMatches, useSearchStore } from '../../stores/searchStore';
-import { getPendingEditorCaret } from '../../stores/transcriptRuntimeStore';
+import { consumePendingEditorCaret } from '../../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
 import { DEFAULT_LLM_STATE, resolveSidecarKey } from '../../stores/transcriptSidecarState';
 import { useTranscriptSidecarStore } from '../../stores/transcriptSidecarStore';
@@ -68,7 +68,7 @@ export function SegmentItem({
   canMergeWithPrev = false,
   canMergeWithNext = true,
   mergeDisabledReason = null,
-  initialCaret = 'end',
+  initialCaret,
   onSeek,
   onEdit,
   onSave,
@@ -145,17 +145,38 @@ export function SegmentItem({
   // Translation editing state
   const [isEditingTranslation, setIsEditingTranslation] = useState(false);
   const [translationDraft, setTranslationDraft] = useState('');
-  const [isMergePrevArmed, setIsMergePrevArmed] = useState(false);
+  const lastSyncedTranslationRef = useRef<string | undefined>(undefined);
   const translationInputRef = useRef<HTMLTextAreaElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isTranslationActionClickedRef = useRef(false);
   const isWindowBlurredRef = useRef(false);
+  const resolvedInitialCaretRef = useRef<EditorInitialCaret>('end');
+  const prevIsEditingRef = useRef(false);
 
+  if (isEditing && !prevIsEditingRef.current) {
+    resolvedInitialCaretRef.current =
+      initialCaret !== undefined
+        ? initialCaret
+        : consumePendingEditorCaret(segment.id, 'end', boundSessionId);
+  }
+  prevIsEditingRef.current = isEditing;
+
+  // Keep open translation draft in sync if external actions (e.g. Find & Replace) update it.
   useEffect(() => {
-    if (!isEditing && isMergePrevArmed) {
-      setIsMergePrevArmed(false);
+    if (!isEditingTranslation) {
+      lastSyncedTranslationRef.current = undefined;
+      return;
     }
-  }, [isEditing, isMergePrevArmed]);
+    const external = segment.translation;
+    if (lastSyncedTranslationRef.current === undefined) {
+      lastSyncedTranslationRef.current = external;
+      return;
+    }
+    if (external !== lastSyncedTranslationRef.current) {
+      lastSyncedTranslationRef.current = external;
+      setTranslationDraft(external ?? '');
+    }
+  }, [isEditingTranslation, segment.translation]);
 
   useEffect(() => {
     if (!isEditingTranslation) {
@@ -260,7 +281,12 @@ export function SegmentItem({
 
   const handleTranslationBlur = useCallback(
     (e: React.FocusEvent<HTMLTextAreaElement>) => {
-      if (isTranslationActionClickedRef.current || isWindowBlurredRef.current) {
+      if (
+        isTranslationActionClickedRef.current ||
+        isWindowBlurredRef.current ||
+        (typeof document !== 'undefined' && !document.hasFocus()) ||
+        isAnyDialogOpen()
+      ) {
         return;
       }
       const nextTarget = e.relatedTarget;
@@ -703,35 +729,20 @@ export function SegmentItem({
           onDoubleClick={handleTextDoubleClick}
         >
           {isEditing ? (
-            <>
-              <SegmentEditor
-                segmentId={segment.id}
-                initialHtml={editorInitialHtml}
-                initialCaret={
-                  initialCaret !== 'end' ? initialCaret : getPendingEditorCaret(segment.id, 'end')
-                }
-                canMergeWithPrev={canMergeWithPrev && Boolean(onMergeWithPrev)}
-                onSave={handleSave}
-                onSaveAndNavigate={handleSaveAndNavigate}
-                onCancel={handleCancel}
-                onSplit={handleSplitSegment}
-                onMergeWithPrev={onMergeWithPrev ? handleMergeWithPrev : undefined}
-                onMergeArmChange={setIsMergePrevArmed}
-                onDocumentUndo={onUndo}
-                onDocumentRedo={onRedo}
-              />
-              {isMergePrevArmed && (
-                <div
-                  className="segment-editing-hint is-merge-armed"
-                  role="status"
-                  aria-live="polite"
-                >
-                  {t('editor.merge_prev_armed_hint', {
-                    defaultValue: 'Press Backspace again to merge with previous segment',
-                  })}
-                </div>
-              )}
-            </>
+            <SegmentEditor
+              segmentId={segment.id}
+              sessionId={boundSessionId}
+              initialHtml={editorInitialHtml}
+              initialCaret={resolvedInitialCaretRef.current}
+              canMergeWithPrev={canMergeWithPrev && Boolean(onMergeWithPrev)}
+              onSave={handleSave}
+              onSaveAndNavigate={handleSaveAndNavigate}
+              onCancel={handleCancel}
+              onSplit={handleSplitSegment}
+              onMergeWithPrev={onMergeWithPrev ? handleMergeWithPrev : undefined}
+              onDocumentUndo={onUndo}
+              onDocumentRedo={onRedo}
+            />
           ) : (
             <SegmentTokens
               segment={segment}

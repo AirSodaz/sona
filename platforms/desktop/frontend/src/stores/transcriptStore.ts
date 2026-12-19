@@ -27,11 +27,13 @@ import {
   performSegmentSplit,
   stripHtmlTags,
 } from '../utils/segmentUtils';
+import { extractPlainTextFromHtml } from '../utils/transcriptTextUtils';
 import {
   normalizeTranscriptSegment,
   normalizeTranscriptSegments,
   normalizeTranscriptUpdate,
 } from '../utils/transcriptTiming';
+import { useTranscriptEditHistoryStore } from './transcriptEditHistoryStore';
 
 import {
   type AutoSaveState,
@@ -634,6 +636,7 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       delete autoSaveStates.current;
       set({ autoSaveStates });
     }
+    useTranscriptEditHistoryStore.getState().clearSession(sessionId);
     set((state) => {
       const nextSessions =
         state.activeSessionId !== sessionId
@@ -679,6 +682,7 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       delete autoSaveStates.current;
       set({ autoSaveStates });
     }
+    useTranscriptEditHistoryStore.getState().clearSession(sessionId);
     set((state) => {
       const nextSessions =
         state.activeSessionId !== sessionId
@@ -725,6 +729,7 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       delete autoSaveStates.current;
       set({ autoSaveStates });
     }
+    useTranscriptEditHistoryStore.getState().clearSession(sessionId);
     set((state) => {
       const nextSessions =
         state.activeSessionId !== sessionId
@@ -784,10 +789,12 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
     });
   },
   evictSession: (sessionId) => {
+    const evictedHistorySessionIds: string[] = [];
     set((state) => {
       if (!sessionId || state.recordingSessionId === sessionId) {
         return state;
       }
+      evictedHistorySessionIds.push(sessionId);
       const existing = state.sessions[sessionId];
       const evictedSidecarKeys = new Set<string>([toSessionSidecarKey(sessionId)]);
       if (!existing) {
@@ -820,10 +827,14 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
         ...sidecarPatch,
       };
     });
+    if (evictedHistorySessionIds.length > 0) {
+      useTranscriptEditHistoryStore.getState().clearSessions(evictedHistorySessionIds);
+    }
   },
   evictSessionsByHistoryIds: (historyIds) => {
     if (historyIds.length === 0) return;
     const idSet = new Set(historyIds);
+    const evictedHistorySessionIds: string[] = [];
     set((state) => {
       let changed = false;
       const nextSessions = { ...state.sessions };
@@ -843,6 +854,7 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
           continue;
         }
         changed = true;
+        evictedHistorySessionIds.push(sessionId);
         revokeBlobAudioUrl(session.audioUrl);
         evictedSidecarKeys.add(toSessionSidecarKey(sessionId));
         if (session.sourceHistoryId) {
@@ -885,9 +897,13 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
         ...sidecarPatch,
       };
     });
+    if (evictedHistorySessionIds.length > 0) {
+      useTranscriptEditHistoryStore.getState().clearSessions(evictedHistorySessionIds);
+    }
   },
   evictNonRecordingSessions: (keepSessionIds = []) => {
     const keepSet = new Set(keepSessionIds.filter(Boolean));
+    const evictedHistorySessionIds: string[] = [];
     set((state) => {
       let changed = false;
       const nextSessions: Record<string, SessionData> = {};
@@ -903,6 +919,7 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
           nextSessions[sessionId] = session;
         } else {
           changed = true;
+          evictedHistorySessionIds.push(sessionId);
           revokeBlobAudioUrl(session.audioUrl);
           evictedIds.add(toSessionSidecarKey(sessionId));
           if (session.sourceHistoryId) {
@@ -930,6 +947,9 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
         ...sidecarPatch,
       };
     });
+    if (evictedHistorySessionIds.length > 0) {
+      useTranscriptEditHistoryStore.getState().clearSessions(evictedHistorySessionIds);
+    }
   },
   updateSessionMetaByHistoryId: (historyId, meta) => {
     if (!historyId) return;
@@ -966,6 +986,7 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       audioUrl: options?.clearAudio ? null : session.audioUrl,
     }));
     get().clearSummaryState(sidecarKey);
+    useTranscriptEditHistoryStore.getState().clearSession(sessionId);
   },
   clearActiveTranscriptSession: (options) => {
     const state = get();
@@ -993,6 +1014,7 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       },
     });
     get().rekeySessionSidecar(targetSessionId, historyId);
+    useTranscriptEditHistoryStore.getState().rekeySourceHistoryId(targetSessionId, historyId);
   },
 
   // --- Session Data Mutations ---
@@ -1152,6 +1174,7 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
     })),
   deleteSegment: (id) => get().deleteSegmentForSession(get().activeSessionId, id),
   mergeSegmentsForSession: (sessionId, id1, id2, textOverrides) => {
+    if (id1 === id2) return;
     updateSession(set, sessionId, (session) => {
       const seg1 = session.segments.find((s) => s.id === id1);
       const seg2 = session.segments.find((s) => s.id === id2);
@@ -1170,9 +1193,9 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
         t1 && t2 ? `${t1}${needsWordBoundarySpace(t1, t2) ? ' ' : ''}${t2}` : t1 || t2 || undefined;
       const text1 = stripParagraph(firstRawText);
       const text2 = stripParagraph(secondRawText);
-      // Compare plain text boundaries so HTML wrapper tags (e.g. `<span>`) do not trigger bogus spaces.
-      const plain1 = stripHtmlTags(text1).replace(/&nbsp;/gi, ' ');
-      const plain2 = stripHtmlTags(text2).replace(/&nbsp;/gi, ' ');
+      // Compare plain text boundaries so HTML wrapper tags and entities match TranscriptEditor.
+      const plain1 = extractPlainTextFromHtml(text1);
+      const plain2 = extractPlainTextFromHtml(text2);
       const textSpace = needsWordBoundarySpace(plain1, plain2) ? ' ' : '';
       const merged: TranscriptSegment = {
         id: first.id,

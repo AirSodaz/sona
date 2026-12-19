@@ -253,7 +253,7 @@ export const SETTINGS_SEARCH_REGISTRY: readonly SettingsSearchItem[] = [
       'ctrl+f',
       'cmd+f',
       'ctrl+h',
-      'cmd+h',
+      'cmd+option+f',
       '搜索快捷键',
       '查找',
       '替换',

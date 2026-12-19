@@ -19,7 +19,7 @@ function getMatchCountText(matchCount: number, currentIndex: number, query: stri
   if (matchCount > 0) {
     return `${currentIndex + 1}/${matchCount}`;
   }
-  if (query) {
+  if (query.trim()) {
     return '0/0';
   }
   return '';
@@ -36,6 +36,7 @@ export function SearchUI({
     query,
     replaceQuery = '',
     isReplaceOpen = false,
+    replaceFocusTick = 0,
     caseSensitive = false,
     includeTranslation = false,
     matches,
@@ -53,6 +54,7 @@ export function SearchUI({
 
   const segments = useTranscriptSessionStore((state) => state.segments);
   const inputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const prevCriteriaRef = useRef({ query, caseSensitive, includeTranslation });
 
@@ -62,6 +64,13 @@ export function SearchUI({
       inputRef.current.select();
     }
   }, [isOpen]);
+
+  // Focus replace input when replace shortcut is invoked while already open
+  useEffect(() => {
+    if (isOpen && isReplaceOpen && replaceFocusTick > 0) {
+      replaceInputRef.current?.select();
+    }
+  }, [isOpen, isReplaceOpen, replaceFocusTick]);
 
   useEffect(() => {
     if (isOpen && typeof query === 'string') {
@@ -102,11 +111,27 @@ export function SearchUI({
     }
   };
 
+  const activeMatch =
+    currentMatchIndex >= 0 && currentMatchIndex < matches.length
+      ? matches[currentMatchIndex]
+      : null;
+  const activeSegment = activeMatch
+    ? segments.find((segment) => segment.id === activeMatch.segmentId)
+    : undefined;
+  const canReplaceCurrent =
+    !isDocumentLocked && Boolean(activeMatch) && activeSegment?.isFinal !== false;
+  const canReplaceAll =
+    !isDocumentLocked &&
+    matches.some((match) => {
+      const segment = segments.find((item) => item.id === match.segmentId);
+      return segment?.isFinal !== false;
+    });
+
   const handleReplaceKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing) {
       return;
     }
-    if (e.key === 'Enter' && !isDocumentLocked && matches.length > 0 && onReplaceCurrent) {
+    if (e.key === 'Enter' && canReplaceCurrent && onReplaceCurrent) {
       e.preventDefault();
       onReplaceCurrent();
     }
@@ -114,7 +139,6 @@ export function SearchUI({
 
   const matchCountText = getMatchCountText(matches.length, currentMatchIndex, query);
   const canToggleReplace = typeof toggleReplace === 'function';
-  const canReplace = !isDocumentLocked && matches.length > 0;
 
   return (
     <div
@@ -218,6 +242,7 @@ export function SearchUI({
       {isReplaceOpen && typeof setReplaceQuery === 'function' && (
         <div className="search-ui-replace-row">
           <input
+            ref={replaceInputRef}
             type="text"
             className="search-replace-input"
             value={replaceQuery}
@@ -231,7 +256,7 @@ export function SearchUI({
             tier="secondary"
             size="xs"
             leftIcon={<Replace size={13} />}
-            disabled={!canReplace || !onReplaceCurrent}
+            disabled={!canReplaceCurrent || !onReplaceCurrent}
             onClick={onReplaceCurrent}
           >
             {t('search.replace', 'Replace')}
@@ -240,7 +265,7 @@ export function SearchUI({
             tier="secondary"
             size="xs"
             leftIcon={<ReplaceAll size={13} />}
-            disabled={!canReplace || !onReplaceAll}
+            disabled={!canReplaceAll || !onReplaceAll}
             onClick={onReplaceAll}
           >
             {t('search.replace_all', 'Replace All')}

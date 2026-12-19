@@ -505,7 +505,7 @@ describe('SegmentItem Translation Display', () => {
     expect(onEdit).toHaveBeenCalledWith(segmentWithTranslation.id, 'end');
   });
 
-  it('shows merge-with-previous hint when Backspace is pressed once at segment start', () => {
+  it('does not show merge-with-previous hint when Backspace is pressed once at segment start', () => {
     const onMergeWithPrev = vi.fn();
     uiStore.setState({ editingSegmentId: segmentWithTranslation.id });
 
@@ -526,10 +526,11 @@ describe('SegmentItem Translation Display', () => {
     expect(container.querySelector('.segment-editing-hint')).toBeNull();
     fireEvent.keyDown(editable, { key: 'Backspace' });
 
-    const hint = container.querySelector('.segment-editing-hint');
-    expect(hint?.classList.contains('is-merge-armed')).toBe(true);
-    expect(hint?.textContent).toBe('editor.merge_prev_armed_hint');
+    expect(container.querySelector('.segment-editing-hint')).toBeNull();
     expect(onMergeWithPrev).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(editable, { key: 'Backspace' });
+    expect(onMergeWithPrev).toHaveBeenCalledTimes(1);
   });
 
   it('expands a lightweight inline confirm popover under the delete button', () => {

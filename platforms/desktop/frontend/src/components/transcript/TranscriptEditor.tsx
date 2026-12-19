@@ -1,4 +1,5 @@
 import { $generateHtmlFromNodes } from '@lexical/html';
+import { CLEAR_HISTORY_COMMAND } from 'lexical';
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,21 +17,22 @@ import {
 } from '../../stores/transcriptEditHistoryStore';
 import { useTranscriptPlaybackStore } from '../../stores/transcriptPlaybackStore';
 import {
-  getActiveEditor,
+  getActiveEditorForOwner,
   getPendingEditorCaret,
   setPendingEditorCaret,
 } from '../../stores/transcriptRuntimeStore';
 import {
-  getBoundSessionSegments,
   getBoundSessionState,
   useTranscriptSessionStore,
 } from '../../stores/transcriptSessionStore';
+import { useTranscriptStore } from '../../stores/transcriptStore';
 import { areSpeakerTagsEqual } from '../../types/speakerNormalization';
 import type { TranscriptSegment } from '../../types/transcript';
 import { needsWordBoundarySpace } from '../../utils/cjkTypography';
 import {
   countTranscriptWords,
   extractPlainTextFromHtml,
+  findPlainTextRanges,
   hasTranscriptHtmlChanged,
   replaceAllInHtml,
   replaceRangeInHtml,
@@ -103,6 +105,13 @@ function isFocusedInEditorShell(activeElement: Element | null): boolean {
   );
 }
 
+function isMacPlatform(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+  );
+}
+
 function replaceAllInPlainText(
   text: string,
   query: string,
@@ -110,27 +119,19 @@ function replaceAllInPlainText(
   caseSensitive: boolean
 ): { text: string; count: number } {
   if (!text || !query) return { text, count: 0 };
-  const haystack = caseSensitive ? text : text.toLowerCase();
-  const needle = caseSensitive ? query : query.toLowerCase();
-
-  let count = 0;
-  let cursor = 0;
-  let result = '';
-
-  while (cursor <= haystack.length - needle.length) {
-    const idx = haystack.indexOf(needle, cursor);
-    if (idx === -1) break;
-    result += text.slice(cursor, idx) + replacement;
-    cursor = idx + needle.length;
-    count++;
-  }
-
-  if (count === 0) {
+  const ranges = findPlainTextRanges(text, query, caseSensitive);
+  if (ranges.length === 0) {
     return { text, count: 0 };
   }
 
+  let cursor = 0;
+  let result = '';
+  for (const range of ranges) {
+    result += text.slice(cursor, range.start) + replacement;
+    cursor = range.end;
+  }
   result += text.slice(cursor);
-  return { text: result, count };
+  return { text: result, count: ranges.length };
 }
 
 /**
@@ -187,6 +188,43 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     segmentsRef.current = segments;
   }, [segments]);
 
+  const getLiveSegments = useCallback((): TranscriptSegment[] => {
+    const sessionExists = Boolean(useTranscriptStore.getState().sessions[boundSessionId]);
+    if (sessionExists) {
+      return getBoundSessionState(boundSessionId).segments;
+    }
+    return segmentsRef.current;
+  }, [boundSessionId]);
+
+  const scrollToSegmentIfNeeded = useCallback(
+    (segmentId: string, segmentList: TranscriptSegment[]) => {
+      const targetIndex = segmentList.findIndex((segment) => segment.id === segmentId);
+      if (targetIndex === -1) return;
+      const scroller = editorContainerRef.current?.querySelector('.transcript-list');
+      const targetEl = editorContainerRef.current?.querySelector(
+        `[data-segment-id="${CSS.escape(segmentId)}"]`
+      );
+      if (!targetEl) {
+        virtuosoRef.current?.scrollToIndex({
+          index: targetIndex,
+          align: 'center',
+          behavior: 'smooth',
+        });
+      } else if (scroller instanceof HTMLElement) {
+        const scrollerRect = scroller.getBoundingClientRect();
+        const itemRect = targetEl.getBoundingClientRect();
+        if (itemRect.top < scrollerRect.top || itemRect.bottom > scrollerRect.bottom) {
+          virtuosoRef.current?.scrollToIndex({
+            index: targetIndex,
+            align: 'center',
+            behavior: 'smooth',
+          });
+        }
+      }
+    },
+    []
+  );
+
   const pushHistorySnapshot = useCallback(
     (
       labelKey: string,
@@ -194,11 +232,11 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       options?: {
         labelParams?: Record<string, string | number>;
         editingCaret?: TranscriptHistoryCaret;
+        segmentsOverride?: TranscriptSegment[];
       }
     ) => {
       const liveSession = getBoundSessionState(boundSessionId);
-      const liveSegments =
-        liveSession.segments.length > 0 ? liveSession.segments : segmentsRef.current;
+      const liveSegments = options?.segmentsOverride ?? getLiveSegments();
       useTranscriptEditHistoryStore
         .getState()
         .pushSnapshot(boundSessionId, liveSession.sourceHistoryId, {
@@ -210,16 +248,15 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
           labelParams: options?.labelParams,
         });
     },
-    [boundSessionId]
+    [boundSessionId, getLiveSegments]
   );
 
   const handleUndo = useCallback(() => {
     if (isDocumentLocked) return;
     const liveSession = getBoundSessionState(boundSessionId);
-    const liveSegments =
-      liveSession.segments.length > 0 ? liveSession.segments : segmentsRef.current;
+    const liveSegments = getLiveSegments();
     const currentEditingCaret = liveSession.editingSegmentId
-      ? getPendingEditorCaret(liveSession.editingSegmentId, 'end')
+      ? getPendingEditorCaret(liveSession.editingSegmentId, 'end', boundSessionId)
       : undefined;
     const entry = useTranscriptEditHistoryStore
       .getState()
@@ -236,19 +273,28 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
         ? liveSession.editingSegmentId
         : null;
     if (entry.editingSegmentId) {
-      setPendingEditorCaret(entry.editingSegmentId, entry.editingCaret ?? 'end');
+      setPendingEditorCaret(entry.editingSegmentId, entry.editingCaret ?? 'end', boundSessionId);
     }
     setSegments(entry.segments);
     setEditingSegmentId(entry.editingSegmentId);
-  }, [boundSessionId, isDocumentLocked, setEditingSegmentId, setSegments]);
+    if (entry.editingSegmentId) {
+      scrollToSegmentIfNeeded(entry.editingSegmentId, entry.segments);
+    }
+  }, [
+    boundSessionId,
+    getLiveSegments,
+    isDocumentLocked,
+    scrollToSegmentIfNeeded,
+    setEditingSegmentId,
+    setSegments,
+  ]);
 
   const handleRedo = useCallback(() => {
     if (isDocumentLocked) return;
     const liveSession = getBoundSessionState(boundSessionId);
-    const liveSegments =
-      liveSession.segments.length > 0 ? liveSession.segments : segmentsRef.current;
+    const liveSegments = getLiveSegments();
     const currentEditingCaret = liveSession.editingSegmentId
-      ? getPendingEditorCaret(liveSession.editingSegmentId, 'end')
+      ? getPendingEditorCaret(liveSession.editingSegmentId, 'end', boundSessionId)
       : undefined;
     const entry = useTranscriptEditHistoryStore
       .getState()
@@ -265,11 +311,21 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
         ? liveSession.editingSegmentId
         : null;
     if (entry.editingSegmentId) {
-      setPendingEditorCaret(entry.editingSegmentId, entry.editingCaret ?? 'end');
+      setPendingEditorCaret(entry.editingSegmentId, entry.editingCaret ?? 'end', boundSessionId);
     }
     setSegments(entry.segments);
     setEditingSegmentId(entry.editingSegmentId);
-  }, [boundSessionId, isDocumentLocked, setEditingSegmentId, setSegments]);
+    if (entry.editingSegmentId) {
+      scrollToSegmentIfNeeded(entry.editingSegmentId, entry.segments);
+    }
+  }, [
+    boundSessionId,
+    getLiveSegments,
+    isDocumentLocked,
+    scrollToSegmentIfNeeded,
+    setEditingSegmentId,
+    setSegments,
+  ]);
 
   // Unified scroll follow: streaming output auto-scroll + playback active centering
   const { detachMode, resumeFollow, atBottomStateChange, onUserInteraction, scrollerRef } =
@@ -292,16 +348,11 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       if (suppressedBlurSegmentIdRef.current === id) {
         suppressedBlurSegmentIdRef.current = null;
       }
-      setPendingEditorCaret(id, caret);
+      setPendingEditorCaret(id, caret, boundSessionId);
       setEditingSegmentId(id);
     },
-    [isDocumentLocked, setEditingSegmentId]
+    [boundSessionId, isDocumentLocked, setEditingSegmentId]
   );
-
-  const getLiveSegments = useCallback(() => {
-    const storeSegments = getBoundSessionSegments(boundSessionId);
-    return storeSegments.length > 0 ? storeSegments : segmentsRef.current;
-  }, [boundSessionId]);
 
   const commitSegmentText = useCallback(
     (id: string, text: string) => {
@@ -319,7 +370,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
   const flushDirtyActiveEditor = useCallback((): string | null => {
     const activeEditingId = getBoundSessionState(boundSessionId).editingSegmentId;
     if (!activeEditingId) return null;
-    const editor = getActiveEditor();
+    const editor = getActiveEditorForOwner(boundSessionId, activeEditingId);
     if (!editor || typeof editor.read !== 'function') return null;
     const current = getLiveSegments().find((segment) => segment.id === activeEditingId);
     if (!current) return null;
@@ -335,6 +386,9 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
 
     if (currentHtml !== null && hasTranscriptHtmlChanged(current.text, currentHtml)) {
       commitSegmentText(activeEditingId, currentHtml);
+      if (typeof editor.dispatchCommand === 'function') {
+        editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+      }
       return activeEditingId;
     }
     return null;
@@ -427,8 +481,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
   const handleMergeWithPrev = useCallback(
     (id: string, currentText: string) => {
       if (isDocumentLocked) return;
-      const storeSegments = getBoundSessionSegments(boundSessionId);
-      const currentSegments = storeSegments.length > 0 ? storeSegments : segmentsRef.current;
+      const currentSegments = getLiveSegments();
       const index = currentSegments.findIndex((s) => s.id === id);
       if (index <= 0) return;
       const prev = currentSegments[index - 1];
@@ -445,7 +498,6 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       const isPrevFirst = prev.start <= current.start;
       const surviving = isPrevFirst ? prev : current;
       const removed = isPrevFirst ? current : prev;
-      const survivingIndex = index - 1;
       const firstRaw = stripParagraph(isPrevFirst ? prev.text : currentText);
       const secondRaw = stripParagraph(isPrevFirst ? currentText : prev.text);
       const firstPlain = extractPlainTextFromHtml(firstRaw);
@@ -453,42 +505,34 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       const joinSpace = needsWordBoundarySpace(firstPlain, secondPlain) ? 1 : 0;
       const joinOffset = firstPlain.length + joinSpace;
 
-      pushHistorySnapshot('editor.merged_segments', 'Segments merged', { editingCaret: 'start' });
+      const snapshotSegments = currentSegments.map((segment) =>
+        segment.id === id ? { ...segment, text: currentText } : segment
+      );
+      pushHistorySnapshot('editor.merged_segments', 'Segments merged', {
+        editingCaret: 'start',
+        segmentsOverride: snapshotSegments,
+      });
       suppressedBlurSegmentIdRef.current = removed.id;
       mergeSegments(prev.id, id, { [id]: currentText });
-      setPendingEditorCaret(surviving.id, joinOffset);
+      setPendingEditorCaret(surviving.id, joinOffset, boundSessionId);
       setEditingSegmentId(surviving.id);
-
-      const scroller = editorContainerRef.current?.querySelector('.transcript-list');
-      const survivingEl = editorContainerRef.current?.querySelector(
-        `[data-segment-id="${CSS.escape(surviving.id)}"]`
-      );
-      if (!survivingEl) {
-        virtuosoRef.current?.scrollToIndex({
-          index: survivingIndex,
-          align: 'center',
-          behavior: 'smooth',
-        });
-      } else if (scroller instanceof HTMLElement) {
-        const scrollerRect = scroller.getBoundingClientRect();
-        const itemRect = survivingEl.getBoundingClientRect();
-        if (itemRect.top < scrollerRect.top || itemRect.bottom > scrollerRect.bottom) {
-          virtuosoRef.current?.scrollToIndex({
-            index: survivingIndex,
-            align: 'center',
-            behavior: 'smooth',
-          });
-        }
-      }
+      scrollToSegmentIfNeeded(surviving.id, currentSegments);
     },
-    [boundSessionId, isDocumentLocked, mergeSegments, pushHistorySnapshot, setEditingSegmentId]
+    [
+      boundSessionId,
+      getLiveSegments,
+      isDocumentLocked,
+      mergeSegments,
+      pushHistorySnapshot,
+      scrollToSegmentIfNeeded,
+      setEditingSegmentId,
+    ]
   );
 
   const handleMergeWithNext = useCallback(
     (id: string) => {
       if (isDocumentLocked) return;
-      const storeSegments = getBoundSessionSegments(boundSessionId);
-      const currentSegments = storeSegments.length > 0 ? storeSegments : segmentsRef.current;
+      const currentSegments = getLiveSegments();
       const index = currentSegments.findIndex((s) => s.id === id);
       if (index === -1 || index >= currentSegments.length - 1) return;
       const current = currentSegments[index];
@@ -506,19 +550,20 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       suppressedBlurSegmentIdRef.current = removed.id;
       mergeSegments(id, next.id);
     },
-    [boundSessionId, isDocumentLocked, mergeSegments, pushHistorySnapshot]
+    [getLiveSegments, isDocumentLocked, mergeSegments, pushHistorySnapshot]
   );
 
   const handleSplit = useCallback(
     (id: string, leftText: string, rightText: string) => {
       if (isDocumentLocked) return;
+      if (!getLiveSegments().some((segment) => segment.id === id)) return;
       pushHistorySnapshot('editor.split_segment_action', 'Segment split');
       const newSegmentId = splitTranscriptSegment(id, leftText, rightText);
       if (newSegmentId) {
-        setPendingEditorCaret(newSegmentId, 'start');
+        setPendingEditorCaret(newSegmentId, 'start', boundSessionId);
       }
     },
-    [isDocumentLocked, pushHistorySnapshot, splitTranscriptSegment]
+    [boundSessionId, getLiveSegments, isDocumentLocked, pushHistorySnapshot, splitTranscriptSegment]
   );
 
   // Stable context for Virtuoso items (callbacks only)
@@ -564,8 +609,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
 
   const itemContent = useCallback(
     (index: number, segment: TranscriptSegment, context: TranscriptContext) => {
-      const storeSegments = getBoundSessionSegments(boundSessionId);
-      const currentSegments = storeSegments.length > 0 ? storeSegments : segmentsRef.current;
+      const currentSegments = getLiveSegments();
       const previousSegment = index > 0 ? currentSegments[index - 1] : null;
       const nextSegment = index < currentSegments.length - 1 ? currentSegments[index + 1] : null;
       let mergeDisabledReason: MergeDisabledReason = null;
@@ -607,7 +651,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
         />
       );
     },
-    [boundSessionId]
+    [getLiveSegments]
   );
 
   // Search integration
@@ -651,6 +695,11 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
         segment.translation.slice(activeMatch.startIndex + activeMatch.length);
       if (nextTranslation === segment.translation) return;
       pushHistorySnapshot('search.replaced_one', 'Match replaced');
+      useSearchStore.getState().setPendingAnchor({
+        segmentId: segment.id,
+        field: 'translation',
+        minStartIndex: activeMatch.startIndex + replaceQuery.length,
+      });
       updateSegment(segment.id, { translation: nextTranslation });
       return;
     }
@@ -663,6 +712,11 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
     );
     if (nextText === segment.text) return;
     pushHistorySnapshot('search.replaced_one', 'Match replaced');
+    useSearchStore.getState().setPendingAnchor({
+      segmentId: segment.id,
+      field: 'text',
+      minStartIndex: activeMatch.startIndex + replaceQuery.length,
+    });
     updateSegment(segment.id, { text: nextText });
   }, [
     flushDirtyActiveEditor,
@@ -715,6 +769,7 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
 
       const key = e.key.toLowerCase();
       const activeElement = document.activeElement;
+      const isMac = isMacPlatform();
 
       if (key === 'f' && !e.shiftKey && !e.altKey) {
         if (!isFocusedInEditorShell(activeElement)) return;
@@ -723,7 +778,11 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
         return;
       }
 
-      if (key === 'h' && !e.shiftKey && !e.altKey) {
+      // On macOS, Cmd+H is reserved by the native Hide menu item; use Cmd+Option+F instead.
+      const isReplaceShortcut = isMac
+        ? e.metaKey && e.altKey && !e.shiftKey && !e.ctrlKey && key === 'f'
+        : e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && key === 'h';
+      if (isReplaceShortcut) {
         if (!isFocusedInEditorShell(activeElement)) return;
         e.preventDefault();
         openSearch({ replace: true });
@@ -741,17 +800,13 @@ export function TranscriptEditor({ isActive = true }: TranscriptEditorProps): Re
       }
       if (!isFocusedInEditorShell(activeElement)) return;
 
-      if ((key === 'z' || e.code === 'KeyZ') && !e.shiftKey && !e.altKey) {
+      if (key === 'z' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         handleUndo();
         return;
       }
 
-      if (
-        (((key === 'z' || e.code === 'KeyZ') && e.shiftKey) ||
-          ((key === 'y' || e.code === 'KeyY') && !e.shiftKey)) &&
-        !e.altKey
-      ) {
+      if (((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) && !e.altKey) {
         e.preventDefault();
         handleRedo();
       }

@@ -55,6 +55,71 @@ export function stripHtmlTags(text: string): string {
   return text.replace(/<\/?[^>]+(>|$)/g, '');
 }
 
+const HTML_ENTITY_REGEX = /&(?:#x[0-9a-f]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]+);/gi;
+const HTML_ENTITY_MAP: Record<string, string> = {
+  '&nbsp;': ' ',
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&apos;': "'",
+};
+
+let entityDecoderTextarea: HTMLTextAreaElement | null = null;
+
+/** Decodes a single basic, numeric, or HTML5 named entity token. Returns the original token if unrecognized. */
+export function decodeHtmlEntity(entity: string): string {
+  const lower = entity.toLowerCase();
+  const mapped = HTML_ENTITY_MAP[lower];
+  if (mapped !== undefined) {
+    return mapped;
+  }
+  if (lower.startsWith('&#x')) {
+    const codePoint = Number.parseInt(lower.slice(3, -1), 16);
+    if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+      return codePoint === 0xa0 ? ' ' : String.fromCodePoint(codePoint);
+    }
+    return entity;
+  }
+  if (lower.startsWith('&#')) {
+    const codePoint = Number.parseInt(lower.slice(2, -1), 10);
+    if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
+      return codePoint === 0xa0 ? ' ' : String.fromCodePoint(codePoint);
+    }
+    return entity;
+  }
+  if (typeof document !== 'undefined') {
+    if (!entityDecoderTextarea) {
+      entityDecoderTextarea = document.createElement('textarea');
+    }
+    entityDecoderTextarea.innerHTML = entity;
+    const decoded = entityDecoderTextarea.value.replace(/\u00a0/g, ' ');
+    return decoded;
+  }
+  return entity;
+}
+
+/** Decodes common HTML entities in plain text fragments. */
+export function decodeBasicHtmlEntities(text: string): string {
+  if (!text.includes('&')) return text;
+  return text.replace(HTML_ENTITY_REGEX, (entity) => decodeHtmlEntity(entity));
+}
+
+/**
+ * Extracts normalized plain text from transcript HTML using the same sanitization path
+ * as `renderHighlightedHtmlNodes` so search, highlight, and replace offsets always agree.
+ */
+export function extractPlainTextFromHtml(html: string): string {
+  if (!html) return '';
+  const sanitized = sanitizeTranscriptHtml(html);
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(sanitized, 'text/html');
+    return (doc.body.textContent ?? '').replace(/\u00a0/g, ' ');
+  }
+  return decodeBasicHtmlEntities(stripHtmlTags(sanitized));
+}
+
 function normalizeAlignmentText(text: string): string {
   return text.toLowerCase().replace(NORMALIZE_REGEX, '');
 }

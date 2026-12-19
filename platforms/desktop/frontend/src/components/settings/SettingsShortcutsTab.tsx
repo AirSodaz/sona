@@ -30,6 +30,13 @@ export function SettingsShortcutsTab(): React.JSX.Element {
   const { t } = useTranslation();
   const config = useShortcutConfig();
   const updateConfig = useSetConfig();
+  const isMac =
+    typeof navigator !== 'undefined' &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  const modKey = isMac ? 'Cmd' : 'Ctrl';
+  const seekEditingKey = isMac ? 'Ctrl + Alt + ← / Ctrl + Alt + →' : 'Alt + ← / Alt + →';
+  const replaceShortcutKey = isMac ? 'Cmd + Option + F' : 'Ctrl + H';
+  const undoRedoKey = isMac ? 'Cmd + Z / Cmd + Shift + Z' : 'Ctrl + Z / Ctrl + Y';
 
   const sections: ShortcutSection[] = [
     {
@@ -73,7 +80,7 @@ export function SettingsShortcutsTab(): React.JSX.Element {
           }),
         },
         {
-          key: 'Alt + ← / Alt + →',
+          key: seekEditingKey,
           description: t('shortcuts.seek_while_editing', {
             defaultValue: 'Seek backward / forward 3s while editing',
           }),
@@ -86,13 +93,13 @@ export function SettingsShortcutsTab(): React.JSX.Element {
       icon: <Search size={20} />,
       items: [
         {
-          key: 'Ctrl + F',
+          key: `${modKey} + F`,
           description: t('shortcuts.find_current_context', {
             defaultValue: 'Find in current context',
           }),
         },
         {
-          key: 'Ctrl + H',
+          key: replaceShortcutKey,
           description: t('shortcuts.find_and_replace', {
             defaultValue: 'Find and replace in transcript',
           }),
@@ -122,10 +129,10 @@ export function SettingsShortcutsTab(): React.JSX.Element {
       title: t('shortcuts.section_editor'),
       icon: <FilePenLine size={20} />,
       items: [
-        { key: 'Ctrl + B', description: t('shortcuts.editor_bold') },
-        { key: 'Ctrl + I', description: t('shortcuts.editor_italic') },
-        { key: 'Ctrl + U', description: t('shortcuts.editor_underline') },
-        { key: 'Ctrl + Shift + S', description: t('shortcuts.editor_strikethrough') },
+        { key: `${modKey} + B`, description: t('shortcuts.editor_bold') },
+        { key: `${modKey} + I`, description: t('shortcuts.editor_italic') },
+        { key: `${modKey} + U`, description: t('shortcuts.editor_underline') },
+        { key: `${modKey} + Shift + S`, description: t('shortcuts.editor_strikethrough') },
         { key: 'Enter', description: t('shortcuts.editor_split_segment') },
         {
           key: 'Shift + Enter',
@@ -134,7 +141,7 @@ export function SettingsShortcutsTab(): React.JSX.Element {
           }),
         },
         {
-          key: 'Ctrl + Enter / Ctrl + Shift + Enter',
+          key: `${modKey} + Enter / ${modKey} + Shift + Enter`,
           description: t('shortcuts.editor_save_navigate', {
             defaultValue: 'Save and edit next / previous segment',
           }),
@@ -146,7 +153,7 @@ export function SettingsShortcutsTab(): React.JSX.Element {
           }),
         },
         {
-          key: 'Ctrl + Z / Ctrl + Shift + Z',
+          key: undoRedoKey,
           description: t('shortcuts.editor_undo_redo', {
             defaultValue: 'Undo / redo transcript changes',
           }),
@@ -192,7 +199,7 @@ export function SettingsShortcutsTab(): React.JSX.Element {
                   style={{ display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap' }}
                 >
                   {item.key.split(' / ').map((k, kIndex, arr) => (
-                    <React.Fragment key={`${item.id}-${k}`}>
+                    <React.Fragment key={`${item.id || item.description}-${k}`}>
                       <kbd className="kbd">{k}</kbd>
                       {kIndex < arr.length - 1 && <span className="text-muted mx-1">/</span>}
                     </React.Fragment>

@@ -636,7 +636,6 @@
     "split_segment_action": "已拆分分段",
     "action_edit_segment": "已編輯分段",
     "action_edit_translation": "已編輯譯文",
-    "merge_prev_armed_hint": "再按一次退格鍵與上一段合併",
     "discard_changes_title": "放棄變更",
     "discard_changes_message": "確定放棄目前段落未儲存的修改嗎？",
     "discard_changes_confirm": "放棄修改",

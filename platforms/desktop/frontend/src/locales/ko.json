@@ -636,7 +636,6 @@
     "split_segment_action": "세그먼트를 나누었습니다",
     "action_edit_segment": "세그먼트를 편집했습니다",
     "action_edit_translation": "번역을 편집했습니다",
-    "merge_prev_armed_hint": "Backspace를 한 번 더 누르면 이전 세그먼트와 병합합니다",
     "discard_changes_title": "변경 사항 버리기",
     "discard_changes_message": "이 세그먼트의 저장되지 않은 변경 사항을 버릴까요?",
     "discard_changes_confirm": "버리기",

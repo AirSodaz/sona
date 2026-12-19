@@ -75,9 +75,10 @@ export function useAudioShortcuts({
       if (isTextTarget) {
         const isSegmentEditorTarget = Boolean(
           target &&
-            (target.isContentEditable || target.classList.contains('segment-translation-input'))
+            (target.closest('.segment-input') ||
+              target.classList.contains('segment-translation-input'))
         );
-        if (!isSegmentEditorTarget || !e.altKey || e.metaKey) {
+        if (!isSegmentEditorTarget || !e.altKey || e.metaKey || e.shiftKey) {
           return;
         }
         if (!e.ctrlKey && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {

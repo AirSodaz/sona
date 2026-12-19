@@ -21,6 +21,7 @@ import {
 import { useTranscriptEditHistoryStore } from '../stores/transcriptEditHistoryStore';
 import {
   getActiveEditor,
+  getActiveEditorEntry,
   setPendingEditorCaret,
   subscribeActiveEditor,
 } from '../stores/transcriptRuntimeStore';
@@ -133,9 +134,9 @@ export function EditorToolbar({
     getActiveEditor()
   );
   const [activeFormats, setActiveFormats] = useState<ActiveFormats>(EMPTY_FORMATS);
-  const [canUndo, setCanUndo] = useState(true);
-  const [canRedo, setCanRedo] = useState(true);
-  const [canSplit, setCanSplit] = useState(true);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [canSplit, setCanSplit] = useState(false);
 
   useEffect(() => {
     setActiveEditorState(getActiveEditor());
@@ -155,7 +156,14 @@ export function EditorToolbar({
 
   useEffect(() => {
     const editor = activeEditor;
-    if (!editor || typeof editor.registerUpdateListener !== 'function') {
+    if (!editor) {
+      setActiveFormats(EMPTY_FORMATS);
+      setCanUndo(false);
+      setCanRedo(false);
+      setCanSplit(false);
+      return undefined;
+    }
+    if (typeof editor.registerUpdateListener !== 'function') {
       setActiveFormats(EMPTY_FORMATS);
       setCanUndo(true);
       setCanRedo(true);
@@ -211,7 +219,15 @@ export function EditorToolbar({
 
   const handleAction = (command: string) => {
     if (isDocumentLocked) return;
-    const editor = getActiveEditor() ?? activeEditor;
+    const rawEditor = getActiveEditor() ?? activeEditor;
+    const entry = getActiveEditorEntry();
+    const isOwnedEditor =
+      !entry ||
+      !rawEditor ||
+      entry.editor !== rawEditor ||
+      ((entry.sessionId === null || entry.sessionId === boundSessionId) &&
+        (entry.segmentId === null || entry.segmentId === editingSegmentId));
+    const editor = isOwnedEditor ? rawEditor : null;
 
     switch (command) {
       case 'undo':

@@ -5,7 +5,7 @@ import { useTranscriptPlaybackStore } from '../../stores/transcriptPlaybackStore
 import type { TranscriptSegment, TranscriptTimingUnit } from '../../types/transcript';
 import { formatDisplayTime } from '../../utils/exportFormats';
 import { renderHighlightedHtmlNodes } from '../../utils/searchHighlight';
-import { sanitizeTranscriptHtml } from '../../utils/transcriptTextUtils';
+import { extractPlainTextFromHtml, sanitizeTranscriptHtml } from '../../utils/transcriptTextUtils';
 import { useTooltipController } from '../ui/Tooltip';
 import { useReadonlySegmentContextMenu } from './context-menu/useReadonlySegmentContextMenu';
 
@@ -127,7 +127,7 @@ function TokenList({
     let idx = 0;
     return alignedUnits.map((unit) => {
       const start = idx;
-      idx += unit.text.length;
+      idx += extractPlainTextFromHtml(unit.text).length;
       return { ...unit, startIndex: start, endIndex: idx };
     });
   }, [alignedUnits]);
@@ -248,8 +248,6 @@ function TokenList({
               <span
                 key={tokenKey}
                 className={className}
-                role="button"
-                tabIndex={-1}
                 data-token-key={tokenKey}
                 data-token-time={formatDisplayTime(tokenObj.start)}
                 aria-describedby={isTooltipTarget ? tooltipId : undefined}
@@ -263,16 +261,6 @@ function TokenList({
                   }
                   if (isMatch && matchIndex !== -1 && onMatchClick) {
                     onMatchClick(matchIndex);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onSeek(tokenObj.start);
-                    if (isMatch && matchIndex !== -1 && onMatchClick) {
-                      onMatchClick(matchIndex);
-                    }
                   }
                 }}
                 // biome-ignore lint/security/noDangerouslySetInnerHtml: tokenObj.text is sanitized via sanitizeTranscriptHtml

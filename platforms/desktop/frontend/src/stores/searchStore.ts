@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { TranscriptSegment } from '../types/transcript';
-import { extractPlainTextFromHtml } from '../utils/transcriptEditorUtils';
+import { extractPlainTextFromHtml, findPlainTextRanges } from '../utils/transcriptEditorUtils';
 
 export type SearchMatchField = 'text' | 'translation';
 
@@ -33,15 +33,23 @@ export function getSegmentMatches(matches: Match[], segmentId: string): Match[] 
   return matchesBySegment.get(segmentId) ?? emptyMatches;
 }
 
+interface SearchAnchor {
+  segmentId: string;
+  field: SearchMatchField;
+  minStartIndex: number;
+}
+
 interface SearchState {
   isOpen: boolean;
   query: string;
   replaceQuery: string;
   isReplaceOpen: boolean;
+  replaceFocusTick: number;
   caseSensitive: boolean;
   includeTranslation: boolean;
   matches: Match[];
   currentMatchIndex: number;
+  pendingAnchor: SearchAnchor | null;
 
   // Actions
   open: (options?: { replace?: boolean }) => void;
@@ -54,6 +62,7 @@ interface SearchState {
   nextMatch: () => void;
   prevMatch: () => void;
   setActiveMatch: (index: number) => void;
+  setPendingAnchor: (anchor: SearchAnchor | null) => void;
   performSearch: (segments: TranscriptSegment[], options?: { preserveIndex?: boolean }) => void;
 }
 
@@ -66,22 +75,16 @@ function collectFieldMatches(
   field: SearchMatchField
 ): void {
   if (!text || !query) return;
-  const haystack = caseSensitive ? text : text.toLowerCase();
-  const needle = caseSensitive ? query : query.toLowerCase();
-  let startIndex = 0;
-
-  while (startIndex <= haystack.length - needle.length) {
-    const index = haystack.indexOf(needle, startIndex);
-    if (index === -1) break;
+  const ranges = findPlainTextRanges(text, query, caseSensitive);
+  for (const range of ranges) {
     matches.push({
       segmentId,
-      startIndex: index,
-      length: query.length,
-      text: text.substring(index, index + query.length),
+      startIndex: range.start,
+      length: range.end - range.start,
+      text: text.substring(range.start, range.end),
       globalIndex: matches.length,
       field,
     });
-    startIndex = index + needle.length;
   }
 }
 
@@ -90,15 +93,18 @@ export const useSearchStore = create<SearchState>((set, get) => ({
   query: '',
   replaceQuery: '',
   isReplaceOpen: false,
+  replaceFocusTick: 0,
   caseSensitive: false,
   includeTranslation: false,
   matches: [],
   currentMatchIndex: -1,
+  pendingAnchor: null,
 
   open: (options) =>
     set((state) => ({
       isOpen: true,
       isReplaceOpen: options?.replace !== undefined ? options.replace : state.isReplaceOpen,
+      replaceFocusTick: options?.replace ? state.replaceFocusTick + 1 : state.replaceFocusTick,
     })),
   close: () =>
     set({
@@ -107,6 +113,7 @@ export const useSearchStore = create<SearchState>((set, get) => ({
       query: '',
       matches: [],
       currentMatchIndex: -1,
+      pendingAnchor: null,
     }),
 
   setQuery: (query: string) => {
@@ -143,10 +150,12 @@ export const useSearchStore = create<SearchState>((set, get) => ({
     }
   },
 
+  setPendingAnchor: (pendingAnchor) => set({ pendingAnchor }),
+
   performSearch: (segments: TranscriptSegment[], options?: { preserveIndex?: boolean }) => {
-    const { query, caseSensitive, includeTranslation, currentMatchIndex } = get();
+    const { query, caseSensitive, includeTranslation, currentMatchIndex, pendingAnchor } = get();
     if (!query.trim()) {
-      set({ matches: [], currentMatchIndex: -1 });
+      set({ matches: [], currentMatchIndex: -1, pendingAnchor: null });
       return;
     }
 
@@ -169,7 +178,21 @@ export const useSearchStore = create<SearchState>((set, get) => ({
 
     let nextIndex = -1;
     if (matches.length > 0) {
-      if (options?.preserveIndex && currentMatchIndex >= 0) {
+      if (pendingAnchor) {
+        const segmentOrder = new Map(segments.map((segment, idx) => [segment.id, idx]));
+        const anchorSegIdx = segmentOrder.get(pendingAnchor.segmentId) ?? -1;
+        const anchorFieldOrder = pendingAnchor.field === 'translation' ? 1 : 0;
+        const foundIdx = matches.findIndex((m) => {
+          const mSegIdx = segmentOrder.get(m.segmentId) ?? -1;
+          if (mSegIdx > anchorSegIdx) return true;
+          if (mSegIdx < anchorSegIdx) return false;
+          const mFieldOrder = (m.field ?? 'text') === 'translation' ? 1 : 0;
+          if (mFieldOrder > anchorFieldOrder) return true;
+          if (mFieldOrder < anchorFieldOrder) return false;
+          return m.startIndex >= pendingAnchor.minStartIndex;
+        });
+        nextIndex = Math.max(foundIdx, 0);
+      } else if (options?.preserveIndex && currentMatchIndex >= 0) {
         nextIndex = Math.min(currentMatchIndex, matches.length - 1);
       } else {
         nextIndex = 0;
@@ -179,6 +202,7 @@ export const useSearchStore = create<SearchState>((set, get) => ({
     set({
       matches,
       currentMatchIndex: nextIndex,
+      pendingAnchor: null,
     });
   },
 }));

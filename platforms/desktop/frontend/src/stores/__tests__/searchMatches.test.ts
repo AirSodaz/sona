@@ -104,4 +104,32 @@ describe('useSearchStore.performSearch', () => {
     useSearchStore.getState().performSearch(segments);
     expect(useSearchStore.getState().matches).toEqual([]);
   });
+
+  it('advances past replaced text via pendingAnchor when replacement contains query', () => {
+    useSearchStore.setState({ query: 'foo', currentMatchIndex: 0 });
+    useSearchStore.getState().setPendingAnchor({
+      segmentId: '1',
+      field: 'text',
+      minStartIndex: 6,
+    });
+    useSearchStore
+      .getState()
+      .performSearch([{ id: '1', start: 0, end: 1, text: 'foobar foo', isFinal: true }], {
+        preserveIndex: true,
+      });
+
+    expect(useSearchStore.getState().currentMatchIndex).toBe(1);
+    expect(useSearchStore.getState().matches[1].startIndex).toBe(7);
+  });
+
+  it('preserves UTF-16 match offsets after Unicode case-folding expansion', () => {
+    useSearchStore.setState({ query: 'world' });
+    useSearchStore
+      .getState()
+      .performSearch([{ id: '1', start: 0, end: 1, text: 'İ world', isFinal: true }]);
+
+    expect(useSearchStore.getState().matches).toEqual([
+      { segmentId: '1', startIndex: 2, length: 5, text: 'world', globalIndex: 0, field: 'text' },
+    ]);
+  });
 });

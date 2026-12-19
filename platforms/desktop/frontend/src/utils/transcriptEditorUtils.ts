@@ -1,51 +1,48 @@
 import { $getSelection, $isRangeSelection, type LexicalEditor } from 'lexical';
-import { sanitizeTranscriptHtml, stripHtmlTags } from './transcriptTextUtils';
+import { getBlockCaretTextOffset } from './lexicalSplitUtils';
+import {
+  decodeBasicHtmlEntities,
+  decodeHtmlEntity,
+  extractPlainTextFromHtml,
+  sanitizeTranscriptHtml,
+} from './transcriptTextUtils';
+
+export { decodeBasicHtmlEntities, extractPlainTextFromHtml };
 
 const WORD_COUNT_REGEX = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]|[\p{L}\d]+/gu;
 
-const HTML_ENTITY_REGEX = /&(?:nbsp|amp|lt|gt|quot|#39|apos|#x[0-9a-f]+|#[0-9]+);/gi;
 const HTML_TAG_TOKEN_REGEX = /(<\/?[a-zA-Z0-9]+(?:"[^"]*"|'[^']*'|[^'">])*>)/g;
-const HTML_ENTITY_SPLIT_REGEX = /(&(?:nbsp|amp|lt|gt|quot|#39|apos|#x[0-9a-f]+|#[0-9]+);)/gi;
-const HTML_ENTITY_MAP: Record<string, string> = {
-  '&nbsp;': ' ',
-  '&amp;': '&',
-  '&lt;': '<',
-  '&gt;': '>',
-  '&quot;': '"',
-  '&#39;': "'",
-  '&apos;': "'",
-};
+const HTML_ENTITY_SPLIT_REGEX = /(&(?:#x[0-9a-f]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]+);)/gi;
 
-function decodeHtmlEntity(entity: string): string {
-  const lower = entity.toLowerCase();
-  const mapped = HTML_ENTITY_MAP[lower];
-  if (mapped !== undefined) {
-    return mapped;
-  }
-  if (lower.startsWith('&#x')) {
-    const codePoint = Number.parseInt(lower.slice(3, -1), 16);
-    if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
-      return codePoint === 0xa0 ? ' ' : String.fromCodePoint(codePoint);
-    }
-  } else if (lower.startsWith('&#')) {
-    const codePoint = Number.parseInt(lower.slice(2, -1), 10);
-    if (Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff) {
-      return codePoint === 0xa0 ? ' ' : String.fromCodePoint(codePoint);
-    }
-  }
-  return entity;
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Decodes common HTML entities in plain text fragments. */
-export function decodeBasicHtmlEntities(text: string): string {
-  if (!text.includes('&')) return text;
-  return text.replace(HTML_ENTITY_REGEX, (entity) => decodeHtmlEntity(entity));
-}
-
-/** Extracts normalized plain text from transcript HTML for search, counts, and empty checks. */
-export function extractPlainTextFromHtml(html: string): string {
-  if (!html) return '';
-  return decodeBasicHtmlEntities(stripHtmlTags(html));
+/**
+ * Finds all non-overlapping occurrences of `query` in `plainText`, returning UTF-16 ranges
+ * in the original string (safe for Unicode case-folding length changes like `'İ'`).
+ */
+export function findPlainTextRanges(
+  plainText: string,
+  query: string,
+  caseSensitive = false
+): Array<{ start: number; end: number }> {
+  if (!plainText || !query) {
+    return [];
+  }
+  const flags = caseSensitive ? 'gu' : 'giu';
+  const regex = new RegExp(escapeRegExp(query), flags);
+  const ranges: Array<{ start: number; end: number }> = [];
+  let match: RegExpExecArray | null;
+  // biome-ignore lint/suspicious/noAssignInExpressions: standard regex exec loop
+  while ((match = regex.exec(plainText)) !== null) {
+    if (match[0].length === 0) {
+      regex.lastIndex += 1;
+      continue;
+    }
+    ranges.push({ start: match.index, end: match.index + match[0].length });
+  }
+  return ranges;
 }
 
 /** Returns true when transcript HTML contains no visible text characters. */
@@ -97,23 +94,80 @@ export function normalizeHtmlForComparison(html: string): string {
   const sanitized = sanitizeTranscriptHtml(html);
 
   if (typeof DOMParser === 'undefined') {
-    return sanitized
-      .replace(/<\/?p[^>]*>/gi, '')
-      .replace(/<\/?span[^>]*>/gi, '')
-      .replace(/<b>/gi, '<strong>')
-      .replace(/<\/b>/gi, '</strong>')
-      .replace(/<i>/gi, '<em>')
-      .replace(/<\/i>/gi, '</em>');
+    const tagStack: string[][] = [];
+    const activeCounts = new Map<string, number>();
+    const wrapActive = (text: string): string => {
+      if (!text) return '';
+      const sorted = Array.from(activeCounts.entries())
+        .filter(([, count]) => count > 0)
+        .map(([tag]) => tag)
+        .sort();
+      return sorted.reduceRight((acc, tag) => `<${tag}>${acc}</${tag}>`, text);
+    };
+
+    const tokens = sanitized
+      .replace(/<\/(?:p|div)[^>]*>\s*<(?:p|div)[^>]*>/gi, '\n')
+      .replace(/<\/?(?:p|div)[^>]*>/gi, '')
+      .split(/(<\/?[a-zA-Z0-9]+[^>]*>)/g);
+
+    return tokens
+      .map((token) => {
+        if (!token) return '';
+        if (token.startsWith('<') && token.endsWith('>')) {
+          const isClose = token.startsWith('</');
+          const nameMatch = token.match(/^<\/?([a-zA-Z0-9]+)/);
+          const tag = nameMatch ? nameMatch[1].toLowerCase() : '';
+          if (tag === 'br') return '<br>';
+          if (!isClose) {
+            let added: string[] = [];
+            if (tag === 'span') {
+              const classMatch = token.match(/\bclass="([^"]*)"/i);
+              const classes = classMatch ? classMatch[1].split(/\s+/) : [];
+              added = classes.flatMap((cls) =>
+                cls === 'editor-underline-strikethrough'
+                  ? ['u', 's']
+                  : FORMAT_CLASS_TO_TAG[cls]
+                    ? [FORMAT_CLASS_TO_TAG[cls]]
+                    : []
+              );
+            } else {
+              const canonical = FORMAT_TAG_ALIASES[tag];
+              if (canonical) {
+                added = [canonical];
+              }
+            }
+            tagStack.push(added);
+            for (const f of added) {
+              activeCounts.set(f, (activeCounts.get(f) ?? 0) + 1);
+            }
+            return '';
+          }
+          const popped = tagStack.pop() ?? [];
+          for (const f of popped) {
+            activeCounts.set(f, Math.max(0, (activeCounts.get(f) ?? 0) - 1));
+          }
+          return '';
+        }
+        return wrapActive(token);
+      })
+      .join('');
   }
 
   const doc = new DOMParser().parseFromString(sanitized, 'text/html');
 
-  const serializeNode = (node: Node): string => {
+  const wrapCanonicalFormats = (text: string, formats: ReadonlySet<string>): string => {
+    if (!text) return '';
+    const sorted = Array.from(formats).sort();
+    return sorted.reduceRight((acc, tag) => `<${tag}>${acc}</${tag}>`, text);
+  };
+
+  const serializeNode = (node: Node, activeFormats: ReadonlySet<string>): string => {
     if (node.nodeType === Node.TEXT_NODE) {
-      return (node.textContent ?? '')
+      const escaped = (node.textContent ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+      return wrapCanonicalFormats(escaped, activeFormats);
     }
 
     if (node.nodeType !== Node.ELEMENT_NODE) {
@@ -122,44 +176,71 @@ export function normalizeHtmlForComparison(html: string): string {
 
     const el = node as HTMLElement;
     const rawTag = el.tagName.toLowerCase();
-    const childrenHtml = Array.from(el.childNodes).map(serializeNode).join('');
 
     if (rawTag === 'br') {
       return '<br>';
     }
 
     if (rawTag === 'p' || rawTag === 'div') {
-      return childrenHtml;
+      return Array.from(el.childNodes)
+        .map((child) => serializeNode(child, activeFormats))
+        .join('');
     }
 
+    let nextFormats: ReadonlySet<string> = activeFormats;
     if (rawTag === 'span') {
       const classes = Array.from(el.classList);
-      const formatTags = classes
-        .flatMap((cls) => {
-          if (cls === 'editor-underline-strikethrough') {
-            return ['u', 's'];
-          }
-          const mapped = FORMAT_CLASS_TO_TAG[cls];
-          return mapped ? [mapped] : [];
-        })
-        .sort();
-
-      if (formatTags.length === 0) {
-        return childrenHtml;
+      const formatTags = classes.flatMap((cls) => {
+        if (cls === 'editor-underline-strikethrough') {
+          return ['u', 's'];
+        }
+        const mapped = FORMAT_CLASS_TO_TAG[cls];
+        return mapped ? [mapped] : [];
+      });
+      if (formatTags.length > 0) {
+        const updated = new Set(activeFormats);
+        for (const tag of formatTags) {
+          updated.add(tag);
+        }
+        nextFormats = updated;
       }
-
-      return formatTags.reduceRight((acc, tag) => `<${tag}>${acc}</${tag}>`, childrenHtml);
+    } else {
+      const canonicalTag = FORMAT_TAG_ALIASES[rawTag];
+      if (canonicalTag) {
+        const updated = new Set(activeFormats);
+        updated.add(canonicalTag);
+        nextFormats = updated;
+      }
     }
 
-    const canonicalTag = FORMAT_TAG_ALIASES[rawTag];
-    if (canonicalTag) {
-      return childrenHtml ? `<${canonicalTag}>${childrenHtml}</${canonicalTag}>` : '';
-    }
-
-    return childrenHtml;
+    return Array.from(el.childNodes)
+      .map((child) => serializeNode(child, nextFormats))
+      .join('');
   };
 
-  return Array.from(doc.body.childNodes).map(serializeNode).join('');
+  const blocks: string[] = [];
+  let inlineBuffer = '';
+  const flushInline = () => {
+    if (inlineBuffer) {
+      blocks.push(inlineBuffer);
+      inlineBuffer = '';
+    }
+  };
+  for (const child of Array.from(doc.body.childNodes)) {
+    if (
+      child.nodeType === Node.ELEMENT_NODE &&
+      ((child as HTMLElement).tagName.toLowerCase() === 'p' ||
+        (child as HTMLElement).tagName.toLowerCase() === 'div')
+    ) {
+      flushInline();
+      blocks.push(serializeNode(child, new Set()));
+    } else {
+      inlineBuffer += serializeNode(child, new Set());
+    }
+  }
+  flushInline();
+
+  return blocks.join('\n');
 }
 
 /** Returns true when two transcript HTML strings represent different text or formatting. */
@@ -249,17 +330,7 @@ export function replaceAllInHtml(
   }
 
   const plainText = extractPlainTextFromHtml(html);
-  const haystack = caseSensitive ? plainText : plainText.toLowerCase();
-  const needle = caseSensitive ? query : query.toLowerCase();
-
-  const ranges: Array<{ start: number; end: number }> = [];
-  let cursor = 0;
-  while (cursor <= haystack.length - needle.length) {
-    const idx = haystack.indexOf(needle, cursor);
-    if (idx === -1) break;
-    ranges.push({ start: idx, end: idx + needle.length });
-    cursor = idx + needle.length;
-  }
+  const ranges = findPlainTextRanges(plainText, query, caseSensitive);
 
   if (ranges.length === 0) {
     return { html, count: 0 };
@@ -347,8 +418,15 @@ export function isLexicalCaretAtBlockStart(): boolean {
     return anchorNode.getKey() === parentBlock.getKey();
   }
 
-  const firstTextNode = parentBlock.getAllTextNodes()[0];
-  return Boolean(firstTextNode && firstTextNode.getKey() === anchorNode.getKey());
+  // Ensure no preceding sibling (e.g. a leading LineBreakNode `<br>`) exists up to parentBlock.
+  let current: typeof anchorNode | null = anchorNode;
+  while (current && current.getKey() !== parentBlock.getKey()) {
+    if (current.getPreviousSibling() !== null) {
+      return false;
+    }
+    current = current.getParent();
+  }
+  return Boolean(current);
 }
 
 /**
@@ -375,27 +453,8 @@ export function canSplitAtLexicalSelection(editor: LexicalEditor): boolean {
         return;
       }
 
-      const allTextNodes = parentBlock.getAllTextNodes();
-      let offset = 0;
-      let found = false;
-      if (anchor.type === 'text') {
-        for (const node of allTextNodes) {
-          if (node.getKey() === anchorNode.getKey()) {
-            offset += anchor.offset;
-            found = true;
-            break;
-          }
-          offset += node.getTextContentSize();
-        }
-      } else {
-        const children = parentBlock.getChildren();
-        for (let i = 0; i < Math.min(anchor.offset, children.length); i++) {
-          offset += children[i].getTextContentSize();
-        }
-        found = true;
-      }
-
-      if (!found) {
+      const offset = getBlockCaretTextOffset(parentBlock, anchor.type, anchorNode, anchor.offset);
+      if (offset === null) {
         return;
       }
 

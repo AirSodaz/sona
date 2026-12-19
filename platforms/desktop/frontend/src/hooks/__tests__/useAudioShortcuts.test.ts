@@ -30,9 +30,10 @@ describe('useAudioShortcuts', () => {
     return { audio, seekTo, setIsPlaying, setVolume, toggleMute };
   }
 
-  it('ignores plain playback keys inside contenteditable while allowing Alt+K and Alt+Arrows', () => {
+  it('ignores plain playback keys inside segment-input while allowing Alt+K and Alt+Arrows', () => {
     const { audio, seekTo, setIsPlaying } = setup();
     const editable = document.createElement('div');
+    editable.className = 'segment-input';
     editable.contentEditable = 'true';
     Object.defineProperty(editable, 'isContentEditable', { configurable: true, value: true });
     document.body.appendChild(editable);
@@ -40,6 +41,14 @@ describe('useAudioShortcuts', () => {
     editable.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
     editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }));
     editable.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    editable.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowLeft',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+      })
+    );
     expect(audio.play).not.toHaveBeenCalled();
     expect(seekTo).not.toHaveBeenCalled();
 
@@ -111,6 +120,7 @@ describe('useAudioShortcuts', () => {
     try {
       const { audio, seekTo } = setup();
       const editable = document.createElement('div');
+      editable.className = 'segment-input';
       editable.contentEditable = 'true';
       Object.defineProperty(editable, 'isContentEditable', { configurable: true, value: true });
       document.body.appendChild(editable);
@@ -147,5 +157,24 @@ describe('useAudioShortcuts', () => {
         value: originalPlatform,
       });
     }
+  });
+
+  it('ignores Alt+K and Alt+Arrows inside non-segment contenteditable elements', () => {
+    const { audio, seekTo } = setup();
+    const editable = document.createElement('div');
+    editable.contentEditable = 'true';
+    Object.defineProperty(editable, 'isContentEditable', { configurable: true, value: true });
+    document.body.appendChild(editable);
+
+    editable.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', altKey: true, bubbles: true })
+    );
+    editable.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true })
+    );
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(seekTo).not.toHaveBeenCalled();
+
+    document.body.removeChild(editable);
   });
 });
