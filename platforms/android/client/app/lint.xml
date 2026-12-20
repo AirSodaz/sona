@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!--
+      Keep legacy mipmap-*/ic_launcher*.png bitmaps alongside mipmap-anydpi(-v26) XML icons
+      for APK/launcher compatibility without disabling IconXmlAndPng for app drawables.
+    -->
+    <issue id="IconXmlAndPng">
+        <ignore regexp="mipmap-[^/\\]+[/\\]ic_launcher(_round)?\.png$" />
+    </issue>
+</lint>
