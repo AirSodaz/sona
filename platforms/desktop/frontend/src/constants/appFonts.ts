@@ -1,3 +1,4 @@
+import { lightTokens } from '../styles/tokens';
 import type { AppFont } from '../types/config';
 
 export interface AppFontOption {
@@ -8,14 +9,13 @@ export interface AppFontOption {
 }
 
 export const APP_FONT_STACKS: Record<AppFont, string> = {
-  system:
-    '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "MiSans", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif',
-  sans: '"Inter", "Geist", "MiSans", "HarmonyOS Sans SC", "Avenir Next", "SF Pro Text", "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", sans-serif',
+  system: lightTokens.typography.sans,
+  sans: '"Inter", "Geist", "MiSans", "HarmonyOS Sans SC", "Avenir Next", "SF Pro Text", "Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe UI", "Noto Sans", "PingFang SC", "Hiragino Sans GB", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", sans-serif',
   rounded:
-    'ui-rounded, "SF Pro Rounded", "Quicksand", "Nunito", "Avenir Next Rounded", "Segoe UI Variable Text", "Segoe UI", "Yuanti SC", "Hiragino Maru Gothic ProN", "HarmonyOS Sans SC", "MiSans", "LXGW WenKai", "PingFang SC", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "DengXian", "Microsoft YaHei UI", sans-serif',
+    'ui-rounded, "SF Pro Rounded", "Quicksand", "Nunito", "Avenir Next Rounded", "Segoe UI Variable Text", "Segoe UI", "Yuanti SC", "Hiragino Maru Gothic ProN", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei UI", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", sans-serif',
   serif:
-    '"Source Serif 4", "Newsreader", "Charter", "Iowan Old Style", "Sitka Text", "Palatino Linotype", "Book Antiqua", "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "STZhongsong", "STSong", "Georgia", serif',
-  mono: '"Cascadia Mono", "Cascadia Code", "SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", "Noto Sans Mono CJK SC", "Source Han Sans SC", "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", monospace',
+    '"Source Serif 4", "Newsreader", "Charter", "Iowan Old Style", "Sitka Text", "Palatino Linotype", "Book Antiqua", "Georgia", "Songti SC", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", "STZhongsong", "STSong", "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji", serif',
+  mono: lightTokens.typography.mono,
 };
 
 export const APP_FONT_OPTIONS: readonly AppFontOption[] = [

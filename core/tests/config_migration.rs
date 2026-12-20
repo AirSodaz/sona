@@ -85,6 +85,7 @@ fn current_config_migration_repairs_invalid_typed_scalar_fields() {
     let result = migrate_app_config(Some(config), "Default Rules".to_string());
 
     validate_app_config(&result.config).expect("migration output should match AppConfig");
+    assert!(result.migrated);
     assert_eq!(result.config["appLanguage"], "auto");
     assert_eq!(result.config["theme"], "auto");
     assert_eq!(result.config["font"], "system");
@@ -96,22 +97,44 @@ fn current_config_migration_repairs_invalid_typed_scalar_fields() {
 
 #[test]
 fn current_config_migration_maps_legacy_fonts_and_preserves_rounded() {
-    let mut arial = default_config();
+    let base = migrate_app_config(Some(default_config()), "Default Rules".to_string()).config;
+
+    let mut arial = base.clone();
     arial["font"] = json!("arial");
     let arial_result = migrate_app_config(Some(arial), "Default Rules".to_string());
     validate_app_config(&arial_result.config).expect("arial migration should match AppConfig");
+    assert!(arial_result.migrated);
     assert_eq!(arial_result.config["font"], "sans");
 
-    let mut georgia = default_config();
+    let mut georgia = base.clone();
     georgia["font"] = json!("georgia");
     let georgia_result = migrate_app_config(Some(georgia), "Default Rules".to_string());
     validate_app_config(&georgia_result.config).expect("georgia migration should match AppConfig");
+    assert!(georgia_result.migrated);
     assert_eq!(georgia_result.config["font"], "serif");
 
-    let mut rounded = default_config();
+    let mut invalid_type = base.clone();
+    invalid_type["font"] = json!(123);
+    let invalid_type_result = migrate_app_config(Some(invalid_type), "Default Rules".to_string());
+    validate_app_config(&invalid_type_result.config)
+        .expect("non-string font migration should match AppConfig");
+    assert!(invalid_type_result.migrated);
+    assert_eq!(invalid_type_result.config["font"], "system");
+
+    let mut legacy_v9 = base.clone();
+    legacy_v9["configVersion"] = json!(9);
+    legacy_v9["font"] = json!("georgia");
+    let legacy_v9_result = migrate_app_config(Some(legacy_v9), "Default Rules".to_string());
+    validate_app_config(&legacy_v9_result.config)
+        .expect("legacy v9 font migration should match AppConfig");
+    assert!(legacy_v9_result.migrated);
+    assert_eq!(legacy_v9_result.config["font"], "serif");
+
+    let mut rounded = base;
     rounded["font"] = json!("rounded");
     let rounded_result = migrate_app_config(Some(rounded), "Default Rules".to_string());
     validate_app_config(&rounded_result.config).expect("rounded migration should match AppConfig");
+    assert!(!rounded_result.migrated);
     assert_eq!(rounded_result.config["font"], "rounded");
 
     let alias_sans: AppFont =

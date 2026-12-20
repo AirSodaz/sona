@@ -492,6 +492,9 @@ fn current_config_needs_persist(existing: &Value, normalized: &Value) -> bool {
     {
         return true;
     }
+    if existing.get("font").is_some() && existing.get("font") != normalized.get("font") {
+        return true;
+    }
     if existing.get("mcpEnabled") != normalized.get("mcpEnabled")
         || existing.get("mcpPermissionMode") != normalized.get("mcpPermissionMode")
         || existing.get("mcpAllowRecording") != normalized.get("mcpAllowRecording")

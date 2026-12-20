@@ -1,7 +1,7 @@
 import { Languages, Stethoscope } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { APP_FONT_OPTIONS, normalizeAppFont, resolveAppFontStack } from '../../constants/appFonts';
+import { APP_FONT_OPTIONS, normalizeAppFont } from '../../constants/appFonts';
 import { APP_LANGUAGE_OPTIONS } from '../../constants/appLanguages';
 import { useSetConfig, useUIConfig } from '../../stores/configStore';
 import type { AppFont, AppLanguagePreference, AppLogLevel } from '../../types/config';
@@ -133,7 +133,6 @@ export function SettingsGeneralTab({
                 label: t(option.labelKey, { defaultValue: option.defaultLabel }),
                 style: { fontFamily: option.stack },
               }))}
-              style={{ fontFamily: resolveAppFontStack(font) }}
             />
           </div>
         </SettingsItem>
