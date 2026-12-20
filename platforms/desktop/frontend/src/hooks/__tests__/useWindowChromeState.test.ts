@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => {
           maximizePressed: boolean;
           closeHovered: boolean;
           closePressed: boolean;
+          windowActive?: boolean;
         };
       }) => void)
     | null = null;
@@ -45,6 +46,7 @@ const mocks = vi.hoisted(() => {
             maximizePressed: boolean;
             closeHovered: boolean;
             closePressed: boolean;
+            windowActive?: boolean;
           };
         }) => void
       ) => {
@@ -63,6 +65,7 @@ const mocks = vi.hoisted(() => {
       maximizePressed: boolean;
       closeHovered: boolean;
       closePressed: boolean;
+      windowActive?: boolean;
     }) => captionCb?.({ payload }),
   };
 });
@@ -161,5 +164,79 @@ describe('useWindowChromeState', () => {
     expect(result.current.minimizeHovered).toBe(false);
     expect(result.current.closePressed).toBe(false);
     expect(document.documentElement.getAttribute('data-window-focused')).toBe('false');
+  });
+
+  it('stays focused on launch when outer-window isFocused() is false but document has focus', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    mocks.isFocused.mockResolvedValue(false);
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+
+    try {
+      const { result } = renderHook(() => useWindowChromeState());
+      await waitFor(() => {
+        expect(mocks.isFocused).toHaveBeenCalledTimes(1);
+      });
+      expect(result.current.isFocused).toBe(true);
+      expect(document.documentElement.getAttribute('data-window-focused')).toBe('true');
+    } finally {
+      hasFocusSpy.mockRestore();
+    }
+  });
+
+  it('syncs native Windows windowActive updates from captionButtonState without stale overwrite', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    let resolveInitialFocus: ((value: boolean) => void) | null = null;
+    mocks.isFocused.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveInitialFocus = resolve;
+        })
+    );
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+
+    try {
+      const { result } = renderHook(() => useWindowChromeState());
+      await waitFor(() => {
+        expect(mocks.listen).toHaveBeenCalledTimes(1);
+      });
+
+      act(() => {
+        mocks.emitCaptionState({
+          minimizeHovered: false,
+          minimizePressed: false,
+          maximizeHovered: false,
+          maximizePressed: false,
+          closeHovered: false,
+          closePressed: false,
+          windowActive: true,
+        });
+      });
+
+      // Late stale `isFocused() => false` must not clobber live WM_ACTIVATE state.
+      await act(async () => {
+        resolveInitialFocus?.(false);
+        await Promise.resolve();
+      });
+
+      expect(result.current.isFocused).toBe(true);
+      expect(document.documentElement.getAttribute('data-window-focused')).toBe('true');
+
+      act(() => {
+        mocks.emitCaptionState({
+          minimizeHovered: false,
+          minimizePressed: false,
+          maximizeHovered: false,
+          maximizePressed: false,
+          closeHovered: false,
+          closePressed: false,
+          windowActive: false,
+        });
+      });
+
+      expect(result.current.isFocused).toBe(false);
+      expect(document.documentElement.getAttribute('data-window-focused')).toBe('false');
+    } finally {
+      hasFocusSpy.mockRestore();
+    }
   });
 });

@@ -95,7 +95,8 @@ pub struct SystemMenuLabels {
     pub close: Option<String>,
 }
 
-/// State payload emitted to the frontend for the native caption buttons.
+/// State payload emitted to the frontend for the native caption buttons and
+/// authoritative Windows top-level window activation state.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionButtonStatePayload {
@@ -105,6 +106,8 @@ pub struct CaptionButtonStatePayload {
     pub maximize_pressed: bool,
     pub close_hovered: bool,
     pub close_pressed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_active: Option<bool>,
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -166,7 +169,7 @@ impl CaptionButtonStatePayload {
             .pressed_button()
             .filter(|pressed| Some(*pressed) == hit_button);
         if activated.is_some() {
-            self.clear();
+            self.clear_buttons();
         } else {
             self.set_pressed(None);
             self.set_hovered(hit_button);
@@ -174,8 +177,20 @@ impl CaptionButtonStatePayload {
         activated
     }
 
-    fn clear(&mut self) {
-        *self = Self::default();
+    fn clear_buttons(&mut self) {
+        self.minimize_hovered = false;
+        self.minimize_pressed = false;
+        self.maximize_hovered = false;
+        self.maximize_pressed = false;
+        self.close_hovered = false;
+        self.close_pressed = false;
+    }
+
+    fn set_window_active(&mut self, active: bool) {
+        self.window_active = Some(active);
+        if !active {
+            self.clear_buttons();
+        }
     }
 }
 
@@ -297,6 +312,39 @@ const fn rect_to_screen_bounds(
     (left, top, right, bottom)
 }
 
+/// Insets the top edge of a client-space titlebar or caption-button rect below
+/// the restored top resize border so `WM_GETTITLEBARINFOEX` agrees with
+/// `WM_NCHITTEST` (no overlap between `rgrect[3]` and `HTTOP`).
+#[cfg(any(target_os = "windows", test))]
+const fn inset_titlebar_rect_top(rect: TitlebarHitRect, top_inset: i32) -> TitlebarHitRect {
+    if top_inset <= 0 || rect.y >= top_inset {
+        return rect;
+    }
+    let bottom = rect.bottom();
+    if bottom <= top_inset {
+        return rect;
+    }
+    TitlebarHitRect {
+        x: rect.x,
+        y: top_inset,
+        width: rect.width,
+        height: bottom.saturating_sub(top_inset),
+    }
+}
+
+/// Computes the `TITLEBARINFOEX.rgstate[0]` flags for a visible custom title
+/// bar while preserving `STATE_SYSTEM_FOCUSABLE` (`0x0010_0000`).
+#[cfg(any(target_os = "windows", test))]
+const fn normalize_titlebar_state(existing_state: u32) -> u32 {
+    const STATE_SYSTEM_UNAVAILABLE: u32 = 0x0000_0001;
+    const STATE_SYSTEM_INVISIBLE: u32 = 0x0000_8000;
+    const STATE_SYSTEM_OFFSCREEN: u32 = 0x0001_0000;
+    const STATE_SYSTEM_FOCUSABLE: u32 = 0x0010_0000;
+
+    (existing_state & !(STATE_SYSTEM_UNAVAILABLE | STATE_SYSTEM_INVISIBLE | STATE_SYSTEM_OFFSCREEN))
+        | STATE_SYSTEM_FOCUSABLE
+}
+
 /// Caption, text, and border colors for one theme.
 ///
 /// These mirror the `--color-bg-secondary`, `--color-text-primary` and
@@ -361,7 +409,8 @@ mod imp {
     use super::{
         CAPTION_BUTTON_STATE_EVENT, CaptionButton, CaptionButtonStatePayload, ChromePalette,
         ResolvedTheme, TitlebarHitKind, TitlebarHitRect, TitlebarHitRegions,
-        compute_nccalcsize_top, compute_overlay_height, hit_test_titlebar, rect_to_screen_bounds,
+        compute_nccalcsize_top, compute_overlay_height, hit_test_titlebar, inset_titlebar_rect_top,
+        normalize_titlebar_state, rect_to_screen_bounds,
     };
     use parking_lot::Mutex;
     use std::collections::HashMap;
@@ -389,11 +438,11 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, EnableMenuItem, GWL_STYLE, GetClientRect,
-        GetCursorPos, GetSystemMenu, GetWindowLongW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-        HTCAPTION, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
-        HTTOPRIGHT, HTTRANSPARENT, HWND_TOP, IsWindow, IsZoomed, MF_BYCOMMAND, MF_DISABLED,
-        MF_ENABLED, MF_GRAYED, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW, SC_CLOSE,
-        SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXFRAME,
+        GetCursorPos, GetForegroundWindow, GetSystemMenu, GetWindowLongW, HTBOTTOM, HTBOTTOMLEFT,
+        HTBOTTOMRIGHT, HTCAPTION, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOP, IsWindow, IsZoomed, MF_BYCOMMAND,
+        MF_DISABLED, MF_ENABLED, MF_GRAYED, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW,
+        SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXFRAME,
         SM_CXPADDEDBORDER, SM_CYFRAME, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
         ShowWindow, TITLEBARINFOEX, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, WA_INACTIVE,
@@ -402,7 +451,7 @@ mod imp {
         WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN,
         WM_NCRBUTTONUP, WM_NULL, WM_PAINT, WM_PARENTNOTIFY, WM_SIZE, WM_SYSCOMMAND, WNDCLASSW,
         WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-        WS_EX_TRANSPARENT, WS_THICKFRAME, WS_VISIBLE,
+        WS_THICKFRAME, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -437,15 +486,29 @@ mod imp {
         if dpi == 0 { 96 } else { dpi }
     }
 
-    fn resize_borders(hwnd: HWND) -> (i32, i32) {
+    fn resize_hit_borders(hwnd: HWND) -> (i32, i32) {
         let dpi = get_window_dpi(hwnd);
         let padded = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
         let frame_x = unsafe { GetSystemMetricsForDpi(SM_CXFRAME, dpi) } + padded;
-        let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, dpi) } + padded;
+        // Use SM_CYFRAME (matching tao/Chromium) for the restored top hit-test
+        // strip so it does not eat 11px+ off the top of the caption buttons at
+        // high DPI while still giving a comfortable vertical resize edge.
+        let top_hit_y = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, dpi) };
         (
             frame_x.max(MIN_RESIZE_BORDER_PX),
-            frame_y.max(MIN_RESIZE_BORDER_PX),
+            top_hit_y.max(MIN_RESIZE_BORDER_PX),
         )
+    }
+
+    fn maximized_frame_inset_y(hwnd: HWND) -> i32 {
+        let dpi = get_window_dpi(hwnd);
+        let padded = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+        let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, dpi) } + padded;
+        frame_y.max(MIN_RESIZE_BORDER_PX)
+    }
+
+    fn is_window_foreground(hwnd: HWND) -> bool {
+        unsafe { GetForegroundWindow() == hwnd }
     }
 
     fn default_header_height_px(hwnd: HWND) -> i32 {
@@ -525,7 +588,7 @@ mod imp {
             .map(|state| state.lock().regions.clone())
             .unwrap_or_default();
         let allow_top_resize = !unsafe { IsZoomed(parent) }.as_bool() && has_resize_frame(parent);
-        let (resize_x, resize_y) = resize_borders(parent);
+        let (resize_x, resize_y) = resize_hit_borders(parent);
         hit_test_titlebar(
             pt.x,
             pt.y,
@@ -632,12 +695,13 @@ mod imp {
         }
         register_overlay_class();
         let instance = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
-        // Use WS_EX_NOREDIRECTIONBITMAP + WS_EX_TRANSPARENT so the child overlay
-        // allocates no redirection surface, does not clip WebView2 painting,
-        // and still receives WM_NCHITTEST (unlike WS_EX_LAYERED + LWA_ALPHA=0).
+        // Use WS_EX_NOREDIRECTIONBITMAP (without WS_EX_TRANSPARENT) so the
+        // region-clipped child overlay allocates no GDI redirection surface,
+        // does not clip WebView2 painting, and is never skipped by
+        // ChildWindowFromPointEx(..., CWP_SKIPTRANSPARENT) / shell hit-testing.
         let overlay = unsafe {
             CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
                 OVERLAY_CLASS_NAME,
                 w!(""),
                 WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
@@ -694,7 +758,7 @@ mod imp {
         }
         let client_width = client_rect.right.saturating_sub(client_rect.left);
         let allow_top_resize = !unsafe { IsZoomed(parent) }.as_bool() && has_resize_frame(parent);
-        let (_, resize_y) = resize_borders(parent);
+        let (_, resize_y) = resize_hit_borders(parent);
         let overlay_height = compute_overlay_height(allow_top_resize, resize_y, &regions);
 
         if client_width <= 0 || overlay_height <= 0 {
@@ -841,23 +905,28 @@ mod imp {
             .header_height_px
             .filter(|h| *h > 0)
             .unwrap_or_else(|| default_header_height_px(hwnd));
-        let (tl, tt, tr, tb) = rect_to_screen_bounds(
+        let top_inset = if !unsafe { IsZoomed(hwnd) }.as_bool() && has_resize_frame(hwnd) {
+            resize_hit_borders(hwnd).1
+        } else {
+            0
+        };
+        let titlebar_rect = inset_titlebar_rect_top(
             TitlebarHitRect {
                 x: 0,
                 y: 0,
                 width: client_width,
                 height: header_height,
             },
-            origin.x,
-            origin.y,
+            top_inset,
         );
+        let (tl, tt, tr, tb) = rect_to_screen_bounds(titlebar_rect, origin.x, origin.y);
         info.rcTitleBar = RECT {
             left: tl,
             top: tt,
             right: tr,
             bottom: tb,
         };
-        info.rgstate[0] = 0;
+        info.rgstate[0] = normalize_titlebar_state(info.rgstate[0]);
 
         // Help button is unused.
         info.rgstate[4] = STATE_SYSTEM_INVISIBLE_FLAG;
@@ -869,7 +938,9 @@ mod imp {
             (5usize, regions.close_button),
         ] {
             if let Some(rect) = maybe_rect.filter(|r| r.is_non_empty()) {
-                let (left, top, right, bottom) = rect_to_screen_bounds(rect, origin.x, origin.y);
+                let adjusted = inset_titlebar_rect_top(rect, top_inset);
+                let (left, top, right, bottom) =
+                    rect_to_screen_bounds(adjusted, origin.x, origin.y);
                 info.rgstate[index] = 0;
                 info.rgrect[index] = RECT {
                     left,
@@ -979,7 +1050,7 @@ mod imp {
             }
             WM_NCMOUSELEAVE => {
                 if !parent.is_invalid() {
-                    emit_button_state_if_changed(parent, |s| s.clear());
+                    emit_button_state_if_changed(parent, |s| s.clear_buttons());
                 }
             }
             WM_CAPTURECHANGED => {
@@ -1037,28 +1108,33 @@ mod imp {
         _ref_data: usize,
     ) -> LRESULT {
         match msg {
-            WM_NCCALCSIZE if wparam.0 != 0 => {
+            WM_NCCALCSIZE if lparam.0 != 0 => {
                 if !has_caption_frame(hwnd) {
                     return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
                 }
-                let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
-                let orig_top = params.rgrc[0].top;
+                let client_rect = if wparam.0 == 0 {
+                    unsafe { &mut *(lparam.0 as *mut RECT) }
+                } else {
+                    unsafe { &mut (*(lparam.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0] }
+                };
+                let orig_top = client_rect.top;
                 let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
                 let is_maximized = unsafe { IsZoomed(hwnd) }.as_bool();
-                let (_, frame_y) = resize_borders(hwnd);
-                params.rgrc[0].top = compute_nccalcsize_top(orig_top, is_maximized, frame_y);
+                let frame_y = maximized_frame_inset_y(hwnd);
+                client_rect.top = compute_nccalcsize_top(orig_top, is_maximized, frame_y);
                 if is_maximized {
-                    adjust_for_auto_hide_taskbar(hwnd, &mut params.rgrc[0]);
+                    adjust_for_auto_hide_taskbar(hwnd, client_rect);
                 }
                 return result;
             }
             WM_GETTITLEBARINFOEX if lparam.0 != 0 => {
-                let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                let _ = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
                 let info = unsafe { &mut *(lparam.0 as *mut TITLEBARINFOEX) };
                 if info.cbSize as usize >= std::mem::size_of::<TITLEBARINFOEX>() {
                     fill_titlebar_info_ex(hwnd, info);
+                    return LRESULT(1);
                 }
-                return result;
+                return LRESULT(0);
             }
             WM_NCHITTEST => {
                 if let Some(code) = hit_code(classify_screen_point(hwnd, lparam)) {
@@ -1069,7 +1145,7 @@ mod imp {
                 handle_caption_button_move(hwnd, hwnd, wparam.0 as u32);
             }
             WM_NCMOUSELEAVE => {
-                emit_button_state_if_changed(hwnd, |s| s.clear());
+                emit_button_state_if_changed(hwnd, |s| s.clear_buttons());
             }
             WM_CAPTURECHANGED => {
                 emit_button_state_if_changed(hwnd, |s| s.set_pressed(None));
@@ -1103,8 +1179,9 @@ mod imp {
                 sync_overlay_window(hwnd);
                 return result;
             }
-            WM_ACTIVATE if (wparam.0 & 0xFFFF) == WA_INACTIVE as usize => {
-                emit_button_state_if_changed(hwnd, |s| s.clear());
+            WM_ACTIVATE => {
+                let active = (wparam.0 & 0xFFFF) != WA_INACTIVE as usize;
+                emit_button_state_if_changed(hwnd, |s| s.set_window_active(active));
             }
             WM_NCDESTROY => {
                 if let Some(state) = registry().lock().remove(&(hwnd.0 as isize))
@@ -1132,11 +1209,15 @@ mod imp {
         });
 
         let mut inserted = false;
+        let initial_button_state = CaptionButtonStatePayload {
+            window_active: Some(is_window_foreground(hwnd)),
+            ..CaptionButtonStatePayload::default()
+        };
         registry().lock().entry(key).or_insert_with(|| {
             inserted = true;
             Arc::new(Mutex::new(WindowChromeState {
                 regions: TitlebarHitRegions::default(),
-                button_state: CaptionButtonStatePayload::default(),
+                button_state: initial_button_state,
                 overlay_hwnd: None,
                 emitter,
             }))
@@ -1190,7 +1271,20 @@ mod imp {
         if let Some(state) = window_state(hwnd) {
             state.lock().regions = regions;
             let _ = window.run_on_main_thread(move || {
-                sync_overlay_window(HWND(hwnd_raw as *mut _));
+                let main_hwnd = HWND(hwnd_raw as *mut _);
+                sync_overlay_window(main_hwnd);
+                // Re-broadcast the real Win32 foreground activation state so a
+                // newly mounted WebView2 cannot stay stuck in an unfocused look
+                // when tao's outer HWND lost keyboard focus to WebView2 on boot.
+                let active = is_window_foreground(main_hwnd);
+                if let Some(state) = window_state(main_hwnd) {
+                    let (payload, emitter) = {
+                        let mut guard = state.lock();
+                        guard.button_state.set_window_active(active);
+                        (guard.button_state, Arc::clone(&guard.emitter))
+                    };
+                    emitter(payload);
+                }
             });
         }
         Ok(())
@@ -1579,6 +1673,74 @@ mod tests {
             rect_to_screen_bounds(rect, 284, 156),
             (2069, 156, 2138, 228)
         );
+    }
+
+    #[test]
+    fn insets_restored_titlebar_rect_below_top_resize_strip() {
+        let max_btn = TitlebarHitRect {
+            x: 1761,
+            y: 0,
+            width: 69,
+            height: 72,
+        };
+        assert_eq!(
+            inset_titlebar_rect_top(max_btn, 5),
+            TitlebarHitRect {
+                x: 1761,
+                y: 5,
+                width: 69,
+                height: 67,
+            }
+        );
+        // Maximized windows have zero top inset and keep the full rect.
+        assert_eq!(inset_titlebar_rect_top(max_btn, 0), max_btn);
+        // Rects already below the resize strip are untouched.
+        let lower = TitlebarHitRect {
+            x: 1761,
+            y: 8,
+            width: 69,
+            height: 40,
+        };
+        assert_eq!(inset_titlebar_rect_top(lower, 5), lower);
+    }
+
+    #[test]
+    fn normalizes_titlebar_state_while_keeping_focusable_flag() {
+        const STATE_SYSTEM_UNAVAILABLE: u32 = 0x0000_0001;
+        const STATE_SYSTEM_INVISIBLE: u32 = 0x0000_8000;
+        const STATE_SYSTEM_OFFSCREEN: u32 = 0x0001_0000;
+        const STATE_SYSTEM_FOCUSABLE: u32 = 0x0010_0000;
+
+        assert_eq!(normalize_titlebar_state(0), STATE_SYSTEM_FOCUSABLE);
+        assert_eq!(
+            normalize_titlebar_state(
+                STATE_SYSTEM_UNAVAILABLE
+                    | STATE_SYSTEM_INVISIBLE
+                    | STATE_SYSTEM_OFFSCREEN
+                    | STATE_SYSTEM_FOCUSABLE
+            ),
+            STATE_SYSTEM_FOCUSABLE
+        );
+    }
+
+    #[test]
+    fn preserves_window_active_flag_across_button_hover_and_leave() {
+        let mut payload = CaptionButtonStatePayload::default();
+        payload.set_window_active(true);
+        assert_eq!(payload.window_active, Some(true));
+
+        payload.apply_mouse_move(Some(CaptionButton::Maximize));
+        assert!(payload.maximize_hovered);
+        assert_eq!(payload.window_active, Some(true));
+
+        payload.clear_buttons();
+        assert!(!payload.maximize_hovered);
+        assert_eq!(payload.window_active, Some(true));
+
+        payload.apply_mouse_move(Some(CaptionButton::Close));
+        payload.set_window_active(false);
+        assert!(!payload.close_hovered);
+        assert_eq!(payload.window_active, Some(false));
     }
 
     /// Rec. 601 relative luminance, good enough to assert light/dark ordering.

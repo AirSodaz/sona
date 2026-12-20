@@ -13,6 +13,10 @@ export interface CaptionButtonState {
   closePressed: boolean;
 }
 
+interface CaptionButtonStateEventPayload extends CaptionButtonState {
+  windowActive?: boolean;
+}
+
 export interface WindowChromeState extends CaptionButtonState {
   platform: DesktopPlatform;
   isMaximized: boolean;
@@ -81,17 +85,34 @@ export function useWindowChromeState(): WindowChromeState {
       }
     };
 
+    let hasAuthoritativeFocusUpdate = false;
+
     const syncFocusState = async () => {
       if (!appWindow) return;
       try {
-        const focused = await appWindow.isFocused();
-        if (!disposed) {
+        // On Windows, WebView2's child HWND claims keyboard focus immediately on
+        // launch, which makes tao's outer-HWND `isFocused()` return `false` even
+        // when the window is visibly foreground. Treat an already-focused DOM
+        // document as focused until a live OS focus/activation event arrives.
+        const focused = (await appWindow.isFocused()) || document.hasFocus();
+        if (!disposed && !hasAuthoritativeFocusUpdate) {
           setIsFocused(focused);
         }
       } catch {
         // Ignore transient errors during window teardown or browser mocks.
       }
     };
+
+    const handleDomFocus = () => {
+      if (!disposed) {
+        hasAuthoritativeFocusUpdate = true;
+        setIsFocused(true);
+      }
+    };
+    window.addEventListener('focus', handleDomFocus);
+    unlisteners.push(() => {
+      window.removeEventListener('focus', handleDomFocus);
+    });
 
     void syncGeometryState();
     void syncFocusState();
@@ -112,6 +133,7 @@ export function useWindowChromeState(): WindowChromeState {
     void appWindow
       .onFocusChanged(({ payload: focused }) => {
         if (!disposed) {
+          hasAuthoritativeFocusUpdate = true;
           setIsFocused(focused);
           if (!focused) {
             setCaptionButtonState(EMPTY_CAPTION_BUTTON_STATE);
@@ -128,8 +150,12 @@ export function useWindowChromeState(): WindowChromeState {
       .catch(() => {});
 
     if (platform === 'windows') {
-      void listen<CaptionButtonState>(TauriEvent.window.captionButtonState, (event) => {
+      void listen<CaptionButtonStateEventPayload>(TauriEvent.window.captionButtonState, (event) => {
         if (!disposed && event.payload) {
+          if (typeof event.payload.windowActive === 'boolean') {
+            hasAuthoritativeFocusUpdate = true;
+            setIsFocused(event.payload.windowActive);
+          }
           setCaptionButtonState({
             minimizeHovered: Boolean(event.payload.minimizeHovered),
             minimizePressed: Boolean(event.payload.minimizePressed),
