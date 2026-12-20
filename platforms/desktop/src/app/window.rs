@@ -129,12 +129,31 @@ pub fn create_main_window<R: Runtime>(
     app: &AppHandle<R>,
     start_silently: bool,
 ) -> Result<WebviewWindow<R>, Box<dyn std::error::Error>> {
-    let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::default())
+    #[cfg_attr(target_os = "windows", allow(unused_mut))]
+    let mut builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::default())
         .title(MAIN_WINDOW_TITLE)
         .inner_size(MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT)
         .min_inner_size(MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT)
-        .visible(!start_silently)
-        .build()?;
+        .visible(!start_silently);
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        builder = builder.decorations(false);
+    }
+
+    let window = builder.build()?;
+
+    #[cfg(target_os = "windows")]
+    if let Err(error) = crate::platform::system::install_custom_frame(&window) {
+        log::warn!("[Window] Failed to install custom window frame error={error}");
+    }
 
     // Paint the frame before the first visible frame is composited so the
     // caption never flashes the wrong color on startup. A failure here is not

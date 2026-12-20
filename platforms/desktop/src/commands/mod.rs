@@ -145,6 +145,8 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::system::is_auto_start_enabled,
         crate::commands::system::set_log_level,
         crate::commands::system::set_window_theme,
+        crate::commands::system::set_titlebar_hit_regions,
+        crate::commands::system::show_window_system_menu,
         crate::commands::system::set_aux_window_state,
         crate::commands::system::get_aux_window_state,
         crate::commands::system::clear_aux_window_state,

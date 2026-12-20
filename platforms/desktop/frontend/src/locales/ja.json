@@ -152,6 +152,10 @@
     "notifications": "通知",
     "notifications_panel": "通知",
     "notifications_empty": "現在通知はありません。",
+    "window_minimize": "最小化",
+    "window_maximize": "最大化",
+    "window_restore": "元に戻す",
+    "window_close": "閉じる",
     "mcp": {
       "listening": "MCP: 待機中",
       "active_agents": "MCP: {{count}} エージェント",

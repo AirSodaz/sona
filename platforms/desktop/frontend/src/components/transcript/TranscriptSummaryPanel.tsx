@@ -297,6 +297,12 @@ export function TranscriptSummaryPanel({
         style={{ zIndex: 2000 }}
       >
         <div
+          className="modal-drag-strip"
+          data-tauri-drag-region
+          aria-hidden="true"
+          onClick={(event) => event.stopPropagation()}
+        />
+        <div
           ref={modalRef}
           className="dialog-modal transcript-summary-modal"
           onClick={(e) => e.stopPropagation()}

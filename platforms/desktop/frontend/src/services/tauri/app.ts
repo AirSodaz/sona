@@ -250,3 +250,26 @@ export async function setLogLevel(level: AppLogLevel): Promise<void> {
 export async function setWindowTheme(theme: ResolvedAppTheme): Promise<void> {
   await invokeTauri(TauriCommand.app.setWindowTheme, { theme });
 }
+
+export interface TitlebarHitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Reports the main window's physical-pixel maximize button rect so Windows can
+ * return `HTMAXBUTTON` for native Windows 11 Snap Layouts.
+ */
+export async function setTitlebarHitRegions(maximizeButton: TitlebarHitRect | null): Promise<void> {
+  await invokeTauri(TauriCommand.app.setTitlebarHitRegions, { maximizeButton });
+}
+
+/**
+ * Opens the native OS system menu for the main window at the given screen
+ * coordinates (Windows only; no-op on other platforms).
+ */
+export async function showWindowSystemMenu(x: number, y: number): Promise<void> {
+  await invokeTauri(TauriCommand.app.showWindowSystemMenu, { x, y });
+}

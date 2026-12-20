@@ -152,6 +152,10 @@
     "notifications": "Notifications",
     "notifications_panel": "Notifications",
     "notifications_empty": "No notifications right now.",
+    "window_minimize": "Minimize",
+    "window_maximize": "Maximize",
+    "window_restore": "Restore",
+    "window_close": "Close",
     "mcp": {
       "listening": "MCP: Listening",
       "active_agents": "MCP: {{count}} Agent",

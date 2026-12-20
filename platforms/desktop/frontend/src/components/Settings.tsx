@@ -852,6 +852,12 @@ export function Settings({
 
   return (
     <div className="settings-overlay" onClick={onClose}>
+      <div
+        className="modal-drag-strip"
+        data-tauri-drag-region
+        aria-hidden="true"
+        onClick={(event) => event.stopPropagation()}
+      />
       {settingsModal}
     </div>
   );

@@ -1,0 +1,260 @@
+/* ===========================
+   Integrated Title Bar & Window Controls
+   =========================== */
+
+:root {
+  --titlebar-height: 48px;
+  --window-controls-width: 138px;
+}
+
+.app-header {
+  height: var(--titlebar-height);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  padding: 0 0 0 var(--spacing-md);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html[data-platform="macos"] .app-header {
+  padding-right: var(--spacing-md);
+}
+
+html[data-platform="macos"]:not([data-window-fullscreen="true"]) .app-header {
+  padding-left: 78px;
+}
+
+.app-header .app-logo {
+  min-width: 0;
+}
+
+.app-header .project-selector {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.app-header .project-selector-trigger {
+  max-width: 190px;
+  min-width: 0;
+}
+
+.app-header .header-actions {
+  gap: 4px;
+  min-width: 0;
+}
+
+.app-header .header-actions .btn-icon,
+.app-header .sync-header-trigger,
+.app-header .notification-center-trigger {
+  width: 32px;
+  height: 32px;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+  border-radius: var(--radius-sm);
+}
+
+.app-header .header-actions .btn-icon svg,
+.app-header .sync-header-trigger svg,
+.app-header .notification-center-trigger svg {
+  width: 14px;
+  height: 14px;
+}
+
+.app-header .sync-status-dot {
+  top: 5px;
+  right: 5px;
+}
+
+.app-header .notification-center-trigger-badge {
+  top: 1px;
+  right: 1px;
+}
+
+.header-window-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px 0 4px;
+  background: var(--color-border-hover);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.window-controls-spacer {
+  width: var(--window-controls-width);
+  height: var(--titlebar-height);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+/* Elevated above full-viewport modal/welcome overlays (max 9999), below tooltip portal (10050). */
+.window-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 10020;
+  display: flex;
+  align-items: stretch;
+  height: var(--titlebar-height);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.window-control-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: var(--titlebar-height);
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  cursor: default;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    opacity var(--transition-fast);
+}
+
+html[data-window-focused="false"] .window-control-btn {
+  opacity: 0.55;
+}
+
+.window-control-btn:hover,
+.window-control-btn.is-hovered {
+  background: var(--color-bg-hover);
+  opacity: 1;
+}
+
+.window-control-btn:active,
+.window-control-btn.is-pressed {
+  background: var(--color-bg-active);
+  opacity: 1;
+}
+
+.window-control-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--color-accent-primary) 35%, transparent);
+}
+
+.window-control-btn--close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+  opacity: 1;
+}
+
+.window-control-btn--close:active {
+  background: #a52216;
+  color: #ffffff;
+  opacity: 1;
+}
+
+/* Elevated drag strip inside full-viewport overlays without hijacking backdrop click-to-close. */
+.modal-drag-strip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: var(--window-controls-width);
+  height: 24px;
+  z-index: 1;
+}
+
+html[data-platform="macos"] .modal-drag-strip {
+  left: 78px;
+  right: 0;
+  height: var(--titlebar-height);
+}
+
+/* Tighter popover offset to match 48px integrated header. */
+.app-header .notification-center-panel,
+.app-header .sync-header-popover {
+  top: calc(100% + 6px);
+}
+
+/* Narrow-window tightening so 3-column layout stays centered down to 900px. */
+@media (max-width: 1040px) {
+  .app-header .tab-button {
+    min-width: 92px;
+    padding: 2px 8px;
+    gap: 6px;
+  }
+
+  .app-header .project-selector-trigger {
+    max-width: 160px;
+  }
+}
+
+/* ===========================
+   Linux Frameless Resize Handles
+   =========================== */
+
+.window-resize-handle {
+  position: fixed;
+  z-index: 10010;
+  background: transparent;
+}
+
+.window-resize-handle--n {
+  top: 0;
+  left: 8px;
+  right: 8px;
+  height: 4px;
+  cursor: ns-resize;
+}
+
+.window-resize-handle--s {
+  bottom: 0;
+  left: 8px;
+  right: 8px;
+  height: 4px;
+  cursor: ns-resize;
+}
+
+.window-resize-handle--e {
+  top: 8px;
+  right: 0;
+  bottom: 8px;
+  width: 4px;
+  cursor: ew-resize;
+}
+
+.window-resize-handle--w {
+  top: 8px;
+  left: 0;
+  bottom: 8px;
+  width: 4px;
+  cursor: ew-resize;
+}
+
+.window-resize-handle--ne {
+  top: 0;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nesw-resize;
+}
+
+.window-resize-handle--nw {
+  top: 0;
+  left: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nwse-resize;
+}
+
+.window-resize-handle--se {
+  bottom: 0;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nwse-resize;
+}
+
+.window-resize-handle--sw {
+  bottom: 0;
+  left: 0;
+  width: 8px;
+  height: 8px;
+  cursor: nesw-resize;
+}

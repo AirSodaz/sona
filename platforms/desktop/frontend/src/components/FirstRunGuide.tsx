@@ -149,6 +149,7 @@ export function FirstRunGuide(): React.JSX.Element | null {
 
   return (
     <div className="welcome-screen" role="dialog" aria-label={t('first_run.title')}>
+      <div className="modal-drag-strip" data-tauri-drag-region aria-hidden="true" />
       {/* Left: Brand panel */}
       <div className="welcome-brand">
         <div className="welcome-brand-content">

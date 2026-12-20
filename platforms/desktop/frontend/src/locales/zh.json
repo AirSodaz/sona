@@ -152,6 +152,10 @@
     "notifications": "消息中心",
     "notifications_panel": "消息中心",
     "notifications_empty": "暂时没有通知。",
+    "window_minimize": "最小化",
+    "window_maximize": "最大化",
+    "window_restore": "还原",
+    "window_close": "关闭",
     "mcp": {
       "listening": "MCP: 监听中",
       "active_agents": "MCP: {{count}} 智能体",
