@@ -133,6 +133,9 @@ export function ErrorDialog(): React.JSX.Element | null {
                 overflowWrap: 'anywhere',
                 wordBreak: 'break-word',
                 whiteSpace: 'pre-wrap',
+                userSelect: 'text',
+                WebkitUserSelect: 'text',
+                cursor: 'text',
               }}
             >
               {options.message}
@@ -164,6 +167,9 @@ export function ErrorDialog(): React.JSX.Element | null {
                     overflowWrap: 'anywhere',
                     wordBreak: 'break-word',
                     whiteSpace: 'pre-wrap',
+                    userSelect: 'text',
+                    WebkitUserSelect: 'text',
+                    cursor: 'text',
                   }}
                 >
                   {options.details}

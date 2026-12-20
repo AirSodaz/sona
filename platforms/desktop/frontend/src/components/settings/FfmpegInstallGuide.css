@@ -121,6 +121,8 @@
   border: none;
   word-break: break-all;
   user-select: all;
+  -webkit-user-select: all;
+  cursor: text;
 }
 
 .ffmpeg-install-guide-copy-btn {

@@ -338,6 +338,9 @@
   border: 1px solid color-mix(in srgb, var(--color-danger, #ef4444) 25%, var(--color-border));
   color: var(--color-danger, #ef4444);
   font-weight: 500;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .sync-banner-box.is-error svg {
@@ -1096,6 +1099,9 @@ input[type="password"]::-ms-clear {
   color: var(--color-text-secondary);
   font-size: 0.82rem;
   line-height: 1.4;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .sync-error-banner-title {
@@ -1329,6 +1335,8 @@ input[type="password"]::-ms-clear {
   word-break: break-all;
   line-height: 1.5;
   user-select: all;
+  -webkit-user-select: all;
+  cursor: text;
 }
 
 .sync-recovery-actions {
@@ -1654,18 +1662,27 @@ input[type="password"]::-ms-clear {
   color: var(--color-text-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .sync-conflict-primitive-block strong {
   font-size: 0.88rem;
   color: var(--color-text-primary);
   font-family: var(--font-mono, monospace);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .sync-conflict-kv-table {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .sync-conflict-kv-row {

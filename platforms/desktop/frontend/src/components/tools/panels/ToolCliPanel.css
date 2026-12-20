@@ -121,6 +121,8 @@
   border-radius: var(--radius-sm, 6px);
   border: 1px solid var(--color-border);
   user-select: all;
+  -webkit-user-select: all;
+  cursor: text;
   box-sizing: border-box;
 }
 

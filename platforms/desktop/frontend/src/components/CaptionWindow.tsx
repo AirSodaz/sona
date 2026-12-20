@@ -325,6 +325,7 @@ export function CaptionWindow() {
         height: 'auto',
         minHeight: 'auto',
         userSelect: 'none',
+        WebkitUserSelect: 'none',
         cursor: 'default',
         background: hexToRgba(
           captionState.style.backgroundColor,

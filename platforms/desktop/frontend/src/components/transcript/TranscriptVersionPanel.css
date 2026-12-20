@@ -170,6 +170,9 @@
   font-family: var(--font-serif);
   font-size: 0.95rem;
   line-height: 1.55;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .transcript-version-empty {

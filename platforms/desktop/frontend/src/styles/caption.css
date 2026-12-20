@@ -18,6 +18,9 @@
 .update-status.error {
   color: var(--color-error);
   flex-wrap: wrap;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .update-available-container {
@@ -76,6 +79,9 @@
   flex: 1;
   text-align: left;
   word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 /* ===========================

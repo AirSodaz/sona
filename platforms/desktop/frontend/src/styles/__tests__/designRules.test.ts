@@ -126,4 +126,55 @@ describe('Desktop Design System Rules Guardrails', () => {
 
     expect(violations).toEqual([]);
   });
+
+  it('enforces desktop text-selection baseline and editable/code whitelist in base.css', () => {
+    const baseCss = fs.readFileSync(path.join(srcDir, 'styles/base.css'), 'utf-8');
+
+    const bodyMatch = baseCss.match(/body\s*\{([^}]*)\}/);
+    expect(bodyMatch, 'base.css should define a body rule').not.toBeNull();
+    const bodyBlock = bodyMatch?.[1] ?? '';
+    expect(bodyBlock).toMatch(/(?:^|;|\s)user-select:\s*none\s*;/);
+    expect(bodyBlock).toMatch(/-webkit-user-select:\s*none\s*;/);
+    expect(bodyBlock).toMatch(/cursor:\s*default\s*;/);
+
+    const imgMatch = baseCss.match(/img\s*\{([^}]*)\}/);
+    expect(imgMatch, 'base.css should disable dragging on img').not.toBeNull();
+    expect(imgMatch?.[1] ?? '').toMatch(/-webkit-user-drag:\s*none\s*;/);
+
+    const allowRuleMatch = baseCss.match(/([^{}]*textarea[^{}]*)\{([^}]*)\}/s);
+    expect(allowRuleMatch, 'base.css should whitelist editable and code elements').not.toBeNull();
+    const selector = allowRuleMatch?.[1] ?? '';
+    const declarations = allowRuleMatch?.[2] ?? '';
+    expect(selector).toContain('[contenteditable="true"]');
+    expect(selector).toContain('code');
+    expect(selector).toContain('pre');
+    expect(declarations).toMatch(/(?:^|;|\s)user-select:\s*text\s*;/);
+    expect(declarations).toMatch(/-webkit-user-select:\s*text\s*;/);
+    expect(declarations).toMatch(/cursor:\s*text\s*;/);
+  });
+
+  it('pairs user-select: text|all declarations with -webkit-user-select in CSS', () => {
+    const cssFiles = walkFiles(srcDir, /\.css$/);
+    const violations: string[] = [];
+    const blockRe = /([^{}]+)\{([^{}]*)\}/g;
+
+    for (const file of cssFiles) {
+      const content = fs.readFileSync(file, 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '');
+      for (const match of content.matchAll(blockRe)) {
+        const selector = match[1].trim().replace(/\s+/g, ' ');
+        const body = match[2];
+        const selectMatch = body.match(/(?<![-\w])user-select:\s*(text|all)\b/);
+        if (!selectMatch) {
+          continue;
+        }
+        const expectedValue = selectMatch[1];
+        const webkitRe = new RegExp(`-webkit-user-select:\\s*${expectedValue}\\b`);
+        if (!webkitRe.test(body)) {
+          violations.push(`${path.relative(srcDir, file)} -> ${selector}`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
 });

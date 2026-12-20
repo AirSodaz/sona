@@ -232,6 +232,8 @@
   min-height: 38px;
   color: var(--color-text-muted);
   user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .provider-free-hint {

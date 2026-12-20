@@ -139,6 +139,8 @@
   font-size: 0.725rem;
   line-height: 1.4;
   user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .btn.toolbar-btn {
