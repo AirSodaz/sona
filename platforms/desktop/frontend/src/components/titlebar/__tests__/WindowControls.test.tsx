@@ -104,9 +104,9 @@ describe('WindowControls', () => {
     const restoreBtn = screen.getByRole('button', { name: 'Restore' });
     const closeBtn = screen.getByRole('button', { name: 'Close' });
     expect(restoreBtn).toBeTruthy();
-    expect(minimizeBtn.getAttribute('title')).toBe('Minimize');
-    expect(restoreBtn.getAttribute('title')).toBe('Restore');
-    expect(closeBtn.getAttribute('title')).toBe('Close');
+    expect(minimizeBtn.getAttribute('title')).toBeNull();
+    expect(restoreBtn.getAttribute('title')).toBeNull();
+    expect(closeBtn.getAttribute('title')).toBeNull();
     expect(mocks.setTitlebarHitRegions).not.toHaveBeenCalled();
 
     fireEvent.contextMenu(restoreBtn, { screenX: 50, screenY: 10 });

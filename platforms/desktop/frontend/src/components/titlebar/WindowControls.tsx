@@ -91,9 +91,6 @@ export function WindowControls({
     ? t('header.window_restore', { defaultValue: 'Restore' })
     : t('header.window_maximize', { defaultValue: 'Maximize' });
   const closeLabel = t('header.window_close', { defaultValue: 'Close' });
-  // Omit HTML `title` on Windows so WebView tooltips do not collide with
-  // native Snap Layouts / non-client chrome; keep them on Linux.
-  const showHtmlTooltips = platform !== 'windows';
 
   return (
     <div
@@ -110,7 +107,6 @@ export function WindowControls({
           minimizePressed
         )}
         aria-label={minimizeLabel}
-        title={showHtmlTooltips ? minimizeLabel : undefined}
         onClick={handleMinimize}
         data-tauri-drag-region="false"
       >
@@ -127,7 +123,6 @@ export function WindowControls({
           maximizePressed
         )}
         aria-label={maximizeLabel}
-        title={showHtmlTooltips ? maximizeLabel : undefined}
         onClick={handleToggleMaximize}
         data-tauri-drag-region="false"
       >
@@ -163,7 +158,6 @@ export function WindowControls({
         type="button"
         className={buildButtonClassName('window-control-btn--close', closeHovered, closePressed)}
         aria-label={closeLabel}
-        title={showHtmlTooltips ? closeLabel : undefined}
         onClick={handleClose}
         data-tauri-drag-region="false"
       >
