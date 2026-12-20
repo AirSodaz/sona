@@ -83,6 +83,12 @@ export function ErrorDialog(): React.JSX.Element | null {
   return (
     <div className="settings-overlay" style={{ zIndex: 2001 }}>
       <div
+        className="modal-drag-strip"
+        data-tauri-drag-region
+        aria-hidden="true"
+        onClick={(event) => event.stopPropagation()}
+      />
+      <div
         ref={modalRef}
         className="dialog-modal"
         role="alertdialog"

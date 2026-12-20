@@ -346,6 +346,16 @@ type ManualTauriCommandContractMap = {
     args: { theme: ResolvedAppTheme };
     result: undefined;
   };
+  [TauriCommand.app.setTitlebarHitRegions]: {
+    args: {
+      maximizeButton: { x: number; y: number; width: number; height: number } | null;
+    };
+    result: undefined;
+  };
+  [TauriCommand.app.showWindowSystemMenu]: {
+    args: { x: number; y: number };
+    result: undefined;
+  };
   [TauriCommand.app.checkMediaFormats]: {
     args: { paths: string[] };
     result: boolean[];

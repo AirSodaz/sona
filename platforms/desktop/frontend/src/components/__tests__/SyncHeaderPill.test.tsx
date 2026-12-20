@@ -125,8 +125,17 @@ describe('SyncHeaderPill', () => {
 
     render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
     const btn = screen.getByRole('button', { name: /Cloud Sync/i });
-    fireEvent.click(btn);
+    expect(btn.classList.contains('btn')).toBe(true);
+    expect(btn.classList.contains('btn-icon')).toBe(true);
+    expect(btn.classList.contains('sync-header-trigger')).toBe(true);
+    expect(btn.getAttribute('aria-label')).toBe('Cloud Sync: Synced (Just now)');
+    expect(btn.querySelector('.sync-status-dot.is-idle')).not.toBeNull();
 
+    fireEvent.focus(btn);
+    expect(screen.getByRole('tooltip').textContent).toBe('Cloud Sync: Synced (Just now)');
+
+    fireEvent.click(btn);
+    expect(screen.queryByRole('tooltip')).toBeNull();
     const syncNowBtn = screen.getByRole('button', { name: /Sync now/i });
     fireEvent.click(syncNowBtn);
     expect(testContext.runSyncNow).toHaveBeenCalled();
@@ -141,12 +150,61 @@ describe('SyncHeaderPill', () => {
     });
 
     render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
-    expect(screen.getByText(/2 conflicts/i)).toBeDefined();
+    const btn = screen.getByRole('button', { name: /Cloud Sync/i });
+    expect(btn.getAttribute('aria-label')).toBe('Cloud Sync: 2 conflicts found');
+    expect(btn.querySelector('.sync-status-dot.is-conflict')).not.toBeNull();
+    fireEvent.focus(btn);
+    expect(screen.getByRole('tooltip').textContent).toBe('Cloud Sync: 2 conflicts found');
 
-    fireEvent.click(screen.getByRole('button', { name: /Cloud Sync/i }));
+    fireEvent.click(btn);
     const conflictBanner = screen.getByText(/2 content conflicts need review/i);
     fireEvent.click(conflictBanner);
     expect(onOpenSyncSettings).toHaveBeenCalled();
+  });
+
+  it('renders syncing state with pulsing dot and tooltip', () => {
+    setStatus({
+      state: 'syncing',
+      providerId: 'webdav',
+      vaultId: 'vault-123',
+    });
+
+    render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
+    const btn = screen.getByRole('button', { name: /Cloud Sync/i });
+    expect(btn.getAttribute('aria-label')).toBe('Cloud Sync: Syncing...');
+    expect(btn.querySelector('.sync-status-dot.is-syncing')).not.toBeNull();
+    fireEvent.focus(btn);
+    expect(screen.getByRole('tooltip').textContent).toBe('Cloud Sync: Syncing...');
+  });
+
+  it('renders error state with error dot and tooltip', () => {
+    setStatus({
+      state: 'error',
+      providerId: 'webdav',
+      vaultId: 'vault-123',
+    });
+
+    render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
+    const btn = screen.getByRole('button', { name: /Cloud Sync/i });
+    expect(btn.getAttribute('aria-label')).toBe('Cloud Sync: Sync error');
+    expect(btn.querySelector('.sync-status-dot.is-error')).not.toBeNull();
+    fireEvent.focus(btn);
+    expect(screen.getByRole('tooltip').textContent).toBe('Cloud Sync: Sync error');
+  });
+
+  it('renders locked state with warning dot and tooltip', () => {
+    setStatus({
+      state: 'locked',
+      providerId: 'webdav',
+      vaultId: 'vault-123',
+    });
+
+    render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
+    const btn = screen.getByRole('button', { name: /Cloud Sync/i });
+    expect(btn.getAttribute('aria-label')).toBe('Cloud Sync: Locked');
+    expect(btn.querySelector('.sync-status-dot.is-locked')).not.toBeNull();
+    fireEvent.focus(btn);
+    expect(screen.getByRole('tooltip').textContent).toBe('Cloud Sync: Locked');
   });
 
   it('renders paused state and allows resume', () => {
@@ -162,7 +220,12 @@ describe('SyncHeaderPill', () => {
     });
 
     render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
-    fireEvent.click(screen.getByRole('button', { name: /Cloud Sync/i }));
+    const btn = screen.getByRole('button', { name: /Cloud Sync/i });
+    expect(btn.getAttribute('aria-label')).toBe('Cloud Sync: Paused');
+    expect(btn.querySelector('.sync-status-dot.is-paused')).not.toBeNull();
+    fireEvent.focus(btn);
+    expect(screen.getByRole('tooltip').textContent).toBe('Cloud Sync: Paused');
+    fireEvent.click(btn);
 
     const resumeBtn = screen.getByRole('button', { name: /Resume/i });
     fireEvent.click(resumeBtn);

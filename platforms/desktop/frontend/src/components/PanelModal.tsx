@@ -99,6 +99,12 @@ export function PanelModal({
         onClick={onClose}
       >
         <div
+          className="modal-drag-strip"
+          data-tauri-drag-region
+          aria-hidden="true"
+          onClick={(event) => event.stopPropagation()}
+        />
+        <div
           ref={internalRef}
           className={joinClassNames('panel-modal-shell', `panel-modal-size-${size}`, className)}
           onClick={(event) => event.stopPropagation()}

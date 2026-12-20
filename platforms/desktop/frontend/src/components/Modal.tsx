@@ -263,6 +263,12 @@ export function Modal({
         onClick={handleOverlayClick}
       >
         <div
+          className="modal-drag-strip"
+          data-tauri-drag-region
+          aria-hidden="true"
+          onClick={(event) => event.stopPropagation()}
+        />
+        <div
           ref={modalRef}
           className={joinClassNames(`shared-modal-shell shared-modal-${size}`, className)}
           style={combinedShellStyle}

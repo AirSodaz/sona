@@ -57,6 +57,9 @@ export const TauriEvent = {
   sync: {
     localChange: 'sync:local-change',
   },
+  window: {
+    captionButtonState: 'window-caption-button-state',
+  },
 } as const;
 
 export interface AgentRecordingStatusPayload {

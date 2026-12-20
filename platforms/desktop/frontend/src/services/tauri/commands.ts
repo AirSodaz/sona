@@ -42,6 +42,8 @@ export const TauriCommand = {
     isAutoStartEnabled: 'is_auto_start_enabled',
     setLogLevel: 'set_log_level',
     setWindowTheme: 'set_window_theme',
+    setTitlebarHitRegions: 'set_titlebar_hit_regions',
+    showWindowSystemMenu: 'show_window_system_menu',
     checkMediaFormats: 'check_media_formats',
     getAppBuildInfo: 'get_app_build_info',
   },

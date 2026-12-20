@@ -13,6 +13,8 @@ import { SyncHeaderPill } from './components/SyncHeaderPill';
 import { preloadAllSettingsTabs, preloadSettingsTab } from './components/settings/settingsLoaders';
 import { TabNavigation } from './components/TabNavigation';
 import { TranscriptionOptions } from './components/TranscriptionOptions';
+import { WindowControls } from './components/titlebar/WindowControls';
+import { WindowResizeHandles } from './components/titlebar/WindowResizeHandles';
 import { ToolsView } from './components/tools/ToolsView';
 import { TranscriptWorkbench } from './components/transcript/TranscriptWorkbench';
 import { IconButton } from './components/ui/Button';
@@ -25,9 +27,11 @@ import { useCaptionSession } from './hooks/useCaptionSession';
 import { useNumberStepperHoverEffect } from './hooks/useNumberStepperHoverEffect';
 import { useTranscriptionServiceSync } from './hooks/useTranscriptionServiceSync';
 import { useTrayHandling } from './hooks/useTrayHandling';
+import { useWindowChromeState } from './hooks/useWindowChromeState';
 import { captionWindowService } from './services/captionWindowService';
 import { diagnosticsService } from './services/diagnosticsService';
 import { buildLlmConfigPatch, createLlmSettings } from './services/llm/state';
+import { showWindowSystemMenu } from './services/tauri/app';
 import { useBatchQueueStore } from './stores/batchQueueStore';
 import { useConfigStore, useLlmAssistantConfig, useSetConfig } from './stores/configStore';
 import { useOnboardingStore } from './stores/onboardingStore';
@@ -99,6 +103,8 @@ function App(): React.JSX.Element | null {
   const { t } = useTranslation();
   const llmConfig = useLlmAssistantConfig();
   const updateConfig = useSetConfig();
+  const windowChrome = useWindowChromeState();
+  const hasCustomWindowControls = windowChrome.platform !== 'macos';
 
   // Run application initialization logic
   const { isLoaded } = useAppInitialization();
@@ -271,6 +277,18 @@ function App(): React.JSX.Element | null {
 
   const isToolsMode = mode === 'tools';
 
+  const handleHeaderContextMenu = (event: React.MouseEvent<HTMLElement>) => {
+    if (windowChrome.platform !== 'windows') {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (!target?.hasAttribute('data-tauri-drag-region')) {
+      return;
+    }
+    event.preventDefault();
+    void showWindowSystemMenu(Math.round(event.screenX), Math.round(event.screenY)).catch(() => {});
+  };
+
   const appMainClassName = [
     'app-main',
     isProjectsMode ? 'app-main--projects' : isToolsMode ? 'app-main--tools' : 'app-main--workspace',
@@ -281,15 +299,22 @@ function App(): React.JSX.Element | null {
         {t('common.skip_to_content')}
       </a>
       {/* Header */}
-      <header className="app-header">
-        <div className="app-logo">
-          <img src="/sona.svg" alt="Sona" className="app-logo-img" width={28} height={28} />
+      <header className="app-header" data-tauri-drag-region onContextMenu={handleHeaderContextMenu}>
+        <div className="app-logo" data-tauri-drag-region>
+          <img
+            src="/sona.svg"
+            alt="Sona"
+            className="app-logo-img"
+            width={28}
+            height={28}
+            data-tauri-drag-region
+          />
           <ProjectSelectorDropdown onOpenProjects={() => setMode('projects')} />
         </div>
 
         <TabNavigation />
 
-        <div className="header-actions">
+        <div className="header-actions" data-tauri-drag-region>
           <SyncHeaderPill onOpenSyncSettings={() => openSettingsTab('sync')} />
           <NotificationCenter
             onOpenRecoveryCenter={openRecoveryCenter}
@@ -307,6 +332,12 @@ function App(): React.JSX.Element | null {
             tooltipPos="bottom-left"
             aria-label={t('header.settings')}
           />
+          {hasCustomWindowControls && (
+            <>
+              <span className="header-window-divider" aria-hidden="true" />
+              <div className="window-controls-spacer" aria-hidden="true" />
+            </>
+          )}
         </div>
       </header>
 
@@ -430,6 +461,19 @@ function App(): React.JSX.Element | null {
       <GlobalDialog />
       <ErrorDialog />
       <FirstRunGuide />
+      <WindowControls
+        platform={windowChrome.platform}
+        isMaximized={windowChrome.isMaximized}
+        maximizeHovered={windowChrome.maximizeHovered}
+        maximizePressed={windowChrome.maximizePressed}
+      />
+      <WindowResizeHandles
+        visible={
+          windowChrome.platform === 'linux' &&
+          !windowChrome.isMaximized &&
+          !windowChrome.isFullscreen
+        }
+      />
     </div>
   );
 }

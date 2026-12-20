@@ -14,4 +14,7 @@ pub mod windows_chrome;
 
 pub use host::*;
 pub use power::SleepPreventionGuard;
-pub use windows_chrome::{ResolvedTheme, apply_window_chrome};
+pub use windows_chrome::{
+    ResolvedTheme, TitlebarHitRect, apply_window_chrome, install_custom_frame, show_system_menu,
+    update_titlebar_hit_regions,
+};

@@ -145,6 +145,31 @@ pub fn set_window_theme(
     crate::app::window::apply_main_window_chrome(&window, theme)
 }
 
+/// Updates the physical-pixel hit regions reported by the frontend title bar
+/// (currently the maximize button rect used for native Windows 11 Snap Layouts).
+#[tauri::command]
+pub fn set_titlebar_hit_regions(
+    app: AppHandle,
+    maximize_button: Option<crate::platform::system::TitlebarHitRect>,
+) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(crate::app::window::MAIN_WINDOW_LABEL) else {
+        return Ok(());
+    };
+
+    crate::platform::system::update_titlebar_hit_regions(&window, maximize_button)
+}
+
+/// Opens the native OS system menu for the main window at the given screen
+/// coordinates (Windows only; no-op on other platforms).
+#[tauri::command]
+pub fn show_window_system_menu(app: AppHandle, x: i32, y: i32) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(crate::app::window::MAIN_WINDOW_LABEL) else {
+        return Ok(());
+    };
+
+    crate::platform::system::show_system_menu(&window, x, y)
+}
+
 #[tauri::command]
 pub fn set_aux_window_state(
     state: State<'_, crate::app::window_state::AuxWindowStateStore>,

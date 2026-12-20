@@ -477,7 +477,7 @@
   position: relative;
   display: flex;
   background: var(--color-bg-tertiary);
-  padding: 4px;
+  padding: 3px 4px;
   border-radius: var(--radius-md);
   gap: 4px;
 }
@@ -485,10 +485,10 @@
 /* Sliding pill indicator */
 .tab-slider {
   position: absolute;
-  top: 4px;
+  top: 3px;
   left: 4px;
   width: calc((100% - 8px - 8px) / 3); /* 3 tabs, minus container padding and gaps */
-  height: calc(100% - 8px);
+  height: calc(100% - 6px);
   background: var(--color-bg-elevated);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
@@ -505,8 +505,8 @@
   align-items: center;
   justify-content: center;
   gap: var(--spacing-sm);
-  padding: 4px 12px;
-  height: 32px;
+  padding: 2px 12px;
+  height: 30px;
   border: none;
   background: transparent;
   color: var(--color-text-muted);
