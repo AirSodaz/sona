@@ -106,6 +106,10 @@ test('Android local ASR catalog, managed downloads, and recording startup are wi
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings',
     'LocalModelsSettingsPane.kt',
   );
+  const detailSheet = clientSource(
+    'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'settings', 'localmodels',
+    'LocalModelDetailSheet.kt',
+  );
   const recordScreen = clientSource(
     'app', 'kotlin', 'com', 'sona', 'android', 'app', 'feature', 'recording',
     'RecordScreen.kt',
@@ -138,9 +142,11 @@ test('Android local ASR catalog, managed downloads, and recording startup are wi
   assert.match(catalog, /"streaming" -> AsrMode\.STREAMING/u);
   assert.match(catalog, /"batch" -> AsrMode\.BATCH/u);
   assert.doesNotMatch(settingsPane, /OpenDocumentTree|DocumentFile|FolderOpen/u);
+  assert.doesNotMatch(detailSheet, /OpenDocumentTree|DocumentFile|FolderOpen/u);
   assert.doesNotMatch(recordScreen, /SegmentedButton|RecognitionEngine/u);
-  assert.match(settingsPane, /LiquidChip/u);
+  assert.match(detailSheet, /LiquidChip/u);
   assert.match(container, /UniffiRecognitionSettingsAdapter\(/u);
+  assert.match(container, /ModelDownloadCoordinator\(/u);
   assert.match(container, /AndroidLocalAsrDeviceCapabilities\.create\(/u);
 });
 

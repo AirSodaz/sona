@@ -117,6 +117,8 @@ impl LocalLlmPreset {
             is_archive: Some(false),
             filename: Some(self.filename.clone()),
             engine: Some(self.backend.clone()),
+            ratings: None,
+            labels: Vec::new(),
             rules: None,
             file_config: None,
             group_id: self.group_id.clone().or_else(|| Some(self.id.clone())),

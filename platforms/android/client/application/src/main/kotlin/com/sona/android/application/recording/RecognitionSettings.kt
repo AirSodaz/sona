@@ -46,6 +46,30 @@ enum class LanguageMode {
     NONE,
 }
 
+/** Curated 1-5 quality hints mirroring desktop `ModelRatings`. */
+data class LocalAsrModelRatings(
+    val accuracy: Int? = null,
+    val speed: Int? = null,
+)
+
+/** Curated family-level marks mirroring desktop `ModelLabel`. */
+enum class LocalAsrModelLabel {
+    ACCURATE,
+    LITE,
+}
+
+enum class LocalAsrTimestampHint {
+    TOKEN,
+    SEGMENT,
+    UNKNOWN,
+}
+
+data class LocalAsrModelRules(
+    val requiresVad: Boolean = true,
+    val requiresPunctuation: Boolean = false,
+    val timestampSupportHint: LocalAsrTimestampHint? = null,
+)
+
 data class LocalAsrCatalogModel(
     val id: String,
     val displayName: String,
@@ -62,6 +86,15 @@ data class LocalAsrCatalogModel(
         numThreads = 2,
         modelType = modelType,
     ),
+    val versionLabel: String? = null,
+    val groupId: String? = null,
+    val engine: String = "sherpa-onnx",
+    val descriptionKey: String = "",
+    val fallbackDescription: String? = null,
+    val ratings: LocalAsrModelRatings? = null,
+    val labels: Set<LocalAsrModelLabel> = emptySet(),
+    val rules: LocalAsrModelRules = LocalAsrModelRules(),
+    val exactSizeBytes: Long? = null,
 ) {
     /**
      * Compact localized summary for catalog rows: the first few language names
@@ -74,6 +107,9 @@ data class LocalAsrCatalogModel(
         val joined = visible.joinToString(", ")
         return if (rest > 0) "$joined +$rest" else joined
     }
+
+    fun localizedLanguages(locale: java.util.Locale = java.util.Locale.getDefault()): List<String> =
+        languages.map { code -> languageDisplayName(code, locale) }
 }
 
 private fun languageDisplayName(code: String, locale: java.util.Locale): String =
@@ -91,7 +127,39 @@ data class LocalAsrDownloadProgress(
     val stage: LocalAsrDownloadStage,
     val downloadedBytes: Long = 0,
     val totalBytes: Long = 0,
+    val componentModelId: String = modelId,
+) {
+    val isCompanionComponent: Boolean
+        get() = componentModelId.isNotBlank() && componentModelId != modelId
+}
+
+data class InterruptedLocalAsrDownload(
+    val modelId: String,
+    val downloadedBytes: Long,
+    val totalBytes: Long? = null,
+    val percentage: Int? = null,
 )
+
+enum class LocalAsrDownloadErrorKind {
+    NETWORK,
+    INSUFFICIENT_STORAGE,
+    HASH_MISMATCH,
+    METERED_BLOCKED,
+    DEVICE_UNSUPPORTED,
+    FILESYSTEM,
+    CANCELLED,
+    UNKNOWN,
+}
+
+class LocalAsrDownloadException(
+    val kind: LocalAsrDownloadErrorKind,
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause)
+
+fun interface LocalAsrDownloadCancelHandle {
+    fun cancel()
+}
 
 fun interface LocalAsrDownloadProgressListener {
     fun onProgress(progress: LocalAsrDownloadProgress)
@@ -142,6 +210,23 @@ interface RecognitionSettingsPort {
         model: LocalAsrCatalogModel,
         progress: LocalAsrDownloadProgressListener,
     ): LocalAsrModel
+
+    suspend fun downloadLocalModel(
+        model: LocalAsrCatalogModel,
+        cancelHandle: LocalAsrDownloadCancelHandle?,
+        progress: LocalAsrDownloadProgressListener,
+    ): LocalAsrModel = downloadLocalModel(model, progress)
+
+    fun createDownloadCancelHandle(): LocalAsrDownloadCancelHandle = LocalAsrDownloadCancelHandle {}
+
+    suspend fun inspectInterruptedDownloads(
+        modelIds: List<String>,
+    ): Map<String, InterruptedLocalAsrDownload> = emptyMap()
+
+    suspend fun discardInterruptedDownload(modelId: String): Boolean = false
+
+    suspend fun listInstalledCompanionModelIds(): Set<String> = emptySet()
+
     suspend fun validateLocalModel(modelId: String): LocalAsrModelValidation
     suspend fun deleteLocalModel(modelId: String)
 }
@@ -152,6 +237,8 @@ fun interface LocalAsrModelCatalogPort {
 
 interface LocalAsrModelStoragePort {
     fun listInstalledModels(numThreads: Int = 2): List<LocalAsrModel>
+
+    fun createDownloadCancelHandle(): LocalAsrDownloadCancelHandle = LocalAsrDownloadCancelHandle {}
 
     suspend fun downloadModel(
         modelId: String,
@@ -172,6 +259,22 @@ interface LocalAsrModelStoragePort {
         mirrorPreferences: MirrorPreferences,
         progress: LocalAsrDownloadProgressListener,
     ): LocalAsrModel = downloadModel(modelId, numThreads, progress)
+
+    suspend fun downloadModel(
+        modelId: String,
+        numThreads: Int,
+        mirrorPreferences: MirrorPreferences,
+        cancelHandle: LocalAsrDownloadCancelHandle?,
+        progress: LocalAsrDownloadProgressListener,
+    ): LocalAsrModel = downloadModel(modelId, numThreads, mirrorPreferences, progress)
+
+    suspend fun inspectInterruptedDownloads(
+        modelIds: List<String>,
+    ): Map<String, InterruptedLocalAsrDownload> = emptyMap()
+
+    suspend fun discardInterruptedDownload(modelId: String): Boolean = false
+
+    suspend fun listInstalledCompanionModelIds(): Set<String> = emptySet()
 
     suspend fun validateModel(modelId: String): Boolean
 

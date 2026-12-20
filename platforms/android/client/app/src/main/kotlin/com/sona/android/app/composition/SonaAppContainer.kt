@@ -59,6 +59,9 @@ import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
 import com.sona.android.app.BuildConfig
 import com.sona.android.app.feature.recording.AndroidRecordingServiceCommandLauncher
 import com.sona.android.app.feature.recording.RecordingForegroundGateway
+import com.sona.android.app.feature.settings.localmodels.AndroidModelDownloadServiceController
+import com.sona.android.app.feature.settings.localmodels.ModelDownloadCoordinator
+import com.sona.android.app.notification.AndroidModelDownloadNotificationManager
 import com.sona.android.application.bootstrap.LoadSonaBootstrap
 import com.sona.android.application.data.LibraryFileTransferPort
 import com.sona.android.application.data.TranscriptExportPort
@@ -254,6 +257,15 @@ class SonaAppContainer(context: Context) {
     val recognitionSettings = recognitionSettingsRepository
     val recognitionModelCatalog = localAsrModelCatalog
     val recognitionDeviceCapabilities = localAsrDeviceCapabilities
+    val modelDownloadCoordinator: ModelDownloadCoordinator = ModelDownloadCoordinator(
+        settingsPort = recognitionSettingsRepository,
+        scope = processScope,
+        notificationPort = AndroidModelDownloadNotificationManager(
+            context = appContext,
+            postOngoingProgress = false,
+        ),
+        serviceController = AndroidModelDownloadServiceController(appContext),
+    )
     val onlineAsrCatalog: OnlineAsrCatalogPort = onlineAsrCatalogAdapter
     val onlineAsrConnectionTest: OnlineAsrConnectionTestPort = onlineAsrCatalogAdapter
     val onlineAsrConfig: OnlineAsrConfigPort = onlineAsrConfigAdapter

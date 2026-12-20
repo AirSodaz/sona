@@ -60,6 +60,26 @@ pub struct ModelRules {
     pub initial_refresh_rate_ms: Option<u32>,
 }
 
+/// Curated 1-5 quality hints rendered on model cards across desktop and mobile.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRatings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<u8>,
+}
+
+/// Curated family-level marks shown as tags and used by label filters.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "lowercase")]
+pub enum ModelLabel {
+    Accurate,
+    Lite,
+}
+
 /// How a model handles ASR language selection.
 ///
 /// Drives which options clients may offer in their language pickers:
@@ -110,6 +130,9 @@ pub struct PresetModel {
     pub is_archive: Option<bool>,
     pub filename: Option<String>,
     pub engine: Option<String>,
+    pub ratings: Option<ModelRatings>,
+    #[serde(default)]
+    pub labels: Vec<ModelLabel>,
     pub rules: Option<ModelRules>,
     pub file_config: Option<ModelFileConfig>,
     pub group_id: Option<String>,
@@ -596,6 +619,10 @@ pub struct ModelCatalogModel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
     pub engine: ModelEngine,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratings: Option<ModelRatings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<ModelLabel>,
     pub rules: ModelRules,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
@@ -1216,6 +1243,8 @@ impl ModelCatalogModel {
             artifacts: model.artifacts.clone(),
             filename: model.filename.clone(),
             engine,
+            ratings: model.ratings,
+            labels: model.labels.clone(),
             rules: model.resolved_rules(),
             group_id: model.group_id.clone(),
             version_label: model.version_label.clone(),

@@ -1,0 +1,480 @@
+package com.sona.android.app.feature.settings.localmodels
+
+import com.sona.android.app.feature.settings.ModelDownloadNotificationPort
+import com.sona.android.app.feature.settings.ModelDownloadNotificationStage
+import com.sona.android.application.recording.InterruptedLocalAsrDownload
+import com.sona.android.application.recording.LocalAsrCatalogModel
+import com.sona.android.application.recording.LocalAsrDownloadCancelHandle
+import com.sona.android.application.recording.LocalAsrDownloadErrorKind
+import com.sona.android.application.recording.LocalAsrDownloadException
+import com.sona.android.application.recording.LocalAsrDownloadProgress
+import com.sona.android.application.recording.LocalAsrDownloadProgressListener
+import com.sona.android.application.recording.LocalAsrDownloadStage
+import com.sona.android.application.recording.RecognitionSettingsPort
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+enum class DownloadComponentKind {
+    MAIN,
+    VAD,
+    PUNCTUATION,
+}
+
+data class ActiveModelDownload(
+    val modelId: String,
+    val displayName: String,
+    val progress: LocalAsrDownloadProgress? = null,
+    val speedBytesPerSec: Long? = null,
+    val etaSeconds: Long? = null,
+    val componentKind: DownloadComponentKind = DownloadComponentKind.MAIN,
+)
+
+data class QueuedModelDownload(
+    val modelId: String,
+    val displayName: String,
+    val sizeLabel: String,
+)
+
+data class ModelDownloadFailure(
+    val modelId: String,
+    val displayName: String,
+    val kind: LocalAsrDownloadErrorKind,
+    val message: String,
+    val canRetry: Boolean = kind != LocalAsrDownloadErrorKind.DEVICE_UNSUPPORTED,
+)
+
+data class ModelDownloadManagerState(
+    val activeTask: ActiveModelDownload? = null,
+    val queuedModels: List<QueuedModelDownload> = emptyList(),
+    val pausedByModelId: Map<String, InterruptedLocalAsrDownload> = emptyMap(),
+    val failedByModelId: Map<String, ModelDownloadFailure> = emptyMap(),
+) {
+    val hasAnyTasks: Boolean
+        get() = activeTask != null ||
+            queuedModels.isNotEmpty() ||
+            pausedByModelId.isNotEmpty() ||
+            failedByModelId.isNotEmpty()
+
+    val totalTaskCount: Int
+        get() = (if (activeTask != null) 1 else 0) +
+            queuedModels.size +
+            pausedByModelId.size +
+            failedByModelId.size
+
+    fun isActive(modelId: String): Boolean = activeTask?.modelId == modelId
+
+    fun isQueued(modelId: String): Boolean = queuedModels.any { it.modelId == modelId }
+
+    fun isDownloadingOrQueued(modelId: String): Boolean = isActive(modelId) || isQueued(modelId)
+}
+
+interface ModelDownloadServiceController {
+    fun ensureStarted()
+    fun stopIfIdle()
+}
+
+object NoOpModelDownloadServiceController : ModelDownloadServiceController {
+    override fun ensureStarted() = Unit
+    override fun stopIfIdle() = Unit
+}
+
+class ModelDownloadCoordinator(
+    private val settingsPort: RecognitionSettingsPort,
+    private val scope: CoroutineScope,
+    private val notificationPort: ModelDownloadNotificationPort? = null,
+    private val serviceController: ModelDownloadServiceController = NoOpModelDownloadServiceController,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private val lock = Mutex()
+    private val pendingQueue = ArrayDeque<LocalAsrCatalogModel>()
+    private val mutableState = MutableStateFlow(ModelDownloadManagerState())
+    val state: StateFlow<ModelDownloadManagerState> = mutableState.asStateFlow()
+
+    private var activeJob: Job? = null
+    private var activeModel: LocalAsrCatalogModel? = null
+    private var activeCancelHandle: LocalAsrDownloadCancelHandle? = null
+    private var pausingModelId: String? = null
+
+    fun enqueue(model: LocalAsrCatalogModel) {
+        scope.launch {
+            lock.withLock {
+                if (activeModel?.id == model.id || pendingQueue.any { it.id == model.id }) {
+                    return@withLock
+                }
+                pendingQueue.addLast(model)
+                mutableState.update { current ->
+                    current.copy(
+                        queuedModels = pendingQueue.map { it.toQueued() },
+                        failedByModelId = current.failedByModelId - model.id,
+                    )
+                }
+                startNextIfIdleLocked()
+            }
+        }
+    }
+
+    fun pause(modelId: String) {
+        scope.launch {
+            val handleToCancel: LocalAsrDownloadCancelHandle?
+            val jobToCancel: Job?
+            lock.withLock {
+                if (activeModel?.id == modelId) {
+                    pausingModelId = modelId
+                    handleToCancel = activeCancelHandle
+                    jobToCancel = activeJob
+                } else {
+                    pendingQueue.removeAll { it.id == modelId }
+                    mutableState.update { it.copy(queuedModels = pendingQueue.map { q -> q.toQueued() }) }
+                    handleToCancel = null
+                    jobToCancel = null
+                }
+            }
+            handleToCancel?.cancel()
+            // Do not hard-cancel activeJob immediately if cooperative cancel handle is present,
+            // so Rust can flush partial bytes and exit cleanly; fallback if handle is no-op.
+            if (handleToCancel == null) {
+                jobToCancel?.cancel()
+            }
+        }
+    }
+
+    fun pauseAll() {
+        scope.launch {
+            val handleToCancel: LocalAsrDownloadCancelHandle?
+            lock.withLock {
+                pendingQueue.clear()
+                mutableState.update { it.copy(queuedModels = emptyList()) }
+                val activeId = activeModel?.id
+                if (activeId != null) {
+                    pausingModelId = activeId
+                    handleToCancel = activeCancelHandle
+                } else {
+                    handleToCancel = null
+                }
+            }
+            handleToCancel?.cancel()
+        }
+    }
+
+    fun cancelQueued(modelId: String) {
+        scope.launch {
+            lock.withLock {
+                pendingQueue.removeAll { it.id == modelId }
+                mutableState.update { it.copy(queuedModels = pendingQueue.map { q -> q.toQueued() }) }
+            }
+        }
+    }
+
+    fun discardPaused(modelId: String) {
+        scope.launch {
+            val isActive = lock.withLock { activeModel?.id == modelId }
+            if (isActive) return@launch
+            runCatching { settingsPort.discardInterruptedDownload(modelId) }
+            mutableState.update { current ->
+                current.copy(
+                    pausedByModelId = current.pausedByModelId - modelId,
+                    failedByModelId = current.failedByModelId - modelId,
+                )
+            }
+        }
+    }
+
+    fun clearFailed(modelId: String? = null) {
+        mutableState.update { current ->
+            val nextFailed = if (modelId == null) emptyMap() else current.failedByModelId - modelId
+            current.copy(failedByModelId = nextFailed)
+        }
+    }
+
+    fun refreshInterruptedDownloads(modelIds: List<String>) {
+        if (modelIds.isEmpty()) return
+        scope.launch {
+            val inspected = runCatching { settingsPort.inspectInterruptedDownloads(modelIds) }
+                .getOrDefault(emptyMap())
+            val activeId = lock.withLock { activeModel?.id }
+            mutableState.update { current ->
+                val filtered = if (activeId != null) inspected - activeId else inspected
+                current.copy(pausedByModelId = filtered)
+            }
+        }
+    }
+
+    fun reconcileInstalledModels(installedIds: Set<String>) {
+        if (installedIds.isEmpty()) return
+        mutableState.update { current ->
+            current.copy(
+                pausedByModelId = current.pausedByModelId.filterKeys { it !in installedIds },
+                failedByModelId = current.failedByModelId.filterKeys { it !in installedIds },
+            )
+        }
+    }
+
+    private fun startNextIfIdleLocked() {
+        if (activeJob != null) return
+        val next = pendingQueue.removeFirstOrNull()
+        if (next == null) {
+            serviceController.stopIfIdle()
+            return
+        }
+        val cancelHandle = settingsPort.createDownloadCancelHandle()
+        activeModel = next
+        activeCancelHandle = cancelHandle
+        pausingModelId = null
+
+        val previousPaused = mutableState.value.pausedByModelId[next.id]
+        val initialProgress = previousPaused?.let {
+            LocalAsrDownloadProgress(
+                modelId = next.id,
+                stage = LocalAsrDownloadStage.DOWNLOADING,
+                downloadedBytes = it.downloadedBytes,
+                totalBytes = it.totalBytes ?: next.estimatedSizeBytes,
+            )
+        }
+
+        mutableState.update { current ->
+            current.copy(
+                activeTask = ActiveModelDownload(
+                    modelId = next.id,
+                    displayName = next.displayName,
+                    progress = initialProgress,
+                ),
+                queuedModels = pendingQueue.map { it.toQueued() },
+                pausedByModelId = current.pausedByModelId - next.id,
+                failedByModelId = current.failedByModelId - next.id,
+            )
+        }
+        serviceController.ensureStarted()
+
+        activeJob = scope.launch {
+            runActiveDownload(next, cancelHandle)
+        }
+    }
+
+    private suspend fun runActiveDownload(
+        model: LocalAsrCatalogModel,
+        cancelHandle: LocalAsrDownloadCancelHandle,
+    ) {
+        val estimator = DownloadRateEstimator(clockMs)
+        notificationPort?.update(model, null, ModelDownloadNotificationStage.STARTING)
+        var outcomePaused = false
+        var failure: ModelDownloadFailure? = null
+
+        try {
+            settingsPort.downloadLocalModel(
+                model = model,
+                cancelHandle = cancelHandle,
+                progress = LocalAsrDownloadProgressListener { progress ->
+                    val componentKind = classifyComponent(progress)
+                    val metrics = estimator.sample(progress)
+                    mutableState.update { current ->
+                        if (current.activeTask?.modelId != model.id) {
+                            current
+                        } else {
+                            current.copy(
+                                activeTask = current.activeTask.copy(
+                                    progress = progress,
+                                    speedBytesPerSec = metrics.speedBytesPerSec,
+                                    etaSeconds = metrics.etaSeconds,
+                                    componentKind = componentKind,
+                                ),
+                            )
+                        }
+                    }
+                    notificationPort?.update(model, progress, ModelDownloadNotificationStage.PROGRESS)
+                },
+            )
+            notificationPort?.update(model, null, ModelDownloadNotificationStage.COMPLETED)
+        } catch (error: CancellationException) {
+            outcomePaused = true
+            notificationPort?.update(model, null, ModelDownloadNotificationStage.CANCELLED)
+        } catch (error: LocalAsrDownloadException) {
+            if (error.kind == LocalAsrDownloadErrorKind.CANCELLED) {
+                outcomePaused = true
+                notificationPort?.update(model, null, ModelDownloadNotificationStage.CANCELLED)
+            } else {
+                failure = ModelDownloadFailure(
+                    modelId = model.id,
+                    displayName = model.displayName,
+                    kind = error.kind,
+                    message = error.message.orEmpty(),
+                )
+                notificationPort?.update(model, null, ModelDownloadNotificationStage.FAILED)
+            }
+        } catch (error: Exception) {
+            val wasPausing = lock.withLock { pausingModelId == model.id }
+            if (wasPausing) {
+                outcomePaused = true
+                notificationPort?.update(model, null, ModelDownloadNotificationStage.CANCELLED)
+            } else {
+                val kind = classifyGenericException(error)
+                failure = ModelDownloadFailure(
+                    modelId = model.id,
+                    displayName = model.displayName,
+                    kind = kind,
+                    message = error.message.orEmpty(),
+                )
+                notificationPort?.update(model, null, ModelDownloadNotificationStage.FAILED)
+            }
+        } finally {
+            val interruptedInfo = if (outcomePaused || failure != null) {
+                runCatching { settingsPort.inspectInterruptedDownloads(listOf(model.id))[model.id] }
+                    .getOrNull()
+                    ?: if (outcomePaused) {
+                        val lastProgress = mutableState.value.activeTask
+                            ?.takeIf { it.modelId == model.id }
+                            ?.progress
+                        lastProgress?.takeIf { it.downloadedBytes > 0L }?.let { prog ->
+                            val pct = if (prog.totalBytes > 0L) {
+                                ((prog.downloadedBytes * 100) / prog.totalBytes).toInt().coerceIn(0, 99)
+                            } else {
+                                null
+                            }
+                            InterruptedLocalAsrDownload(
+                                modelId = model.id,
+                                downloadedBytes = prog.downloadedBytes,
+                                totalBytes = prog.totalBytes.takeIf { it > 0L },
+                                percentage = pct,
+                            )
+                        }
+                    } else {
+                        null
+                    }
+            } else {
+                null
+            }
+
+            lock.withLock {
+                activeJob = null
+                activeModel = null
+                activeCancelHandle = null
+                if (pausingModelId == model.id) {
+                    pausingModelId = null
+                }
+                mutableState.update { current ->
+                    val nextPaused = when {
+                        interruptedInfo != null -> current.pausedByModelId + (model.id to interruptedInfo)
+                        else -> current.pausedByModelId - model.id
+                    }
+                    val nextFailed = when {
+                        failure != null -> current.failedByModelId + (model.id to failure)
+                        else -> current.failedByModelId - model.id
+                    }
+                    current.copy(
+                        activeTask = null,
+                        pausedByModelId = nextPaused,
+                        failedByModelId = nextFailed,
+                    )
+                }
+                startNextIfIdleLocked()
+            }
+        }
+    }
+
+    private fun LocalAsrCatalogModel.toQueued() = QueuedModelDownload(
+        modelId = id,
+        displayName = displayName,
+        sizeLabel = sizeLabel,
+    )
+}
+
+internal data class DownloadRateMetrics(
+    val speedBytesPerSec: Long? = null,
+    val etaSeconds: Long? = null,
+)
+
+internal class DownloadRateEstimator(
+    private val clockMs: () -> Long,
+) {
+    private var lastComponentId: String? = null
+    private var lastSampleMs: Long? = null
+    private var lastSampleBytes: Long = 0L
+    private var smoothedSpeedBps: Double? = null
+
+    fun sample(progress: LocalAsrDownloadProgress): DownloadRateMetrics {
+        if (progress.stage != LocalAsrDownloadStage.DOWNLOADING) {
+            reset()
+            return DownloadRateMetrics()
+        }
+        val now = clockMs()
+        if (lastComponentId != progress.componentModelId || progress.downloadedBytes < lastSampleBytes) {
+            lastComponentId = progress.componentModelId
+            lastSampleMs = now
+            lastSampleBytes = progress.downloadedBytes
+            smoothedSpeedBps = null
+            return DownloadRateMetrics()
+        }
+        val prevMs = lastSampleMs
+        if (prevMs == null) {
+            lastSampleMs = now
+            lastSampleBytes = progress.downloadedBytes
+            return DownloadRateMetrics()
+        }
+        val deltaMs = now - prevMs
+        if (deltaMs >= MIN_SAMPLE_WINDOW_MS) {
+            val deltaBytes = (progress.downloadedBytes - lastSampleBytes).coerceAtLeast(0L)
+            val instantBps = (deltaBytes * 1_000.0) / deltaMs.toDouble()
+            smoothedSpeedBps = smoothedSpeedBps?.let { prev ->
+                EMA_ALPHA * instantBps + (1.0 - EMA_ALPHA) * prev
+            } ?: instantBps
+            lastSampleMs = now
+            lastSampleBytes = progress.downloadedBytes
+        }
+
+        val speed = smoothedSpeedBps?.toLong()?.takeIf { it > 0L }
+        val eta = if (speed != null && progress.totalBytes > progress.downloadedBytes) {
+            ((progress.totalBytes - progress.downloadedBytes) / speed).coerceAtLeast(1L)
+        } else {
+            null
+        }
+        return DownloadRateMetrics(speedBytesPerSec = speed, etaSeconds = eta)
+    }
+
+    private fun reset() {
+        lastComponentId = null
+        lastSampleMs = null
+        lastSampleBytes = 0L
+        smoothedSpeedBps = null
+    }
+
+    companion object {
+        private const val MIN_SAMPLE_WINDOW_MS = 450L
+        private const val EMA_ALPHA = 0.35
+    }
+}
+
+internal fun classifyComponent(progress: LocalAsrDownloadProgress): DownloadComponentKind {
+    if (!progress.isCompanionComponent) return DownloadComponentKind.MAIN
+    val id = progress.componentModelId.lowercase()
+    return when {
+        id.contains("vad") -> DownloadComponentKind.VAD
+        id.contains("punct") -> DownloadComponentKind.PUNCTUATION
+        else -> DownloadComponentKind.MAIN
+    }
+}
+
+private fun classifyGenericException(error: Throwable): LocalAsrDownloadErrorKind {
+    if (error is IOException) return LocalAsrDownloadErrorKind.NETWORK
+    val msg = error.message.orEmpty().lowercase()
+    return when {
+        msg.contains("not enough storage") || msg.contains("no space") ->
+            LocalAsrDownloadErrorKind.INSUFFICIENT_STORAGE
+        msg.contains("does not support local recognition") ->
+            LocalAsrDownloadErrorKind.DEVICE_UNSUPPORTED
+        msg.contains("hash") || msg.contains("checksum") ->
+            LocalAsrDownloadErrorKind.HASH_MISMATCH
+        msg.contains("metered") ->
+            LocalAsrDownloadErrorKind.METERED_BLOCKED
+        msg.contains("network") || msg.contains("timeout") || msg.contains("connect") ->
+            LocalAsrDownloadErrorKind.NETWORK
+        else -> LocalAsrDownloadErrorKind.UNKNOWN
+    }
+}

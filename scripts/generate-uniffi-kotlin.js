@@ -81,6 +81,7 @@ run(cargo, [
   '--language',
   'kotlin',
   '--no-format',
+  '--metadata-no-deps',
   '--out-dir',
   outDir,
 ]);

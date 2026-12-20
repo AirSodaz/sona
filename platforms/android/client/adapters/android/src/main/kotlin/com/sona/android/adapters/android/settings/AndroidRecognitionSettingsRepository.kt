@@ -12,8 +12,12 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
+import com.sona.android.application.recording.LocalAsrDownloadCancelHandle
+import com.sona.android.application.recording.LocalAsrDownloadErrorKind
+import com.sona.android.application.recording.LocalAsrDownloadException
 import com.sona.android.application.recording.LocalAsrDownloadProgressListener
 import com.sona.android.application.recording.LocalAsrModel
 import com.sona.android.application.recording.LocalAsrModelStoragePort
@@ -62,30 +66,60 @@ class AndroidRecognitionSettingsRepository internal constructor(
         dataStore.edit { preferences -> writeSelection(preferences, slot, selection) }
     }
 
+    override fun createDownloadCancelHandle(): LocalAsrDownloadCancelHandle =
+        storage.createDownloadCancelHandle()
+
     override suspend fun downloadLocalModel(
         model: LocalAsrCatalogModel,
         progress: LocalAsrDownloadProgressListener,
+    ): LocalAsrModel = downloadLocalModel(model, null, progress)
+
+    override suspend fun downloadLocalModel(
+        model: LocalAsrCatalogModel,
+        cancelHandle: LocalAsrDownloadCancelHandle?,
+        progress: LocalAsrDownloadProgressListener,
     ): LocalAsrModel = modelOperationMutex.withLock {
         val capabilities = deviceCapabilities.detect()
-        require(capabilities.supported) { "This device does not support local recognition." }
-        require(
-            hasLocalModelDownloadStorage(
+        if (!capabilities.supported) {
+            throw LocalAsrDownloadException(
+                kind = LocalAsrDownloadErrorKind.DEVICE_UNSUPPORTED,
+                message = "This device does not support local recognition.",
+            )
+        }
+        if (
+            !hasLocalModelDownloadStorage(
                 capabilities.availableStorageBytes,
                 model.estimatedSizeBytes,
-            ),
+            )
         ) {
-            "Not enough storage for this model."
+            throw LocalAsrDownloadException(
+                kind = LocalAsrDownloadErrorKind.INSUFFICIENT_STORAGE,
+                message = "Not enough storage for this model.",
+            )
         }
         val settings = generalSettings?.load() ?: GeneralSettings()
         val installed = storage.downloadModel(
             modelId = model.id,
             numThreads = capabilities.recommendedThreads,
             mirrorPreferences = settings.mirrorPreferences,
+            cancelHandle = cancelHandle,
             progress = progress,
         )
         bumpRevision()
         installed
     }
+
+    override suspend fun inspectInterruptedDownloads(
+        modelIds: List<String>,
+    ): Map<String, InterruptedLocalAsrDownload> = storage.inspectInterruptedDownloads(modelIds)
+
+    override suspend fun discardInterruptedDownload(modelId: String): Boolean =
+        modelOperationMutex.withLock {
+            storage.discardInterruptedDownload(modelId)
+        }
+
+    override suspend fun listInstalledCompanionModelIds(): Set<String> =
+        storage.listInstalledCompanionModelIds()
 
     override suspend fun validateLocalModel(modelId: String): LocalAsrModelValidation =
         modelOperationMutex.withLock {

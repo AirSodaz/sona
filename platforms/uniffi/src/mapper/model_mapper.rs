@@ -1,11 +1,13 @@
 use sona_core::models::config::ModelFileConfig;
-use sona_core::models::downloads::{RequiredCompanionModels, ResolvedModelDownload};
+use sona_core::models::downloads::{
+    InterruptedDownloadInfo, RequiredCompanionModels, ResolvedModelDownload,
+};
 use sona_core::models::preset_models::{
     LanguageMode, ModelCatalogGroup, ModelCatalogModel, ModelCatalogPathMatchToken,
     ModelCatalogRestoreDefaults, ModelCatalogSection, ModelCatalogSectionType,
     ModelCatalogSelectedIds, ModelCatalogSelectionOptions, ModelCatalogSnapshot,
-    ModelDependencyConfigKey, ModelDependencyRequest, ModelRules, ModelSelectionOption,
-    ModelSelectionPaths, PresetModel, TimestampSupportHint,
+    ModelDependencyConfigKey, ModelDependencyRequest, ModelLabel, ModelRatings, ModelRules,
+    ModelSelectionOption, ModelSelectionPaths, PresetModel, TimestampSupportHint,
 };
 
 /// How a model handles ASR language selection; drives client language pickers.
@@ -40,6 +42,26 @@ pub struct FfiModelRules {
     pub timestamp_support_hint: Option<FfiTimestampSupportHint>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiModelRatings {
+    pub accuracy: Option<u8>,
+    pub speed: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiModelLabel {
+    Accurate,
+    Lite,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiInterruptedDownloadInfo {
+    pub model_id: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percentage: Option<u8>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiModelArtifact {
     pub url: String,
@@ -63,6 +85,8 @@ pub struct FfiPresetModel {
     pub is_archive: bool,
     pub filename: Option<String>,
     pub engine: String,
+    pub ratings: Option<FfiModelRatings>,
+    pub labels: Vec<FfiModelLabel>,
     pub rules: FfiModelRules,
     pub group_id: Option<String>,
     pub version_label: Option<String>,
@@ -83,6 +107,8 @@ pub struct FfiModelCatalogModel {
     pub is_archive: bool,
     pub filename: Option<String>,
     pub engine: String,
+    pub ratings: Option<FfiModelRatings>,
+    pub labels: Vec<FfiModelLabel>,
     pub rules: FfiModelRules,
     pub group_id: Option<String>,
     pub version_label: Option<String>,
@@ -310,6 +336,31 @@ pub fn model_rules_to_ffi(rules: ModelRules) -> FfiModelRules {
     }
 }
 
+pub fn model_ratings_to_ffi(ratings: ModelRatings) -> FfiModelRatings {
+    FfiModelRatings {
+        accuracy: ratings.accuracy,
+        speed: ratings.speed,
+    }
+}
+
+pub fn model_label_to_ffi(label: ModelLabel) -> FfiModelLabel {
+    match label {
+        ModelLabel::Accurate => FfiModelLabel::Accurate,
+        ModelLabel::Lite => FfiModelLabel::Lite,
+    }
+}
+
+pub fn interrupted_download_info_to_ffi(
+    info: InterruptedDownloadInfo,
+) -> FfiInterruptedDownloadInfo {
+    FfiInterruptedDownloadInfo {
+        model_id: info.model_id,
+        downloaded_bytes: info.downloaded_bytes,
+        total_bytes: info.total_bytes,
+        percentage: info.percentage,
+    }
+}
+
 pub fn preset_model_to_ffi(model: &PresetModel) -> FfiPresetModel {
     FfiPresetModel {
         id: model.id.clone(),
@@ -328,6 +379,13 @@ pub fn preset_model_to_ffi(model: &PresetModel) -> FfiPresetModel {
             .engine
             .clone()
             .unwrap_or_else(|| "sherpa-onnx".to_string()),
+        ratings: model.ratings.map(model_ratings_to_ffi),
+        labels: model
+            .labels
+            .iter()
+            .copied()
+            .map(model_label_to_ffi)
+            .collect(),
         rules: model_rules_to_ffi(model.resolved_rules()),
         group_id: model.group_id.clone(),
         version_label: model.version_label.clone(),
@@ -518,6 +576,8 @@ pub fn model_catalog_model_to_ffi(model: ModelCatalogModel) -> FfiModelCatalogMo
         is_archive: model.is_archive,
         filename: model.filename,
         engine: model.engine.as_str().to_string(),
+        ratings: model.ratings.map(model_ratings_to_ffi),
+        labels: model.labels.into_iter().map(model_label_to_ffi).collect(),
         rules: model_rules_to_ffi(model.rules),
         group_id: model.group_id,
         version_label: model.version_label,
