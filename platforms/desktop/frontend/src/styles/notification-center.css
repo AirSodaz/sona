@@ -478,6 +478,9 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .notification-center-subitem.notification-center-item-tone-error
@@ -517,6 +520,9 @@
   color: var(--color-text-secondary);
   word-break: break-word;
   transition: max-height var(--transition-normal);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .notification-center-item-body.is-collapsible.is-collapsed {
@@ -639,6 +645,9 @@
   color: var(--color-text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .notification-center-item-detail.is-collapsed {

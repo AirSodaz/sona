@@ -513,6 +513,7 @@ export function TranscriptSummaryPanel({
                     cursor: 'pointer',
                     fontWeight: 600,
                     userSelect: 'none',
+                    WebkitUserSelect: 'none',
                     display: 'flex',
                     alignItems: 'center',
                     gap: '6px',
@@ -536,6 +537,9 @@ export function TranscriptSummaryPanel({
                     padding: '6px 8px',
                     borderRadius: 'var(--radius-xs)',
                     background: 'var(--color-bg-tertiary, rgba(0, 0, 0, 0.03))',
+                    userSelect: 'text',
+                    WebkitUserSelect: 'text',
+                    cursor: 'text',
                   }}
                 >
                   {activeThought}

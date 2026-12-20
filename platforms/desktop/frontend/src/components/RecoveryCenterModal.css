@@ -9,6 +9,9 @@
   border: 1px solid color-mix(in srgb, #b91c1c 22%, transparent);
   background: color-mix(in srgb, #b91c1c 10%, var(--color-bg-primary));
   color: var(--color-text-primary);
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .recovery-overview-grid {
@@ -111,6 +114,9 @@
 .recovery-item-description {
   color: var(--color-text-muted);
   line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .recovery-item-actions {

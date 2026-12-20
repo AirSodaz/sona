@@ -764,6 +764,8 @@ export function VoiceTypingHistorySection(): React.JSX.Element {
                       color: 'var(--color-text-primary)',
                       wordBreak: 'break-word',
                       userSelect: 'text',
+                      WebkitUserSelect: 'text',
+                      cursor: 'text',
                     }}
                   >
                     {item.injectedText}
@@ -778,9 +780,20 @@ export function VoiceTypingHistorySection(): React.JSX.Element {
                         padding: '6px 10px',
                         borderRadius: '0 4px 4px 0',
                         lineHeight: '1.5',
+                        userSelect: 'text',
+                        WebkitUserSelect: 'text',
+                        cursor: 'text',
                       }}
                     >
-                      <span style={{ fontWeight: 500, opacity: 0.8 }}>
+                      <span
+                        style={{
+                          fontWeight: 500,
+                          opacity: 0.8,
+                          userSelect: 'none',
+                          WebkitUserSelect: 'none',
+                          cursor: 'default',
+                        }}
+                      >
                         {t('settings.voice_typing_original_text', {
                           defaultValue: 'Original Draft',
                         })}

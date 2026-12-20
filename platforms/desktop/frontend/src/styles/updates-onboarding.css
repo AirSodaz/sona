@@ -88,6 +88,9 @@
   white-space: pre-wrap;
   max-height: 200px;
   overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .connection-status.success {

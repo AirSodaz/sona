@@ -21,6 +21,9 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .diagnostics-loading-state {
@@ -124,6 +127,9 @@
   color: var(--color-text-secondary);
   font-size: 0.9rem;
   line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .diagnostics-health-counts {
@@ -252,6 +258,9 @@
 .diagnostics-triage-item-desc {
   color: var(--color-text-secondary);
   font-size: 0.85rem;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 /* Scenario Grid */
@@ -379,6 +388,9 @@
   color: var(--color-text-secondary);
   font-size: 0.9rem;
   line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 .diagnostics-check-meta {
@@ -390,6 +402,9 @@
   border-radius: var(--radius-xs);
   word-break: break-all;
   align-self: flex-start;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 /* Status Badge */
