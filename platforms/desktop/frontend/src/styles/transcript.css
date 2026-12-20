@@ -604,7 +604,7 @@
   /* Relaxed reading height */
   word-wrap: break-word;
   font-variant-numeric: lining-nums;
-  /* Merriweather defaults to oldstyle figures; lining-nums keeps all digits at cap height */
+  /* Keep digits aligned at cap height across serif and humanist fonts */
   user-select: text;
   -webkit-user-select: text;
   cursor: text;

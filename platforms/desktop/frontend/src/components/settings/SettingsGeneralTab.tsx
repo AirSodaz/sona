@@ -1,9 +1,10 @@
 import { Languages, Stethoscope } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { APP_FONT_OPTIONS, normalizeAppFont, resolveAppFontStack } from '../../constants/appFonts';
 import { APP_LANGUAGE_OPTIONS } from '../../constants/appLanguages';
 import { useSetConfig, useUIConfig } from '../../stores/configStore';
-import type { AppLanguagePreference, AppLogLevel, UIConfig } from '../../types/config';
+import type { AppFont, AppLanguagePreference, AppLogLevel } from '../../types/config';
 import { APP_LOG_LEVELS, normalizeLogLevel } from '../../utils/logLevel';
 import { markSettingsPerf } from '../../utils/settingsPerf';
 import { Dropdown } from '../Dropdown';
@@ -22,19 +23,6 @@ interface SettingsGeneralTabProps {
   isVisible?: boolean;
   isPrewarming?: boolean;
   onOpenDiagnostics?: () => void;
-}
-
-type FontValue = NonNullable<UIConfig['font']>;
-
-function getFontFamily(fontValue: string): string {
-  switch (fontValue) {
-    case 'mono':
-      return 'monospace';
-    case 'serif':
-      return 'serif';
-    default:
-      return 'inherit';
-  }
 }
 
 export function SettingsGeneralTab({
@@ -138,33 +126,14 @@ export function SettingsGeneralTab({
           <div style={{ width: '240px' }}>
             <Dropdown
               id="settings-font"
-              value={font}
-              onChange={(value) => updateConfig({ font: value as FontValue })}
-              options={[
-                {
-                  value: 'system',
-                  label: t('settings.font_system'),
-                  style: { fontFamily: 'inherit' },
-                },
-                { value: 'serif', label: t('settings.font_serif'), style: { fontFamily: 'serif' } },
-                {
-                  value: 'sans',
-                  label: t('settings.font_sans'),
-                  style: { fontFamily: 'sans-serif' },
-                },
-                {
-                  value: 'mono',
-                  label: t('settings.font_mono'),
-                  style: { fontFamily: 'monospace' },
-                },
-                { value: 'arial', label: t('settings.font_arial'), style: { fontFamily: 'Arial' } },
-                {
-                  value: 'georgia',
-                  label: t('settings.font_georgia'),
-                  style: { fontFamily: 'Georgia' },
-                },
-              ]}
-              style={{ fontFamily: getFontFamily(font) }}
+              value={normalizeAppFont(font)}
+              onChange={(value) => updateConfig({ font: value as AppFont })}
+              options={APP_FONT_OPTIONS.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey, { defaultValue: option.defaultLabel }),
+                style: { fontFamily: option.stack },
+              }))}
+              style={{ fontFamily: resolveAppFontStack(font) }}
             />
           </div>
         </SettingsItem>

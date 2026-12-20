@@ -8,6 +8,7 @@
 
 import type {
   AppConfig as GeneratedAppConfig,
+  AppFont_Serialize as GeneratedAppFont,
   AppLanguagePreference as GeneratedAppLanguagePreference,
   AppLogLevel as GeneratedAppLogLevel,
 } from '../bindings';
@@ -19,6 +20,9 @@ import type { SpeakerProfile } from './speaker';
 // ---------------------------------------------------------------------------
 // UI preferences
 // ---------------------------------------------------------------------------
+
+/** Supported desktop UI/body font preset. */
+export type AppFont = GeneratedAppFont;
 
 /** Supported minimum log levels, from most verbose to least verbose. */
 export type AppLogLevel = GeneratedAppLogLevel;
@@ -47,7 +51,7 @@ export interface UIConfig {
   /** Application theme preference. */
   theme?: AppThemePreference;
   /** Font preference. */
-  font?: 'system' | 'serif' | 'sans' | 'mono' | 'arial' | 'georgia';
+  font?: AppFont;
   /** Whether to minimize to tray on exit. Default: true. */
   minimizeToTrayOnExit?: boolean;
   /** Whether to launch the application on system startup. Default: false. */

@@ -46,11 +46,12 @@ pub enum AppTheme {
 #[serde(rename_all = "lowercase")]
 pub enum AppFont {
     System,
-    Serif,
+    #[serde(alias = "arial")]
     Sans,
+    Rounded,
+    #[serde(alias = "georgia")]
+    Serif,
     Mono,
-    Arial,
-    Georgia,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 use serde_json::json;
 use sona_core::config::{
-    AppConfig, AppLanguagePreference, CURRENT_CONFIG_VERSION, DEFAULT_LLM_PROVIDER, default_config,
-    validate_app_config,
+    AppConfig, AppFont, AppLanguagePreference, CURRENT_CONFIG_VERSION, DEFAULT_LLM_PROVIDER,
+    default_config, validate_app_config,
 };
 use sona_core::config::{migrate_app_config, resolve_effective_config};
 use sona_core::llm::providers::find_llm_provider_by_id_or_alias;
@@ -76,6 +76,7 @@ fn current_config_migration_repairs_invalid_typed_scalar_fields() {
     let mut config = default_config();
     config["appLanguage"] = json!(42);
     config["theme"] = json!("neon");
+    config["font"] = json!("papyrus");
     config["captionWindowWidth"] = json!("wide");
     config["voiceTypingMode"] = json!("press");
     config["captionTranslationFontSize"] = json!("huge");
@@ -86,10 +87,39 @@ fn current_config_migration_repairs_invalid_typed_scalar_fields() {
     validate_app_config(&result.config).expect("migration output should match AppConfig");
     assert_eq!(result.config["appLanguage"], "auto");
     assert_eq!(result.config["theme"], "auto");
+    assert_eq!(result.config["font"], "system");
     assert_eq!(result.config["captionWindowWidth"], 800);
     assert_eq!(result.config["voiceTypingMode"], "hold");
     assert_eq!(result.config["captionTranslationFontSize"], 16);
     assert_eq!(result.config["captionTranslationFontColor"], "#4EC39D");
+}
+
+#[test]
+fn current_config_migration_maps_legacy_fonts_and_preserves_rounded() {
+    let mut arial = default_config();
+    arial["font"] = json!("arial");
+    let arial_result = migrate_app_config(Some(arial), "Default Rules".to_string());
+    validate_app_config(&arial_result.config).expect("arial migration should match AppConfig");
+    assert_eq!(arial_result.config["font"], "sans");
+
+    let mut georgia = default_config();
+    georgia["font"] = json!("georgia");
+    let georgia_result = migrate_app_config(Some(georgia), "Default Rules".to_string());
+    validate_app_config(&georgia_result.config).expect("georgia migration should match AppConfig");
+    assert_eq!(georgia_result.config["font"], "serif");
+
+    let mut rounded = default_config();
+    rounded["font"] = json!("rounded");
+    let rounded_result = migrate_app_config(Some(rounded), "Default Rules".to_string());
+    validate_app_config(&rounded_result.config).expect("rounded migration should match AppConfig");
+    assert_eq!(rounded_result.config["font"], "rounded");
+
+    let alias_sans: AppFont =
+        serde_json::from_value(json!("arial")).expect("arial alias should deserialize");
+    let alias_serif: AppFont =
+        serde_json::from_value(json!("georgia")).expect("georgia alias should deserialize");
+    assert_eq!(alias_sans, AppFont::Sans);
+    assert_eq!(alias_serif, AppFont::Serif);
 }
 
 #[test]

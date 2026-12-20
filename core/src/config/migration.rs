@@ -1183,16 +1183,25 @@ fn sanitize_typed_config_fields(config: &mut Value) {
         }
     }
 
+    if let Some(font) = config.get("font").and_then(Value::as_str) {
+        match font {
+            "arial" => {
+                config.insert("font".to_string(), json!("sans"));
+            }
+            "georgia" => {
+                config.insert("font".to_string(), json!("serif"));
+            }
+            _ => {}
+        }
+    }
+
     for (key, allowed) in [
         (
             "appLanguage",
             &["auto", "en", "zh", "zh-TW", "ja", "ko"][..],
         ),
         ("theme", &["auto", "light", "dark"][..]),
-        (
-            "font",
-            &["system", "serif", "sans", "mono", "arial", "georgia"][..],
-        ),
+        ("font", &["system", "sans", "rounded", "serif", "mono"][..]),
         ("logLevel", &["trace", "debug", "info", "warn", "error"][..]),
         ("projectsViewMode", &["list", "grid", "table"][..]),
         ("voiceTypingMode", &["hold", "toggle"][..]),
