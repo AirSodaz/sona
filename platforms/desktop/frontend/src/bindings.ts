@@ -155,7 +155,7 @@ export type AppConfig_Deserialize = {
 	configVersion?: number | null,
 	appLanguage?: AppLanguagePreference | null,
 	theme?: AppTheme_Deserialize | null,
-	font?: AppFont | null,
+	font?: AppFont_Deserialize | null,
 	minimizeToTrayOnExit?: boolean | null,
 	autoStart?: boolean | null,
 	silentStart?: boolean | null,
@@ -328,7 +328,7 @@ export type AppConfig_Serialize = {
 	configVersion?: number,
 	appLanguage?: AppLanguagePreference,
 	theme?: AppTheme_Serialize,
-	font?: AppFont,
+	font?: AppFont_Serialize,
 	minimizeToTrayOnExit?: boolean,
 	autoStart?: boolean,
 	silentStart?: boolean,
@@ -463,7 +463,11 @@ export type AppConfig_Serialize = {
 	activeMediaServerId?: string,
 };
 
-export type AppFont = "system" | "serif" | "sans" | "mono" | "arial" | "georgia";
+export type AppFont = AppFont_Serialize | AppFont_Deserialize;
+
+export type AppFont_Deserialize = "system" | "sans" | "arial" | "rounded" | "serif" | "georgia" | "mono";
+
+export type AppFont_Serialize = "system" | "sans" | "rounded" | "serif" | "mono";
 
 export type AppLanguagePreference = "auto" | "en" | "zh" | "zh-TW" | "ja" | "ko";
 
@@ -1294,7 +1298,7 @@ export type DesktopDeviceConfig = DesktopDeviceConfig_Serialize | DesktopDeviceC
 
 /**  Desktop-only device configuration (excludes secrets such as `httpServerApiKey`). */
 export type DesktopDeviceConfig_Deserialize = {
-	font?: AppFont,
+	font?: AppFont_Deserialize,
 	minimizeToTrayOnExit?: boolean,
 	autoStart?: boolean,
 	silentStart?: boolean,
@@ -1392,7 +1396,7 @@ export type DesktopDeviceConfig_Deserialize = {
 
 /**  Desktop-only device configuration (excludes secrets such as `httpServerApiKey`). */
 export type DesktopDeviceConfig_Serialize = {
-	font: AppFont,
+	font: AppFont_Serialize,
 	minimizeToTrayOnExit: boolean,
 	autoStart: boolean,
 	silentStart: boolean,
@@ -1481,7 +1485,7 @@ export type DesktopDeviceConfig_Serialize = {
 export type DesktopDevicePatch = DesktopDevicePatch_Serialize | DesktopDevicePatch_Deserialize;
 
 export type DesktopDevicePatch_Deserialize = {
-	font?: AppFont | null,
+	font?: AppFont_Deserialize | null,
 	minimizeToTrayOnExit?: boolean | null,
 	autoStart?: boolean | null,
 	silentStart?: boolean | null,
@@ -1578,7 +1582,7 @@ export type DesktopDevicePatch_Deserialize = {
 });
 
 export type DesktopDevicePatch_Serialize = {
-	font?: AppFont | null,
+	font?: AppFont_Serialize | null,
 	minimizeToTrayOnExit?: boolean | null,
 	autoStart?: boolean | null,
 	silentStart?: boolean | null,

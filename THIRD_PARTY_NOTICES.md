@@ -192,13 +192,9 @@ The following are the pinned registry packages in the non-test, non-build depend
 | com.google.zxing:core | 3.5.4 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=com.google.zxing%3Acore) |
 | org.rustls:rustls-platform-verifier | 0.2.0 | Apache-2.0 OR MIT | [Maven Central](https://central.sonatype.com/search?q=org.rustls%3Arustls-platform-verifier) |
 
-## Production-loaded Google Fonts
+## Production-loaded Fonts
 
-| Font family | Version or request | License | Upstream source or license |
-| --- | --- | --- | --- |
-| Inter | Google Fonts stylesheet in src/styles/index.css | OFL-1.1 | [Inter](https://fonts.google.com/specimen/Inter), [OFL-1.1](https://scripts.sil.org/OFL) |
-| Merriweather | Google Fonts stylesheet in src/styles/index.css | OFL-1.1 | [Merriweather](https://fonts.google.com/specimen/Merriweather), [OFL-1.1](https://scripts.sil.org/OFL) |
-| JetBrains Mono | Google Fonts stylesheet in src/styles/index.css | OFL-1.1 | [JetBrains Mono](https://fonts.google.com/specimen/JetBrains+Mono), [OFL-1.1](https://scripts.sil.org/OFL) |
+The desktop client uses system-installed font stacks and does not bundle or load remote Google Fonts.
 
 ## Maintenance
 
