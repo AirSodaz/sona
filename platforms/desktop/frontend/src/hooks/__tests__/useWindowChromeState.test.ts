@@ -5,7 +5,16 @@ const mocks = vi.hoisted(() => {
   let resizeCb: (() => void) | null = null;
   let focusCb: ((event: { payload: boolean }) => void) | null = null;
   let captionCb:
-    | ((event: { payload: { maximizeHovered: boolean; maximizePressed: boolean } }) => void)
+    | ((event: {
+        payload: {
+          minimizeHovered: boolean;
+          minimizePressed: boolean;
+          maximizeHovered: boolean;
+          maximizePressed: boolean;
+          closeHovered: boolean;
+          closePressed: boolean;
+        };
+      }) => void)
     | null = null;
   return {
     isMaximized: vi.fn().mockResolvedValue(false),
@@ -25,23 +34,36 @@ const mocks = vi.hoisted(() => {
           focusCb = null;
         };
       }),
-    listen: vi
-      .fn()
-      .mockImplementation(
-        async (
-          _event: string,
-          cb: (event: { payload: { maximizeHovered: boolean; maximizePressed: boolean } }) => void
-        ) => {
-          captionCb = cb;
-          return () => {
-            captionCb = null;
+    listen: vi.fn().mockImplementation(
+      async (
+        _event: string,
+        cb: (event: {
+          payload: {
+            minimizeHovered: boolean;
+            minimizePressed: boolean;
+            maximizeHovered: boolean;
+            maximizePressed: boolean;
+            closeHovered: boolean;
+            closePressed: boolean;
           };
-        }
-      ),
+        }) => void
+      ) => {
+        captionCb = cb;
+        return () => {
+          captionCb = null;
+        };
+      }
+    ),
     emitResize: () => resizeCb?.(),
     emitFocus: (focused: boolean) => focusCb?.({ payload: focused }),
-    emitCaptionState: (payload: { maximizeHovered: boolean; maximizePressed: boolean }) =>
-      captionCb?.({ payload }),
+    emitCaptionState: (payload: {
+      minimizeHovered: boolean;
+      minimizePressed: boolean;
+      maximizeHovered: boolean;
+      maximizePressed: boolean;
+      closeHovered: boolean;
+      closePressed: boolean;
+    }) => captionCb?.({ payload }),
   };
 });
 
@@ -91,14 +113,18 @@ describe('useWindowChromeState', () => {
       isMaximized: false,
       isFullscreen: false,
       isFocused: true,
+      minimizeHovered: false,
+      minimizePressed: false,
       maximizeHovered: false,
       maximizePressed: false,
+      closeHovered: false,
+      closePressed: false,
     });
     expect(document.documentElement.getAttribute('data-platform')).toBe('windows');
     expect(mocks.onResized).not.toHaveBeenCalled();
   });
 
-  it('syncs maximized, focus, and caption button state inside Tauri', async () => {
+  it('syncs maximized, focus, and all three caption button states inside Tauri', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     const { result } = renderHook(() => useWindowChromeState());
 
@@ -111,13 +137,20 @@ describe('useWindowChromeState', () => {
     mocks.isMaximized.mockResolvedValue(true);
     act(() => {
       mocks.emitResize();
-      mocks.emitCaptionState({ maximizeHovered: true, maximizePressed: true });
+      mocks.emitCaptionState({
+        minimizeHovered: true,
+        minimizePressed: false,
+        maximizeHovered: false,
+        maximizePressed: false,
+        closeHovered: false,
+        closePressed: true,
+      });
     });
 
     await waitFor(() => {
       expect(result.current.isMaximized).toBe(true);
-      expect(result.current.maximizeHovered).toBe(true);
-      expect(result.current.maximizePressed).toBe(true);
+      expect(result.current.minimizeHovered).toBe(true);
+      expect(result.current.closePressed).toBe(true);
     });
 
     act(() => {
@@ -125,8 +158,8 @@ describe('useWindowChromeState', () => {
     });
 
     expect(result.current.isFocused).toBe(false);
-    expect(result.current.maximizeHovered).toBe(false);
-    expect(result.current.maximizePressed).toBe(false);
+    expect(result.current.minimizeHovered).toBe(false);
+    expect(result.current.closePressed).toBe(false);
     expect(document.documentElement.getAttribute('data-window-focused')).toBe('false');
   });
 });

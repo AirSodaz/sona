@@ -6,6 +6,7 @@ import { useEscapeKey } from '../hooks/useEscapeKey';
 import { joinClassNames } from '../utils/classNames';
 import { getFocusableElements, isTopMostModal } from '../utils/focusUtils';
 import { ModalPortal } from './ModalPortal';
+import { ModalDragStrip } from './titlebar/ModalDragStrip';
 import { IconButton } from './ui/Button';
 
 export interface ModalProps {
@@ -262,12 +263,7 @@ export function Modal({
         data-modal-layer="shared-modal"
         onClick={handleOverlayClick}
       >
-        <div
-          className="modal-drag-strip"
-          data-tauri-drag-region
-          aria-hidden="true"
-          onClick={(event) => event.stopPropagation()}
-        />
+        <ModalDragStrip stopClickPropagation />
         <div
           ref={modalRef}
           className={joinClassNames(`shared-modal-shell shared-modal-${size}`, className)}

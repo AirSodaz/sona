@@ -1,11 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EMPTY_TITLEBAR_HIT_REGIONS } from '../../../hooks/useTitlebarHitRegions';
 
 const mocks = vi.hoisted(() => ({
   minimize: vi.fn().mockResolvedValue(undefined),
   toggleMaximize: vi.fn().mockResolvedValue(undefined),
   close: vi.fn().mockResolvedValue(undefined),
   setTitlebarHitRegions: vi.fn().mockResolvedValue(undefined),
+  showWindowSystemMenu: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -16,6 +18,7 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('../../../services/tauri/app', () => ({
   setTitlebarHitRegions: mocks.setTitlebarHitRegions,
+  showWindowSystemMenu: mocks.showWindowSystemMenu,
 }));
 
 vi.mock('../../../services/tauri/platform/windows', () => ({
@@ -46,13 +49,17 @@ describe('WindowControls', () => {
     expect(mocks.setTitlebarHitRegions).not.toHaveBeenCalled();
   });
 
-  it('renders controls on Windows and wires actions + maximize hit rect reporting', () => {
+  it('renders controls on Windows with native hover/pressed states and hit-region reporting', () => {
     const { unmount } = render(
       <WindowControls
         platform="windows"
         isMaximized={false}
-        maximizeHovered={true}
+        minimizeHovered={true}
+        minimizePressed={false}
+        maximizeHovered={false}
         maximizePressed={false}
+        closeHovered={false}
+        closePressed={true}
       />
     );
 
@@ -60,8 +67,12 @@ describe('WindowControls', () => {
     const maximizeBtn = screen.getByRole('button', { name: 'Maximize' });
     const closeBtn = screen.getByRole('button', { name: 'Close' });
 
-    expect(maximizeBtn.classList.contains('is-hovered')).toBe(true);
-    expect(maximizeBtn.classList.contains('is-pressed')).toBe(false);
+    expect(minimizeBtn.classList.contains('is-hovered')).toBe(true);
+    expect(maximizeBtn.classList.contains('is-hovered')).toBe(false);
+    expect(closeBtn.classList.contains('is-pressed')).toBe(true);
+    expect(minimizeBtn.getAttribute('title')).toBeNull();
+    expect(maximizeBtn.getAttribute('title')).toBeNull();
+    expect(closeBtn.getAttribute('title')).toBeNull();
     expect(mocks.setTitlebarHitRegions).toHaveBeenCalled();
 
     fireEvent.click(minimizeBtn);
@@ -72,11 +83,14 @@ describe('WindowControls', () => {
     expect(mocks.toggleMaximize).toHaveBeenCalledTimes(1);
     expect(mocks.close).toHaveBeenCalledTimes(1);
 
+    fireEvent.contextMenu(maximizeBtn, { screenX: 100, screenY: 20 });
+    expect(mocks.showWindowSystemMenu).toHaveBeenCalledWith(100, 20, undefined);
+
     unmount();
-    expect(mocks.setTitlebarHitRegions).toHaveBeenLastCalledWith(null);
+    expect(mocks.setTitlebarHitRegions).toHaveBeenLastCalledWith(EMPTY_TITLEBAR_HIT_REGIONS);
   });
 
-  it('shows Restore label when maximized and does not report Windows hit rects on Linux', () => {
+  it('shows Restore label when maximized and opens localized system menu on Linux', () => {
     render(
       <WindowControls
         platform="linux"
@@ -86,7 +100,36 @@ describe('WindowControls', () => {
       />
     );
 
-    expect(screen.getByRole('button', { name: 'Restore' })).toBeTruthy();
+    const minimizeBtn = screen.getByRole('button', { name: 'Minimize' });
+    const restoreBtn = screen.getByRole('button', { name: 'Restore' });
+    const closeBtn = screen.getByRole('button', { name: 'Close' });
+    expect(restoreBtn).toBeTruthy();
+    expect(minimizeBtn.getAttribute('title')).toBe('Minimize');
+    expect(restoreBtn.getAttribute('title')).toBe('Restore');
+    expect(closeBtn.getAttribute('title')).toBe('Close');
     expect(mocks.setTitlebarHitRegions).not.toHaveBeenCalled();
+
+    fireEvent.contextMenu(restoreBtn, { screenX: 50, screenY: 10 });
+    expect(mocks.showWindowSystemMenu).toHaveBeenCalledWith(50, 10, {
+      restore: 'Restore',
+      maximize: 'Maximize',
+      minimize: 'Minimize',
+      alwaysOnTop: 'Always on Top',
+      close: 'Close',
+    });
+  });
+
+  it('clears Windows hit regions when fullscreen', () => {
+    render(
+      <WindowControls
+        platform="windows"
+        isMaximized={false}
+        isFullscreen={true}
+        maximizeHovered={false}
+        maximizePressed={false}
+      />
+    );
+
+    expect(mocks.setTitlebarHitRegions).toHaveBeenCalledWith(EMPTY_TITLEBAR_HIT_REGIONS);
   });
 });

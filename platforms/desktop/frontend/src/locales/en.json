@@ -155,6 +155,7 @@
     "window_minimize": "Minimize",
     "window_maximize": "Maximize",
     "window_restore": "Restore",
+    "window_always_on_top": "Always on Top",
     "window_close": "Close",
     "mcp": {
       "listening": "MCP: Listening",

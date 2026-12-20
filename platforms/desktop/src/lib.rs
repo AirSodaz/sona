@@ -99,6 +99,12 @@ pub fn run_app() -> Result<(), tauri::Error> {
                 .build(),
         )
         .setup(crate::app::setup::init)
+        .on_menu_event(|app, event| {
+            #[cfg(target_os = "linux")]
+            crate::platform::system::handle_linux_system_menu_event(app, event.id.as_ref());
+            #[cfg(not(target_os = "linux"))]
+            let _ = (app, event);
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();

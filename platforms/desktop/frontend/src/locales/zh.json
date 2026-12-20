@@ -155,6 +155,7 @@
     "window_minimize": "最小化",
     "window_maximize": "最大化",
     "window_restore": "还原",
+    "window_always_on_top": "置顶",
     "window_close": "关闭",
     "mcp": {
       "listening": "MCP: 监听中",

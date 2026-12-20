@@ -155,6 +155,7 @@
     "window_minimize": "최소화",
     "window_maximize": "최대화",
     "window_restore": "이전 크기로 복원",
+    "window_always_on_top": "항상 위에 표시",
     "window_close": "닫기",
     "mcp": {
       "listening": "MCP: 대기 중",

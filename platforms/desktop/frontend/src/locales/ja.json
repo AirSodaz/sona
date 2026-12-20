@@ -155,6 +155,7 @@
     "window_minimize": "最小化",
     "window_maximize": "最大化",
     "window_restore": "元に戻す",
+    "window_always_on_top": "常に手前に表示",
     "window_close": "閉じる",
     "mcp": {
       "listening": "MCP: 待機中",

@@ -6,6 +6,7 @@ pub mod dialog;
 pub mod env;
 pub mod event;
 pub mod host;
+pub mod linux_chrome;
 pub mod paths;
 pub mod power;
 pub mod status;
@@ -13,8 +14,9 @@ pub mod time;
 pub mod windows_chrome;
 
 pub use host::*;
+pub use linux_chrome::handle_linux_system_menu_event;
 pub use power::SleepPreventionGuard;
 pub use windows_chrome::{
-    ResolvedTheme, TitlebarHitRect, apply_window_chrome, install_custom_frame, show_system_menu,
-    update_titlebar_hit_regions,
+    ResolvedTheme, SystemMenuLabels, TitlebarHitRect, TitlebarHitRegions, apply_window_chrome,
+    install_custom_frame, show_system_menu, update_titlebar_hit_regions,
 };

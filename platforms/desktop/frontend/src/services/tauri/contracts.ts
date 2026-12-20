@@ -348,12 +348,28 @@ type ManualTauriCommandContractMap = {
   };
   [TauriCommand.app.setTitlebarHitRegions]: {
     args: {
-      maximizeButton: { x: number; y: number; width: number; height: number } | null;
+      regions: {
+        minimizeButton: { x: number; y: number; width: number; height: number } | null;
+        maximizeButton: { x: number; y: number; width: number; height: number } | null;
+        closeButton: { x: number; y: number; width: number; height: number } | null;
+        captionRects: Array<{ x: number; y: number; width: number; height: number }>;
+        headerHeightPx: number | null;
+      };
     };
     result: undefined;
   };
   [TauriCommand.app.showWindowSystemMenu]: {
-    args: { x: number; y: number };
+    args: {
+      x: number;
+      y: number;
+      labels?: {
+        restore?: string;
+        maximize?: string;
+        minimize?: string;
+        alwaysOnTop?: string;
+        close?: string;
+      };
+    };
     result: undefined;
   };
   [TauriCommand.app.checkMediaFormats]: {

@@ -138,13 +138,21 @@ html[data-window-focused="false"] .window-control-btn {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--color-accent-primary) 35%, transparent);
 }
 
-.window-control-btn--close:hover {
+html[data-window-fullscreen="true"] .window-controls,
+html[data-window-fullscreen="true"] .window-controls-spacer,
+html[data-window-fullscreen="true"] .header-window-divider {
+  display: none;
+}
+
+.window-control-btn--close:hover,
+.window-control-btn--close.is-hovered {
   background: #c42b1c;
   color: #ffffff;
   opacity: 1;
 }
 
-.window-control-btn--close:active {
+.window-control-btn--close:active,
+.window-control-btn--close.is-pressed {
   background: #a52216;
   color: #ffffff;
   opacity: 1;
@@ -160,10 +168,18 @@ html[data-window-focused="false"] .window-control-btn {
   z-index: 1;
 }
 
+html[data-window-fullscreen="true"] .modal-drag-strip {
+  right: 0;
+}
+
 html[data-platform="macos"] .modal-drag-strip {
-  left: 78px;
+  left: 0;
   right: 0;
   height: var(--titlebar-height);
+}
+
+html[data-platform="macos"]:not([data-window-fullscreen="true"]) .modal-drag-strip {
+  left: 78px;
 }
 
 /* Tighter popover offset to match 48px integrated header. */

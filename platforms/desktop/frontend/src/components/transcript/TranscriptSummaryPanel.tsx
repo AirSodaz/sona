@@ -15,6 +15,7 @@ import { getSummaryTemplateOptions, resolveSummaryTemplate } from '../../utils/s
 import { Dropdown } from '../Dropdown';
 import { ProcessingIcon, SummaryIcon, XIcon } from '../Icons';
 import { ModalPortal } from '../ModalPortal';
+import { ModalDragStrip } from '../titlebar/ModalDragStrip';
 import { Button, IconButton } from '../ui/Button';
 
 interface TranscriptSummaryPanelProps {
@@ -296,12 +297,7 @@ export function TranscriptSummaryPanel({
         }}
         style={{ zIndex: 2000 }}
       >
-        <div
-          className="modal-drag-strip"
-          data-tauri-drag-region
-          aria-hidden="true"
-          onClick={(event) => event.stopPropagation()}
-        />
+        <ModalDragStrip stopClickPropagation />
         <div
           ref={modalRef}
           className="dialog-modal transcript-summary-modal"
