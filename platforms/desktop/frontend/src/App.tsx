@@ -15,6 +15,7 @@ import { TabNavigation } from './components/TabNavigation';
 import { TranscriptionOptions } from './components/TranscriptionOptions';
 import { WindowControls } from './components/titlebar/WindowControls';
 import { WindowResizeHandles } from './components/titlebar/WindowResizeHandles';
+import { openWindowSystemMenu } from './components/titlebar/windowSystemMenu';
 import { ToolsView } from './components/tools/ToolsView';
 import { TranscriptWorkbench } from './components/transcript/TranscriptWorkbench';
 import { IconButton } from './components/ui/Button';
@@ -31,7 +32,6 @@ import { useWindowChromeState } from './hooks/useWindowChromeState';
 import { captionWindowService } from './services/captionWindowService';
 import { diagnosticsService } from './services/diagnosticsService';
 import { buildLlmConfigPatch, createLlmSettings } from './services/llm/state';
-import { showWindowSystemMenu } from './services/tauri/app';
 import { useBatchQueueStore } from './stores/batchQueueStore';
 import { useConfigStore, useLlmAssistantConfig, useSetConfig } from './stores/configStore';
 import { useOnboardingStore } from './stores/onboardingStore';
@@ -278,7 +278,7 @@ function App(): React.JSX.Element | null {
   const isToolsMode = mode === 'tools';
 
   const handleHeaderContextMenu = (event: React.MouseEvent<HTMLElement>) => {
-    if (windowChrome.platform !== 'windows') {
+    if (windowChrome.platform === 'macos') {
       return;
     }
     const target = event.target as HTMLElement | null;
@@ -286,7 +286,7 @@ function App(): React.JSX.Element | null {
       return;
     }
     event.preventDefault();
-    void showWindowSystemMenu(Math.round(event.screenX), Math.round(event.screenY)).catch(() => {});
+    openWindowSystemMenu(event.screenX, event.screenY, t, windowChrome.platform);
   };
 
   const appMainClassName = [
@@ -464,8 +464,13 @@ function App(): React.JSX.Element | null {
       <WindowControls
         platform={windowChrome.platform}
         isMaximized={windowChrome.isMaximized}
+        isFullscreen={windowChrome.isFullscreen}
+        minimizeHovered={windowChrome.minimizeHovered}
+        minimizePressed={windowChrome.minimizePressed}
         maximizeHovered={windowChrome.maximizeHovered}
         maximizePressed={windowChrome.maximizePressed}
+        closeHovered={windowChrome.closeHovered}
+        closePressed={windowChrome.closePressed}
       />
       <WindowResizeHandles
         visible={

@@ -24,6 +24,7 @@ import {
   SETTINGS_TAB_GROUPS,
   SETTINGS_TABS,
 } from './settings/settingsLoaders';
+import { ModalDragStrip } from './titlebar/ModalDragStrip';
 import './settings/Settings.css';
 import type { ToolId } from '../types/tools';
 import type { LlmProvider } from '../types/transcript';
@@ -852,12 +853,7 @@ export function Settings({
 
   return (
     <div className="settings-overlay" onClick={onClose}>
-      <div
-        className="modal-drag-strip"
-        data-tauri-drag-region
-        aria-hidden="true"
-        onClick={(event) => event.stopPropagation()}
-      />
+      <ModalDragStrip stopClickPropagation />
       {settingsModal}
     </div>
   );

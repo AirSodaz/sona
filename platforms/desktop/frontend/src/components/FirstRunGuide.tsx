@@ -5,6 +5,7 @@ import type { OnboardingStep } from '../types/onboarding';
 import { Dropdown } from './Dropdown';
 import { CheckIcon, DownloadIcon } from './Icons';
 import { LanguageBadges } from './LanguageBadges';
+import { ModalDragStrip } from './titlebar/ModalDragStrip';
 import { Button } from './ui/Button';
 
 type OnboardingTranslate = (key: string) => string;
@@ -149,7 +150,7 @@ export function FirstRunGuide(): React.JSX.Element | null {
 
   return (
     <div className="welcome-screen" role="dialog" aria-label={t('first_run.title')}>
-      <div className="modal-drag-strip" data-tauri-drag-region aria-hidden="true" />
+      <ModalDragStrip />
       {/* Left: Brand panel */}
       <div className="welcome-brand">
         <div className="welcome-brand-content">

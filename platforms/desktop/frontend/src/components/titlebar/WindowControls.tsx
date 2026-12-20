@@ -1,15 +1,27 @@
 import type React from 'react';
-import { useCallback, useEffect, useRef } from 'react';
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { setTitlebarHitRegions } from '../../services/tauri/app';
+import { useTitlebarHitRegions } from '../../hooks/useTitlebarHitRegions';
 import { getCurrentWindow } from '../../services/tauri/platform/windows';
 import type { DesktopPlatform } from '../../utils/platform';
+import { openWindowSystemMenu } from './windowSystemMenu';
 
 interface WindowControlsProps {
   platform: DesktopPlatform;
   isMaximized: boolean;
+  isFullscreen?: boolean;
+  minimizeHovered?: boolean;
+  minimizePressed?: boolean;
   maximizeHovered: boolean;
   maximizePressed: boolean;
+  closeHovered?: boolean;
+  closePressed?: boolean;
+}
+
+function buildButtonClassName(baseClass: string, hovered: boolean, pressed: boolean): string {
+  return ['window-control-btn', baseClass, hovered ? 'is-hovered' : '', pressed ? 'is-pressed' : '']
+    .filter(Boolean)
+    .join(' ');
 }
 
 /**
@@ -23,59 +35,27 @@ interface WindowControlsProps {
 export function WindowControls({
   platform,
   isMaximized,
+  isFullscreen = false,
+  minimizeHovered = false,
+  minimizePressed = false,
   maximizeHovered,
   maximizePressed,
+  closeHovered = false,
+  closePressed = false,
 }: WindowControlsProps): React.JSX.Element | null {
   const { t } = useTranslation();
+  const minimizeButtonRef = useRef<HTMLButtonElement | null>(null);
   const maximizeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  const reportMaximizeRect = useCallback(() => {
-    if (platform !== 'windows') {
-      return;
-    }
-    const button = maximizeButtonRef.current;
-    if (!button) {
-      void setTitlebarHitRegions(null).catch(() => {});
-      return;
-    }
-    const rect = button.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const x = Math.round(rect.left * dpr);
-    const y = Math.round(rect.top * dpr);
-    const right = Math.round(rect.right * dpr);
-    const bottom = Math.round(rect.bottom * dpr);
-    void setTitlebarHitRegions({
-      x,
-      y,
-      width: Math.max(0, right - x),
-      height: Math.max(0, bottom - y),
-    }).catch(() => {});
-  }, [platform]);
-
-  useEffect(() => {
-    if (platform !== 'windows') {
-      return;
-    }
-
-    reportMaximizeRect();
-    const rafId = window.requestAnimationFrame(reportMaximizeRect);
-
-    const button = maximizeButtonRef.current;
-    let observer: ResizeObserver | null = null;
-    if (button && typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(reportMaximizeRect);
-      observer.observe(button);
-    }
-
-    window.addEventListener('resize', reportMaximizeRect);
-
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', reportMaximizeRect);
-      observer?.disconnect();
-      void setTitlebarHitRegions(null).catch(() => {});
-    };
-  }, [platform, reportMaximizeRect]);
+  useTitlebarHitRegions({
+    platform,
+    isFullscreen,
+    isMaximized,
+    minimizeButtonRef,
+    maximizeButtonRef,
+    closeButtonRef,
+  });
 
   if (platform === 'macos') {
     return null;
@@ -100,25 +80,33 @@ export function WindowControls({
       .catch(() => {});
   };
 
+  const handleContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openWindowSystemMenu(event.screenX, event.screenY, t, platform);
+  };
+
+  const minimizeLabel = t('header.window_minimize', { defaultValue: 'Minimize' });
   const maximizeLabel = isMaximized
     ? t('header.window_restore', { defaultValue: 'Restore' })
     : t('header.window_maximize', { defaultValue: 'Maximize' });
-
-  const maximizeClassName = [
-    'window-control-btn',
-    'window-control-btn--maximize',
-    maximizeHovered ? 'is-hovered' : '',
-    maximizePressed ? 'is-pressed' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const closeLabel = t('header.window_close', { defaultValue: 'Close' });
 
   return (
-    <div className="window-controls" data-tauri-drag-region="false">
+    <div
+      className="window-controls"
+      data-tauri-drag-region="false"
+      onContextMenu={handleContextMenu}
+    >
       <button
+        ref={minimizeButtonRef}
         type="button"
-        className="window-control-btn window-control-btn--minimize"
-        aria-label={t('header.window_minimize', { defaultValue: 'Minimize' })}
+        className={buildButtonClassName(
+          'window-control-btn--minimize',
+          minimizeHovered,
+          minimizePressed
+        )}
+        aria-label={minimizeLabel}
         onClick={handleMinimize}
         data-tauri-drag-region="false"
       >
@@ -129,7 +117,11 @@ export function WindowControls({
       <button
         ref={maximizeButtonRef}
         type="button"
-        className={maximizeClassName}
+        className={buildButtonClassName(
+          'window-control-btn--maximize',
+          maximizeHovered,
+          maximizePressed
+        )}
         aria-label={maximizeLabel}
         onClick={handleToggleMaximize}
         data-tauri-drag-region="false"
@@ -162,9 +154,10 @@ export function WindowControls({
         )}
       </button>
       <button
+        ref={closeButtonRef}
         type="button"
-        className="window-control-btn window-control-btn--close"
-        aria-label={t('header.window_close', { defaultValue: 'Close' })}
+        className={buildButtonClassName('window-control-btn--close', closeHovered, closePressed)}
+        aria-label={closeLabel}
         onClick={handleClose}
         data-tauri-drag-region="false"
       >

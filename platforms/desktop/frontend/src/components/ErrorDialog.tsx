@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useErrorDialogStore } from '../stores/errorDialogStore';
+import { ModalDragStrip } from './titlebar/ModalDragStrip';
 import { Button } from './ui/Button';
 
 /**
@@ -82,12 +83,7 @@ export function ErrorDialog(): React.JSX.Element | null {
 
   return (
     <div className="settings-overlay" style={{ zIndex: 2001 }}>
-      <div
-        className="modal-drag-strip"
-        data-tauri-drag-region
-        aria-hidden="true"
-        onClick={(event) => event.stopPropagation()}
-      />
+      <ModalDragStrip stopClickPropagation />
       <div
         ref={modalRef}
         className="dialog-modal"

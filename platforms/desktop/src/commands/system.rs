@@ -146,28 +146,38 @@ pub fn set_window_theme(
 }
 
 /// Updates the physical-pixel hit regions reported by the frontend title bar
-/// (currently the maximize button rect used for native Windows 11 Snap Layouts).
+/// (caption drag rects and minimize/maximize/close button rects for native
+/// Windows hit-testing and Windows 11 Snap Layouts).
 #[tauri::command]
 pub fn set_titlebar_hit_regions(
     app: AppHandle,
-    maximize_button: Option<crate::platform::system::TitlebarHitRect>,
+    regions: crate::platform::system::TitlebarHitRegions,
 ) -> Result<(), String> {
     let Some(window) = app.get_webview_window(crate::app::window::MAIN_WINDOW_LABEL) else {
         return Ok(());
     };
 
-    crate::platform::system::update_titlebar_hit_regions(&window, maximize_button)
+    crate::platform::system::update_titlebar_hit_regions(&window, regions)
 }
 
-/// Opens the native OS system menu for the main window at the given screen
-/// coordinates (Windows only; no-op on other platforms).
+/// Opens the native OS system menu for the main window at the current pointer
+/// position (`x`/`y` serve as fallback coordinates on Windows; Linux uses the
+/// current pointer position via GTK popup menu).
+///
+/// Declared `async` so Tauri dispatches it off the webview IPC callback stack
+/// before scheduling the modal native menu onto the UI event loop.
 #[tauri::command]
-pub fn show_window_system_menu(app: AppHandle, x: i32, y: i32) -> Result<(), String> {
+pub async fn show_window_system_menu(
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    labels: Option<crate::platform::system::SystemMenuLabels>,
+) -> Result<(), String> {
     let Some(window) = app.get_webview_window(crate::app::window::MAIN_WINDOW_LABEL) else {
         return Ok(());
     };
 
-    crate::platform::system::show_system_menu(&window, x, y)
+    crate::platform::system::show_system_menu(&window, x, y, labels.as_ref())
 }
 
 #[tauri::command]

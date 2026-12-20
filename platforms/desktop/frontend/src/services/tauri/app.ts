@@ -258,18 +258,40 @@ export interface TitlebarHitRect {
   height: number;
 }
 
-/**
- * Reports the main window's physical-pixel maximize button rect so Windows can
- * return `HTMAXBUTTON` for native Windows 11 Snap Layouts.
- */
-export async function setTitlebarHitRegions(maximizeButton: TitlebarHitRect | null): Promise<void> {
-  await invokeTauri(TauriCommand.app.setTitlebarHitRegions, { maximizeButton });
+export interface TitlebarHitRegions {
+  minimizeButton: TitlebarHitRect | null;
+  maximizeButton: TitlebarHitRect | null;
+  closeButton: TitlebarHitRect | null;
+  captionRects: TitlebarHitRect[];
+  headerHeightPx: number | null;
+}
+
+export interface SystemMenuLabels {
+  restore?: string;
+  maximize?: string;
+  minimize?: string;
+  alwaysOnTop?: string;
+  close?: string;
 }
 
 /**
- * Opens the native OS system menu for the main window at the given screen
- * coordinates (Windows only; no-op on other platforms).
+ * Reports the main window's physical-pixel caption and window-control button
+ * rects so Windows can serve native `HTCAPTION`, `HTMINBUTTON`, `HTMAXBUTTON`,
+ * and `HTCLOSE` hit-testing (including Windows 11 Snap Layouts).
  */
-export async function showWindowSystemMenu(x: number, y: number): Promise<void> {
-  await invokeTauri(TauriCommand.app.showWindowSystemMenu, { x, y });
+export async function setTitlebarHitRegions(regions: TitlebarHitRegions): Promise<void> {
+  await invokeTauri(TauriCommand.app.setTitlebarHitRegions, { regions });
+}
+
+/**
+ * Opens the native OS system menu for the main window at the current pointer
+ * position (`x`/`y` serve as fallback coordinates on Windows; Linux pops up a
+ * GTK menu at the pointer).
+ */
+export async function showWindowSystemMenu(
+  x: number,
+  y: number,
+  labels?: SystemMenuLabels
+): Promise<void> {
+  await invokeTauri(TauriCommand.app.showWindowSystemMenu, { x, y, labels });
 }

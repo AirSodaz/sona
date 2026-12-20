@@ -1,27 +1,43 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { TauriEvent } from '../services/tauri/events';
 import { listen } from '../services/tauri/platform/events';
 import { getCurrentWindow } from '../services/tauri/platform/windows';
 import { type DesktopPlatform, getDesktopPlatform } from '../utils/platform';
 
 export interface CaptionButtonState {
+  minimizeHovered: boolean;
+  minimizePressed: boolean;
   maximizeHovered: boolean;
   maximizePressed: boolean;
+  closeHovered: boolean;
+  closePressed: boolean;
 }
 
-export interface WindowChromeState {
+interface CaptionButtonStateEventPayload extends CaptionButtonState {
+  windowActive?: boolean;
+}
+
+export interface WindowChromeState extends CaptionButtonState {
   platform: DesktopPlatform;
   isMaximized: boolean;
   isFullscreen: boolean;
   isFocused: boolean;
-  maximizeHovered: boolean;
-  maximizePressed: boolean;
 }
+
+const EMPTY_CAPTION_BUTTON_STATE: CaptionButtonState = {
+  minimizeHovered: false,
+  minimizePressed: false,
+  maximizeHovered: false,
+  maximizePressed: false,
+  closeHovered: false,
+  closePressed: false,
+};
 
 /**
  * Tracks native window chrome state (maximized, fullscreen, focused, and
- * Windows native `HTMAXBUTTON` hover/press feedback) and mirrors key flags to
- * `document.documentElement` data attributes for CSS styling.
+ * Windows native `HTMINBUTTON`/`HTMAXBUTTON`/`HTCLOSE` hover/press feedback)
+ * and mirrors key flags to `document.documentElement` data attributes for CSS
+ * styling.
  *
  * Gracefully degrades to static defaults when running outside a Tauri host
  * (for example, Vite/Playwright browser tests).
@@ -31,10 +47,9 @@ export function useWindowChromeState(): WindowChromeState {
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isFocused, setIsFocused] = useState(true);
-  const [captionButtonState, setCaptionButtonState] = useState<CaptionButtonState>({
-    maximizeHovered: false,
-    maximizePressed: false,
-  });
+  const [captionButtonState, setCaptionButtonState] = useState<CaptionButtonState>(
+    EMPTY_CAPTION_BUTTON_STATE
+  );
 
   useEffect(() => {
     let disposed = false;
@@ -70,17 +85,34 @@ export function useWindowChromeState(): WindowChromeState {
       }
     };
 
+    let hasAuthoritativeFocusUpdate = false;
+
     const syncFocusState = async () => {
       if (!appWindow) return;
       try {
-        const focused = await appWindow.isFocused();
-        if (!disposed) {
+        // On Windows, WebView2's child HWND claims keyboard focus immediately on
+        // launch, which makes tao's outer-HWND `isFocused()` return `false` even
+        // when the window is visibly foreground. Treat an already-focused DOM
+        // document as focused until a live OS focus/activation event arrives.
+        const focused = (await appWindow.isFocused()) || document.hasFocus();
+        if (!disposed && !hasAuthoritativeFocusUpdate) {
           setIsFocused(focused);
         }
       } catch {
         // Ignore transient errors during window teardown or browser mocks.
       }
     };
+
+    const handleDomFocus = () => {
+      if (!disposed) {
+        hasAuthoritativeFocusUpdate = true;
+        setIsFocused(true);
+      }
+    };
+    window.addEventListener('focus', handleDomFocus);
+    unlisteners.push(() => {
+      window.removeEventListener('focus', handleDomFocus);
+    });
 
     void syncGeometryState();
     void syncFocusState();
@@ -101,9 +133,10 @@ export function useWindowChromeState(): WindowChromeState {
     void appWindow
       .onFocusChanged(({ payload: focused }) => {
         if (!disposed) {
+          hasAuthoritativeFocusUpdate = true;
           setIsFocused(focused);
           if (!focused) {
-            setCaptionButtonState({ maximizeHovered: false, maximizePressed: false });
+            setCaptionButtonState(EMPTY_CAPTION_BUTTON_STATE);
           }
         }
       })
@@ -117,11 +150,19 @@ export function useWindowChromeState(): WindowChromeState {
       .catch(() => {});
 
     if (platform === 'windows') {
-      void listen<CaptionButtonState>(TauriEvent.window.captionButtonState, (event) => {
+      void listen<CaptionButtonStateEventPayload>(TauriEvent.window.captionButtonState, (event) => {
         if (!disposed && event.payload) {
+          if (typeof event.payload.windowActive === 'boolean') {
+            hasAuthoritativeFocusUpdate = true;
+            setIsFocused(event.payload.windowActive);
+          }
           setCaptionButtonState({
+            minimizeHovered: Boolean(event.payload.minimizeHovered),
+            minimizePressed: Boolean(event.payload.minimizePressed),
             maximizeHovered: Boolean(event.payload.maximizeHovered),
             maximizePressed: Boolean(event.payload.maximizePressed),
+            closeHovered: Boolean(event.payload.closeHovered),
+            closePressed: Boolean(event.payload.closePressed),
           });
         }
       })
@@ -147,7 +188,7 @@ export function useWindowChromeState(): WindowChromeState {
     };
   }, [platform]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-platform', platform);
     root.setAttribute('data-window-maximized', String(isMaximized));
@@ -160,7 +201,6 @@ export function useWindowChromeState(): WindowChromeState {
     isMaximized,
     isFullscreen,
     isFocused,
-    maximizeHovered: captionButtonState.maximizeHovered,
-    maximizePressed: captionButtonState.maximizePressed,
+    ...captionButtonState,
   };
 }

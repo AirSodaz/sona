@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { joinClassNames } from '../utils/classNames';
 import { ModalPortal } from './ModalPortal';
+import { ModalDragStrip } from './titlebar/ModalDragStrip';
 import { IconButton } from './ui/Button';
 
 import './PanelModal.css';
@@ -98,12 +99,7 @@ export function PanelModal({
         )}
         onClick={onClose}
       >
-        <div
-          className="modal-drag-strip"
-          data-tauri-drag-region
-          aria-hidden="true"
-          onClick={(event) => event.stopPropagation()}
-        />
+        <ModalDragStrip stopClickPropagation />
         <div
           ref={internalRef}
           className={joinClassNames('panel-modal-shell', `panel-modal-size-${size}`, className)}
