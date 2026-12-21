@@ -7,14 +7,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -23,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.LocalModelModeFilter
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaSearchField
 import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.recording.AsrMode
@@ -119,33 +114,6 @@ internal fun LocalModelFilterSheet(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            OutlinedTextField(
-                value = criteria.query,
-                onValueChange = { onCriteriaChanged(criteria.copy(query = it)) },
-                placeholder = { Text(stringResource(R.string.local_model_filter_search_placeholder)) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                    )
-                },
-                trailingIcon = if (criteria.query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { onCriteriaChanged(criteria.copy(query = "")) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = stringResource(R.string.action_cancel),
-                            )
-                        }
-                    }
-                } else {
-                    null
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SonaSheetSectionLabel(title = stringResource(R.string.local_model_filter_mode_label))
                 FlowRow(
@@ -189,6 +157,13 @@ internal fun LocalModelFilterSheet(
                     }
                 }
             }
+
+            SonaSearchField(
+                value = criteria.query,
+                onValueChange = { onCriteriaChanged(criteria.copy(query = it)) },
+                placeholder = stringResource(R.string.local_model_filter_search_placeholder),
+                floating = false,
+            )
         }
     }
 }

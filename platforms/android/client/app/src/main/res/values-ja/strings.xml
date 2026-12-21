@@ -406,6 +406,7 @@
     <string name="history_sort_duration_desc">長い順</string>
     <string name="history_sort_duration_asc">短い順</string>
     <string name="history_sort_title_asc">タイトル順</string>
+    <string name="action_search">検索</string>
     <string name="action_clear_search">検索を消去</string>
     <string name="action_more_options">その他のオプション</string>
     <string name="snapshot_reason_polish">AI 推敲</string>

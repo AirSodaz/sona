@@ -3,7 +3,6 @@ package com.sona.android.app.feature.recording
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -14,7 +13,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,24 +23,19 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.bootstrap.SonaBootstrapUiState
 import com.sona.android.app.feature.settings.OnlineModelsUiState
 import com.sona.android.app.feature.settings.RecognitionSettingsUiState
 import com.sona.android.app.feature.settings.onlineProviderDisplayName
-import com.sona.android.app.ui.liquid.LiquidPressCard
+import com.sona.android.app.ui.liquid.SonaLiquidSheetDefaults
+import com.sona.android.app.ui.liquid.SonaSheetOptionCard
+import com.sona.android.app.ui.liquid.SonaSheetOptionDefaults
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.liquidPressFeedback
-import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 
@@ -142,6 +135,7 @@ internal fun LiveEngineSelectorSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
         title = stringResource(R.string.recognition_live_model),
+        bodyHorizontalPadding = 0.dp,
         footer = {
             OutlinedButton(
                 onClick = onOpenRecognitionSettings,
@@ -161,13 +155,17 @@ internal fun LiveEngineSelectorSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .selectableGroup(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .selectableGroup()
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
             localStreamingModels.forEach { model ->
                 val selection = AsrModelSelection.Local(model.id)
                 val selected = current == selection
-                EngineOptionRow(
+                SonaSheetOptionCard(
                     title = model.displayName,
                     subtitle = model.config.modelType,
                     selected = selected,
@@ -186,7 +184,7 @@ internal fun LiveEngineSelectorSheet(
                 } else {
                     "$providerTitle · ${option.modelDisplayName}"
                 }
-                EngineOptionRow(
+                SonaSheetOptionCard(
                     title = title,
                     subtitle = if (option.modelId.isNullOrBlank()) statusLabel else "${option.modelId} · $statusLabel",
                     selected = option.selected,
@@ -197,66 +195,6 @@ internal fun LiveEngineSelectorSheet(
                             onOpenOnlineProvider(option.providerId)
                         }
                     },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EngineOptionRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LiquidPressCard(
-        onClick = onClick,
-        modifier = modifier.semantics {
-            role = Role.RadioButton
-            this.selected = selected
-        },
-        shape = RoundedCornerShape(18.dp),
-        containerColor = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            raisedSonaSurfaceColor()
-        },
-        pressedScale = 0.98f,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
         }

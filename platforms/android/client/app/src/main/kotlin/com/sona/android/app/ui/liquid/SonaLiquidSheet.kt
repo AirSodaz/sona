@@ -17,12 +17,13 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,26 +33,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -65,7 +61,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -84,12 +79,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -171,6 +166,8 @@ fun SonaSnapSheet(
     leadingBadge: (@Composable () -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     footer: (@Composable ColumnScope.(dismissWithAnimation: () -> Unit) -> Unit)? = null,
+    floatingFooter: (@Composable BoxScope.(dismissWithAnimation: () -> Unit) -> Unit)? = null,
+    bodyHorizontalPadding: Dp = SonaLiquidSheetDefaults.ContentHorizontalPadding,
     detents: List<Float> = SonaSheetSpec.DEFAULT_DETENTS,
     fitsContent: Boolean = true,
     dismissible: Boolean = true,
@@ -247,6 +244,8 @@ fun SonaSnapSheet(
             leadingBadge = leadingBadge,
             trailingAction = trailingAction,
             footer = footer,
+            floatingFooter = floatingFooter,
+            bodyHorizontalPadding = bodyHorizontalPadding,
             detents = detents,
             fitsContent = fitsContent,
             dismissible = currentDismissible,
@@ -263,6 +262,8 @@ private fun SonaSnapSheetViewport(
     leadingBadge: (@Composable () -> Unit)?,
     trailingAction: (@Composable () -> Unit)?,
     footer: (@Composable ColumnScope.(dismissWithAnimation: () -> Unit) -> Unit)?,
+    floatingFooter: (@Composable BoxScope.(dismissWithAnimation: () -> Unit) -> Unit)?,
+    bodyHorizontalPadding: Dp,
     detents: List<Float>,
     fitsContent: Boolean,
     dismissible: Boolean,
@@ -853,12 +854,14 @@ private fun SonaSnapSheetViewport(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(
-                                        horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
-                                    )
+                                    .padding(horizontal = bodyHorizontalPadding)
                                     .padding(
                                         top = 4.dp,
-                                        bottom = if (footer != null) 12.dp else 20.dp,
+                                        bottom = when {
+                                            floatingFooter != null && footer == null -> 0.dp
+                                            footer != null -> 12.dp
+                                            else -> 20.dp
+                                        },
                                     ),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
@@ -911,6 +914,30 @@ private fun SonaSnapSheetViewport(
                             } else {
                                 Spacer(Modifier.size(0.dp))
                             }
+
+                            // Slot 4: Optional floating bottom overlay bar (prism_ui FloatingFootBar)
+                            if (floatingFooter != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer {
+                                            translationY = -placement.overhangLiftPx
+                                        }
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    sheetSurfaceColor.copy(alpha = 0f),
+                                                    sheetSurfaceColor.copy(alpha = 0.72f),
+                                                    sheetSurfaceColor.copy(alpha = 0.94f),
+                                                ),
+                                            ),
+                                        ),
+                                ) {
+                                    floatingFooter(dismissSimple)
+                                }
+                            } else {
+                                Spacer(Modifier.size(0.dp))
+                            }
                         },
                     ) { measurables, constraints ->
                         val width = constraints.maxWidth
@@ -920,6 +947,11 @@ private fun SonaSnapSheetViewport(
                             widthConstraints.copy(maxHeight = peakMaxPx.roundToInt().coerceAtLeast(0)),
                         )
                         val footerPlaceable = measurables[3].measure(
+                            widthConstraints.copy(
+                                maxHeight = (peakMaxPx * 0.45f).roundToInt().coerceAtLeast(0),
+                            ),
+                        )
+                        val floatingFooterPlaceable = measurables[4].measure(
                             widthConstraints.copy(
                                 maxHeight = (peakMaxPx * 0.45f).roundToInt().coerceAtLeast(0),
                             ),
@@ -950,7 +982,8 @@ private fun SonaSnapSheetViewport(
                             ),
                         )
 
-                        val measuredTotal = (chromeHeight + bodyPlaceable.height).toFloat()
+                        val measuredBodyHeight = max(bodyPlaceable.height, floatingFooterPlaceable.height)
+                        val measuredTotal = (chromeHeight + measuredBodyHeight).toFloat()
                         val fillsRoom = bodyMaxH > 0 && bodyPlaceable.height >= bodyMaxH
                         val nextNatural = when {
                             !fitsContent -> Float.POSITIVE_INFINITY
@@ -970,16 +1003,23 @@ private fun SonaSnapSheetViewport(
                         val contentLayoutHeight = visualTargetHeight
                             .roundToInt()
                             .coerceIn(
-                                minimumValue = chromeHeight.coerceAtMost(peakMaxPx.roundToInt().coerceAtLeast(0)),
+                                minimumValue = (chromeHeight + floatingFooterPlaceable.height)
+                                    .coerceAtMost(peakMaxPx.roundToInt().coerceAtLeast(0)),
                                 maximumValue = peakMaxPx.roundToInt().coerceAtLeast(chromeHeight),
                             )
                         val totalLayoutHeight = contentLayoutHeight + internalBottomExtensionPx
 
                         layout(width, totalLayoutHeight) {
-                            // Place body behind header/footer so fade scrim and sticky footer overlay cleanly.
+                            // Place body behind header/footer so fade scrim and floating/sticky footers overlay cleanly.
                             bodyPlaceable.placeRelative(0, headerPlaceable.height)
                             fadePlaceable.placeRelative(0, headerPlaceable.height)
                             headerPlaceable.placeRelative(0, 0)
+                            if (floatingFooterPlaceable.height > 0) {
+                                floatingFooterPlaceable.placeRelative(
+                                    0,
+                                    contentLayoutHeight - footerPlaceable.height - floatingFooterPlaceable.height,
+                                )
+                            }
                             if (footerPlaceable.height > 0) {
                                 footerPlaceable.placeRelative(0, contentLayoutHeight - footerPlaceable.height)
                             }
@@ -991,9 +1031,23 @@ private fun SonaSnapSheetViewport(
     }
 }
 
+internal fun <T> filterSonaOptions(
+    options: List<SonaOptionItem<T>>,
+    query: String,
+): List<SonaOptionItem<T>> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return options
+    return options.filter { option ->
+        option.label.contains(trimmed, ignoreCase = true) ||
+            option.supportingText?.contains(trimmed, ignoreCase = true) == true
+    }
+}
+
 /**
  * Thumb-friendly fluid option sheet replacing centered single-choice AlertDialogs.
  * Short option lists wrap compactly; long lists open at 50% and expand smoothly up to 90%.
+ * Automatically enables a docked bottom floating search bar when `options.size >= 10`
+ * (matching `prism_ui`'s `sheetSearchMinItemCount`), unless explicitly overridden via [searchable].
  */
 @Composable
 fun <T> SonaOptionSheet(
@@ -1004,136 +1058,72 @@ fun <T> SonaOptionSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     hasSelection: Boolean = true,
+    searchable: Boolean? = null,
+    searchPlaceholder: String? = null,
 ) {
     if (options.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
         return
     }
 
+    val showSearch = searchable ?: (options.size >= SonaSearchFieldDefaults.SheetSearchMinItemCount)
+    var searchQuery by remember { mutableStateOf("") }
+    val visibleOptions = remember(options, searchQuery, showSearch) {
+        if (showSearch) filterSonaOptions(options, searchQuery) else options
+    }
+    val resolvedPlaceholder = searchPlaceholder ?: stringResource(R.string.action_search)
+
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = title,
+        bodyHorizontalPadding = 0.dp,
+        floatingFooter = if (showSearch) {
+            {
+                SonaFloatingSearchBar(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = resolvedPlaceholder,
+                )
+            }
+        } else {
+            null
+        },
         modifier = modifier,
     ) { dismissWithAnimation ->
         var selectionLocked by remember { mutableStateOf(false) }
-        val unselectedCardColor = raisedSonaSurfaceColor()
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .weight(1f, fill = false)
                 .then(if (hasSelection) Modifier.selectableGroup() else Modifier),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(
+                start = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                end = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                top = 4.dp,
+                bottom = if (showSearch) SonaSearchFieldDefaults.FloatingBottomContentInset else 4.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
-            options.forEach { option ->
+            itemsIndexed(
+                items = visibleOptions,
+                key = { index, option -> "${index}_${option.label}_${option.value}" },
+            ) { _, option ->
                 val selected = hasSelection && option.value == selectedValue
                 val itemEnabled = option.enabled && !selectionLocked
-                val optionShape = RoundedCornerShape(18.dp)
-                val optionInteraction = remember { MutableInteractionSource() }
-                val onOptionClick = {
-                    if (!selectionLocked) {
-                        selectionLocked = true
-                        onSelect(option.value)
-                        dismissWithAnimation()
-                    }
-                }
-                val itemModifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        if (hasSelection) {
-                            Modifier
-                                .liquidPressFeedback(
-                                    interactionSource = optionInteraction,
-                                    enabled = itemEnabled,
-                                    pressedScale = 0.985f,
-                                )
-                                .clip(optionShape)
-                                .selectable(
-                                    selected = selected,
-                                    enabled = itemEnabled,
-                                    role = Role.RadioButton,
-                                    interactionSource = optionInteraction,
-                                    indication = ripple(bounded = true),
-                                    onClick = onOptionClick,
-                                )
-                        } else {
-                            Modifier
-                        },
-                    )
-                LiquidPressCard(
-                    modifier = itemModifier,
-                    onClick = if (hasSelection) null else onOptionClick,
+                SonaSheetOptionCard(
+                    title = option.label,
+                    subtitle = option.supportingText,
+                    selected = selected,
+                    selectableRole = hasSelection,
                     enabled = itemEnabled,
-                    shape = optionShape,
-                    interactionSource = optionInteraction,
-                    containerColor = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        unselectedCardColor
-                    },
-                    contentColor = if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    border = if (selected) {
-                        null
-                    } else {
-                        BorderStroke(
-                            width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        )
-                    },
-                    pressedScale = 0.985f,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 52.dp)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = option.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (option.enabled) {
-                                    if (selected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                },
-                            )
-                            if (!option.supportingText.isNullOrBlank()) {
-                                Text(
-                                    text = option.supportingText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (option.enabled) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                                    },
-                                )
-                            }
+                    onClick = {
+                        if (!selectionLocked) {
+                            selectionLocked = true
+                            onSelect(option.value)
+                            dismissWithAnimation()
                         }
-                        if (selected) {
-                            Spacer(Modifier.width(12.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
+                    },
+                )
             }
         }
     }

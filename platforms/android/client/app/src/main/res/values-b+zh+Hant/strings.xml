@@ -406,6 +406,7 @@
     <string name="history_sort_duration_desc">時長最長</string>
     <string name="history_sort_duration_asc">時長最短</string>
     <string name="history_sort_title_asc">依標題 (A-Z)</string>
+    <string name="action_search">搜尋</string>
     <string name="action_clear_search">清除搜尋</string>
     <string name="action_more_options">更多选项</string>
     <string name="snapshot_reason_polish">AI 潤飾</string>

@@ -406,6 +406,7 @@
     <string name="history_sort_duration_desc">긴 시간순</string>
     <string name="history_sort_duration_asc">짧은 시간순</string>
     <string name="history_sort_title_asc">제목순</string>
+    <string name="action_search">검색</string>
     <string name="action_clear_search">검색 지우기</string>
     <string name="action_more_options">추가 옵션</string>
     <string name="snapshot_reason_polish">AI 다듬기</string>

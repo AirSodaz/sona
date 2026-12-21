@@ -21,21 +21,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +69,9 @@ import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaLiquidSheetDefaults
+import com.sona.android.app.ui.liquid.SonaSheetOptionCard
+import com.sona.android.app.ui.liquid.SonaSheetOptionDefaults
 import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.SonaTagTone
@@ -831,6 +834,7 @@ private fun PolishPresetsSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_polish_preset),
+        bodyHorizontalPadding = 0.dp,
         footer = {
             if (editingPreset != null) {
                 Row(
@@ -873,53 +877,84 @@ private fun PolishPresetsSheet(
                 }
             }
         },
-    ) {
+    ) { dismissWithAnimation ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .verticalScroll(rememberScrollState())
+                .selectableGroup()
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
-
             BUILTIN_POLISH_PRESETS.forEach { preset ->
                 val selected = preset.id == selectedPresetId
-                PresetRow(
+                SonaSheetOptionCard(
                     title = polishPresetDisplayName(preset.id, preset.defaultName),
-                    subtitle = null,
                     selected = selected,
-                    onClick = { onSelect(preset.id) },
+                    onClick = {
+                        onSelect(preset.id)
+                        dismissWithAnimation()
+                    },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             customPresets.forEach { preset ->
                 val selected = preset.id == selectedPresetId
-                PresetRow(
+                SonaSheetOptionCard(
                     title = preset.name,
                     subtitle = preset.context,
                     selected = selected,
-                    onClick = { onSelect(preset.id) },
-                    onEdit = {
-                        editingPreset = preset
-                        draftName = preset.name
-                        draftContext = preset.context
+                    onClick = {
+                        onSelect(preset.id)
+                        dismissWithAnimation()
                     },
-                    onDelete = {
-                        if (editingPreset?.id == preset.id) {
-                            editingPreset = null
+                    trailingContent = {
+                        IconButton(
+                            onClick = {
+                                editingPreset = preset
+                                draftName = preset.name
+                                draftContext = preset.context
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.action_edit),
+                                tint = LocalContentColor.current,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        onDeleteCustom(preset.id)
+                        IconButton(
+                            onClick = {
+                                if (editingPreset?.id == preset.id) {
+                                    editingPreset = null
+                                }
+                                onDeleteCustom(preset.id)
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = if (selected) LocalContentColor.current else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             if (editingPreset != null) {
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = draftName,
                     onValueChange = { draftName = it },
                     label = { Text(stringResource(R.string.vocabulary_polish_preset_name)) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -927,6 +962,7 @@ private fun PolishPresetsSheet(
                     onValueChange = { draftContext = it },
                     label = { Text(stringResource(R.string.vocabulary_polish_preset_context)) },
                     minLines = 3,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -948,6 +984,7 @@ private fun PolishKeywordSetsSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_polish_keyword_sets),
+        bodyHorizontalPadding = 0.dp,
         footer = {
             if (editingSet != null) {
                 Row(
@@ -994,43 +1031,72 @@ private fun PolishKeywordSetsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
-
             keywordSets.forEach { set ->
-                PresetRow(
+                SonaSheetOptionCard(
                     title = set.name,
                     subtitle = set.keywords,
                     selected = false,
-                    enabled = set.enabled,
-                    onEnabledChanged = { enabled -> onUpsertSet(set.copy(enabled = enabled)) },
+                    selectableRole = false,
                     onClick = {
                         editingSet = set
                         draftName = set.name
                         draftKeywords = set.keywords
                     },
-                    onEdit = {
-                        editingSet = set
-                        draftName = set.name
-                        draftKeywords = set.keywords
-                    },
-                    onDelete = {
-                        if (editingSet?.id == set.id) {
-                            editingSet = null
+                    trailingContent = {
+                        SonaSwitch(
+                            checked = set.enabled,
+                            onCheckedChange = { enabled -> onUpsertSet(set.copy(enabled = enabled)) },
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        IconButton(
+                            onClick = {
+                                editingSet = set
+                                draftName = set.name
+                                draftKeywords = set.keywords
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.action_edit),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        onDeleteSet(set.id)
+                        IconButton(
+                            onClick = {
+                                if (editingSet?.id == set.id) {
+                                    editingSet = null
+                                }
+                                onDeleteSet(set.id)
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             if (editingSet != null) {
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = draftName,
                     onValueChange = { draftName = it },
                     label = { Text(stringResource(R.string.vocabulary_polish_keywords_name)) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1038,6 +1104,7 @@ private fun PolishKeywordSetsSheet(
                     onValueChange = { draftKeywords = it },
                     label = { Text(stringResource(R.string.vocabulary_polish_keywords_hint)) },
                     minLines = 2,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1061,6 +1128,7 @@ private fun SummaryTemplatesSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_default_summary_template),
+        bodyHorizontalPadding = 0.dp,
         footer = {
             if (editingTemplate != null) {
                 Row(
@@ -1108,51 +1176,85 @@ private fun SummaryTemplatesSheet(
                 }
             }
         },
-    ) {
+    ) { dismissWithAnimation ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .verticalScroll(rememberScrollState())
+                .selectableGroup()
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
-
             BUILTIN_SUMMARY_TEMPLATES.forEach { tpl ->
-                PresetRow(
+                val selected = tpl.id == selectedTemplateId
+                SonaSheetOptionCard(
                     title = summaryTemplateDisplayName(tpl.id, tpl.defaultName),
                     subtitle = tpl.instructions,
-                    selected = tpl.id == selectedTemplateId,
-                    onClick = { onSelect(tpl.id) },
+                    selected = selected,
+                    onClick = {
+                        onSelect(tpl.id)
+                        dismissWithAnimation()
+                    },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             customTemplates.forEach { tpl ->
-                PresetRow(
+                val selected = tpl.id == selectedTemplateId
+                SonaSheetOptionCard(
                     title = tpl.name,
                     subtitle = tpl.instructions,
-                    selected = tpl.id == selectedTemplateId,
-                    onClick = { onSelect(tpl.id) },
-                    onEdit = {
-                        editingTemplate = tpl
-                        draftName = tpl.name
-                        draftInstructions = tpl.instructions
+                    selected = selected,
+                    onClick = {
+                        onSelect(tpl.id)
+                        dismissWithAnimation()
                     },
-                    onDelete = {
-                        if (editingTemplate?.id == tpl.id) {
-                            editingTemplate = null
+                    trailingContent = {
+                        IconButton(
+                            onClick = {
+                                editingTemplate = tpl
+                                draftName = tpl.name
+                                draftInstructions = tpl.instructions
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.action_edit),
+                                tint = LocalContentColor.current,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        onDeleteCustom(tpl.id)
+                        IconButton(
+                            onClick = {
+                                if (editingTemplate?.id == tpl.id) {
+                                    editingTemplate = null
+                                }
+                                onDeleteCustom(tpl.id)
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = if (selected) LocalContentColor.current else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             if (editingTemplate != null) {
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = draftName,
                     onValueChange = { draftName = it },
                     label = { Text(stringResource(R.string.vocabulary_summary_template_name)) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1160,74 +1262,8 @@ private fun SummaryTemplatesSheet(
                     onValueChange = { draftInstructions = it },
                     label = { Text(stringResource(R.string.vocabulary_summary_template_instructions)) },
                     minLines = 3,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PresetRow(
-    title: String,
-    subtitle: String?,
-    selected: Boolean,
-    onClick: () -> Unit,
-    enabled: Boolean? = null,
-    onEnabledChanged: ((Boolean) -> Unit)? = null,
-    onEdit: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (enabled != null && onEnabledChanged != null) {
-            SonaSwitch(
-                checked = enabled,
-                onCheckedChange = onEnabledChanged,
-                modifier = Modifier.padding(end = 4.dp),
-            )
-        }
-        if (selected) {
-            Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
-        }
-        if (onEdit != null) {
-            IconButton(onClick = onEdit) {
-                Icon(
-                    Icons.Rounded.Edit,
-                    contentDescription = stringResource(R.string.action_edit),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-        if (onDelete != null) {
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.action_delete),
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(18.dp),
                 )
             }
         }
