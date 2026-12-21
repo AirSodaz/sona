@@ -61,10 +61,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSwitchRow
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.theme.SonaColorEngine
@@ -125,6 +128,7 @@ internal fun AppearanceSettingsPane(
     var contrastDialogVisible by rememberSaveable { mutableStateOf(false) }
     val resolvedDark = resolveDarkTheme(state.themeMode, isSystemInDarkTheme())
 
+    val horizontalInset = rememberSonaListHorizontalPadding()
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -132,18 +136,18 @@ internal fun AppearanceSettingsPane(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    start = 24.dp,
-                    end = 24.dp,
-                    top = 20.dp,
+                    start = horizontalInset,
+                    end = horizontalInset,
+                    top = 12.dp,
                     bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
                 )
                 .align(Alignment.TopCenter),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
         ) {
             if (state.hasError) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SonaCardDefaults.SubGroupShape,
                     color = MaterialTheme.colorScheme.errorContainer,
                 ) {
                     Text(
@@ -155,18 +159,9 @@ internal fun AppearanceSettingsPane(
                 }
             }
 
-            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.appearance_theme_heading),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.appearance_theme_heading))
+                InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                     LiquidSegmentedControl(
                         items = ThemeMode.entries,
                         selectedItem = state.themeMode,
@@ -174,11 +169,11 @@ internal fun AppearanceSettingsPane(
                         labelProvider = { stringResource(it.labelRes()) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp),
+                            .padding(horizontal = SonaCardDefaults.RowHorizontalPadding, vertical = 14.dp),
                         enabled = controlsEnabled,
                     )
 
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
 
                     SingleLineSwitchRow(
                         headline = stringResource(R.string.appearance_pure_black_title),
@@ -189,31 +184,23 @@ internal fun AppearanceSettingsPane(
                 }
             }
 
-            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.appearance_color_heading),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.appearance_color_heading))
+                InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.padding(vertical = 12.dp)) {
+                        ColorPaletteSwatchCarousel(
+                            state = state,
+                            effectiveColorSource = effectiveColorSource,
+                            supportsDynamicColor = supportsDynamicColor,
+                            resolvedDark = resolvedDark,
+                            enabled = controlsEnabled,
+                            onSelectSystemDynamicColor = onSelectSystemDynamicColor,
+                            onSelectPalettePreset = onSelectPalettePreset,
+                            onOpenCustomColorPicker = { customColorDialogVisible = true },
+                        )
+                    }
 
-                    ColorPaletteSwatchCarousel(
-                        state = state,
-                        effectiveColorSource = effectiveColorSource,
-                        supportsDynamicColor = supportsDynamicColor,
-                        resolvedDark = resolvedDark,
-                        enabled = controlsEnabled,
-                        onSelectSystemDynamicColor = onSelectSystemDynamicColor,
-                        onSelectPalettePreset = onSelectPalettePreset,
-                        onOpenCustomColorPicker = { customColorDialogVisible = true },
-                    )
-
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
 
                     val isSystemDynamic = effectiveColorSource == ColorSource.SYSTEM_DYNAMIC
                     SonaOptionSettingRow(
@@ -227,7 +214,7 @@ internal fun AppearanceSettingsPane(
                         onClick = { paletteStyleDialogVisible = true },
                     )
 
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
 
                     SonaOptionSettingRow(
                         headline = stringResource(R.string.appearance_contrast_label),
@@ -238,59 +225,58 @@ internal fun AppearanceSettingsPane(
                 }
             }
 
-            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.appearance_reading_heading),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.reading_text_size_label),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                    )
-                    LiquidSegmentedControl(
-                        items = ReadingTextSize.entries,
-                        selectedItem = state.readingPreferences.textSize,
-                        onItemSelected = { size ->
-                            onReadingPreferencesChanged { it.copy(textSize = size) }
-                        },
-                        labelProvider = { stringResource(it.labelRes()) },
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.appearance_reading_heading))
+                InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp),
-                        enabled = controlsEnabled,
-                    )
+                            .padding(horizontal = SonaCardDefaults.RowHorizontalPadding, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reading_text_size_label),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LiquidSegmentedControl(
+                            items = ReadingTextSize.entries,
+                            selectedItem = state.readingPreferences.textSize,
+                            onItemSelected = { size ->
+                                onReadingPreferencesChanged { it.copy(textSize = size) }
+                            },
+                            labelProvider = { stringResource(it.labelRes()) },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = controlsEnabled,
+                        )
+                    }
 
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
 
-                    Text(
-                        text = stringResource(R.string.reading_line_spacing_label),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                    )
-                    LiquidSegmentedControl(
-                        items = ReadingLineSpacing.entries,
-                        selectedItem = state.readingPreferences.lineSpacing,
-                        onItemSelected = { spacing ->
-                            onReadingPreferencesChanged { it.copy(lineSpacing = spacing) }
-                        },
-                        labelProvider = { stringResource(it.labelRes()) },
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp),
-                        enabled = controlsEnabled,
-                    )
+                            .padding(horizontal = SonaCardDefaults.RowHorizontalPadding, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reading_line_spacing_label),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LiquidSegmentedControl(
+                            items = ReadingLineSpacing.entries,
+                            selectedItem = state.readingPreferences.lineSpacing,
+                            onItemSelected = { spacing ->
+                                onReadingPreferencesChanged { it.copy(lineSpacing = spacing) }
+                            },
+                            labelProvider = { stringResource(it.labelRes()) },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = controlsEnabled,
+                        )
+                    }
 
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
 
                     SingleLineSwitchRow(
                         headline = stringResource(R.string.reading_show_timestamps_label),
@@ -301,26 +287,30 @@ internal fun AppearanceSettingsPane(
                         enabled = controlsEnabled,
                     )
 
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
 
-                    Text(
-                        text = stringResource(R.string.reading_display_mode_default_label),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                    )
-                    LiquidSegmentedControl(
-                        items = TranscriptDisplayMode.entries,
-                        selectedItem = state.readingPreferences.displayMode,
-                        onItemSelected = { mode ->
-                            onReadingPreferencesChanged { it.copy(displayMode = mode) }
-                        },
-                        labelProvider = { stringResource(it.labelRes()) },
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp),
-                        enabled = controlsEnabled,
-                    )
+                            .padding(horizontal = SonaCardDefaults.RowHorizontalPadding, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reading_display_mode_default_label),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        LiquidSegmentedControl(
+                            items = TranscriptDisplayMode.entries,
+                            selectedItem = state.readingPreferences.displayMode,
+                            onItemSelected = { mode ->
+                                onReadingPreferencesChanged { it.copy(displayMode = mode) }
+                            },
+                            labelProvider = { stringResource(it.labelRes()) },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = controlsEnabled,
+                        )
+                    }
                 }
             }
         }

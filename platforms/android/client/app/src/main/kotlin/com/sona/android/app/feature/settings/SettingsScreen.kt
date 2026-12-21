@@ -97,11 +97,12 @@ import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaBackButton
 import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaOptionItem
+import com.sona.android.app.ui.component.SonaSettingsBadge
 import com.sona.android.app.ui.component.SonaTopAppBar
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaOptionSheet
-import com.sona.android.app.ui.liquid.liquidPressFeedback
 import com.sona.android.app.ui.liquid.rememberSonaCollapsibleHeaderState
 import com.sona.android.app.ui.liquid.sonaCollapsibleHeader
 import com.sona.android.application.recording.AsrSelectionSlot
@@ -702,6 +703,7 @@ internal fun SettingsRootList(
     }
 
     val headerCollapseState = rememberSonaCollapsibleHeaderState()
+    val horizontalInset = rememberSonaListHorizontalPadding()
 
     Column(
         modifier = Modifier
@@ -716,7 +718,7 @@ internal fun SettingsRootList(
                 .fillMaxWidth()
                 .sonaCollapsibleHeader(headerCollapseState)
                 .height(52.dp)
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = horizontalInset),
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
@@ -733,12 +735,12 @@ internal fun SettingsRootList(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = horizontalInset,
+                end = horizontalInset,
                 top = 8.dp,
                 bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
             ),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
         ) {
             items(
                 items = SettingsCategory.entries,
@@ -771,7 +773,7 @@ internal fun SettingsRootList(
                             val hasNextRow = index < sections.lastIndex ||
                                 category == SettingsCategory.APPEARANCE_AND_LANGUAGE
                             if (hasNextRow) {
-                                TwoLineItemDivider(startIndent = 72.dp)
+                                TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndentWithBadge)
                             }
                         }
                         if (category == SettingsCategory.APPEARANCE_AND_LANGUAGE) {
@@ -802,38 +804,14 @@ private fun SettingsListEntryRow(
     showErrorDot: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     SingleLineSettingRow(
         headline = headline,
         trailingValue = trailingValue,
-        interactionSource = interactionSource,
-        modifier = Modifier.liquidPressFeedback(
-            interactionSource = interactionSource,
-            pressedScale = 0.985f,
-        ),
         leadingContent = {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer
-                },
-                contentColor = if (selected) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                },
-                modifier = Modifier.size(40.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
+            SonaSettingsBadge(
+                icon = icon,
+                selected = selected,
+            )
         },
         trailingContent = if (showErrorDot) {
             {
@@ -849,7 +827,8 @@ private fun SettingsListEntryRow(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }

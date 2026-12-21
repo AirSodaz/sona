@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,27 +25,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.composition.RecordingChromeState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
 /**
- * Layout and styling defaults for the Material 3 Expressive large-screen split navigation rail.
+ * Layout and styling defaults for the `prism_ui` non-glass large-screen split navigation rail.
  */
 object SonaNavigationRailDefaults {
     val ContainerShape = SonaNavChromeTokens.ContainerShape
@@ -64,7 +56,9 @@ object SonaNavigationRailDefaults {
 }
 
 /**
- * Start-side Material 3 Expressive split floating navigation rail for Expanded windows (>= 840dp).
+ * Start-side split floating navigation rail for Expanded windows (>= 840dp), sharing the same
+ * `prism_ui` non-glass surface palette, press swell, vertical drag-to-scrub flow, and per-pixel
+ * lens tint/magnification as [SonaFloatingDock].
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -127,13 +121,18 @@ fun SonaNavigationRail(
             }
             val selectedIndex = destinations.indexOfFirst { it.matches(currentRoute) }
                 .coerceAtLeast(0)
-            val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
-            var pillColumnCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-            val indicatorRectProvider = rememberSlidingIndicatorRectProvider(
+
+            val railState = rememberSonaPrismDockState(
                 selectedIndex = selectedIndex,
-                slotBounds = slotBounds,
                 isHorizontal = false,
             )
+            val railCallbacks = remember(destinations, onDestinationSelected) {
+                SonaPrismDockCallbacks(
+                    onSelectIndex = { idx ->
+                        destinations.getOrNull(idx)?.let(onDestinationSelected)
+                    },
+                )
+            }
 
             SonaAdaptiveActionRowOrColumnLayout(
                 revealProgressProvider = { actionRevealState.value },
@@ -159,31 +158,17 @@ fun SonaNavigationRail(
                     )
                 },
                 navContent = {
-                    Surface(
-                        modifier = Modifier
-                            .widthIn(min = SonaNavigationRailDefaults.PillMinWidth)
-                            .shadow(
-                                elevation = SonaNavigationRailDefaults.Elevation,
-                                shape = SonaNavigationRailDefaults.ContainerShape,
-                                clip = false,
-                            ),
-                        shape = SonaNavigationRailDefaults.ContainerShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        tonalElevation = 2.dp,
-                        shadowElevation = 0.dp,
-                        border = BorderStroke(
-                            width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                        ),
-                    ) {
+                    SonaPrismDockSurface(
+                        state = railState,
+                        selectedIndex = selectedIndex,
+                        itemCount = destinations.size,
+                        canScrubHost = false,
+                        callbacks = railCallbacks,
+                        containerShape = SonaNavigationRailDefaults.ContainerShape,
+                        elevation = SonaNavigationRailDefaults.Elevation,
+                        modifier = Modifier.widthIn(min = SonaNavigationRailDefaults.PillMinWidth),
+                    ) { isLensOverlay, contentColor, contentScaleProvider ->
                         Column(
-                            modifier = Modifier
-                                .padding(SonaNavChromeTokens.PillContainerPadding)
-                                .onGloballyPositioned { pillColumnCoordinates = it }
-                                .sonaSlidingPillIndicatorBackground(
-                                    indicatorRectProvider = indicatorRectProvider,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                ),
                             verticalArrangement = Arrangement.spacedBy(SonaNavChromeTokens.PillItemSpacing),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -196,9 +181,18 @@ fun SonaNavigationRail(
                                     horizontalPadding = 8.dp,
                                     verticalPadding = 8.dp,
                                     showLabel = true,
-                                    containerCoordinatesProvider = { pillColumnCoordinates },
-                                    onBoundsInContainerChanged = { bounds ->
-                                        slotBounds[index] = bounds
+                                    contentColor = contentColor,
+                                    contentScaleProvider = contentScaleProvider,
+                                    exposeSemantics = !isLensOverlay,
+                                    containerCoordinatesProvider = if (!isLensOverlay) {
+                                        { railState.containerCoordinates }
+                                    } else {
+                                        null
+                                    },
+                                    onBoundsInContainerChanged = if (!isLensOverlay) {
+                                        { bounds -> railState.slotBounds[index] = bounds }
+                                    } else {
+                                        null
                                     },
                                     onClick = { onDestinationSelected(destination) },
                                 )

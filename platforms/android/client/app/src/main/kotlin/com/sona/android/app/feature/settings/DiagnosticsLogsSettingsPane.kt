@@ -51,10 +51,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.application.settings.AppLogLevel
 import java.util.Locale
@@ -77,6 +80,7 @@ internal fun DiagnosticsLogsSettingsPane(
 ) {
     val context = LocalContext.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val horizontalInset = rememberSonaListHorizontalPadding()
     var logLevelDialogVisible by rememberSaveable { mutableStateOf(false) }
     var copiedBanner by rememberSaveable { mutableStateOf(false) }
 
@@ -97,9 +101,9 @@ internal fun DiagnosticsLogsSettingsPane(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(
-                start = 24.dp,
-                end = 24.dp,
-                top = 20.dp,
+                start = horizontalInset,
+                end = horizontalInset,
+                top = 12.dp,
                 bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -108,7 +112,7 @@ internal fun DiagnosticsLogsSettingsPane(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
         ) {
             state.notice?.let { notice ->
                 GeneralNoticeBanner(
@@ -118,32 +122,25 @@ internal fun DiagnosticsLogsSettingsPane(
                 )
             }
 
-            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.general_logging_heading),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.general_logging_heading))
+                InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                     SonaOptionSettingRow(
                         headline = stringResource(R.string.general_log_level),
                         selectedValueText = stringResource(state.settings.logLevel.labelRes()),
                         onClick = { logLevelDialogVisible = true },
                     )
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
                     SingleLineSettingRow(
                         headline = stringResource(R.string.general_log_file_title),
                         trailingValue = formatByteSize(state.logSizeBytes),
+                        showDefaultTrailingChevron = false,
                     )
+                    TwoLineItemDivider()
                     FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 6.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -167,55 +164,51 @@ internal fun DiagnosticsLogsSettingsPane(
                 }
             }
 
-            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.general_diagnostics_heading),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                            onClick = {
-                                val report = onBuildDiagnosticReport()
-                                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                                clipboard?.setPrimaryClip(ClipData.newPlainText("Sona Diagnostics", report))
-                                copiedBanner = true
-                            },
-                        ) {
-                            Icon(
-                                Icons.Rounded.ContentCopy,
-                                contentDescription = stringResource(R.string.general_diagnostics_copy),
-                            )
-                        }
-                        IconButton(
-                            onClick = onRefreshDiagnostics,
-                            enabled = !state.loadingDiagnostics,
-                        ) {
-                            if (state.loadingDiagnostics) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(
+                    title = stringResource(R.string.general_diagnostics_heading),
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    val report = onBuildDiagnosticReport()
+                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("Sona Diagnostics", report))
+                                    copiedBanner = true
+                                },
+                                modifier = Modifier.size(36.dp),
+                            ) {
                                 Icon(
-                                    Icons.Rounded.Refresh,
-                                    contentDescription = stringResource(R.string.general_diagnostics_refresh),
+                                    Icons.Rounded.ContentCopy,
+                                    contentDescription = stringResource(R.string.general_diagnostics_copy),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
+                            IconButton(
+                                onClick = onRefreshDiagnostics,
+                                enabled = !state.loadingDiagnostics,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                if (state.loadingDiagnostics) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = stringResource(R.string.general_diagnostics_refresh),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
-                    }
-
+                    },
+                )
+                InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                     if (copiedBanner) {
                         Text(
                             text = stringResource(R.string.sync_copied),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
 
@@ -225,10 +218,14 @@ internal fun DiagnosticsLogsSettingsPane(
                             text = stringResource(R.string.general_diagnostics_loading),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         )
                     } else {
                         val ready = diag.overallStatus == "ready"
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -250,47 +247,57 @@ internal fun DiagnosticsLogsSettingsPane(
                                 fontWeight = FontWeight.Medium,
                             )
                         }
-
-                        DiagnosticKeyValueRow(
-                            label = stringResource(R.string.general_diag_device),
-                            value = stringResource(
+                        TwoLineItemDivider()
+                        SingleLineSettingRow(
+                            headline = stringResource(R.string.general_diag_device),
+                            trailingValue = stringResource(
                                 R.string.general_diag_device_summary,
                                 diag.deviceAbi,
                                 diag.deviceTier.uppercase(Locale.US),
                                 pluralStringResource(R.plurals.general_diag_cores, diag.cpuCores, diag.cpuCores),
                                 formatByteSize(diag.totalMemoryBytes),
                             ),
+                            showDefaultTrailingChevron = false,
                         )
-                        DiagnosticKeyValueRow(
-                            label = stringResource(R.string.general_diag_mic_permission),
-                            value = stringResource(
+                        TwoLineItemDivider()
+                        SingleLineSettingRow(
+                            headline = stringResource(R.string.general_diag_mic_permission),
+                            trailingValue = stringResource(
                                 if (diag.microphonePermissionGranted) {
                                     R.string.general_diag_granted
                                 } else {
                                     R.string.general_diag_missing
                                 },
                             ),
+                            showDefaultTrailingChevron = false,
                         )
-                        DiagnosticKeyValueRow(
-                            label = stringResource(R.string.general_diag_notif_permission),
-                            value = stringResource(
+                        TwoLineItemDivider()
+                        SingleLineSettingRow(
+                            headline = stringResource(R.string.general_diag_notif_permission),
+                            trailingValue = stringResource(
                                 if (diag.notificationPermissionGranted) {
                                     R.string.general_diag_granted
                                 } else {
                                     R.string.general_diag_missing
                                 },
                             ),
+                            showDefaultTrailingChevron = false,
                         )
-                        DiagnosticKeyValueRow(
-                            label = stringResource(R.string.general_diag_live_model),
-                            value = formatModelCheckValue(diag.liveModelCheck.label, diag.liveModelCheck.detail),
+                        TwoLineItemDivider()
+                        SingleLineSettingRow(
+                            headline = stringResource(R.string.general_diag_live_model),
+                            trailingValue = formatModelCheckValue(diag.liveModelCheck.label, diag.liveModelCheck.detail),
+                            showDefaultTrailingChevron = false,
                         )
-                        DiagnosticKeyValueRow(
-                            label = stringResource(R.string.general_diag_batch_model),
-                            value = formatModelCheckValue(diag.batchModelCheck.label, diag.batchModelCheck.detail),
+                        TwoLineItemDivider()
+                        SingleLineSettingRow(
+                            headline = stringResource(R.string.general_diag_batch_model),
+                            trailingValue = formatModelCheckValue(diag.batchModelCheck.label, diag.batchModelCheck.detail),
+                            showDefaultTrailingChevron = false,
                         )
 
                         if (!diag.liveModelCheck.ready || !diag.batchModelCheck.ready) {
+                            TwoLineItemDivider()
                             val targetSection = if (
                                 diag.liveModelCheck.detail == "credential_missing" ||
                                 diag.batchModelCheck.detail == "credential_missing"
@@ -299,8 +306,15 @@ internal fun DiagnosticsLogsSettingsPane(
                             } else {
                                 SettingsSection.LOCAL_MODELS
                             }
-                            FilledTonalButton(onClick = { onOpenModelsSettings(targetSection) }) {
-                                Text(stringResource(R.string.general_diag_open_recognition))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                FilledTonalButton(onClick = { onOpenModelsSettings(targetSection) }) {
+                                    Text(stringResource(R.string.general_diag_open_recognition))
+                                }
                             }
                         }
                     }

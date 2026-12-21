@@ -406,6 +406,7 @@
     <string name="history_sort_duration_desc">時長最長</string>
     <string name="history_sort_duration_asc">時長最短</string>
     <string name="history_sort_title_asc">依標題 (A-Z)</string>
+    <string name="action_search">搜尋</string>
     <string name="action_clear_search">清除搜尋</string>
     <string name="action_more_options">更多选项</string>
     <string name="snapshot_reason_polish">AI 潤飾</string>
@@ -840,7 +841,6 @@
     <string name="action_edit">編輯</string>
     <string name="vocabulary_invalid_weight">權重必須為正數</string>
     <string name="llm_translate_with_target">%1$s (%2$s)</string>
-    <string name="llm_source_language_value">%1$s: %2$s</string>
     <string name="llm_reasoning_budget">思考 Token 預算</string>
     <string name="llm_reasoning_budget_range">範圍：%1$d–%2$d tokens</string>
     <string name="llm_builtin_reasoning_hint">內建深度思考（無需額外設定）</string>
@@ -897,8 +897,6 @@
     <string name="playback_collapse_player">收合播放器</string>
     <string name="playback_expand_player">展開播放器</string>
     <string name="ai_options_title">AI 選項</string>
-    <string name="ai_options_expanded">已展開</string>
-    <string name="ai_options_collapsed">已收合</string>
     <string name="action_share">分享</string>
     <string name="transcript_search_action">搜尋文稿</string>
     <string name="transcript_search_placeholder">搜尋文稿內容…</string>

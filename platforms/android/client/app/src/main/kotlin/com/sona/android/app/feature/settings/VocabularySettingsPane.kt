@@ -3,40 +3,43 @@ package com.sona.android.app.feature.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,9 +63,15 @@ import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SingleLineSwitchRow
+import com.sona.android.app.ui.component.SonaCardDefaults
+import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaLiquidSheetDefaults
+import com.sona.android.app.ui.liquid.SonaSheetOptionCard
+import com.sona.android.app.ui.liquid.SonaSheetOptionDefaults
 import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.SonaTagTone
@@ -102,182 +111,190 @@ internal fun VocabularySettingsPane(
     val resolvedSummary = settings.resolveSummaryTemplate()
     val resolvedLanguage = findTranslationLanguage(settings.translationLanguage)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
-    ) {
-        Spacer(Modifier.height(8.dp))
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val horizontalInset = rememberSonaListHorizontalPadding()
 
-        state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
-            SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
-            Spacer(Modifier.height(12.dp))
-        }
-
-        // Section 1: Unified Dictionary
-        SettingsCategoryHeader(title = stringResource(R.string.vocabulary_dictionary_header))
-        InsetGroupedCard {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    LiquidChip(
-                        label = stringResource(R.string.vocabulary_add_term),
-                        selected = false,
-                        onClick = { addTermDialogOpen = true },
-                        leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(16.dp)) },
-                        role = Role.Button,
-                    )
-                    LiquidChip(
-                        label = stringResource(R.string.vocabulary_yaml_editor),
-                        selected = false,
-                        onClick = actions.onOpenYamlEditor,
-                        leadingIcon = { Icon(Icons.Rounded.Code, null, Modifier.size(16.dp)) },
-                        role = Role.Button,
-                    )
-                    LiquidChip(
-                        label = stringResource(R.string.vocabulary_replacement_tester),
-                        selected = false,
-                        onClick = actions.onOpenReplacementTester,
-                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(16.dp)) },
-                        role = Role.Button,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    LiquidChip(
-                        label = stringResource(R.string.vocabulary_scope_all),
-                        selected = state.scopeFilter is VocabularyScopeFilter.All,
-                        onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.All) },
-                    )
-                    LiquidChip(
-                        label = stringResource(R.string.vocabulary_scope_global),
-                        selected = state.scopeFilter is VocabularyScopeFilter.Global,
-                        onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.Global) },
-                    )
-                    LiquidChip(
-                        label = stringResource(R.string.vocabulary_scope_voice_typing),
-                        selected = state.scopeFilter is VocabularyScopeFilter.VoiceTyping,
-                        onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.VoiceTyping) },
-                    )
-                    state.projects.forEach { project ->
-                        LiquidChip(
-                            label = project.name,
-                            selected = (state.scopeFilter as? VocabularyScopeFilter.Project)?.id == project.id,
-                            onClick = {
-                                actions.onSelectScopeFilter(VocabularyScopeFilter.Project(project.id, project.name))
-                            },
-                        )
-                    }
-                }
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = horizontalInset,
+                    end = horizontalInset,
+                    top = 12.dp,
+                    bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
+        ) {
+            state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
             }
 
-            if (state.diagnostics.any { it.severity == DictionaryDiagnosticSeverity.ERROR }) {
-                Card(
-                    shape = RoundedCornerShape(10.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            // Section 1: Unified Dictionary
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.vocabulary_dictionary_header))
+                InsetGroupedCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Rounded.WarningAmber, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LiquidChip(
+                                label = stringResource(R.string.vocabulary_add_term),
+                                selected = false,
+                                onClick = { addTermDialogOpen = true },
+                                leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(16.dp)) },
+                                role = Role.Button,
+                            )
+                            LiquidChip(
+                                label = stringResource(R.string.vocabulary_yaml_editor),
+                                selected = false,
+                                onClick = actions.onOpenYamlEditor,
+                                leadingIcon = { Icon(Icons.Rounded.Code, null, Modifier.size(16.dp)) },
+                                role = Role.Button,
+                            )
+                            LiquidChip(
+                                label = stringResource(R.string.vocabulary_replacement_tester),
+                                selected = false,
+                                onClick = actions.onOpenReplacementTester,
+                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, Modifier.size(16.dp)) },
+                                role = Role.Button,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LiquidChip(
+                                label = stringResource(R.string.vocabulary_scope_all),
+                                selected = state.scopeFilter is VocabularyScopeFilter.All,
+                                onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.All) },
+                            )
+                            LiquidChip(
+                                label = stringResource(R.string.vocabulary_scope_global),
+                                selected = state.scopeFilter is VocabularyScopeFilter.Global,
+                                onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.Global) },
+                            )
+                            LiquidChip(
+                                label = stringResource(R.string.vocabulary_scope_voice_typing),
+                                selected = state.scopeFilter is VocabularyScopeFilter.VoiceTyping,
+                                onClick = { actions.onSelectScopeFilter(VocabularyScopeFilter.VoiceTyping) },
+                            )
+                            state.projects.forEach { project ->
+                                LiquidChip(
+                                    label = project.name,
+                                    selected = (state.scopeFilter as? VocabularyScopeFilter.Project)?.id == project.id,
+                                    onClick = {
+                                        actions.onSelectScopeFilter(VocabularyScopeFilter.Project(project.id, project.name))
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.diagnostics.any { it.severity == DictionaryDiagnosticSeverity.ERROR }) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.WarningAmber, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = state.diagnostics.first {
+                                        it.severity == DictionaryDiagnosticSeverity.ERROR
+                                    }.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+
+                    if (terms.isEmpty()) {
                         Text(
-                            text = state.diagnostics.first {
-                                it.severity == DictionaryDiagnosticSeverity.ERROR
-                            }.message,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = stringResource(R.string.vocabulary_empty_terms),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         )
+                    } else {
+                        terms.forEach { item ->
+                            TwoLineItemDivider()
+                            DictionaryTermRow(
+                                item = item,
+                                onClick = { editingVisualTerm = item },
+                            )
+                        }
                     }
                 }
             }
 
-            if (terms.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.vocabulary_empty_terms),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                )
-            } else {
-                terms.forEach { item ->
-                    TwoLineItemDivider(startIndent = 18.dp)
-                    DictionaryTermRow(
-                        item = item,
-                        onClick = { editingVisualTerm = item },
+            // Section 2: Polish Prompts & Keyword Sets
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.vocabulary_polish_header))
+                InsetGroupedCard {
+                    val presetDisplay = polishPresetDisplayName(resolvedPolish.id, resolvedPolish.name)
+                    SingleLineSettingRow(
+                        headline = stringResource(R.string.vocabulary_polish_preset),
+                        trailingValue = presetDisplay,
+                        onClick = { polishPresetsSheetOpen = true },
+                    )
+                    TwoLineItemDivider()
+                    val keywordCount = settings.polishKeywordSets.count { it.enabled }
+                    SingleLineSettingRow(
+                        headline = stringResource(R.string.vocabulary_polish_keyword_sets),
+                        trailingValue = keywordCount.toString(),
+                        onClick = { keywordSetsSheetOpen = true },
+                    )
+                }
+            }
+
+            // Section 3: Translation & Summary Templates
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.vocabulary_translation_summary_header))
+                InsetGroupedCard {
+                    SingleLineSettingRow(
+                        headline = stringResource(R.string.vocabulary_default_target_language),
+                        trailingValue = resolvedLanguage?.englishName ?: settings.translationLanguage,
+                        onClick = { languagePickerOpen = true },
+                    )
+                    TwoLineItemDivider()
+                    SingleLineSwitchRow(
+                        headline = stringResource(R.string.vocabulary_summary_enabled),
+                        checked = settings.summaryEnabled,
+                        onCheckedChange = actions.onSetSummaryEnabled,
+                    )
+                    TwoLineItemDivider()
+                    val summaryDisplay = summaryTemplateDisplayName(resolvedSummary.id, resolvedSummary.name)
+                    SingleLineSettingRow(
+                        headline = stringResource(R.string.vocabulary_default_summary_template),
+                        trailingValue = summaryDisplay,
+                        onClick = { summaryTemplatesSheetOpen = true },
+                        enabled = settings.summaryEnabled,
                     )
                 }
             }
         }
-
-        Spacer(Modifier.height(22.dp))
-
-        // Section 2: Polish Prompts & Keyword Sets
-        SettingsCategoryHeader(title = stringResource(R.string.vocabulary_polish_header))
-        InsetGroupedCard {
-            val presetDisplay = polishPresetDisplayName(resolvedPolish.id, resolvedPolish.name)
-            SingleLineSettingRow(
-                headline = stringResource(R.string.vocabulary_polish_preset),
-                trailingValue = presetDisplay,
-                onClick = { polishPresetsSheetOpen = true },
-            )
-            TwoLineItemDivider(startIndent = 18.dp)
-            val keywordCount = settings.polishKeywordSets.count { it.enabled }
-            SingleLineSettingRow(
-                headline = stringResource(R.string.vocabulary_polish_keyword_sets),
-                trailingValue = keywordCount.toString(),
-                onClick = { keywordSetsSheetOpen = true },
-            )
-        }
-
-        Spacer(Modifier.height(22.dp))
-
-        // Section 3: Translation & Summary Templates
-        SettingsCategoryHeader(title = stringResource(R.string.vocabulary_translation_summary_header))
-        InsetGroupedCard {
-            SingleLineSettingRow(
-                headline = stringResource(R.string.vocabulary_default_target_language),
-                trailingValue = resolvedLanguage?.englishName ?: settings.translationLanguage,
-                onClick = { languagePickerOpen = true },
-            )
-            TwoLineItemDivider(startIndent = 18.dp)
-            SingleLineSwitchRow(
-                headline = stringResource(R.string.vocabulary_summary_enabled),
-                checked = settings.summaryEnabled,
-                onCheckedChange = actions.onSetSummaryEnabled,
-            )
-            TwoLineItemDivider(startIndent = 18.dp)
-            val summaryDisplay = summaryTemplateDisplayName(resolvedSummary.id, resolvedSummary.name)
-            SingleLineSettingRow(
-                headline = stringResource(R.string.vocabulary_default_summary_template),
-                trailingValue = summaryDisplay,
-                onClick = { summaryTemplatesSheetOpen = true },
-                enabled = settings.summaryEnabled,
-            )
-        }
-
-        Spacer(Modifier.height(24.dp + extraBottomPadding))
     }
 
     if (addTermDialogOpen || editingVisualTerm != null) {
@@ -817,6 +834,7 @@ private fun PolishPresetsSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_polish_preset),
+        bodyHorizontalPadding = 0.dp,
         footer = {
             if (editingPreset != null) {
                 Row(
@@ -859,53 +877,84 @@ private fun PolishPresetsSheet(
                 }
             }
         },
-    ) {
+    ) { dismissWithAnimation ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .verticalScroll(rememberScrollState())
+                .selectableGroup()
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
-
             BUILTIN_POLISH_PRESETS.forEach { preset ->
                 val selected = preset.id == selectedPresetId
-                PresetRow(
+                SonaSheetOptionCard(
                     title = polishPresetDisplayName(preset.id, preset.defaultName),
-                    subtitle = null,
                     selected = selected,
-                    onClick = { onSelect(preset.id) },
+                    onClick = {
+                        onSelect(preset.id)
+                        dismissWithAnimation()
+                    },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             customPresets.forEach { preset ->
                 val selected = preset.id == selectedPresetId
-                PresetRow(
+                SonaSheetOptionCard(
                     title = preset.name,
                     subtitle = preset.context,
                     selected = selected,
-                    onClick = { onSelect(preset.id) },
-                    onEdit = {
-                        editingPreset = preset
-                        draftName = preset.name
-                        draftContext = preset.context
+                    onClick = {
+                        onSelect(preset.id)
+                        dismissWithAnimation()
                     },
-                    onDelete = {
-                        if (editingPreset?.id == preset.id) {
-                            editingPreset = null
+                    trailingContent = {
+                        IconButton(
+                            onClick = {
+                                editingPreset = preset
+                                draftName = preset.name
+                                draftContext = preset.context
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.action_edit),
+                                tint = LocalContentColor.current,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        onDeleteCustom(preset.id)
+                        IconButton(
+                            onClick = {
+                                if (editingPreset?.id == preset.id) {
+                                    editingPreset = null
+                                }
+                                onDeleteCustom(preset.id)
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = if (selected) LocalContentColor.current else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             if (editingPreset != null) {
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = draftName,
                     onValueChange = { draftName = it },
                     label = { Text(stringResource(R.string.vocabulary_polish_preset_name)) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -913,6 +962,7 @@ private fun PolishPresetsSheet(
                     onValueChange = { draftContext = it },
                     label = { Text(stringResource(R.string.vocabulary_polish_preset_context)) },
                     minLines = 3,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -934,6 +984,7 @@ private fun PolishKeywordSetsSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_polish_keyword_sets),
+        bodyHorizontalPadding = 0.dp,
         footer = {
             if (editingSet != null) {
                 Row(
@@ -980,43 +1031,72 @@ private fun PolishKeywordSetsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
-
             keywordSets.forEach { set ->
-                PresetRow(
+                SonaSheetOptionCard(
                     title = set.name,
                     subtitle = set.keywords,
                     selected = false,
-                    enabled = set.enabled,
-                    onEnabledChanged = { enabled -> onUpsertSet(set.copy(enabled = enabled)) },
+                    selectableRole = false,
                     onClick = {
                         editingSet = set
                         draftName = set.name
                         draftKeywords = set.keywords
                     },
-                    onEdit = {
-                        editingSet = set
-                        draftName = set.name
-                        draftKeywords = set.keywords
-                    },
-                    onDelete = {
-                        if (editingSet?.id == set.id) {
-                            editingSet = null
+                    trailingContent = {
+                        SonaSwitch(
+                            checked = set.enabled,
+                            onCheckedChange = { enabled -> onUpsertSet(set.copy(enabled = enabled)) },
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        IconButton(
+                            onClick = {
+                                editingSet = set
+                                draftName = set.name
+                                draftKeywords = set.keywords
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.action_edit),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        onDeleteSet(set.id)
+                        IconButton(
+                            onClick = {
+                                if (editingSet?.id == set.id) {
+                                    editingSet = null
+                                }
+                                onDeleteSet(set.id)
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             if (editingSet != null) {
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = draftName,
                     onValueChange = { draftName = it },
                     label = { Text(stringResource(R.string.vocabulary_polish_keywords_name)) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1024,6 +1104,7 @@ private fun PolishKeywordSetsSheet(
                     onValueChange = { draftKeywords = it },
                     label = { Text(stringResource(R.string.vocabulary_polish_keywords_hint)) },
                     minLines = 2,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1047,6 +1128,7 @@ private fun SummaryTemplatesSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_default_summary_template),
+        bodyHorizontalPadding = 0.dp,
         footer = {
             if (editingTemplate != null) {
                 Row(
@@ -1094,51 +1176,85 @@ private fun SummaryTemplatesSheet(
                 }
             }
         },
-    ) {
+    ) { dismissWithAnimation ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .verticalScroll(rememberScrollState())
+                .selectableGroup()
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
-
             BUILTIN_SUMMARY_TEMPLATES.forEach { tpl ->
-                PresetRow(
+                val selected = tpl.id == selectedTemplateId
+                SonaSheetOptionCard(
                     title = summaryTemplateDisplayName(tpl.id, tpl.defaultName),
                     subtitle = tpl.instructions,
-                    selected = tpl.id == selectedTemplateId,
-                    onClick = { onSelect(tpl.id) },
+                    selected = selected,
+                    onClick = {
+                        onSelect(tpl.id)
+                        dismissWithAnimation()
+                    },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             customTemplates.forEach { tpl ->
-                PresetRow(
+                val selected = tpl.id == selectedTemplateId
+                SonaSheetOptionCard(
                     title = tpl.name,
                     subtitle = tpl.instructions,
-                    selected = tpl.id == selectedTemplateId,
-                    onClick = { onSelect(tpl.id) },
-                    onEdit = {
-                        editingTemplate = tpl
-                        draftName = tpl.name
-                        draftInstructions = tpl.instructions
+                    selected = selected,
+                    onClick = {
+                        onSelect(tpl.id)
+                        dismissWithAnimation()
                     },
-                    onDelete = {
-                        if (editingTemplate?.id == tpl.id) {
-                            editingTemplate = null
+                    trailingContent = {
+                        IconButton(
+                            onClick = {
+                                editingTemplate = tpl
+                                draftName = tpl.name
+                                draftInstructions = tpl.instructions
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = stringResource(R.string.action_edit),
+                                tint = LocalContentColor.current,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        onDeleteCustom(tpl.id)
+                        IconButton(
+                            onClick = {
+                                if (editingTemplate?.id == tpl.id) {
+                                    editingTemplate = null
+                                }
+                                onDeleteCustom(tpl.id)
+                            },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.action_delete),
+                                tint = if (selected) LocalContentColor.current else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     },
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
             }
 
             if (editingTemplate != null) {
+                Spacer(Modifier.height(4.dp))
                 OutlinedTextField(
                     value = draftName,
                     onValueChange = { draftName = it },
                     label = { Text(stringResource(R.string.vocabulary_summary_template_name)) },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1146,74 +1262,8 @@ private fun SummaryTemplatesSheet(
                     onValueChange = { draftInstructions = it },
                     label = { Text(stringResource(R.string.vocabulary_summary_template_instructions)) },
                     minLines = 3,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PresetRow(
-    title: String,
-    subtitle: String?,
-    selected: Boolean,
-    onClick: () -> Unit,
-    enabled: Boolean? = null,
-    onEnabledChanged: ((Boolean) -> Unit)? = null,
-    onEdit: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        if (enabled != null && onEnabledChanged != null) {
-            Switch(
-                checked = enabled,
-                onCheckedChange = onEnabledChanged,
-                modifier = Modifier.padding(end = 4.dp),
-            )
-        }
-        if (selected) {
-            Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
-        }
-        if (onEdit != null) {
-            IconButton(onClick = onEdit) {
-                Icon(
-                    Icons.Rounded.Edit,
-                    contentDescription = stringResource(R.string.action_edit),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-        if (onDelete != null) {
-            IconButton(onClick = onDelete) {
-                Icon(
-                    Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.action_delete),
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(18.dp),
                 )
             }
         }

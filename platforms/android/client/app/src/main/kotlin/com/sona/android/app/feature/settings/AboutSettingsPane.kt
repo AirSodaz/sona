@@ -65,8 +65,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaOptionItem
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
@@ -101,6 +104,7 @@ internal fun AboutSettingsPane(
     val context = LocalContext.current
     val currentOnDisposed by rememberUpdatedState(onDisposed)
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val horizontalInset = rememberSonaListHorizontalPadding()
     var mirrorPickerVisible by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
@@ -116,9 +120,9 @@ internal fun AboutSettingsPane(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(
-                start = 24.dp,
-                end = 24.dp,
-                top = 20.dp,
+                start = horizontalInset,
+                end = horizontalInset,
+                top = 12.dp,
                 bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -127,7 +131,7 @@ internal fun AboutSettingsPane(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
         ) {
             InsetGroupedCard {
                 Row(
@@ -137,9 +141,9 @@ internal fun AboutSettingsPane(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
-                        shape = MaterialTheme.shapes.medium,
+                        shape = SonaCardDefaults.SubGroupShape,
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(72.dp),
+                        modifier = Modifier.size(64.dp),
                     ) {
                         Image(
                             painter = painterResource(R.drawable.ic_launcher_foreground),
@@ -169,37 +173,34 @@ internal fun AboutSettingsPane(
                 }
             }
 
-            InsetGroupedCard {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.about_update_heading),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    if (state.build.isUpdateSupported) {
-                        UpdateStatus(
-                            status = state.updateStatus,
-                            githubMirror = state.githubMirror,
-                            onCheckForUpdates = onCheckForUpdates,
-                            onDownloadUpdate = onDownloadUpdate,
-                            onCancelDownload = onCancelDownload,
-                            onInstallUpdate = onInstallUpdate,
-                            onIgnoreUpdate = onIgnoreUpdate,
-                            onClearIgnoredUpdate = onClearIgnoredUpdate,
-                            onSwitchMirror = { mirrorPickerVisible = true },
-                            onOpenRelease = { url -> runCatching { uriHandler.openUri(url) } },
-                        )
-                    } else {
-                        val channelLabel = stringResource(state.build.channel.labelRes)
-                        Text(
-                            text = stringResource(R.string.about_update_disabled_for_channel, channelLabel),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.about_update_heading))
+                InsetGroupedCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (state.build.isUpdateSupported) {
+                            UpdateStatus(
+                                status = state.updateStatus,
+                                githubMirror = state.githubMirror,
+                                onCheckForUpdates = onCheckForUpdates,
+                                onDownloadUpdate = onDownloadUpdate,
+                                onCancelDownload = onCancelDownload,
+                                onInstallUpdate = onInstallUpdate,
+                                onIgnoreUpdate = onIgnoreUpdate,
+                                onClearIgnoredUpdate = onClearIgnoredUpdate,
+                                onSwitchMirror = { mirrorPickerVisible = true },
+                                onOpenRelease = { url -> runCatching { uriHandler.openUri(url) } },
+                            )
+                        } else {
+                            val channelLabel = stringResource(state.build.channel.labelRes)
+                            Text(
+                                text = stringResource(R.string.about_update_disabled_for_channel, channelLabel),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -212,7 +213,8 @@ internal fun AboutSettingsPane(
                         Icon(
                             Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = stringResource(R.string.about_open_external),
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
                         )
                     },
                     onClick = { runCatching { uriHandler.openUri(PROJECT_URL) } },

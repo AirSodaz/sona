@@ -406,6 +406,7 @@
     <string name="history_sort_duration_desc">長い順</string>
     <string name="history_sort_duration_asc">短い順</string>
     <string name="history_sort_title_asc">タイトル順</string>
+    <string name="action_search">検索</string>
     <string name="action_clear_search">検索を消去</string>
     <string name="action_more_options">その他のオプション</string>
     <string name="snapshot_reason_polish">AI 推敲</string>
@@ -840,7 +841,6 @@
     <string name="action_edit">編集</string>
     <string name="vocabulary_invalid_weight">重みは正の数値を入力してください</string>
     <string name="llm_translate_with_target">%1$s (%2$s)</string>
-    <string name="llm_source_language_value">%1$s: %2$s</string>
     <string name="llm_reasoning_budget">思考トークン上限</string>
     <string name="llm_reasoning_budget_range">範囲：%1$d〜%2$d トークン</string>
     <string name="llm_builtin_reasoning_hint">組み込みの深い推論（設定不要）</string>
@@ -897,8 +897,6 @@
     <string name="playback_collapse_player">プレーヤーを折りたたむ</string>
     <string name="playback_expand_player">プレーヤーを展開</string>
     <string name="ai_options_title">AI オプション</string>
-    <string name="ai_options_expanded">展開</string>
-    <string name="ai_options_collapsed">折りたたみ</string>
     <string name="action_share">共有</string>
     <string name="transcript_search_action">文字起こしを検索</string>
     <string name="transcript_search_placeholder">文字起こし内を検索…</string>

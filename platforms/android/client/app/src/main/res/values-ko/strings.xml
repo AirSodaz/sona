@@ -406,6 +406,7 @@
     <string name="history_sort_duration_desc">긴 시간순</string>
     <string name="history_sort_duration_asc">짧은 시간순</string>
     <string name="history_sort_title_asc">제목순</string>
+    <string name="action_search">검색</string>
     <string name="action_clear_search">검색 지우기</string>
     <string name="action_more_options">추가 옵션</string>
     <string name="snapshot_reason_polish">AI 다듬기</string>
@@ -840,7 +841,6 @@
     <string name="action_edit">편집</string>
     <string name="vocabulary_invalid_weight">가중치는 양수여야 합니다</string>
     <string name="llm_translate_with_target">%1$s (%2$s)</string>
-    <string name="llm_source_language_value">%1$s: %2$s</string>
     <string name="llm_reasoning_budget">추론 토큰 예산</string>
     <string name="llm_reasoning_budget_range">범위: %1$d–%2$d 토큰</string>
     <string name="llm_builtin_reasoning_hint">내장 심층 추론(별도 설정 불필요)</string>
@@ -897,8 +897,6 @@
     <string name="playback_collapse_player">플레이어 접기</string>
     <string name="playback_expand_player">플레이어 펼치기</string>
     <string name="ai_options_title">AI 옵션</string>
-    <string name="ai_options_expanded">펼쳐짐</string>
-    <string name="ai_options_collapsed">접힘</string>
     <string name="action_share">공유</string>
     <string name="transcript_search_action">전사 내용 검색</string>
     <string name="transcript_search_placeholder">전사 내용 검색…</string>

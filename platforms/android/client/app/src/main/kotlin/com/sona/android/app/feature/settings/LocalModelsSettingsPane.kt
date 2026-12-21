@@ -105,7 +105,9 @@ import com.sona.android.app.feature.settings.localmodels.resolveDownloadStageTex
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaSnapSheet
@@ -382,6 +384,7 @@ internal fun LocalModelsSettingsPane(
         }
     }
 
+    val horizontalInset = rememberSonaListHorizontalPadding()
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -390,12 +393,12 @@ internal fun LocalModelsSettingsPane(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = 14.dp,
+                    start = horizontalInset,
+                    end = horizontalInset,
+                    top = 12.dp,
                     bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
                 ),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
         ) {
             if (shouldShowRuntimeStatus(bootstrapState)) {
                 RuntimeStatusStrip(bootstrapState)
@@ -410,8 +413,8 @@ internal fun LocalModelsSettingsPane(
 
             AnimatedVisibility(
                 visible = state.downloadManager.hasAnyTasks,
-                enter = fadeIn(SonaLiquidMotion.effectsFast()) + expandVertically(SonaLiquidMotion.spatialSnappy()),
-                exit = fadeOut(SonaLiquidMotion.effectsFast()) + shrinkVertically(SonaLiquidMotion.spatialSnappy()),
+                enter = fadeIn(SonaLiquidMotion.smoothFadeSpec()) + expandVertically(SonaLiquidMotion.smoothContentSizeSpec()),
+                exit = fadeOut(SonaLiquidMotion.smoothFadeSpec()) + shrinkVertically(SonaLiquidMotion.smoothContentSizeSpec()),
             ) {
                 DownloadTasksGroup(
                     downloadManager = state.downloadManager,
@@ -451,51 +454,42 @@ internal fun LocalModelsSettingsPane(
             }
 
             Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "${stringResource(R.string.local_model_available_heading)} · ${filteredAvailableModels.size}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    IconButton(
-                        onClick = { filterSheetOpen = true },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        BadgedBox(
-                            badge = {
-                                if (filterCriteria.isActive) {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(7.dp),
-                                    )
-                                }
-                            },
+                SettingsCategoryHeader(
+                    title = "${stringResource(R.string.local_model_available_heading)} · ${filteredAvailableModels.size}",
+                    trailing = {
+                        IconButton(
+                            onClick = { filterSheetOpen = true },
+                            modifier = Modifier.size(36.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = stringResource(R.string.local_model_filter_action),
-                                tint = if (filterCriteria.isActive) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            BadgedBox(
+                                badge = {
+                                    if (filterCriteria.isActive) {
+                                        Badge(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(7.dp),
+                                        )
+                                    }
                                 },
-                                modifier = Modifier.size(20.dp),
-                            )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = stringResource(R.string.local_model_filter_action),
+                                    tint = if (filterCriteria.isActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
-                    }
-                }
+                    },
+                )
 
                 AnimatedVisibility(
                     visible = filterCriteria.isActive,
-                    enter = fadeIn(SonaLiquidMotion.effectsFast()) + expandVertically(SonaLiquidMotion.spatialSnappy()),
-                    exit = fadeOut(SonaLiquidMotion.effectsFast()) + shrinkVertically(SonaLiquidMotion.spatialSnappy()),
+                    enter = fadeIn(SonaLiquidMotion.smoothFadeSpec()) + expandVertically(SonaLiquidMotion.smoothContentSizeSpec()),
+                    exit = fadeOut(SonaLiquidMotion.smoothFadeSpec()) + shrinkVertically(SonaLiquidMotion.smoothContentSizeSpec()),
                 ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),

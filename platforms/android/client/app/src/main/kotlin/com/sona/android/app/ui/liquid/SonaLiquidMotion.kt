@@ -2,6 +2,7 @@ package com.sona.android.app.ui.liquid
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -21,6 +22,11 @@ internal object SonaLiquidMotion {
     const val DOCK_SNAP_DISTANCE_THRESHOLD = 0.45f
     const val DOCK_SNAP_VELOCITY_THRESHOLD_DP = 600f
     const val CONNECTED_MORPH_DURATION_MS = 240
+    /** prism_ui `midDuration` (200 ms) for non-overshooting visibility & layout transitions. */
+    const val CONTENT_TRANSITION_DURATION_MS = 200
+    const val CONTENT_FADE_DURATION_MS = 180
+    /** prism_ui `PressSurface.lookMotion` duration (200 ms). */
+    const val PRESS_HIGHLIGHT_DURATION_MS = 200
     const val JELLY_MAX_STRETCH = 0.20f
     const val JELLY_MAX_SQUASH = 0.15f
     const val JELLY_ASPECT = 1.4f
@@ -35,6 +41,18 @@ internal object SonaLiquidMotion {
     fun <T> spatialGentle(): FiniteAnimationSpec<T> = expressiveScheme.slowSpatialSpec()
 
     fun <T> effectsFast(): FiniteAnimationSpec<T> = expressiveScheme.fastEffectsSpec()
+
+    /** Non-overshooting smooth transition for dynamic height / visibility changes (prism_ui aligned). */
+    fun <T> smoothContentSizeSpec(): FiniteAnimationSpec<T> = tween(
+        durationMillis = CONTENT_TRANSITION_DURATION_MS,
+        easing = FastOutSlowInEasing,
+    )
+
+    /** Non-overshooting fade transition paired with [smoothContentSizeSpec]. */
+    fun smoothFadeSpec(): FiniteAnimationSpec<Float> = tween(
+        durationMillis = CONTENT_FADE_DURATION_MS,
+        easing = FastOutSlowInEasing,
+    )
 
     fun <T> connectedMorphSpec(): FiniteAnimationSpec<T> = tween(
         durationMillis = CONNECTED_MORPH_DURATION_MS,

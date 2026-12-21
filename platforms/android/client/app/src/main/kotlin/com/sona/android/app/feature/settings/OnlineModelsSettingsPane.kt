@@ -70,8 +70,10 @@ import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
@@ -120,6 +122,7 @@ internal fun OnlineModelsSettingsPane(
         state.providers.filterNot { it.id in state.configuredProviderIds }
     }
 
+    val horizontalInset = rememberSonaListHorizontalPadding()
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -128,12 +131,12 @@ internal fun OnlineModelsSettingsPane(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    start = 24.dp,
-                    end = 24.dp,
-                    top = 20.dp,
+                    start = horizontalInset,
+                    end = horizontalInset,
+                    top = 12.dp,
                     bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
                 ),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
         ) {
             if (state.catalogLoading && state.providers.isEmpty()) {
                 Box(
@@ -162,7 +165,7 @@ internal fun OnlineModelsSettingsPane(
                                     },
                                 )
                                 if (index < configuredProviders.lastIndex) {
-                                    TwoLineItemDivider(startIndent = 18.dp)
+                                    TwoLineItemDivider()
                                 }
                             }
                         }
@@ -192,7 +195,7 @@ internal fun OnlineModelsSettingsPane(
                                     },
                                 )
                                 if (index < otherProviders.lastIndex) {
-                                    TwoLineItemDivider(startIndent = 18.dp)
+                                    TwoLineItemDivider()
                                 }
                             }
                         }

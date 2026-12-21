@@ -424,10 +424,10 @@ internal fun LibraryScreen(
             ) {
                 AnimatedVisibility(
                     visible = startupUpdateVersionName != null,
-                    enter = fadeIn(animationSpec = SonaLiquidMotion.effectsFast()) +
-                        expandVertically(animationSpec = SonaLiquidMotion.spatialSnappy()),
-                    exit = fadeOut(animationSpec = SonaLiquidMotion.effectsFast()) +
-                        shrinkVertically(animationSpec = SonaLiquidMotion.spatialSnappy()),
+                    enter = fadeIn(animationSpec = SonaLiquidMotion.smoothFadeSpec()) +
+                        expandVertically(animationSpec = SonaLiquidMotion.smoothContentSizeSpec()),
+                    exit = fadeOut(animationSpec = SonaLiquidMotion.smoothFadeSpec()) +
+                        shrinkVertically(animationSpec = SonaLiquidMotion.smoothContentSizeSpec()),
                 ) {
                     if (startupUpdateVersionName != null) {
                         Surface(

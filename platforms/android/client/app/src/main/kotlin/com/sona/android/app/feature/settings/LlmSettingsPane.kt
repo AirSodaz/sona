@@ -2,17 +2,22 @@ package com.sona.android.app.feature.settings
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,8 +35,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,7 +43,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,8 +65,11 @@ import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaOptionItem
+import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaOptionSheet
@@ -118,159 +123,171 @@ internal fun LlmSettingsPane(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
-    ) {
-        Spacer(Modifier.height(8.dp))
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val horizontalInset = rememberSonaListHorizontalPadding()
 
-        state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
-            SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
-            Spacer(Modifier.height(12.dp))
-        }
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = horizontalInset,
+                    end = horizontalInset,
+                    top = 12.dp,
+                    bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
+        ) {
+            state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
+                SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
+            }
 
-        // Group 1: Feature Bindings (Polish, Translation, Summary)
-        SettingsCategoryHeader(title = stringResource(R.string.llm_bindings_header))
-        InsetGroupedCard {
-            LlmFeatureSlot.entries.forEachIndexed { idx, slot ->
-                if (idx > 0) TwoLineItemDivider(startIndent = 18.dp)
-                val binding = state.serviceSettings.selections.bindingFor(slot)
-                val entry = binding.modelId?.let { state.serviceSettings.models[it] }
-                val summaryValue = if (entry != null) {
-                    val descriptor = state.descriptorFor(entry.provider)
-                    val providerLabel = llmProviderDisplayName(entry.provider, descriptor?.displayName ?: entry.provider)
-                    val isTranslationOnly = LlmProviderCatalog.isTranslationOnlyProvider(entry.provider)
-                    if (isTranslationOnly) {
-                        providerLabel
-                    } else if (!LlmModelCapabilities.supportsTemperature(entry)) {
-                        "${entry.model} ($providerLabel)"
-                    } else {
-                        val temp = binding.temperature ?: DEFAULT_LLM_TEMPERATURE
-                        val tempText = "%.1f".format(java.util.Locale.US, temp)
-                        "${entry.model} ($providerLabel · $tempText)"
+            // Group 1: Feature Bindings (Polish, Translation, Summary)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.llm_bindings_header))
+                InsetGroupedCard {
+                    LlmFeatureSlot.entries.forEachIndexed { idx, slot ->
+                        if (idx > 0) TwoLineItemDivider()
+                        val binding = state.serviceSettings.selections.bindingFor(slot)
+                        val entry = binding.modelId?.let { state.serviceSettings.models[it] }
+                        val summaryValue = if (entry != null) {
+                            val descriptor = state.descriptorFor(entry.provider)
+                            val providerLabel = llmProviderDisplayName(entry.provider, descriptor?.displayName ?: entry.provider)
+                            val isTranslationOnly = LlmProviderCatalog.isTranslationOnlyProvider(entry.provider)
+                            if (isTranslationOnly) {
+                                providerLabel
+                            } else if (!LlmModelCapabilities.supportsTemperature(entry)) {
+                                "${entry.model} ($providerLabel)"
+                            } else {
+                                val temp = binding.temperature ?: DEFAULT_LLM_TEMPERATURE
+                                val tempText = "%.1f".format(java.util.Locale.US, temp)
+                                "${entry.model} ($providerLabel · $tempText)"
+                            }
+                        } else {
+                            stringResource(R.string.llm_not_bound)
+                        }
+                        SingleLineSettingRow(
+                            headline = featureSlotTitle(slot),
+                            trailingValue = summaryValue,
+                            onClick = { actions.onOpenFeatureBinding(slot) },
+                        )
                     }
-                } else {
-                    stringResource(R.string.llm_not_bound)
-                }
-                SingleLineSettingRow(
-                    headline = featureSlotTitle(slot),
-                    trailingValue = summaryValue,
-                    onClick = { actions.onOpenFeatureBinding(slot) },
-                )
-            }
-        }
-
-        Spacer(Modifier.height(22.dp))
-
-        // Group 2: Configured Providers
-        if (configuredProviders.isNotEmpty()) {
-            SettingsCategoryHeader(title = stringResource(R.string.llm_providers_configured_header))
-            InsetGroupedCard {
-                configuredProviders.forEachIndexed { index, descriptor ->
-                    if (index > 0) TwoLineItemDivider(startIndent = 18.dp)
-                    ProviderSummaryRow(
-                        descriptor = descriptor,
-                        modelCount = state.serviceSettings.modelsForProvider(descriptor.id).size,
-                        testState = state.testStates[descriptor.id],
-                        onClick = { actions.onOpenProvider(descriptor.id) },
-                    )
                 }
             }
-            Spacer(Modifier.height(22.dp))
-        }
 
-        // Group 3: Custom Providers
-        SettingsCategoryHeader(title = stringResource(R.string.llm_providers_custom_header))
-        InsetGroupedCard {
-            customCatalog.forEachIndexed { index, descriptor ->
-                if (index > 0) TwoLineItemDivider(startIndent = 18.dp)
-                ProviderSummaryRow(
-                    descriptor = descriptor,
-                    modelCount = state.serviceSettings.modelsForProvider(descriptor.id).size,
-                    testState = state.testStates[descriptor.id],
-                    onClick = { actions.onOpenProvider(descriptor.id) },
-                )
+            // Group 2: Configured Providers
+            if (configuredProviders.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsCategoryHeader(title = stringResource(R.string.llm_providers_configured_header))
+                    InsetGroupedCard {
+                        configuredProviders.forEachIndexed { index, descriptor ->
+                            if (index > 0) TwoLineItemDivider()
+                            ProviderSummaryRow(
+                                descriptor = descriptor,
+                                modelCount = state.serviceSettings.modelsForProvider(descriptor.id).size,
+                                testState = state.testStates[descriptor.id],
+                                onClick = { actions.onOpenProvider(descriptor.id) },
+                            )
+                        }
+                    }
+                }
             }
-            if (customCatalog.isNotEmpty()) {
-                TwoLineItemDivider(startIndent = 18.dp)
-            }
-            SingleLineSettingRow(
-                headline = stringResource(R.string.llm_add_custom_provider),
-                leadingContent = {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                },
-                onClick = { actions.onOpenAddCustomProvider(null) },
-            )
-        }
 
-        Spacer(Modifier.height(22.dp))
-
-        // Group 4: Translation-only Providers
-        if (translationProviders.isNotEmpty()) {
-            SettingsCategoryHeader(title = stringResource(R.string.llm_providers_translation_header))
-            InsetGroupedCard {
-                translationProviders.forEachIndexed { index, descriptor ->
-                    if (index > 0) TwoLineItemDivider(startIndent = 18.dp)
-                    ProviderSummaryRow(
-                        descriptor = descriptor,
-                        modelCount = if (state.isProviderConfigured(descriptor)) 1 else 0,
-                        testState = state.testStates[descriptor.id],
-                        onClick = { actions.onOpenProvider(descriptor.id) },
+            // Group 3: Custom Providers
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.llm_providers_custom_header))
+                InsetGroupedCard {
+                    customCatalog.forEachIndexed { index, descriptor ->
+                        if (index > 0) TwoLineItemDivider()
+                        ProviderSummaryRow(
+                            descriptor = descriptor,
+                            modelCount = state.serviceSettings.modelsForProvider(descriptor.id).size,
+                            testState = state.testStates[descriptor.id],
+                            onClick = { actions.onOpenProvider(descriptor.id) },
+                        )
+                    }
+                    if (customCatalog.isNotEmpty()) {
+                        TwoLineItemDivider()
+                    }
+                    SingleLineSettingRow(
+                        headline = stringResource(R.string.llm_add_custom_provider),
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        onClick = { actions.onOpenAddCustomProvider(null) },
                     )
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
-        }
+            // Group 4: Translation-only Providers
+            if (translationProviders.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsCategoryHeader(title = stringResource(R.string.llm_providers_translation_header))
+                    InsetGroupedCard {
+                        translationProviders.forEachIndexed { index, descriptor ->
+                            if (index > 0) TwoLineItemDivider()
+                            ProviderSummaryRow(
+                                descriptor = descriptor,
+                                modelCount = if (state.isProviderConfigured(descriptor)) 1 else 0,
+                                testState = state.testStates[descriptor.id],
+                                onClick = { actions.onOpenProvider(descriptor.id) },
+                            )
+                        }
+                    }
+                }
+            }
 
-        // Group 5: Built-in Remote LLM Providers
-        if (unconfiguredBuiltinLlm.isNotEmpty()) {
-            SettingsCategoryHeader(title = stringResource(R.string.llm_providers_builtin_header))
-            InsetGroupedCard {
-                unconfiguredBuiltinLlm.forEachIndexed { index, descriptor ->
-                    if (index > 0) TwoLineItemDivider(startIndent = 18.dp)
-                    ProviderSummaryRow(
-                        descriptor = descriptor,
-                        modelCount = state.serviceSettings.modelsForProvider(descriptor.id).size,
-                        testState = state.testStates[descriptor.id],
-                        onClick = { actions.onOpenProvider(descriptor.id) },
+            // Group 5: Built-in Remote LLM Providers
+            if (unconfiguredBuiltinLlm.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsCategoryHeader(title = stringResource(R.string.llm_providers_builtin_header))
+                    InsetGroupedCard {
+                        unconfiguredBuiltinLlm.forEachIndexed { index, descriptor ->
+                            if (index > 0) TwoLineItemDivider()
+                            ProviderSummaryRow(
+                                descriptor = descriptor,
+                                modelCount = state.serviceSettings.modelsForProvider(descriptor.id).size,
+                                testState = state.testStates[descriptor.id],
+                                onClick = { actions.onOpenProvider(descriptor.id) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Group 6: Global LLM Parameters
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.llm_global_settings_header))
+                InsetGroupedCard {
+                    val timeoutSeconds = state.serviceSettings.requestTimeoutSeconds
+                    SingleLineSettingRow(
+                        headline = stringResource(R.string.llm_request_timeout),
+                        trailingValue = stringResource(R.string.llm_request_timeout_seconds, timeoutSeconds),
+                        onClick = { timeoutDialogOpen = true },
+                    )
+                    TwoLineItemDivider()
+                    SingleLineSettingRow(
+                        headline = stringResource(R.string.llm_clear_all),
+                        trailingContent = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        showDefaultTrailingChevron = false,
+                        onClick = { clearAllConfirmOpen = true },
                     )
                 }
             }
-            Spacer(Modifier.height(22.dp))
         }
-
-        // Group 6: Global LLM Parameters
-        SettingsCategoryHeader(title = stringResource(R.string.llm_global_settings_header))
-        InsetGroupedCard {
-            val timeoutSeconds = state.serviceSettings.requestTimeoutSeconds
-            SingleLineSettingRow(
-                headline = stringResource(R.string.llm_request_timeout),
-                trailingValue = stringResource(R.string.llm_request_timeout_seconds, timeoutSeconds),
-                onClick = { timeoutDialogOpen = true },
-            )
-            TwoLineItemDivider(startIndent = 18.dp)
-            SingleLineSettingRow(
-                headline = stringResource(R.string.llm_clear_all),
-                trailingContent = {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                },
-                showDefaultTrailingChevron = false,
-                onClick = { clearAllConfirmOpen = true },
-            )
-        }
-
-        Spacer(Modifier.height(24.dp + extraBottomPadding))
     }
 
     // BottomSheet 1: Feature Binding & Inference Parameters
@@ -539,7 +556,7 @@ private fun FeatureBindingSheet(
                         },
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    Switch(
+                    SonaSwitch(
                         checked = temperatureEnabled,
                         onCheckedChange = { temperatureEnabled = it },
                     )
@@ -565,7 +582,7 @@ private fun FeatureBindingSheet(
                         text = stringResource(R.string.llm_reasoning_enabled),
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    Switch(
+                    SonaSwitch(
                         checked = reasoningEnabled,
                         onCheckedChange = { enabled ->
                             reasoningEnabled = enabled
@@ -1123,12 +1140,10 @@ internal fun SettingsErrorBanner(
     message: String,
     onDismiss: () -> Unit,
 ) {
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-        ),
+    Surface(
+        shape = SonaCardDefaults.SubGroupShape,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1158,12 +1173,10 @@ private fun ConnectionTestBanner(state: LlmConnectionTestState) {
     when (state) {
         LlmConnectionTestState.Testing -> Unit
         is LlmConnectionTestState.Success -> {
-            Card(
-                shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -1180,12 +1193,10 @@ private fun ConnectionTestBanner(state: LlmConnectionTestState) {
             }
         }
         is LlmConnectionTestState.Error -> {
-            Card(
-                shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                ),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(

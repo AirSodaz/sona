@@ -74,7 +74,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -108,6 +107,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.google.zxing.qrcode.QRCodeReader
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaCardDefaults
+import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaSnapSheet
@@ -1291,7 +1291,7 @@ internal fun EditStorageProviderDialog(
                         text = stringResource(R.string.sync_s3_force_path_style),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    Switch(checked = s3ForcePathStyle, onCheckedChange = { s3ForcePathStyle = it })
+                    SonaSwitch(checked = s3ForcePathStyle, onCheckedChange = { s3ForcePathStyle = it })
                 }
             } else {
                 OutlinedTextField(

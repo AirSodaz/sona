@@ -1,12 +1,10 @@
 package com.sona.android.app.feature.library
 
-import androidx.compose.material3.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,10 +29,9 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -55,12 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -70,7 +63,12 @@ import com.sona.android.app.feature.settings.AppLanguage
 import com.sona.android.app.feature.settings.TranslationLanguagePickerSheet
 import com.sona.android.app.feature.settings.polishPresetDisplayName
 import com.sona.android.app.feature.settings.summaryTemplateDisplayName
+import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
+import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaMarkdownText
+import com.sona.android.app.ui.component.SonaSettingsBadge
+import com.sona.android.app.ui.component.TwoLineItemRow
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.llm.LlmFailureCategory
@@ -129,7 +127,7 @@ internal fun AiWorkspacePane(
         ?: findTranslationLanguage(llm.sourceLanguage)?.englishName
         ?: stringResource(R.string.llm_translate_source_auto)
     val summary = llm.summary?.content?.takeIf(String::isNotBlank)
-    var optionsExpanded by rememberSaveable(summary != null) { mutableStateOf(summary == null) }
+    var optionsSheetOpen by rememberSaveable { mutableStateOf(false) }
 
     val context = LocalContext.current
     val shareTitle = stringResource(R.string.action_share)
@@ -245,19 +243,27 @@ internal fun AiWorkspacePane(
             }
         }
 
-        CollapsibleAiOptionsCard(
+        AiOptionsEntryCard(
             llm = llm,
             currentSourceName = currentSourceName,
-            actionsEnabled = actionsEnabled,
-            expanded = optionsExpanded,
-            onToggleExpanded = { optionsExpanded = !optionsExpanded },
-            optionsActions = optionsActions,
-            onOpenSourcePicker = { sourcePickerOpen = true },
+            enabled = actionsEnabled,
+            onClick = { optionsSheetOpen = true },
         )
 
         if (extraBottomPadding > 0.dp) {
             Spacer(Modifier.height(extraBottomPadding))
         }
+    }
+
+    if (optionsSheetOpen) {
+        AiOptionsSheet(
+            llm = llm,
+            currentSourceName = currentSourceName,
+            actionsEnabled = actionsEnabled,
+            optionsActions = optionsActions,
+            onOpenSourcePicker = { sourcePickerOpen = true },
+            onDismiss = { optionsSheetOpen = false },
+        )
     }
 
     if (targetPickerOpen) {
@@ -635,16 +641,12 @@ private fun SummaryReadingCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CollapsibleAiOptionsCard(
+private fun AiOptionsEntryCard(
     llm: LibraryLlmUiState,
     currentSourceName: String,
-    actionsEnabled: Boolean,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    optionsActions: AiWorkspaceOptionsActions,
-    onOpenSourcePicker: () -> Unit,
+    enabled: Boolean,
+    onClick: () -> Unit,
 ) {
     val activeTemplateLabel = BUILTIN_SUMMARY_TEMPLATES
         .firstOrNull { it.id == llm.selectedSummaryTemplateId }
@@ -654,78 +656,59 @@ private fun CollapsibleAiOptionsCard(
         .firstOrNull { it.id == llm.selectedPolishPresetId }
         ?.let { polishPresetDisplayName(it.id, it.defaultName) }
         ?: llm.polishCustomPresets.firstOrNull { it.id == llm.selectedPolishPresetId }?.name
-    val collapsedSummary = buildList {
+    val optionsSummary = buildList {
         if (llm.summaryEnabled && !activeTemplateLabel.isNullOrBlank()) add(activeTemplateLabel)
         if (!activePolishLabel.isNullOrBlank()) add(activePolishLabel)
         add(currentSourceName)
     }.joinToString(" · ")
 
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp)),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            val optionsStateDescription = stringResource(
-                if (expanded) R.string.ai_options_expanded else R.string.ai_options_collapsed,
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(
-                        role = Role.Button,
-                        onClick = onToggleExpanded,
-                    )
-                    .semantics {
-                        stateDescription = optionsStateDescription
-                    }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.ai_options_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (!expanded && collapsedSummary.isNotBlank()) {
-                    Text(
-                        text = collapsedSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+        TwoLineItemRow(
+            headline = stringResource(R.string.ai_options_title),
+            supportingText = optionsSummary.takeIf { it.isNotBlank() },
+            leadingContent = {
+                SonaSettingsBadge(icon = Icons.Rounded.Tune)
+            },
+            enabled = enabled,
+            onClick = onClick,
+        )
+    }
+}
 
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (llm.summaryEnabled) {
-                        Text(
-                            text = stringResource(R.string.llm_summary_template_label),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiOptionsSheet(
+    llm: LibraryLlmUiState,
+    currentSourceName: String,
+    actionsEnabled: Boolean,
+    optionsActions: AiWorkspaceOptionsActions,
+    onOpenSourcePicker: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.ai_options_title),
+        footer = { dismissWithAnimation ->
+            Button(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.action_done))
+            }
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (llm.summaryEnabled) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SettingsCategoryHeader(title = stringResource(R.string.llm_summary_template_label))
+                    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                         FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             BUILTIN_SUMMARY_TEMPLATES.forEach { tpl ->
                                 LiquidChip(
@@ -745,15 +728,18 @@ private fun CollapsibleAiOptionsCard(
                             }
                         }
                     }
+                }
+            }
 
-                    Text(
-                        text = stringResource(R.string.llm_polish_mode_label),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsCategoryHeader(title = stringResource(R.string.llm_polish_mode_label))
+                InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                     FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         BUILTIN_POLISH_PRESETS.forEach { preset ->
                             LiquidChip(
@@ -772,23 +758,19 @@ private fun CollapsibleAiOptionsCard(
                             )
                         }
                     }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        LiquidChip(
-                            label = stringResource(
-                                R.string.llm_source_language_value,
-                                stringResource(R.string.llm_translate_source_language),
-                                currentSourceName,
-                            ),
-                            selected = llm.sourceLanguage != null,
-                            onClick = onOpenSourcePicker,
-                            enabled = actionsEnabled,
-                        )
-                    }
                 }
+            }
+
+            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                SingleLineSettingRow(
+                    headline = stringResource(R.string.llm_translate_source_language),
+                    trailingValue = currentSourceName,
+                    leadingContent = {
+                        SonaSettingsBadge(icon = Icons.Rounded.Translate)
+                    },
+                    enabled = actionsEnabled,
+                    onClick = onOpenSourcePicker,
+                )
             }
         }
     }

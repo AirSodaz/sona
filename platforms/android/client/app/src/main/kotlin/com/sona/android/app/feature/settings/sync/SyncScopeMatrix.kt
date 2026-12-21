@@ -1,10 +1,5 @@
 package com.sona.android.app.feature.settings.sync
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,25 +7,20 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,12 +33,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
-import com.sona.android.app.ui.component.SonaSwitch
+import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
+import com.sona.android.app.ui.component.SingleLineSettingRow
+import com.sona.android.app.ui.component.SingleLineSwitchRow
+import com.sona.android.app.ui.component.SonaCardDefaults
+import com.sona.android.app.ui.component.SonaSettingsBadge
+import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncScopeConfig
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SyncScopeMatrix(
     value: SyncScopeConfig,
@@ -64,7 +61,7 @@ internal fun SyncScopeMatrix(
     val privacyFirstTemplate = SyncScopeConfig.privacyFirst()
     val matchedPreset = value.matchedPreset()
     val isPrivacyTemplate = value.normalizedForPresetMatch() == privacyFirstTemplate.normalizedForPresetMatch()
-    var detailsOpen by rememberSaveable { mutableStateOf(defaultDetailsOpen) }
+    var detailsSheetOpen by rememberSaveable { mutableStateOf(defaultDetailsOpen) }
 
     val moduleCount = listOf(
         value.projectsAndHistory,
@@ -82,231 +79,86 @@ internal fun SyncScopeMatrix(
         value.credentials.httpApiServer,
     ).count { it }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Quick template chips
+    Column(modifier = Modifier.fillMaxWidth()) {
         if (showTemplates) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = SonaCardDefaults.RowHorizontalPadding, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                LiquidChip(
-                    label = stringResource(R.string.sync_preset_content),
-                    selected = matchedPreset == SyncPreset.CONTENT,
-                    onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.CONTENT)) },
-                    enabled = enabled,
-                )
-                LiquidChip(
-                    label = stringResource(R.string.sync_preset_standard),
-                    selected = matchedPreset == SyncPreset.STANDARD && !isPrivacyTemplate,
-                    onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.STANDARD)) },
-                    enabled = enabled,
-                )
-                LiquidChip(
-                    label = stringResource(R.string.sync_preset_full),
-                    selected = matchedPreset == SyncPreset.FULL,
-                    onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.FULL)) },
-                    enabled = enabled,
-                )
-                LiquidChip(
-                    label = stringResource(R.string.sync_preset_privacy),
-                    selected = isPrivacyTemplate,
-                    onClick = { onChange(privacyFirstTemplate) },
-                    enabled = enabled,
-                )
-            }
-            val templateDescRes = when {
-                isPrivacyTemplate -> R.string.sync_preset_privacy_desc
-                matchedPreset == SyncPreset.CONTENT -> R.string.sync_scope_content_desc
-                matchedPreset == SyncPreset.STANDARD -> R.string.sync_scope_standard_desc
-                matchedPreset == SyncPreset.FULL -> R.string.sync_scope_full_desc
-                else -> null
-            }
-            if (templateDescRes != null) {
-                Text(
-                    text = stringResource(templateDescRes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LiquidChip(
+                        label = stringResource(R.string.sync_preset_content),
+                        selected = matchedPreset == SyncPreset.CONTENT,
+                        onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.CONTENT)) },
+                        enabled = enabled,
+                    )
+                    LiquidChip(
+                        label = stringResource(R.string.sync_preset_standard),
+                        selected = matchedPreset == SyncPreset.STANDARD && !isPrivacyTemplate,
+                        onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.STANDARD)) },
+                        enabled = enabled,
+                    )
+                    LiquidChip(
+                        label = stringResource(R.string.sync_preset_full),
+                        selected = matchedPreset == SyncPreset.FULL,
+                        onClick = { onChange(SyncScopeConfig.fromPreset(SyncPreset.FULL)) },
+                        enabled = enabled,
+                    )
+                    LiquidChip(
+                        label = stringResource(R.string.sync_preset_privacy),
+                        selected = isPrivacyTemplate,
+                        onClick = { onChange(privacyFirstTemplate) },
+                        enabled = enabled,
+                    )
+                }
+                val templateDescRes = when {
+                    isPrivacyTemplate -> R.string.sync_preset_privacy_desc
+                    matchedPreset == SyncPreset.CONTENT -> R.string.sync_scope_content_desc
+                    matchedPreset == SyncPreset.STANDARD -> R.string.sync_scope_standard_desc
+                    matchedPreset == SyncPreset.FULL -> R.string.sync_scope_full_desc
+                    else -> null
+                }
+                if (templateDescRes != null) {
+                    Text(
+                        text = stringResource(templateDescRes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
         if (collapsibleDetails) {
-            TextButton(
-                onClick = { detailsOpen = !detailsOpen },
-                enabled = enabled,
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-            ) {
-                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(stringResource(R.string.sync_customize_scope_summary, moduleCount, credCount))
+            if (showTemplates) {
+                TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndent)
             }
-        }
-
-        val motionScheme = MaterialTheme.motionScheme
-        AnimatedVisibility(
-            visible = !collapsibleDetails || detailsOpen,
-            enter = fadeIn(animationSpec = motionScheme.fastEffectsSpec()) +
-                expandVertically(animationSpec = motionScheme.fastSpatialSpec()),
-            exit = fadeOut(animationSpec = motionScheme.fastEffectsSpec()) +
-                shrinkVertically(animationSpec = motionScheme.fastSpatialSpec()),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = stringResource(R.string.sync_non_destructive_scope_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
-            }
-        }
-
-        // Data Module Switches (7 active modules)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            SyncScopeSwitchRow(
-                title = stringResource(R.string.sync_scope_module_projects_history),
-                description = stringResource(R.string.sync_scope_module_projects_history_desc),
-                checked = value.projectsAndHistory,
+            SingleLineSettingRow(
+                headline = stringResource(R.string.sync_customize_scope_summary, moduleCount, credCount),
+                leadingContent = {
+                    SonaSettingsBadge(icon = Icons.Rounded.Tune)
+                },
+                onClick = { detailsSheetOpen = true },
                 enabled = enabled,
-                onCheckedChange = { onChange(value.copy(projectsAndHistory = it)) },
             )
-            SyncScopeSwitchRow(
-                title = stringResource(R.string.sync_scope_module_vocabularies),
-                description = stringResource(R.string.sync_scope_module_vocabularies_desc),
-                checked = value.vocabularies,
+        } else {
+            SyncScopeDetailsContent(
+                value = value,
+                onChange = onChange,
                 enabled = enabled,
-                onCheckedChange = { onChange(value.copy(vocabularies = it)) },
-            )
-            SyncScopeSwitchRow(
-                title = stringResource(R.string.sync_scope_module_templates),
-                description = stringResource(R.string.sync_scope_module_templates_desc),
-                checked = value.templatesAndPrompts,
-                enabled = enabled,
-                onCheckedChange = { onChange(value.copy(templatesAndPrompts = it)) },
-            )
-            SyncScopeSwitchRow(
-                title = stringResource(R.string.sync_scope_module_speakers),
-                description = stringResource(R.string.sync_scope_module_speakers_desc),
-                checked = value.speakerProfiles,
-                enabled = enabled,
-                onCheckedChange = { onChange(value.copy(speakerProfiles = it)) },
-            )
-            SyncScopeSwitchRow(
-                title = stringResource(R.string.sync_scope_module_ai_asr),
-                description = stringResource(R.string.sync_scope_module_ai_asr_desc),
-                checked = value.aiAndAsrConfigs,
-                enabled = enabled,
-                onCheckedChange = { onChange(value.copy(aiAndAsrConfigs = it)) },
-            )
-            SyncScopeSwitchRow(
-                title = stringResource(R.string.sync_scope_module_automation),
-                description = stringResource(R.string.sync_scope_module_automation_desc),
-                checked = value.automationRules,
-                enabled = enabled,
-                onCheckedChange = { onChange(value.copy(automationRules = it)) },
-            )
-            SyncScopeSwitchRow(
-                title = stringResource(R.string.sync_scope_module_media_servers),
-                description = stringResource(R.string.sync_scope_module_media_servers_desc),
-                checked = value.mediaServers,
-                enabled = enabled,
-                onCheckedChange = { onChange(value.copy(mediaServers = it)) },
             )
         }
-
-        // HKDF-Isolated Encrypted Credentials Card
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Key,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = stringResource(R.string.sync_credentials_section_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Text(
-                    text = stringResource(R.string.sync_credentials_section_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                SyncScopeSwitchRow(
-                    title = stringResource(R.string.sync_cred_llm_providers),
-                    description = stringResource(R.string.sync_cred_llm_providers_desc),
-                    checked = value.credentials.llmProviders,
-                    enabled = enabled,
-                    onCheckedChange = {
-                        onChange(value.copy(credentials = value.credentials.copy(llmProviders = it)))
-                    },
-                )
-                SyncScopeSwitchRow(
-                    title = stringResource(R.string.sync_cred_asr_providers),
-                    description = stringResource(R.string.sync_cred_asr_providers_desc),
-                    checked = value.credentials.asrProviders,
-                    enabled = enabled,
-                    onCheckedChange = {
-                        onChange(value.copy(credentials = value.credentials.copy(asrProviders = it)))
-                    },
-                )
-                SyncScopeSwitchRow(
-                    title = stringResource(R.string.sync_cred_media_servers),
-                    description = stringResource(R.string.sync_cred_media_servers_desc),
-                    checked = value.credentials.mediaServers,
-                    enabled = enabled,
-                    onCheckedChange = {
-                        onChange(value.copy(credentials = value.credentials.copy(mediaServers = it)))
-                    },
-                )
-                SyncScopeSwitchRow(
-                    title = stringResource(R.string.sync_cred_http_api_server),
-                    description = stringResource(R.string.sync_cred_http_api_server_desc),
-                    checked = value.credentials.httpApiServer,
-                    enabled = enabled,
-                    onCheckedChange = {
-                        onChange(value.copy(credentials = value.credentials.copy(httpApiServer = it)))
-                    },
-                )
-            }
-        }
-            } // end scope details Column
-        } // end AnimatedVisibility scope details
 
         if (hasPendingChanges && onApply != null) {
+            TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndent)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = SonaCardDefaults.RowHorizontalPadding, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (onCancel != null) {
@@ -340,43 +192,210 @@ internal fun SyncScopeMatrix(
             }
         }
     }
+
+    if (collapsibleDetails && detailsSheetOpen) {
+        SonaSnapSheet(
+            onDismissRequest = { detailsSheetOpen = false },
+            title = stringResource(R.string.sync_customize_modules_secrets),
+            footer = { dismissWithAnimation ->
+                if (hasPendingChanges && onApply != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (onCancel != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onCancel()
+                                    dismissWithAnimation()
+                                },
+                                enabled = enabled,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onApply()
+                                dismissWithAnimation()
+                            },
+                            enabled = enabled,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1.3f),
+                        ) {
+                            Text(stringResource(R.string.sync_apply_scope_change))
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = dismissWithAnimation,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.action_done))
+                    }
+                }
+            },
+        ) {
+            SyncScopeDetailsContent(
+                value = value,
+                onChange = onChange,
+                enabled = enabled,
+            )
+        }
+    }
 }
 
 @Composable
-private fun SyncScopeSwitchRow(
-    title: String,
-    description: String,
-    checked: Boolean,
+private fun SyncScopeDetailsContent(
+    value: SyncScopeConfig,
+    onChange: (SyncScopeConfig) -> Unit,
     enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.sync_non_destructive_scope_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+
+        // Data Module Switches (7 active modules)
+        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+            SingleLineSwitchRow(
+                headline = stringResource(R.string.sync_scope_module_projects_history),
+                supportingText = stringResource(R.string.sync_scope_module_projects_history_desc),
+                checked = value.projectsAndHistory,
+                enabled = enabled,
+                onCheckedChange = { onChange(value.copy(projectsAndHistory = it)) },
             )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            TwoLineItemDivider()
+            SingleLineSwitchRow(
+                headline = stringResource(R.string.sync_scope_module_vocabularies),
+                supportingText = stringResource(R.string.sync_scope_module_vocabularies_desc),
+                checked = value.vocabularies,
+                enabled = enabled,
+                onCheckedChange = { onChange(value.copy(vocabularies = it)) },
+            )
+            TwoLineItemDivider()
+            SingleLineSwitchRow(
+                headline = stringResource(R.string.sync_scope_module_templates),
+                supportingText = stringResource(R.string.sync_scope_module_templates_desc),
+                checked = value.templatesAndPrompts,
+                enabled = enabled,
+                onCheckedChange = { onChange(value.copy(templatesAndPrompts = it)) },
+            )
+            TwoLineItemDivider()
+            SingleLineSwitchRow(
+                headline = stringResource(R.string.sync_scope_module_speakers),
+                supportingText = stringResource(R.string.sync_scope_module_speakers_desc),
+                checked = value.speakerProfiles,
+                enabled = enabled,
+                onCheckedChange = { onChange(value.copy(speakerProfiles = it)) },
+            )
+            TwoLineItemDivider()
+            SingleLineSwitchRow(
+                headline = stringResource(R.string.sync_scope_module_ai_asr),
+                supportingText = stringResource(R.string.sync_scope_module_ai_asr_desc),
+                checked = value.aiAndAsrConfigs,
+                enabled = enabled,
+                onCheckedChange = { onChange(value.copy(aiAndAsrConfigs = it)) },
+            )
+            TwoLineItemDivider()
+            SingleLineSwitchRow(
+                headline = stringResource(R.string.sync_scope_module_automation),
+                supportingText = stringResource(R.string.sync_scope_module_automation_desc),
+                checked = value.automationRules,
+                enabled = enabled,
+                onCheckedChange = { onChange(value.copy(automationRules = it)) },
+            )
+            TwoLineItemDivider()
+            SingleLineSwitchRow(
+                headline = stringResource(R.string.sync_scope_module_media_servers),
+                supportingText = stringResource(R.string.sync_scope_module_media_servers_desc),
+                checked = value.mediaServers,
+                enabled = enabled,
+                onCheckedChange = { onChange(value.copy(mediaServers = it)) },
             )
         }
-        Spacer(modifier = Modifier.size(2.dp))
-        SonaSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-        )
+
+        // HKDF-Isolated Encrypted Credentials Group
+        Column(modifier = Modifier.fillMaxWidth()) {
+            SettingsCategoryHeader(
+                title = stringResource(R.string.sync_credentials_section_title),
+                caption = stringResource(R.string.sync_credentials_section_hint),
+                trailing = {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+            )
+            InsetGroupedCard(
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
+            ) {
+                SingleLineSwitchRow(
+                    headline = stringResource(R.string.sync_cred_llm_providers),
+                    supportingText = stringResource(R.string.sync_cred_llm_providers_desc),
+                    checked = value.credentials.llmProviders,
+                    enabled = enabled,
+                    onCheckedChange = {
+                        onChange(value.copy(credentials = value.credentials.copy(llmProviders = it)))
+                    },
+                )
+                TwoLineItemDivider()
+                SingleLineSwitchRow(
+                    headline = stringResource(R.string.sync_cred_asr_providers),
+                    supportingText = stringResource(R.string.sync_cred_asr_providers_desc),
+                    checked = value.credentials.asrProviders,
+                    enabled = enabled,
+                    onCheckedChange = {
+                        onChange(value.copy(credentials = value.credentials.copy(asrProviders = it)))
+                    },
+                )
+                TwoLineItemDivider()
+                SingleLineSwitchRow(
+                    headline = stringResource(R.string.sync_cred_media_servers),
+                    supportingText = stringResource(R.string.sync_cred_media_servers_desc),
+                    checked = value.credentials.mediaServers,
+                    enabled = enabled,
+                    onCheckedChange = {
+                        onChange(value.copy(credentials = value.credentials.copy(mediaServers = it)))
+                    },
+                )
+                TwoLineItemDivider()
+                SingleLineSwitchRow(
+                    headline = stringResource(R.string.sync_cred_http_api_server),
+                    supportingText = stringResource(R.string.sync_cred_http_api_server_desc),
+                    checked = value.credentials.httpApiServer,
+                    enabled = enabled,
+                    onCheckedChange = {
+                        onChange(value.copy(credentials = value.credentials.copy(httpApiServer = it)))
+                    },
+                )
+            }
+        }
     }
 }

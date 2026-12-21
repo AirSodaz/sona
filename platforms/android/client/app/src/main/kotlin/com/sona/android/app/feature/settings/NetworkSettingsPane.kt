@@ -30,9 +30,11 @@ import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SingleLineSwitchRow
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaOptionSettingRow
 import com.sona.android.app.ui.component.TwoLineItemDivider
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.SonaFormSheet
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.application.settings.DownloadUrlResolver
@@ -55,6 +57,7 @@ internal fun NetworkSettingsPane(
     extraBottomPadding: Dp = 0.dp,
 ) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val horizontalInset = rememberSonaListHorizontalPadding()
 
     var githubMirrorDialogVisible by rememberSaveable { mutableStateOf(false) }
     var githubCustomUrlDialogVisible by rememberSaveable { mutableStateOf(false) }
@@ -71,9 +74,9 @@ internal fun NetworkSettingsPane(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(
-                start = 24.dp,
-                end = 24.dp,
-                top = 20.dp,
+                start = horizontalInset,
+                end = horizontalInset,
+                top = 12.dp,
                 bottom = maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp),
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -82,7 +85,7 @@ internal fun NetworkSettingsPane(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
         ) {
             InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                 SonaOptionSettingRow(
@@ -91,7 +94,7 @@ internal fun NetworkSettingsPane(
                     onClick = { githubMirrorDialogVisible = true },
                 )
                 if (state.settings.githubMirror == GitHubMirrorStrategy.CUSTOM) {
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
                     SingleLineSettingRow(
                         headline = stringResource(R.string.network_github_custom_url),
                         trailingValue = state.settings.githubCustomMirrorUrl.orEmpty()
@@ -99,14 +102,14 @@ internal fun NetworkSettingsPane(
                         onClick = { githubCustomUrlDialogVisible = true },
                     )
                 }
-                TwoLineItemDivider(startIndent = 18.dp)
+                TwoLineItemDivider()
                 SonaOptionSettingRow(
                     headline = stringResource(R.string.network_hf_mirror),
                     selectedValueText = stringResource(state.settings.huggingfaceMirror.labelRes()),
                     onClick = { huggingfaceMirrorDialogVisible = true },
                 )
                 if (state.settings.huggingfaceMirror == HuggingFaceMirrorStrategy.CUSTOM) {
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
                     SingleLineSettingRow(
                         headline = stringResource(R.string.network_hf_custom_url),
                         trailingValue = state.settings.huggingfaceCustomMirrorUrl.orEmpty()
@@ -135,7 +138,7 @@ internal fun NetworkSettingsPane(
                         }
                     },
                 )
-                TwoLineItemDivider(startIndent = 18.dp)
+                TwoLineItemDivider()
                 SonaOptionSettingRow(
                     headline = stringResource(R.string.network_metered_policy),
                     selectedValueText = stringResource(
@@ -143,14 +146,14 @@ internal fun NetworkSettingsPane(
                     ),
                     onClick = { meteredPolicyDialogVisible = true },
                 )
-                TwoLineItemDivider(startIndent = 18.dp)
+                TwoLineItemDivider()
                 SingleLineSwitchRow(
                     headline = stringResource(R.string.general_auto_check_updates),
                     checked = state.settings.autoCheckUpdates,
                     onCheckedChange = onAutoCheckUpdatesChanged,
                 )
                 state.settings.ignoredUpdateVersionCode?.let { ignoredCode ->
-                    TwoLineItemDivider(startIndent = 18.dp)
+                    TwoLineItemDivider()
                     SingleLineSettingRow(
                         headline = stringResource(R.string.general_ignored_version_title),
                         trailingValue = "#$ignoredCode",

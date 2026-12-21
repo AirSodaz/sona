@@ -1,13 +1,11 @@
 package com.sona.android.app.feature.library
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,7 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,7 +20,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
@@ -63,9 +59,11 @@ import com.sona.android.app.R
 import com.sona.android.app.feature.settings.labelRes
 import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.liquid.LiquidChip
-import com.sona.android.app.ui.liquid.LiquidPressCard
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.liquid.SonaFormSheet
+import com.sona.android.app.ui.liquid.SonaLiquidSheetDefaults
+import com.sona.android.app.ui.liquid.SonaSheetOptionCard
+import com.sona.android.app.ui.liquid.SonaSheetOptionDefaults
 import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.SonaTagTone
@@ -119,6 +117,7 @@ internal fun DetailMoreActionsSheet(
             followUp?.invoke()
         },
         title = stringResource(R.string.action_more_options),
+        bodyHorizontalPadding = 0.dp,
     ) { dismissWithAnimation ->
         val dispatchAfterDismiss: (() -> Unit) -> Unit = { action ->
             if (pendingAfterDismiss == null) {
@@ -129,8 +128,12 @@ internal fun DetailMoreActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
             if (canEditTranscript && onEditTranscript != null) {
                 DetailActionRow(
@@ -235,26 +238,12 @@ private fun DetailActionRow(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    LiquidPressCard(
-        onClick = onClick,
+    SonaSheetOptionCard(
+        title = label,
+        selected = false,
+        selectableRole = false,
         enabled = enabled,
-        shape = RoundedCornerShape(18.dp),
-        containerColor = raisedSonaSurfaceColor(),
-        border = BorderStroke(
-            width = 0.8.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-        ),
-        pressedScale = 0.985f,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 52.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        leadingContent = {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
@@ -265,19 +254,9 @@ private fun DetailActionRow(
                 },
                 modifier = Modifier.size(20.dp),
             )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
+        },
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -294,6 +273,7 @@ internal fun DetailProjectPickerSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.history_projects),
+        bodyHorizontalPadding = 0.dp,
         footer = { dismissWithAnimation ->
             FilledTonalButton(
                 onClick = {
@@ -310,83 +290,33 @@ internal fun DetailProjectPickerSheet(
             }
         },
     ) { dismissWithAnimation ->
-        val unselectedCardColor = raisedSonaSurfaceColor()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .selectableGroup(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .selectableGroup()
+                .padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 4.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
             entries.forEach { project ->
                 val projectId = project?.id
                 val label = project?.name ?: stringResource(R.string.history_scope_inbox)
                 val selected = selectedProjectId == projectId
-                LiquidPressCard(
+                SonaSheetOptionCard(
+                    title = label,
+                    selected = selected,
                     enabled = enabled,
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        unselectedCardColor
-                    },
-                    contentColor = if (selected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    border = if (selected) {
-                        null
-                    } else {
-                        BorderStroke(
-                            width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        )
-                    },
-                    pressedScale = 0.985f,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .selectable(
-                            selected = selected,
-                            enabled = enabled,
-                            role = Role.RadioButton,
-                            onClick = {
-                                if (!selected) {
-                                    onSelectProject(projectId)
-                                }
-                                dismissWithAnimation()
-                            },
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 52.dp)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        if (project != null) {
-                            ProjectVisual(project)
-                            Spacer(Modifier.width(12.dp))
+                    leadingContent = project?.let { { ProjectVisual(it) } },
+                    onClick = {
+                        if (!selected) {
+                            onSelectProject(projectId)
                         }
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (selected) {
-                            Spacer(Modifier.width(12.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
+                        dismissWithAnimation()
+                    },
+                )
             }
         }
     }
@@ -401,56 +331,46 @@ internal fun DetailSnapshotsSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.history_snapshots),
+        bodyHorizontalPadding = 0.dp,
     ) { dismissWithAnimation ->
         if (snapshots.isEmpty()) {
             Text(
                 text = stringResource(R.string.history_snapshot_empty),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp),
+                modifier = Modifier.padding(
+                    horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                    vertical = 8.dp,
+                ),
             )
         } else {
-            val cardColor = raisedSonaSurfaceColor()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
+                        vertical = 4.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
             ) {
                 snapshots.forEach { snapshot ->
-                    LiquidPressCard(
-                        onClick = {
-                            dismissWithAnimation()
-                            onSelectSnapshot(snapshot.id)
-                        },
-                        shape = RoundedCornerShape(18.dp),
-                        containerColor = cardColor,
-                        border = BorderStroke(
-                            width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        ),
-                        pressedScale = 0.985f,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(snapshot.reason.labelRes()),
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.Medium,
-                            )
+                    SonaSheetOptionCard(
+                        title = stringResource(snapshot.reason.labelRes()),
+                        selected = false,
+                        selectableRole = false,
+                        trailingContent = {
                             Text(
                                 text = formatLibraryTimestamp(snapshot.createdAtEpochMillis),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                    }
+                        },
+                        onClick = {
+                            dismissWithAnimation()
+                            onSelectSnapshot(snapshot.id)
+                        },
+                    )
                 }
             }
         }

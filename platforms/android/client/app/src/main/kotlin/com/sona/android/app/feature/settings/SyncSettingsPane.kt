@@ -41,6 +41,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.ui.component.SonaCardDefaults
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.navigation.sonaFadeThroughTransition
 import com.sona.android.app.feature.settings.sync.DisconnectConfirmDialog
@@ -177,6 +179,7 @@ internal fun SyncSettingsPane(
         null -> state.error
     }
 
+    val horizontalInset = rememberSonaListHorizontalPadding()
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -186,16 +189,16 @@ internal fun SyncSettingsPane(
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(
-                    start = 24.dp,
-                    end = 24.dp,
-                    top = 20.dp,
+                    start = horizontalInset,
+                    end = horizontalInset,
+                    top = 12.dp,
                     bottom = if (imeVisible) {
                         16.dp
                     } else {
                         maxOf(navBarBottom + 16.dp, extraBottomPadding + 12.dp)
                     },
                 ),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(SonaCardDefaults.SectionGap),
         ) {
             val pairingNoticeText = state.pairingImportedVaultId?.let { vault ->
                 stringResource(R.string.sync_pairing_imported_notice, vault)
