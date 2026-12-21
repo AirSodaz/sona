@@ -52,6 +52,7 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
         <label className="emby-row-checkbox-label">
           <input
             type="checkbox"
+            className="emby-checkbox"
             checked={isQueued ? true : isSelected}
             disabled={isQueued}
             onChange={() => onToggleSelect(item.id)}
@@ -68,9 +69,7 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
         )}
         <div className="emby-item-title-meta">
           <Tooltip content={item.name} placement="top" onlyWhenTruncated>
-            <span className="emby-item-name">
-              {item.episodeIndex != null ? `E${item.episodeIndex} - ${item.name}` : item.name}
-            </span>
+            <span className="emby-item-name">{item.name}</span>
           </Tooltip>
           {duration && (
             <span className="emby-item-duration">

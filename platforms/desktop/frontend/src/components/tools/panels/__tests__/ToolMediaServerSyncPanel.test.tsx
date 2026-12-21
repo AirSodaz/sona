@@ -132,7 +132,7 @@ describe('ToolMediaServerSyncPanel', () => {
     expect(screen.getByText('Plugin Guide')).toBeDefined();
   });
 
-  it('suppresses plugin missing banner and shows native active pill for Jellyfin', async () => {
+  it('suppresses plugin missing warning and redundant native banner for Jellyfin', async () => {
     vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([mockJellyfinProfile]);
     vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue(mockJellyfinInfo);
     vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue(mockJellyfinLibraries);
@@ -147,12 +147,10 @@ describe('ToolMediaServerSyncPanel', () => {
       expect(screen.getByText('Remote Jellyfin Server (v10.9.1)')).toBeDefined();
     });
 
-    // Warning banner should NOT be rendered for Jellyfin
+    // Warning banner and redundant native active banner should NOT be rendered for Jellyfin
     expect(screen.queryByText(/Server plugin Emby.SubtitleManager is not detected/i)).toBeNull();
     expect(screen.queryByText('Plugin Guide')).toBeNull();
-
-    // Native integration indicator must be present
-    expect(screen.getByText(/Native Jellyfin Subtitle Integration Active/i)).toBeDefined();
+    expect(screen.queryByText(/Native Jellyfin Subtitle Integration Active/i)).toBeNull();
   });
 
   it('switching profiles re-triggers connection and library loading for the new server', async () => {

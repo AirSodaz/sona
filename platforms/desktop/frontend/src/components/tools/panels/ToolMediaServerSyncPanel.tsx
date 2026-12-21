@@ -1,17 +1,10 @@
-import {
-  AlertTriangle,
-  CheckCircle2,
-  RefreshCw,
-  Settings,
-  SlidersHorizontal,
-  Tv,
-} from 'lucide-react';
+import { AlertTriangle, RefreshCw, Settings, SlidersHorizontal, Tv } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Dropdown, type DropdownOption } from '../../Dropdown';
 import { SettingsTabContainer } from '../../settings/SettingsLayout';
-import { Button } from '../../ui/Button';
+import { Button, IconButton } from '../../ui/Button';
 import { ToolHeroHeader, type ToolHeroStatusTone } from '../ToolHeroHeader';
 import { EmbyLibraryToolbar } from './emby/EmbyLibraryToolbar';
 import { EmbyMediaRow } from './emby/EmbyMediaRow';
@@ -149,7 +142,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
           actions={
             <div className="emby-header-actions">
               {profiles.length > 1 && activeProfileId && (
-                <div style={{ minWidth: 160 }}>
+                <div className="emby-server-switcher">
                   <Dropdown
                     options={serverDropdownOptions}
                     value={activeProfileId}
@@ -161,15 +154,15 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                 </div>
               )}
               {isConnected && (
-                <Button
+                <IconButton
                   tier="secondary"
                   size="sm"
-                  leftIcon={<RefreshCw size={14} className={isLoadingItems ? 'spin' : ''} />}
+                  icon={<RefreshCw size={14} className={isLoadingItems ? 'spin' : ''} />}
                   onClick={fetchItems}
                   disabled={isLoadingItems || isConnecting}
-                >
-                  <span>{t('common.refresh', { defaultValue: 'Refresh' })}</span>
-                </Button>
+                  aria-label={t('common.refresh', { defaultValue: 'Refresh' })}
+                  tooltipPos="bottom"
+                />
               )}
               <Button
                 tier="secondary"
@@ -207,7 +200,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
         {serverInfo && !isJellyfin && !serverInfo.hasSubtitleManagerPlugin && (
           <div className="emby-plugin-warning-bar" role="alert">
             <div className="emby-warning-content">
-              <AlertTriangle size={16} />
+              <AlertTriangle size={15} />
               <span>
                 {t('emby.plugin_missing_warning', {
                   defaultValue:
@@ -221,65 +214,40 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
           </div>
         )}
 
-        {/* Native Integration Pill for Jellyfin */}
-        {serverInfo && isJellyfin && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '6px 14px',
-              background: 'rgba(168, 85, 247, 0.08)',
-              border: '1px solid rgba(168, 85, 247, 0.2)',
-              borderRadius: '6px',
-              fontSize: '12px',
-              color: '#a855f7',
-              margin: '0 0 12px 0',
-            }}
-          >
-            <CheckCircle2 size={14} />
-            <span>
-              {t('media_server.jellyfin_native_active', {
-                defaultValue: 'Native Jellyfin Subtitle Integration Active (No plugin required)',
-              })}
-            </span>
-          </div>
-        )}
-
         {/* Main Content Area */}
         <div className="emby-sync-main-content">
           {isConnecting ? (
-            <div
-              className="emby-loading-state"
-              style={{ margin: 'auto' }}
-              role="status"
-              aria-live="polite"
-            >
-              <RefreshCw size={28} className="spin" aria-hidden="true" />
+            <div className="emby-loading-state emby-state-card" role="status" aria-live="polite">
+              <RefreshCw size={24} className="spin" aria-hidden="true" />
               <p>{t('emby.connecting', { defaultValue: 'Connecting to Emby Server...' })}</p>
             </div>
           ) : !isConnected ? (
             <div className="emby-disconnected-card">
-              <div className="emby-empty-icon-wrap">
-                <Tv size={36} />
+              <div className="emby-empty-icon-wrap" aria-hidden="true">
+                <Tv size={28} />
               </div>
-              <h3>{t('emby.welcome_title', { defaultValue: 'Connect to your Emby Server' })}</h3>
+              <div className="emby-platform-pills" aria-hidden="true">
+                <span className="emby-platform-pill">Emby</span>
+                <span className="emby-platform-pill">Jellyfin</span>
+              </div>
+              <div className="emby-disconnected-copy">
+                <h3>{t('emby.welcome_title', { defaultValue: 'Connect to your Emby Server' })}</h3>
+                <p>
+                  {t('emby.welcome_desc', {
+                    defaultValue:
+                      'Connect to your Emby media server with an administrator account to browse libraries, select movies or TV series, transcribe audio offline with Sona, and sync subtitles directly back.',
+                  })}
+                </p>
+              </div>
               {connectionError && (
                 <div
-                  className="emby-alert-box emby-alert-error"
+                  className="emby-alert-box emby-alert-error emby-disconnected-error"
                   role="alert"
-                  style={{ maxWidth: 460, margin: '0 auto', textAlign: 'left' }}
                 >
-                  <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                  <AlertTriangle size={15} className="emby-alert-icon" aria-hidden="true" />
                   <span>{connectionError}</span>
                 </div>
               )}
-              <p>
-                {t('emby.welcome_desc', {
-                  defaultValue:
-                    'Connect to your Emby media server with an administrator account to browse libraries, select movies or TV series, transcribe audio offline with Sona, and sync subtitles directly back.',
-                })}
-              </p>
               <Button
                 tier="primary"
                 leftIcon={<Settings size={15} />}
@@ -309,21 +277,23 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
 
               <div className="emby-media-list-container">
                 {isLoadingItems ? (
-                  <div className="emby-loading-state" role="status" aria-live="polite">
-                    <RefreshCw size={24} className="spin" aria-hidden="true" />
+                  <div
+                    className="emby-loading-state emby-state-card"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <RefreshCw size={22} className="spin" aria-hidden="true" />
                     <p>
                       {t('emby.loading_items', { defaultValue: 'Loading media library items...' })}
                     </p>
                   </div>
                 ) : connectionError && filteredItems.length === 0 ? (
-                  <div className="emby-empty-media-card" role="alert">
-                    <AlertTriangle
-                      size={24}
-                      style={{ color: 'var(--color-error, #e03e3e)', marginBottom: 8 }}
-                    />
-                    <p style={{ color: 'var(--color-error, #e03e3e)', marginBottom: 12 }}>
-                      {connectionError}
-                    </p>
+                  <div
+                    className="emby-empty-media-card emby-state-card emby-state-error"
+                    role="alert"
+                  >
+                    <AlertTriangle size={22} className="emby-state-error-icon" aria-hidden="true" />
+                    <p className="emby-state-error-text">{connectionError}</p>
                     <Button
                       tier="secondary"
                       size="sm"
@@ -335,7 +305,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                     </Button>
                   </div>
                 ) : filteredItems.length === 0 ? (
-                  <div className="emby-empty-media-card">
+                  <div className="emby-empty-media-card emby-state-card">
                     <p>
                       {t('emby.no_items_found', {
                         defaultValue: 'No media items found matching the current filter.',

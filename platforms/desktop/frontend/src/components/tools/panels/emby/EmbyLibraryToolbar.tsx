@@ -118,6 +118,7 @@ export function EmbyLibraryToolbar({
             <label className="emby-toolbar-checkbox">
               <input
                 type="checkbox"
+                className="emby-checkbox"
                 checked={onlyMissingTargetSubtitles}
                 onChange={(e) => onOnlyMissingTargetSubtitlesChange(e.target.checked)}
               />
@@ -133,6 +134,7 @@ export function EmbyLibraryToolbar({
             <label className="emby-toolbar-checkbox">
               <input
                 type="checkbox"
+                className="emby-checkbox"
                 ref={indeterminateRef}
                 checked={isAllSelected}
                 onChange={onToggleSelectAll}
@@ -140,7 +142,7 @@ export function EmbyLibraryToolbar({
               />
               <span>{t('common.select_all', { defaultValue: 'Select All' })}</span>
             </label>
-            <span className="emby-selection-counter">
+            <span className={`emby-selection-counter ${selectedCount > 0 ? 'has-selection' : ''}`}>
               {t('emby.selected_counter', {
                 selected: selectedCount,
                 total: totalSelectableCount,

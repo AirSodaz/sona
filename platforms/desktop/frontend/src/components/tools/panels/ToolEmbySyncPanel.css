@@ -1,4 +1,11 @@
-/* ToolEmbySyncPanel: Warm-Minimalism & Token-Compliant Styles */
+/* ==========================================================================
+   ToolMediaServerSyncPanel - Sona Warm Minimalism Workbench
+   ========================================================================== */
+
+:root {
+  --emby-icon-check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.25' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>");
+  --emby-icon-dash: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.75' stroke-linecap='round'><line x1='5' y1='12' x2='19' y2='12'/></svg>");
+}
 
 .emby-sync-panel {
   display: flex;
@@ -8,27 +15,112 @@
   position: relative;
 }
 
-/* Header Action Buttons */
+/* --- Custom Accessible Checkbox (Warm Minimalism) --- */
+.emby-checkbox {
+  --checkbox-size: 16px;
+  --checkbox-icon-size: 11px;
+
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  inline-size: var(--checkbox-size);
+  block-size: var(--checkbox-size);
+  flex-shrink: 0;
+  margin: 0;
+  border-radius: 4.5px;
+  border: 1.5px solid var(--color-border-hover, var(--color-border));
+  background: var(--color-bg-primary);
+  color: var(--color-bg-primary);
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast, 0.15s) ease,
+    border-color var(--transition-fast, 0.15s) ease,
+    box-shadow var(--transition-fast, 0.15s) ease;
+}
+
+.emby-checkbox:hover:not(:disabled) {
+  border-color: var(--color-text-secondary);
+}
+
+.emby-checkbox::before {
+  content: "";
+  inline-size: var(--checkbox-icon-size);
+  block-size: var(--checkbox-icon-size);
+  background-color: currentColor;
+  mask: var(--checkbox-icon) no-repeat center / contain;
+  -webkit-mask: var(--checkbox-icon) no-repeat center / contain;
+  transform: scale(0);
+  transition: transform 140ms ease;
+}
+
+.emby-checkbox:checked {
+  --checkbox-icon: var(--emby-icon-check);
+  background: var(--color-brand);
+  border-color: var(--color-brand);
+}
+
+.emby-checkbox:checked::after {
+  content: none;
+}
+
+.emby-checkbox:indeterminate {
+  --checkbox-icon: var(--emby-icon-dash);
+  background: var(--color-brand);
+  border-color: var(--color-brand);
+}
+
+.emby-checkbox:is(:checked, :indeterminate)::before {
+  transform: scale(1);
+}
+
+.emby-checkbox:focus-visible {
+  outline: none;
+  box-shadow: var(
+    --apple-control-focus-ring,
+    0 0 0 2px color-mix(in srgb, var(--color-accent-primary) 35%, transparent)
+  );
+}
+
+.emby-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+@media (forced-colors: active) {
+  .emby-checkbox::before {
+    background-color: CanvasText;
+  }
+}
+
+/* --- Header Action Controls --- */
 .emby-header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
-/* Plugin Warning Banner */
+.emby-server-switcher {
+  min-width: 152px;
+  max-width: 220px;
+}
+
+/* --- Plugin Warning Banner (Aligned with ToolCliPanel) --- */
 .emby-plugin-warning-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 20px;
-  background: color-mix(in srgb, var(--color-warning) 10%, var(--color-bg-elevated));
-  border: 1px solid color-mix(in srgb, var(--color-warning) 30%, var(--color-border));
-  border-radius: var(--radius-md, 8px);
-  margin-bottom: 16px;
-  color: var(--color-text-primary);
-  font-size: 13px;
-  flex-shrink: 0;
   gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md, 10px);
+  background: color-mix(in srgb, var(--color-warning) 9%, var(--color-bg-secondary));
+  border: 1px solid color-mix(in srgb, var(--color-warning) 26%, var(--color-border));
+  color: var(--color-text-primary);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  flex-shrink: 0;
 }
 
 .emby-warning-content {
@@ -37,12 +129,13 @@
   gap: 8px;
   min-width: 0;
 }
+
 .emby-warning-content svg {
   color: var(--color-warning);
   flex-shrink: 0;
 }
 
-/* Main Content Area */
+/* --- Main Content Area --- */
 .emby-sync-main-content {
   flex: 1;
   display: flex;
@@ -50,23 +143,23 @@
   min-height: 0;
   overflow: visible;
   position: relative;
-  gap: 16px;
+  gap: 14px;
 }
 
-/* Disconnected Empty State Card */
+/* --- Disconnected Onboarding Card --- */
 .emby-disconnected-card {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  margin: 32px auto;
-  max-width: 480px;
-  padding: 40px 32px;
-  background: var(--color-bg-elevated);
+  margin: 12px auto 24px;
+  width: 100%;
+  max-width: 520px;
+  padding: 36px 32px;
+  background: var(--color-bg-secondary);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md, 8px);
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius-lg, 16px);
   gap: 16px;
 }
 
@@ -74,45 +167,79 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 64px;
-  height: 64px;
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-secondary);
-  color: var(--color-accent-primary, #2f2f2f);
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-lg, 14px);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
   border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.04));
+}
+
+.emby-platform-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.emby-platform-pill {
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  padding: 2px 10px;
+  border-radius: var(--radius-full, 9999px);
+}
+
+.emby-disconnected-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 420px;
 }
 
 .emby-disconnected-card h3 {
   margin: 0;
-  font-size: 18px;
+  font-size: 1.05rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--color-text-primary);
 }
 
 .emby-disconnected-card p {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 0.84rem;
+  line-height: 1.55;
   color: var(--color-text-secondary);
 }
 
-/* Horizontal Library Toolbar */
+.emby-disconnected-error {
+  width: 100%;
+  max-width: 440px;
+  text-align: left;
+}
+
+/* --- Unified Library Toolbar Surface --- */
 .emby-library-toolbar {
   display: flex;
   flex-direction: column;
-  padding: 14px 18px;
-  background: var(--color-bg-elevated);
+  background: var(--color-bg-primary);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md, 8px);
-  box-shadow: var(--shadow-sm);
-  gap: 12px;
+  border-radius: var(--radius-lg, 14px);
   flex-shrink: 0;
 }
 
 .emby-library-tabs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  padding: 8px 12px;
+  background: var(--color-bg-secondary);
+  border-bottom: 1px solid var(--color-border);
+  border-top-left-radius: calc(var(--radius-lg, 14px) - 1px);
+  border-top-right-radius: calc(var(--radius-lg, 14px) - 1px);
   overflow-x: auto;
   scrollbar-width: none;
   flex-shrink: 0;
@@ -126,16 +253,20 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 14px;
-  border-radius: 9999px;
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-secondary);
+  padding: 5px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: all var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .emby-library-tab:hover {
@@ -143,17 +274,24 @@
   color: var(--color-text-primary);
 }
 
+.emby-library-tab:focus-visible {
+  outline: none;
+  box-shadow: var(--apple-control-focus-ring);
+}
+
 .emby-library-tab.active {
-  background: var(--color-bg-active);
+  background: var(--color-bg-elevated);
   color: var(--color-text-primary);
-  border-color: var(--color-border-hover);
-  box-shadow: var(--shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.04));
+  border-color: var(--color-border);
+  box-shadow: var(--shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.05));
+  font-weight: 600;
 }
 
 .emby-library-controls {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding: 12px 14px;
 }
 
 .emby-controls-row {
@@ -170,19 +308,21 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
 }
 
 .emby-search-box {
   flex: 1;
   min-width: 180px;
-  max-width: 320px;
+  max-width: 340px;
 }
 
 .emby-toolbar-select-group {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 0.78rem;
   color: var(--color-text-secondary);
   white-space: nowrap;
   flex-shrink: 0;
@@ -193,13 +333,12 @@
 .emby-submit-label {
   white-space: nowrap;
   flex-shrink: 0;
-  font-size: 12px;
-  color: var(--color-text-secondary);
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
 }
 
-/* Custom Dropdowns */
 .emby-dropdown {
-  min-width: 160px;
+  min-width: 156px;
 }
 
 .emby-dropdown .dropdown-trigger,
@@ -210,45 +349,68 @@
 .emby-toolbar-checkbox {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 0.8rem;
   color: var(--color-text-secondary);
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color var(--transition-fast);
+}
+
+.emby-toolbar-checkbox:hover {
+  color: var(--color-text-primary);
 }
 
 .emby-filter-zone {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .emby-selection-zone {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   margin-left: auto;
 }
 
 .emby-selection-counter {
-  font-size: 12px;
-  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
   background: var(--color-bg-secondary);
   border: 1px solid var(--color-border);
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: var(--radius-full, 9999px);
   white-space: nowrap;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
-/* Media List Container */
+.emby-selection-counter.has-selection {
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-accent-primary) 10%, var(--color-bg-secondary));
+  border-color: color-mix(in srgb, var(--color-accent-primary) 24%, var(--color-border));
+}
+
+/* --- Media List & State Cards --- */
 .emby-media-list-container {
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 0 0 16px 0;
+  padding: 0 0 8px 0;
+}
+
+.emby-state-card {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--color-bg-secondary);
 }
 
 .emby-loading-state,
@@ -257,11 +419,21 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 48px 24px;
+  padding: 44px 24px;
   color: var(--color-text-secondary);
-  font-size: 13px;
-  gap: 12px;
+  font-size: 0.84rem;
+  gap: 10px;
   text-align: center;
+}
+
+.emby-loading-state p,
+.emby-empty-media-card p {
+  margin: 0;
+}
+
+.emby-state-error-icon,
+.emby-state-error-text {
+  color: var(--color-error, #e03e3e);
 }
 
 .emby-media-groups-list {
@@ -270,47 +442,76 @@
   gap: 12px;
 }
 
+/* Single unified card for standalone movies (hairline-separated rows) */
 .emby-standalone-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--color-bg-primary);
+  overflow: visible;
 }
 
-/* Season Group Accordion Card */
+.emby-standalone-list > .emby-media-row:first-child {
+  border-top-left-radius: calc(var(--radius-lg, 14px) - 1px);
+  border-top-right-radius: calc(var(--radius-lg, 14px) - 1px);
+}
+
+.emby-standalone-list > .emby-media-row:last-child {
+  border-bottom-left-radius: calc(var(--radius-lg, 14px) - 1px);
+  border-bottom-right-radius: calc(var(--radius-lg, 14px) - 1px);
+}
+
+/* --- Season Group Accordion Card (No Card-in-Card) --- */
 .emby-season-group {
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-elevated);
-  overflow: hidden;
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--color-bg-primary);
+  overflow: visible;
 }
 
 .emby-season-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
+  padding: 11px 16px;
   background: var(--color-bg-secondary);
-  cursor: pointer;
-  user-select: none;
+  border-radius: calc(var(--radius-lg, 14px) - 1px);
   gap: 12px;
-  border-radius: var(--radius-md, 8px) var(--radius-md, 8px) 0 0;
-  border-bottom: 1px solid transparent;
   transition: background-color var(--transition-fast);
 }
 
+.emby-season-group:has(.emby-season-episodes) .emby-season-header {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
 .emby-season-header:hover {
-  background: var(--color-bg-tertiary);
+  background: color-mix(in srgb, var(--color-bg-tertiary) 65%, var(--color-bg-secondary));
 }
 
 .emby-season-title {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 0.875rem;
+  font-weight: 600;
   color: var(--color-text-primary);
   min-width: 0;
+  flex: 1;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  border-radius: var(--radius-sm, 6px);
+}
+
+.emby-season-title:focus-visible {
+  box-shadow: var(--apple-control-focus-ring);
+}
+
+.emby-season-title svg {
+  color: var(--color-text-muted);
+  flex-shrink: 0;
 }
 
 .emby-season-name {
@@ -320,70 +521,79 @@
 }
 
 .emby-season-count {
-  font-size: 12px;
-  color: var(--color-text-tertiary);
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .emby-badge {
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 9999px;
+  font-size: 0.7rem;
+  padding: 2px 8px;
+  border-radius: var(--radius-full, 9999px);
   font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .emby-badge-missing {
-  background: color-mix(in srgb, var(--color-error) 12%, transparent);
+  background: color-mix(in srgb, var(--color-error) 10%, transparent);
   color: var(--color-error);
-  border: 1px solid color-mix(in srgb, var(--color-error) 25%, transparent);
 }
 
 .emby-badge-complete {
-  background: color-mix(in srgb, var(--color-success) 12%, transparent);
+  background: color-mix(in srgb, var(--color-success) 10%, transparent);
   color: var(--color-success);
-  border: 1px solid color-mix(in srgb, var(--color-success) 25%, transparent);
 }
 
 .emby-season-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .emby-season-episodes {
   display: flex;
   flex-direction: column;
-  padding: 8px 12px;
-  gap: 6px;
   border-top: 1px solid var(--color-border);
 }
 
-/* Media Item Row */
+.emby-season-episodes > .emby-media-row:last-child {
+  border-bottom-left-radius: calc(var(--radius-lg, 14px) - 1px);
+  border-bottom-right-radius: calc(var(--radius-lg, 14px) - 1px);
+}
+
+/* --- Flush Hairline Media Row --- */
 .emby-media-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
-  border-radius: var(--radius-md, 8px);
-  border: 1px solid var(--color-border);
-  background: var(--color-bg-elevated);
-  transition: all var(--transition-fast);
+  padding: 10px 16px;
+  background: var(--color-bg-primary);
   gap: 12px;
+  transition:
+    background-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.emby-media-row + .emby-media-row {
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
 }
 
 .emby-media-row:hover {
-  border-color: var(--color-border-hover, var(--color-border));
-  background: var(--color-bg-secondary);
+  background: color-mix(in srgb, var(--color-bg-secondary) 75%, var(--color-bg-primary));
 }
 
 .emby-media-row.selected {
-  border-color: var(--color-accent-primary, #2f2f2f);
-  background: color-mix(in srgb, var(--color-accent-primary, #2f2f2f) 6%, var(--color-bg-elevated));
+  background: color-mix(in srgb, var(--color-accent-primary) 5%, var(--color-bg-primary));
+  box-shadow: inset 2.5px 0 0 var(--color-accent-primary, var(--color-text-primary));
 }
 
 .emby-media-row.queued {
-  opacity: 0.75;
-  background: var(--color-bg-secondary);
+  opacity: 0.68;
+  background: color-mix(in srgb, var(--color-bg-secondary) 55%, var(--color-bg-primary));
 }
 
 .emby-item-left {
@@ -395,28 +605,38 @@
 }
 
 .emby-row-checkbox-label {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
+  padding: 2px;
   cursor: pointer;
 }
 
 .emby-episode-badge {
-  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.7rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: var(--color-text-secondary);
   background: var(--color-bg-secondary);
   border: 1px solid var(--color-border);
   padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  min-width: 26px;
+  border-radius: var(--radius-xs, 5px);
+  min-width: 30px;
   text-align: center;
+  flex-shrink: 0;
 }
 
 .emby-movie-icon-badge {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--color-text-secondary);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs, 6px);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-muted);
+  flex-shrink: 0;
 }
 
 .emby-item-title-meta {
@@ -428,7 +648,7 @@
 }
 
 .emby-item-name {
-  font-size: 13px;
+  font-size: 0.84rem;
   font-weight: 500;
   color: var(--color-text-primary);
   white-space: nowrap;
@@ -440,9 +660,11 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
-  color: var(--color-text-tertiary);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .emby-item-right {
@@ -452,77 +674,84 @@
   flex-shrink: 0;
 }
 
+/* Soft Borderless Status Pills */
 .emby-status-tag {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
-  border-radius: 9999px;
-  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: var(--radius-full, 9999px);
+  font-size: 0.71875rem;
   font-weight: 500;
   white-space: nowrap;
 }
 
 .emby-tag-dot {
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .emby-tag-present {
-  background: color-mix(in srgb, var(--color-success) 12%, transparent);
+  background: color-mix(in srgb, var(--color-success) 11%, transparent);
   color: var(--color-success);
-  border: 1px solid color-mix(in srgb, var(--color-success) 25%, transparent);
 }
+
 .emby-tag-present .emby-tag-dot {
   background: var(--color-success);
 }
 
 .emby-tag-missing {
-  background: color-mix(in srgb, var(--color-error) 12%, transparent);
+  background: color-mix(in srgb, var(--color-error) 10%, transparent);
   color: var(--color-error);
-  border: 1px solid color-mix(in srgb, var(--color-error) 25%, transparent);
 }
+
 .emby-tag-missing .emby-tag-dot {
   background: var(--color-error);
 }
 
 .emby-tag-queued {
-  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-bg-elevated));
-  color: var(--color-text-secondary);
-  border: 1px solid color-mix(in srgb, var(--color-warning) 28%, var(--color-border));
+  background: color-mix(in srgb, var(--color-warning) 13%, transparent);
+  color: color-mix(in srgb, var(--color-warning) 45%, var(--color-text-primary));
 }
+
 .emby-tag-queued .emby-tag-dot {
   background: var(--color-warning);
 }
 
 .emby-audio-dropdown {
-  min-width: 140px;
-  max-width: 220px;
-  font-size: 12px;
+  min-width: 136px;
+  max-width: 210px;
+  font-size: 0.78rem;
 }
 
-/* Bottom Sticky Action Bar */
+/* --- Bottom Floating Sticky Action Bar --- */
 .emby-submit-bar-wrapper {
   position: sticky;
   bottom: 0;
   z-index: 10;
   margin-top: auto;
+  padding-top: 8px;
   display: flex;
   flex-direction: column;
+  gap: 6px;
 }
 
 .emby-submitted-notice {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  align-self: center;
   gap: 6px;
   background: color-mix(in srgb, var(--color-success) 14%, var(--color-bg-elevated));
   color: var(--color-success);
-  border-bottom: 1px solid color-mix(in srgb, var(--color-success) 28%, var(--color-border));
-  padding: 6px 16px;
-  font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-success) 26%, var(--color-border));
+  border-radius: var(--radius-full, 9999px);
+  padding: 4px 14px;
+  font-size: 0.75rem;
   font-weight: 500;
+  box-shadow: var(--shadow-sm);
   animation: slideDown 0.2s ease-out;
 }
 
@@ -530,11 +759,13 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 20px;
-  background: var(--color-bg-elevated);
+  padding: 12px 16px;
+  background: color-mix(in srgb, var(--color-bg-elevated) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md, 8px);
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius-lg, 14px);
+  box-shadow: 0 8px 24px -14px rgba(0, 0, 0, 0.18);
   gap: 16px;
   flex-wrap: wrap;
 }
@@ -550,21 +781,26 @@
 .emby-submit-control-item {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 0.78rem;
   color: var(--color-text-secondary);
 }
 
 .emby-submit-checkbox {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 0.78rem;
   color: var(--color-text-secondary);
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color var(--transition-fast);
+}
+
+.emby-submit-checkbox:hover {
+  color: var(--color-text-primary);
 }
 
 .emby-submit-action {
@@ -577,13 +813,13 @@
   display: inline-flex;
   align-items: center;
   font-weight: 600;
-  height: 32px;
-  font-size: 13px;
-  padding: 4px 14px;
+  height: 34px;
+  font-size: 0.8125rem;
+  padding: 4px 16px;
   white-space: nowrap;
 }
 
-/* Config & Plugin Guide Modals */
+/* --- Sub-Modals (Config & Plugin Guide — Unified with MediaServerManageModal) --- */
 .emby-modal-footer-actions {
   display: flex;
   align-items: center;
@@ -600,112 +836,159 @@
 
 .emby-alert-box {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.emby-alert-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .emby-alert-error {
-  background: color-mix(in srgb, var(--color-error) 12%, transparent);
+  background: color-mix(in srgb, var(--color-error) 9%, var(--color-bg-primary));
   color: var(--color-error);
-  border: 1px solid color-mix(in srgb, var(--color-error) 25%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-error) 24%, var(--color-border));
 }
 
 .emby-form-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .emby-form-label {
-  font-size: 12px;
+  font-size: 0.78rem;
   font-weight: 500;
   color: var(--color-text-secondary);
 }
 
 .emby-input {
   padding: 8px 12px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md, 8px);
   border: 1px solid var(--color-border);
   background: var(--color-bg-primary);
   color: var(--color-text-primary);
-  font-size: 13px;
+  font-size: 0.84rem;
+  line-height: 1.4;
   outline: none;
-  transition: border-color var(--transition-fast);
+  transition:
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.emby-input:hover:not(:disabled) {
+  border-color: var(--color-border-hover);
 }
 
 .emby-input:focus {
-  border-color: var(--apple-field-focus-border, var(--color-accent-primary, #2f2f2f));
-  box-shadow: var(--apple-field-focus-shadow, 0 0 0 2px rgba(0, 122, 255, 0.2));
+  border-color: var(--apple-field-focus-border, var(--color-accent-primary));
+  box-shadow: var(--apple-field-focus-shadow, var(--apple-control-focus-ring));
+}
+
+.emby-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .emby-checkbox-field {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 0.8rem;
   color: var(--color-text-secondary);
   cursor: pointer;
   user-select: none;
+  padding-top: 2px;
 }
 
 .emby-plugin-guide-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .emby-guide-intro {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--color-text-primary);
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
 }
 
 .emby-guide-step-card {
   background: var(--color-bg-secondary);
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  border-radius: var(--radius-md, 10px);
   border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+}
+
+.emby-guide-step-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.emby-guide-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-full, 9999px);
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .emby-guide-step-title {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 0.84rem;
   color: var(--color-text-primary);
 }
 
 .emby-guide-step-desc {
   margin: 0;
-  font-size: 12px;
+  font-size: 0.78rem;
+  line-height: 1.5;
   color: var(--color-text-secondary);
 }
 
 .emby-github-link {
   align-self: flex-start;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .emby-guide-paths-list {
-  margin: 4px 0 0 16px;
-  padding: 0;
-  font-size: 12px;
+  margin: 0;
+  padding: 8px 12px 8px 24px;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm, 6px);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
   color: var(--color-text-secondary);
-  line-height: 1.6;
+  line-height: 1.7;
 }
 
 .emby-guide-tip {
   margin: 0;
-  font-size: 12px;
-  color: var(--color-text-tertiary);
-  font-style: italic;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--color-text-muted);
 }
 
+/* --- Animations & Responsive --- */
 .spin {
   animation: spin 1s linear infinite;
 }
@@ -722,7 +1005,7 @@
 @keyframes slideDown {
   from {
     opacity: 0;
-    transform: translateY(-8px);
+    transform: translateY(-6px);
   }
   to {
     opacity: 1;
@@ -754,11 +1037,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spin {
+  .spin,
+  .emby-submitted-notice {
     animation: none;
   }
 
-  .emby-submitted-notice {
-    animation: none;
+  .emby-checkbox::before {
+    transition: none;
   }
 }

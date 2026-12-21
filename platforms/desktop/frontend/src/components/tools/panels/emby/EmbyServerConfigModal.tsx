@@ -190,6 +190,7 @@ export function EmbyServerConfigModal({
         <label className="emby-checkbox-field">
           <input
             type="checkbox"
+            className="emby-checkbox"
             checked={allowInvalidCerts}
             onChange={(e) => setAllowInvalidCerts(e.target.checked)}
             disabled={isConnecting}
