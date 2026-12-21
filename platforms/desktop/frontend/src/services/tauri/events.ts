@@ -59,6 +59,7 @@ export const TauriEvent = {
   },
   window: {
     captionButtonState: 'window-caption-button-state',
+    titlebarInteraction: 'window-titlebar-interaction',
   },
 } as const;
 
@@ -74,6 +75,10 @@ export interface TranscriptUpdatedPayload {
 export interface UiRecordingStopRequestedPayload {
   historyId: string;
   discard?: boolean;
+}
+
+export interface TitlebarInteractionPayload {
+  kind: 'pointer-down' | 'caption-click';
 }
 
 export function buildRecognizerOutputEvent(instanceId: string): `recognizer-output-${string}` {

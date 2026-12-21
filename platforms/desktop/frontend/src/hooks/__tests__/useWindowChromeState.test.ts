@@ -4,19 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => {
   let resizeCb: (() => void) | null = null;
   let focusCb: ((event: { payload: boolean }) => void) | null = null;
-  let captionCb:
-    | ((event: {
-        payload: {
-          minimizeHovered: boolean;
-          minimizePressed: boolean;
-          maximizeHovered: boolean;
-          maximizePressed: boolean;
-          closeHovered: boolean;
-          closePressed: boolean;
-          windowActive?: boolean;
-        };
-      }) => void)
-    | null = null;
+  const eventListeners = new Map<string, (event: { payload: unknown }) => void>();
   return {
     isMaximized: vi.fn().mockResolvedValue(false),
     isFullscreen: vi.fn().mockResolvedValue(false),
@@ -35,27 +23,17 @@ const mocks = vi.hoisted(() => {
           focusCb = null;
         };
       }),
-    listen: vi.fn().mockImplementation(
-      async (
-        _event: string,
-        cb: (event: {
-          payload: {
-            minimizeHovered: boolean;
-            minimizePressed: boolean;
-            maximizeHovered: boolean;
-            maximizePressed: boolean;
-            closeHovered: boolean;
-            closePressed: boolean;
-            windowActive?: boolean;
-          };
-        }) => void
-      ) => {
-        captionCb = cb;
+    listen: vi
+      .fn()
+      .mockImplementation(async (event: string, cb: (event: { payload: unknown }) => void) => {
+        eventListeners.set(event, cb);
         return () => {
-          captionCb = null;
+          if (eventListeners.get(event) === cb) {
+            eventListeners.delete(event);
+          }
         };
-      }
-    ),
+      }),
+    clearEventListeners: () => eventListeners.clear(),
     emitResize: () => resizeCb?.(),
     emitFocus: (focused: boolean) => focusCb?.({ payload: focused }),
     emitCaptionState: (payload: {
@@ -66,7 +44,9 @@ const mocks = vi.hoisted(() => {
       closeHovered: boolean;
       closePressed: boolean;
       windowActive?: boolean;
-    }) => captionCb?.({ payload }),
+    }) => eventListeners.get('window-caption-button-state')?.({ payload }),
+    emitTitlebarInteraction: (payload: { kind: 'pointer-down' | 'caption-click' }) =>
+      eventListeners.get('window-titlebar-interaction')?.({ payload }),
   };
 });
 
@@ -88,6 +68,9 @@ vi.mock('../../utils/platform', () => ({
   getDesktopPlatform: () => 'windows',
 }));
 
+import { render } from '@testing-library/react';
+import { createElement } from 'react';
+import { ModalDragStrip } from '../../components/titlebar/ModalDragStrip';
 import { useWindowChromeState } from '../useWindowChromeState';
 
 describe('useWindowChromeState', () => {
@@ -95,6 +78,7 @@ describe('useWindowChromeState', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.clearEventListeners();
     mocks.isMaximized.mockResolvedValue(false);
     mocks.isFullscreen.mockResolvedValue(false);
     mocks.isFocused.mockResolvedValue(true);
@@ -134,7 +118,7 @@ describe('useWindowChromeState', () => {
     await waitFor(() => {
       expect(mocks.onResized).toHaveBeenCalledTimes(1);
       expect(mocks.onFocusChanged).toHaveBeenCalledTimes(1);
-      expect(mocks.listen).toHaveBeenCalledTimes(1);
+      expect(mocks.listen).toHaveBeenCalledTimes(2);
     });
 
     mocks.isMaximized.mockResolvedValue(true);
@@ -197,7 +181,7 @@ describe('useWindowChromeState', () => {
     try {
       const { result } = renderHook(() => useWindowChromeState());
       await waitFor(() => {
-        expect(mocks.listen).toHaveBeenCalledTimes(1);
+        expect(mocks.listen).toHaveBeenCalledTimes(2);
       });
 
       act(() => {
@@ -237,6 +221,79 @@ describe('useWindowChromeState', () => {
       expect(document.documentElement.getAttribute('data-window-focused')).toBe('false');
     } finally {
       hasFocusSpy.mockRestore();
+    }
+  });
+
+  it('dispatches outside pointer/mouse-down events on native titlebar pointer-down', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const onPointerDown = vi.fn();
+    const onMouseDown = vi.fn();
+    window.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('mousedown', onMouseDown);
+
+    try {
+      renderHook(() => useWindowChromeState());
+      await waitFor(() => {
+        expect(mocks.listen).toHaveBeenCalledTimes(2);
+      });
+
+      act(() => {
+        mocks.emitTitlebarInteraction({ kind: 'pointer-down' });
+      });
+
+      expect(onPointerDown).toHaveBeenCalledTimes(1);
+      expect(onMouseDown).toHaveBeenCalledTimes(1);
+      expect(onMouseDown.mock.calls[0][0].target).toBe(document.documentElement);
+    } finally {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('mousedown', onMouseDown);
+    }
+  });
+
+  it('closes only the topmost dismissible modal on native caption-click', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const lowerClose = vi.fn();
+    const upperClose = vi.fn();
+
+    renderHook(() => useWindowChromeState());
+    await waitFor(() => {
+      expect(mocks.listen).toHaveBeenCalledTimes(2);
+    });
+
+    const lower = render(
+      createElement(ModalDragStrip, { onBackdropClick: lowerClose, stopClickPropagation: true })
+    );
+    const upper = render(
+      createElement(ModalDragStrip, { onBackdropClick: upperClose, stopClickPropagation: true })
+    );
+
+    try {
+      act(() => {
+        mocks.emitTitlebarInteraction({ kind: 'caption-click' });
+      });
+
+      expect(upperClose).toHaveBeenCalledTimes(1);
+      expect(lowerClose).not.toHaveBeenCalled();
+
+      upper.unmount();
+
+      // A non-dismissible top modal must swallow the caption-click without closing the lower modal.
+      const blocking = render(createElement(ModalDragStrip, { stopClickPropagation: true }));
+      try {
+        act(() => {
+          mocks.emitTitlebarInteraction({ kind: 'caption-click' });
+        });
+        expect(lowerClose).not.toHaveBeenCalled();
+      } finally {
+        blocking.unmount();
+      }
+
+      act(() => {
+        mocks.emitTitlebarInteraction({ kind: 'caption-click' });
+      });
+      expect(lowerClose).toHaveBeenCalledTimes(1);
+    } finally {
+      lower.unmount();
     }
   });
 });

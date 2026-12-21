@@ -263,7 +263,11 @@ export function Modal({
         data-modal-layer="shared-modal"
         onClick={handleOverlayClick}
       >
-        <ModalDragStrip stopClickPropagation />
+        <ModalDragStrip
+          shellRef={modalRef}
+          onBackdropClick={closeOnOverlayClick ? onClose : undefined}
+          stopClickPropagation
+        />
         <div
           ref={modalRef}
           className={joinClassNames(`shared-modal-shell shared-modal-${size}`, className)}

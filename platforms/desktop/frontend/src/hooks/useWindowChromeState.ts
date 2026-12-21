@@ -1,8 +1,46 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
-import { TauriEvent } from '../services/tauri/events';
+import { handleTopmostModalCaptionClick } from '../components/titlebar/ModalDragStrip';
+import { TauriEvent, type TitlebarInteractionPayload } from '../services/tauri/events';
 import { listen } from '../services/tauri/platform/events';
 import { getCurrentWindow } from '../services/tauri/platform/windows';
 import { type DesktopPlatform, getDesktopPlatform } from '../utils/platform';
+
+/**
+ * Dispatches synthetic outside pointer/mouse-down events on the document root
+ * when the Windows native title-bar overlay handles a non-client click. This
+ * allows all popovers, dropdowns, and context menus that listen for outside
+ * `mousedown`/`pointerdown` to dismiss immediately without interfering with
+ * native window dragging.
+ */
+export function dispatchTitlebarOutsidePointerDown(): void {
+  const target = document.documentElement;
+  if (!target) {
+    return;
+  }
+  const pointerDownEvent =
+    typeof PointerEvent !== 'undefined'
+      ? new PointerEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 0,
+        })
+      : new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 0,
+        });
+  target.dispatchEvent(pointerDownEvent);
+  target.dispatchEvent(
+    new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      buttons: 0,
+    })
+  );
+}
 
 export interface CaptionButtonState {
   minimizeHovered: boolean;
@@ -164,6 +202,25 @@ export function useWindowChromeState(): WindowChromeState {
             closeHovered: Boolean(event.payload.closeHovered),
             closePressed: Boolean(event.payload.closePressed),
           });
+        }
+      })
+        .then((unlisten) => {
+          if (disposed) {
+            unlisten();
+          } else {
+            unlisteners.push(unlisten);
+          }
+        })
+        .catch(() => {});
+
+      void listen<TitlebarInteractionPayload>(TauriEvent.window.titlebarInteraction, (event) => {
+        if (disposed || !event.payload) {
+          return;
+        }
+        if (event.payload.kind === 'pointer-down') {
+          dispatchTitlebarOutsidePointerDown();
+        } else if (event.payload.kind === 'caption-click') {
+          handleTopmostModalCaptionClick();
         }
       })
         .then((unlisten) => {

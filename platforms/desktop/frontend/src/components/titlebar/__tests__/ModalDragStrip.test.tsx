@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   showWindowSystemMenu: vi.fn().mockResolvedValue(undefined),
+  startDragging: vi.fn().mockResolvedValue(undefined),
+  toggleMaximize: vi.fn().mockResolvedValue(undefined),
   platform: 'windows' as 'windows' | 'macos' | 'linux',
 }));
 
@@ -20,8 +22,18 @@ vi.mock('../../../services/tauri/app', () => ({
   showWindowSystemMenu: mocks.showWindowSystemMenu,
 }));
 
+vi.mock('../../../services/tauri/platform/windows', () => ({
+  getCurrentWindow: () => ({
+    startDragging: mocks.startDragging,
+    toggleMaximize: mocks.toggleMaximize,
+  }),
+}));
+
+import { createRef } from 'react';
 import {
   getTopmostModalDragStrip,
+  getTopmostModalDragStripEntry,
+  handleTopmostModalCaptionClick,
   ModalDragStrip,
   subscribeModalDragStrips,
 } from '../ModalDragStrip';
@@ -76,5 +88,61 @@ describe('ModalDragStrip', () => {
 
     fireEvent.contextMenu(strip, { screenX: 120, screenY: 12 });
     expect(mocks.showWindowSystemMenu).not.toHaveBeenCalled();
+  });
+
+  it('tracks shellRef exclusion and routes caption clicks only to the topmost strip', () => {
+    const shellRef = createRef<HTMLDivElement>();
+    const shellEl = document.createElement('div');
+    shellRef.current = shellEl;
+    const onClose = vi.fn();
+
+    const modal = render(
+      <ModalDragStrip shellRef={shellRef} onBackdropClick={onClose} stopClickPropagation />
+    );
+
+    expect(getTopmostModalDragStripEntry()?.excludeElement).toBe(shellEl);
+    expect(handleTopmostModalCaptionClick()).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Non-dismissible modal above blocks caption click from falling through.
+    const blocking = render(<ModalDragStrip stopClickPropagation />);
+    expect(handleTopmostModalCaptionClick()).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    blocking.unmount();
+    modal.unmount();
+    expect(handleTopmostModalCaptionClick()).toBe(false);
+  });
+
+  it('distinguishes click vs drag and double-click on non-Windows dismissible modals', () => {
+    mocks.platform = 'linux';
+    const onClose = vi.fn();
+    const { container } = render(<ModalDragStrip onBackdropClick={onClose} stopClickPropagation />);
+    const strip = container.querySelector('.modal-drag-strip') as HTMLElement;
+
+    // Dismissible non-Windows strip manages drag threshold manually rather than via data-tauri-drag-region.
+    expect(strip.hasAttribute('data-tauri-drag-region')).toBe(false);
+
+    // Pure click (movement below threshold) closes the modal without starting window drag.
+    fireEvent.mouseDown(strip, { button: 0, detail: 1, clientX: 100, clientY: 16 });
+    fireEvent.mouseMove(window, { clientX: 101, clientY: 17 });
+    fireEvent.mouseUp(window);
+    fireEvent.click(strip);
+    expect(mocks.startDragging).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Drag past threshold starts window drag and suppresses backdrop close.
+    fireEvent.mouseDown(strip, { button: 0, detail: 1, clientX: 100, clientY: 16 });
+    fireEvent.mouseMove(window, { clientX: 112, clientY: 16 });
+    fireEvent.mouseUp(window);
+    fireEvent.click(strip);
+    expect(mocks.startDragging).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Double-click toggles maximize and suppresses backdrop close.
+    fireEvent.mouseDown(strip, { button: 0, detail: 2, clientX: 100, clientY: 16 });
+    fireEvent.click(strip);
+    expect(mocks.toggleMaximize).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

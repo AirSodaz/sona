@@ -297,7 +297,13 @@ export function TranscriptSummaryPanel({
         }}
         style={{ zIndex: 2000 }}
       >
-        <ModalDragStrip stopClickPropagation />
+        <ModalDragStrip
+          shellRef={modalRef}
+          onBackdropClick={() => {
+            void handleCloseRequest();
+          }}
+          stopClickPropagation
+        />
         <div
           ref={modalRef}
           className="dialog-modal transcript-summary-modal"

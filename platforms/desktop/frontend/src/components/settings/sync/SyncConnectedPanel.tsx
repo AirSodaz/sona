@@ -854,7 +854,6 @@ export function SyncConnectedPanel({
         <div className="sync-hero-top-row">
           <div className="sync-hero-info">
             <div className="sync-hero-status-pill">
-              <span className={`sync-status-dot is-${status.state}`} />
               <strong>{stateLabel}</strong>
               <span className="sync-hero-provider-tag">
                 {status.providerId === 'webdav'

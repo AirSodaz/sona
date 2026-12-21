@@ -1,7 +1,7 @@
 import type { RefObject } from 'react';
 import { useCallback, useEffect, useRef } from 'react';
 import {
-  getTopmostModalDragStrip,
+  getTopmostModalDragStripEntry,
   subscribeModalDragStrips,
 } from '../components/titlebar/ModalDragStrip';
 import {
@@ -121,6 +121,80 @@ export function computeCaptionHitRects(
   return result;
 }
 
+/**
+ * Splits a modal top drag strip rectangle into up to four non-overlapping
+ * draggable rectangles after subtracting an overlapping modal dialog shell
+ * (for example, on short viewports where a tall modal reaches into the top
+ * 48px band).
+ */
+export function computeModalStripHitRects(
+  stripRect: SimpleRect,
+  excludeRect: SimpleRect | null,
+  dpr: number
+): TitlebarHitRect[] {
+  if (stripRect.right <= stripRect.left || stripRect.bottom <= stripRect.top) {
+    return [];
+  }
+
+  if (!excludeRect) {
+    const full = toPhysicalRect(stripRect, dpr);
+    return full ? [full] : [];
+  }
+
+  const ix1 = Math.max(stripRect.left, excludeRect.left);
+  const iy1 = Math.max(stripRect.top, excludeRect.top);
+  const ix2 = Math.min(stripRect.right, excludeRect.right);
+  const iy2 = Math.min(stripRect.bottom, excludeRect.bottom);
+
+  if (ix2 <= ix1 || iy2 <= iy1) {
+    const full = toPhysicalRect(stripRect, dpr);
+    return full ? [full] : [];
+  }
+
+  const candidates: SimpleRect[] = [];
+  if (iy1 > stripRect.top) {
+    candidates.push({
+      left: stripRect.left,
+      top: stripRect.top,
+      right: stripRect.right,
+      bottom: iy1,
+    });
+  }
+  if (iy2 < stripRect.bottom) {
+    candidates.push({
+      left: stripRect.left,
+      top: iy2,
+      right: stripRect.right,
+      bottom: stripRect.bottom,
+    });
+  }
+  if (ix1 > stripRect.left) {
+    candidates.push({
+      left: stripRect.left,
+      top: iy1,
+      right: ix1,
+      bottom: iy2,
+    });
+  }
+  if (ix2 < stripRect.right) {
+    candidates.push({
+      left: ix2,
+      top: iy1,
+      right: stripRect.right,
+      bottom: iy2,
+    });
+  }
+
+  const result: TitlebarHitRect[] = [];
+  for (const candidate of candidates) {
+    const physical = toPhysicalRect(candidate, dpr);
+    if (physical) {
+      result.push(physical);
+    }
+  }
+  return result;
+}
+
 function getElementRect(element: HTMLElement | null, dpr: number): TitlebarHitRect | null {
   if (!element) {
     return null;
@@ -168,18 +242,22 @@ export function useTitlebarHitRegions({
       const maximizeButton = getElementRect(maximizeButtonRef.current, dpr);
       const closeButton = getElementRect(closeButtonRef.current, dpr);
 
-      const modalStrip = getTopmostModalDragStrip();
+      const modalEntry = getTopmostModalDragStripEntry();
       const header = document.querySelector<HTMLElement>('.app-header');
       const headerHeightPx = header
         ? Math.round(header.getBoundingClientRect().height * dpr)
         : null;
 
       let captionRects: TitlebarHitRect[] = [];
-      if (modalStrip) {
-        const stripRect = toPhysicalRect(modalStrip.getBoundingClientRect(), dpr);
-        if (stripRect) {
-          captionRects = [stripRect];
-        }
+      if (modalEntry) {
+        const excludeRect = modalEntry.excludeElement
+          ? modalEntry.excludeElement.getBoundingClientRect()
+          : null;
+        captionRects = computeModalStripHitRects(
+          modalEntry.element.getBoundingClientRect(),
+          excludeRect,
+          dpr
+        );
       } else if (header) {
         const headerRect = header.getBoundingClientRect();
         const exclusions: SimpleRect[] = [];
@@ -262,7 +340,29 @@ export function useTitlebarHitRegions({
       }
     }
 
-    const unsubscribeModals = subscribeModalDragStrips(scheduleReport);
+    let observedModalShell: HTMLElement | null = null;
+    const syncObservedModalShell = () => {
+      if (!observer) {
+        return;
+      }
+      const nextShell = getTopmostModalDragStripEntry()?.excludeElement ?? null;
+      if (observedModalShell === nextShell) {
+        return;
+      }
+      if (observedModalShell) {
+        observer.unobserve(observedModalShell);
+      }
+      observedModalShell = nextShell;
+      if (observedModalShell) {
+        observer.observe(observedModalShell);
+      }
+    };
+    syncObservedModalShell();
+
+    const unsubscribeModals = subscribeModalDragStrips(() => {
+      syncObservedModalShell();
+      scheduleReport();
+    });
     window.addEventListener('resize', scheduleReport);
 
     // Re-arm resolution listener whenever window.devicePixelRatio changes (multi-monitor DPI move).
