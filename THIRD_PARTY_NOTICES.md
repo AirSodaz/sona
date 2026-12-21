@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This English-only file is the versioned third-party software inventory for Sona release 0.10.10. It covers software shipped in or loaded by the Desktop, CLI, MCP, and Android release products, plus optional external software supported by the application. It records package versions, SPDX license expressions, and upstream source or license links. It does not reproduce complete license texts.
+This English-only file is the versioned third-party software inventory for Sona release 0.10.11. It covers software shipped in or loaded by the Desktop, CLI, MCP, and Android release products, plus optional external software supported by the application. It records package versions, SPDX license expressions, and upstream source or license links. It does not reproduce complete license texts.
 
 ## Bundled desktop binaries and native runtimes
 
@@ -13,7 +13,7 @@ This English-only file is the versioned third-party software inventory for Sona 
 | ggml | Vendored in llama-cpp-sys-2 0.1.161 | MIT | [ggml](https://github.com/ggml-org/ggml) |
 | llama.cpp vendor/cpp-httplib, hash, miniaudio, nlohmann, sheredom, stb | Vendored in llama-cpp-sys-2 0.1.161 | See each upstream license file | [llama.cpp vendor sources](https://github.com/ggml-org/llama.cpp/tree/master/vendor) |
 | libsqlite3-sys bundled SQLite | 0.41.0 | Public domain SQLite amalgamation with MIT Rust wrapper | [SQLite copyright](https://www.sqlite.org/copyright.html), [rusqlite](https://github.com/rusqlite/rusqlite) |
-| Lucide icons | lucide-react 1.91.0 | ISC | [lucide-react](https://github.com/lucide-icons/lucide) |
+| Lucide icons | lucide-react 1.94.0 | ISC | [lucide-react](https://github.com/lucide-icons/lucide) |
 
 ## Optional external software
 
@@ -40,23 +40,23 @@ This English-only file is the versioned third-party software inventory for Sona 
 | @tauri-apps/plugin-opener | 2.7.3 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-opener) |
 | @tauri-apps/plugin-process | 2.4.0 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-process) |
 | @tauri-apps/plugin-updater | 2.14.1 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-updater) |
-| i18next | 27.2.12 | MIT | [npm](https://www.npmjs.com/package/i18next) |
-| i18next-browser-languagedetector | 8.3.1 | MIT | [npm](https://www.npmjs.com/package/i18next-browser-languagedetector) |
+| i18next | 27.2.16 | MIT | [npm](https://www.npmjs.com/package/i18next) |
+| i18next-browser-languagedetector | 8.3.2 | MIT | [npm](https://www.npmjs.com/package/i18next-browser-languagedetector) |
 | jsqr | 1.4.0 | Apache-2.0 | [npm](https://www.npmjs.com/package/jsqr) |
 | lexical | 0.54.0 | MIT | [npm](https://www.npmjs.com/package/lexical) |
-| lucide-react | 1.91.0 | ISC | [npm](https://www.npmjs.com/package/lucide-react) |
+| lucide-react | 1.94.0 | ISC | [npm](https://www.npmjs.com/package/lucide-react) |
 | qrcode | 1.5.4 | MIT | [npm](https://www.npmjs.com/package/qrcode) |
 | react | 19.3.1 | MIT | [npm](https://www.npmjs.com/package/react) |
 | react-dom | 19.3.1 | MIT | [npm](https://www.npmjs.com/package/react-dom) |
-| react-i18next | 18.0.3 | MIT | [npm](https://www.npmjs.com/package/react-i18next) |
-| react-virtuoso | 4.18.26 | MIT | [npm](https://www.npmjs.com/package/react-virtuoso) |
+| react-i18next | 18.0.4 | MIT | [npm](https://www.npmjs.com/package/react-i18next) |
+| react-virtuoso | 4.18.27 | MIT | [npm](https://www.npmjs.com/package/react-virtuoso) |
 | recharts | 3.11.3 | MIT | [npm](https://www.npmjs.com/package/recharts) |
 | uuid | 14.0.3 | MIT | [npm](https://www.npmjs.com/package/uuid) |
 | zustand | 5.1.0 | MIT | [npm](https://www.npmjs.com/package/zustand) |
 
 ## Rust release runtime dependency inventory
 
-The following are the pinned registry packages in the non-test, non-build dependency closure of the Desktop, CLI, and MCP release products. Internal Sona workspace crates are covered by the root MIT LICENSE.
+The following are the pinned registry packages directly depended on by the Desktop, CLI, and MCP release products (including their internal workspace crates), excluding test and build dependencies. Internal Sona workspace crates are covered by the root MIT LICENSE.
 
 | Package | Version | License | Upstream source or license |
 | --- | --- | --- | --- |
@@ -89,13 +89,17 @@ The following are the pinned registry packages in the non-test, non-build depend
 | indexmap | 2.15.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/indexmap) |
 | infer | 0.22.0 | MIT | [crates.io](https://crates.io/crates/infer) |
 | ipnet | 2.12.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ipnet) |
-| jsonschema | 0.66.0 | MIT | [crates.io](https://crates.io/crates/jsonschema) |
+| jsonschema | 0.66.1 | MIT | [crates.io](https://crates.io/crates/jsonschema) |
 | keyring | 4.2.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/keyring) |
 | llama-cpp-2 | 0.1.161 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/llama-cpp-2) |
 | log | 0.4.35 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/log) |
 | minisign-verify | 0.3.2 | MIT | [crates.io](https://crates.io/crates/minisign-verify) |
 | ndarray | 0.17.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ndarray) |
-| notify | 9.0.0 | CC0-1.0 | [crates.io](https://crates.io/crates/notify) |
+| notify | 9.0.1 | CC0-1.0 | [crates.io](https://crates.io/crates/notify) |
+| objc2 | 0.6.5 | MIT | [crates.io](https://crates.io/crates/objc2) |
+| objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/objc2-app-kit) |
+| objc2-foundation | 0.3.2 | MIT | [crates.io](https://crates.io/crates/objc2-foundation) |
+| onnx-rs | 0.1.3 | MIT | [crates.io](https://crates.io/crates/onnx-rs) |
 | ort | 2.0.0-rc.13 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ort) |
 | ort-sys | 2.0.0-rc.13 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ort-sys) |
 | parking_lot | 0.13.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/parking_lot) |
@@ -124,7 +128,7 @@ The following are the pinned registry packages in the non-test, non-build depend
 | specta-typescript | 0.0.16 | MIT | [crates.io](https://crates.io/crates/specta-typescript) |
 | strum | 0.28.0 | MIT | [crates.io](https://crates.io/crates/strum) |
 | symphonia | 0.6.1 | MPL-2.0 | [crates.io](https://crates.io/crates/symphonia) |
-| tar | 0.4.46 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tar) |
+| tar | 0.4.47 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tar) |
 | tauri | 2.13.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri) |
 | tauri-plugin-autostart | 2.7.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-autostart) |
 | tauri-plugin-deep-link | 2.6.3 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-deep-link) |
@@ -142,11 +146,12 @@ The following are the pinned registry packages in the non-test, non-build depend
 | tauri-plugin-window-state | 2.5.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-window-state) |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tempfile) |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/thiserror) |
-| tokio | 1.54.2 | MIT | [crates.io](https://crates.io/crates/tokio) |
+| tokio | 1.55.0 | MIT | [crates.io](https://crates.io/crates/tokio) |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tokio-rustls) |
 | tokio-tungstenite | 0.30.0 | MIT | [crates.io](https://crates.io/crates/tokio-tungstenite) |
 | toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/toml) |
-| toml_edit | 0.25.21+spec-1.1.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/toml_edit) |
+| toml_edit | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/toml_edit) |
+| tower | 0.5.3 | MIT | [crates.io](https://crates.io/crates/tower) |
 | tower-http | 0.7.1 | MIT | [crates.io](https://crates.io/crates/tower-http) |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | [crates.io](https://crates.io/crates/unicode-normalization) |
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/unicode-width) |
@@ -165,9 +170,9 @@ The following are the pinned registry packages in the non-test, non-build depend
 | --- | --- | --- | --- |
 | com.android.tools:desugar_jdk_libs | 2.1.5 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=com.android.tools%3Adesugar_jdk_libs) |
 | androidx.compose:compose-bom | 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose%3Acompose-bom) |
-| androidx.activity:activity-compose | 1.13.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.activity%3Aactivity-compose) |
+| androidx.activity:activity-compose | 1.13.1 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.activity%3Aactivity-compose) |
 | androidx.appcompat:appcompat | 1.8.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.appcompat%3Aappcompat) |
-| androidx.core:core-ktx | 1.19.1 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.core%3Acore-ktx) |
+| androidx.core:core-ktx | 1.20.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.core%3Acore-ktx) |
 | androidx.compose.material:material-icons-extended | Compose BOM 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose.material%3Amaterial-icons-extended) |
 | androidx.compose.material3:material3 | Compose BOM 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose.material3%3Amaterial3) |
 | androidx.compose.material3.adaptive:adaptive-navigation | Compose BOM 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose.material3.adaptive%3Aadaptive-navigation) |
@@ -198,4 +203,4 @@ The desktop client uses system-installed font stacks and does not bundle or load
 
 ## Maintenance
 
-Update this file when Cargo.lock, pnpm-lock.yaml, Android Gradle dependencies, bundled native runtimes, or production-loaded fonts change. FFmpeg is user-provided and is intentionally not part of the bundled runtime inventory. The release snapshot described here is version 0.10.10.
+Update this file when Cargo.lock, pnpm-lock.yaml, Android Gradle dependencies, bundled native runtimes, or production-loaded fonts change. FFmpeg is user-provided and is intentionally not part of the bundled runtime inventory.
