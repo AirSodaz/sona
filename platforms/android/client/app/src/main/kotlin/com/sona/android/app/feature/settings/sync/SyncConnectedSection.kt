@@ -1240,7 +1240,36 @@ internal fun SyncConnectedSection(
             onDismissRequest = { if (!state.busy) showUpgradeVaultDialog = false },
             title = stringResource(R.string.sync_v4_upgrade_title),
             dismissible = !state.busy,
-        ) { dismissWithAnimation ->
+            footer = { dismissWithAnimation ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = dismissWithAnimation,
+                        enabled = !state.busy,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            if (upgradePasswordInput.isNotEmpty()) {
+                                val pwd = upgradePasswordInput
+                                showUpgradeVaultDialog = false
+                                onUpgradeCurrentVault(pwd)
+                            }
+                        },
+                        enabled = upgradePasswordInput.isNotEmpty() && !state.busy,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.sync_v4_upgrade_action))
+                    }
+                }
+            },
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = stringResource(R.string.sync_v4_upgrade_confirm_desc),
@@ -1269,26 +1298,6 @@ internal fun SyncConnectedSection(
                     monospace = upgradeSecretMode == "recovery",
                     imeAction = ImeAction.Done,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                ) {
-                    TextButton(onClick = dismissWithAnimation, enabled = !state.busy) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                    Button(
-                        onClick = {
-                            if (upgradePasswordInput.isNotEmpty()) {
-                                val pwd = upgradePasswordInput
-                                showUpgradeVaultDialog = false
-                                onUpgradeCurrentVault(pwd)
-                            }
-                        },
-                        enabled = upgradePasswordInput.isNotEmpty() && !state.busy,
-                    ) {
-                        Text(stringResource(R.string.sync_v4_upgrade_action))
-                    }
-                }
             }
         }
     }

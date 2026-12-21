@@ -41,6 +41,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.navigation.SonaNavMotion
+import com.sona.android.app.ui.liquid.LocalInSonaSheet
+import com.sona.android.app.ui.liquid.LocalSonaSurfaceLevel
+import com.sona.android.app.ui.liquid.ProvideSonaSurfaceLevel
+import com.sona.android.app.ui.liquid.resolveColor
 
 /**
  * Standard corner radius and spacing tokens for MD3 & One UI Inset-Grouped cards.
@@ -62,11 +66,20 @@ object SonaCardDefaults {
 fun InsetGroupedCard(
     modifier: Modifier = Modifier,
     shape: Shape = SonaCardDefaults.CardShape,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
-    elevation: Dp = SonaCardDefaults.Elevation,
+    containerColor: Color = if (LocalInSonaSheet.current) {
+        LocalSonaSurfaceLevel.current.next.resolveColor()
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    },
+    elevation: Dp = if (LocalInSonaSheet.current) 0.dp else SonaCardDefaults.Elevation,
     border: BorderStroke? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val nextLevel = if (LocalInSonaSheet.current) {
+        LocalSonaSurfaceLevel.current.next
+    } else {
+        LocalSonaSurfaceLevel.current
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
@@ -75,12 +88,14 @@ fun InsetGroupedCard(
         shadowElevation = 0.dp,
         border = border,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            content = content,
-        )
+        ProvideSonaSurfaceLevel(level = nextLevel) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                content = content,
+            )
+        }
     }
 }
 

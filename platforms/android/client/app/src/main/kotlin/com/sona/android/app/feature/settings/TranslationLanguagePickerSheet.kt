@@ -5,10 +5,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Search
@@ -57,7 +57,6 @@ internal fun TranslationLanguagePickerSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = title,
-        skipPartiallyExpanded = true,
     ) {
         OutlinedTextField(
             value = searchQuery,
@@ -65,13 +64,14 @@ internal fun TranslationLanguagePickerSheet(
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             placeholder = { Text(stringResource(R.string.vocabulary_search_language)) },
             singleLine = true,
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth(),
         )
 
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 240.dp, max = 440.dp),
+                .weight(1f, fill = false),
         ) {
             if (includeAutoOption && searchQuery.isBlank()) {
                 item(key = "__auto__") {

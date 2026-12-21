@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,12 +39,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.SonaTagTone
+import com.sona.android.app.ui.liquid.SonaTonalTag
+import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.recording.TranscriptSegment
 import kotlin.math.abs
 
@@ -115,127 +117,28 @@ internal fun TranscriptEditorSheet(
         }
     }
 
+    val inSplitMode = splitMode && textValue.text.length >= 2
+    val safeSplitIndex = if (inSplitMode) splitIndex.coerceIn(1, textValue.text.length - 1) else 1
+    val splitLeftText = if (inSplitMode) textValue.text.substring(0, safeSplitIndex).trim() else ""
+    val splitRightText = if (inSplitMode) textValue.text.substring(safeSplitIndex).trim() else ""
+
     SonaSnapSheet(
         onDismissRequest = onDismiss,
-    ) { dismissWithAnimation ->
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ) {
-                        Text(
-                            text = formatMediaTime((segment.startSeconds * 1_000).toLong()),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.transcript_edit),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                IconButton(onClick = dismissWithAnimation) {
-                    Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
-                }
+        title = stringResource(R.string.transcript_edit),
+        leadingBadge = {
+            SonaTonalTag(
+                text = formatMediaTime((segment.startSeconds * 1_000).toLong()),
+                tone = SonaTagTone.Primary,
+                tabularNumbers = true,
+            )
+        },
+        trailingAction = {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
             }
-
-            if (splitMode && textValue.text.length >= 2) {
-                val safeIndex = splitIndex.coerceIn(1, textValue.text.length - 1)
-                val leftText = textValue.text.substring(0, safeIndex).trim()
-                val rightText = textValue.text.substring(safeIndex).trim()
-
-                Text(
-                    text = stringResource(R.string.transcript_split_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Slider(
-                    value = safeIndex.toFloat(),
-                    onValueChange = { splitIndex = it.toInt().coerceIn(1, textValue.text.length - 1) },
-                    valueRange = 1f..(textValue.text.length - 1).toFloat(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.transcript_left_original),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = leftText.ifBlank { "—" },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.transcript_right_original),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = rightText.ifBlank { "—" },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                }
-
-                if (segment.translation != null) {
-                    OutlinedTextField(
-                        value = leftTranslation,
-                        onValueChange = { leftTranslation = it },
-                        label = { Text(stringResource(R.string.transcript_left_translation)) },
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = rightTranslation,
-                        onValueChange = { rightTranslation = it },
-                        label = { Text(stringResource(R.string.transcript_right_translation)) },
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
+        },
+        footer = if (inSplitMode) {
+            {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -248,12 +151,12 @@ internal fun TranscriptEditorSheet(
                         Text(stringResource(R.string.action_cancel))
                     }
                     Button(
-                        enabled = leftText.isNotBlank() && rightText.isNotBlank() &&
+                        enabled = splitLeftText.isNotBlank() && splitRightText.isNotBlank() &&
                             (segment.translation == null || (leftTranslation.isNotBlank() && rightTranslation.isNotBlank())),
                         onClick = {
                             onSplit(
-                                leftText,
-                                rightText,
+                                splitLeftText,
+                                splitRightText,
                                 leftTranslation.takeIf { segment.translation != null },
                                 rightTranslation.takeIf { segment.translation != null },
                             )
@@ -265,39 +168,9 @@ internal fun TranscriptEditorSheet(
                         Text(stringResource(R.string.transcript_split))
                     }
                 }
-            } else {
-                OutlinedTextField(
-                    value = textValue,
-                    onValueChange = {
-                        textValue = it
-                        val normalized = it.text.trim()
-                        if (normalized.isNotEmpty() && normalized != lastDispatchedText) {
-                            lastDispatchedText = normalized
-                            onUpdateText(normalized)
-                        }
-                    },
-                    label = { Text(stringResource(R.string.transcript_original)) },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = translationValue,
-                    onValueChange = {
-                        translationValue = it
-                        val normalized = it.text.trim()
-                        if (normalized != lastDispatchedTranslation) {
-                            lastDispatchedTranslation = normalized
-                            onUpdateTranslation(normalized)
-                        }
-                    },
-                    label = { Text(stringResource(R.string.transcript_translation)) },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
+            }
+        } else {
+            {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -350,6 +223,114 @@ internal fun TranscriptEditorSheet(
                         )
                     }
                 }
+            }
+        },
+    ) {
+        val cardColor = raisedSonaSurfaceColor()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (inSplitMode) {
+                Text(
+                    text = stringResource(R.string.transcript_split_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Slider(
+                    value = safeSplitIndex.toFloat(),
+                    onValueChange = { splitIndex = it.toInt().coerceIn(1, textValue.text.length - 1) },
+                    valueRange = 1f..(textValue.text.length - 1).toFloat(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = cardColor,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SonaSheetSectionLabel(title = stringResource(R.string.transcript_left_original))
+                        Text(
+                            text = splitLeftText.ifBlank { "—" },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = cardColor,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SonaSheetSectionLabel(title = stringResource(R.string.transcript_right_original))
+                        Text(
+                            text = splitRightText.ifBlank { "—" },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+
+                if (segment.translation != null) {
+                    OutlinedTextField(
+                        value = leftTranslation,
+                        onValueChange = { leftTranslation = it },
+                        label = { Text(stringResource(R.string.transcript_left_translation)) },
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = rightTranslation,
+                        onValueChange = { rightTranslation = it },
+                        label = { Text(stringResource(R.string.transcript_right_translation)) },
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value = textValue,
+                    onValueChange = {
+                        textValue = it
+                        val normalized = it.text.trim()
+                        if (normalized.isNotEmpty() && normalized != lastDispatchedText) {
+                            lastDispatchedText = normalized
+                            onUpdateText(normalized)
+                        }
+                    },
+                    label = { Text(stringResource(R.string.transcript_original)) },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = translationValue,
+                    onValueChange = {
+                        translationValue = it
+                        val normalized = it.text.trim()
+                        if (normalized != lastDispatchedTranslation) {
+                            lastDispatchedTranslation = normalized
+                            onUpdateTranslation(normalized)
+                        }
+                    },
+                    label = { Text(stringResource(R.string.transcript_translation)) },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -39,7 +38,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
+import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
+import com.sona.android.app.ui.liquid.SonaSheetSectionTone
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDownloadStage
 
@@ -56,15 +58,45 @@ internal fun LocalModelDownloadQueueSheet(
     onClearFailed: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val showFooter = downloadManager.activeTask != null ||
+        downloadManager.queuedModels.isNotEmpty() ||
+        downloadManager.failedByModelId.isNotEmpty()
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.local_model_queue_title),
-        skipPartiallyExpanded = true,
+        footer = if (showFooter) {
+            {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (downloadManager.activeTask != null || downloadManager.queuedModels.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = onPauseAll,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.local_model_action_pause_all))
+                        }
+                    }
+                    if (downloadManager.failedByModelId.isNotEmpty()) {
+                        TextButton(
+                            onClick = { onClearFailed(null) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.local_model_action_clear_failed))
+                        }
+                    }
+                }
+            }
+        } else {
+            null
+        },
     ) {
+        val rowCardColor = raisedSonaSurfaceColor()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 540.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -193,17 +225,12 @@ internal fun LocalModelDownloadQueueSheet(
 
                 if (downloadManager.queuedModels.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = stringResource(R.string.local_model_status_queued),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        SonaSheetSectionLabel(title = stringResource(R.string.local_model_status_queued))
                         downloadManager.queuedModels.forEach { queued ->
                             val catalog = catalogById[queued.modelId]
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                color = rowCardColor,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -254,18 +281,13 @@ internal fun LocalModelDownloadQueueSheet(
                     .filterNot { it.modelId in downloadManager.failedByModelId }
                 if (pausedEntries.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = stringResource(R.string.local_model_status_paused),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        SonaSheetSectionLabel(title = stringResource(R.string.local_model_status_paused))
                         pausedEntries.forEach { paused ->
                             val catalog = catalogById[paused.modelId]
                             val name = catalog?.displayName ?: paused.modelId
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                color = rowCardColor,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -328,11 +350,9 @@ internal fun LocalModelDownloadQueueSheet(
 
                 if (downloadManager.failedByModelId.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = stringResource(R.string.local_model_status_failed),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.error,
+                        SonaSheetSectionLabel(
+                            title = stringResource(R.string.local_model_status_failed),
+                            tone = SonaSheetSectionTone.Error,
                         )
                         downloadManager.failedByModelId.values.forEach { failure ->
                             val catalog = catalogById[failure.modelId]
@@ -394,33 +414,6 @@ internal fun LocalModelDownloadQueueSheet(
                                         )
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-
-                if (downloadManager.activeTask != null || downloadManager.queuedModels.isNotEmpty() ||
-                    downloadManager.failedByModelId.isNotEmpty()
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (downloadManager.activeTask != null || downloadManager.queuedModels.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = onPauseAll,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(stringResource(R.string.local_model_action_pause_all))
-                            }
-                        }
-                        if (downloadManager.failedByModelId.isNotEmpty()) {
-                            TextButton(
-                                onClick = { onClearFailed(null) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(stringResource(R.string.local_model_action_clear_failed))
                             }
                         }
                     }

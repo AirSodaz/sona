@@ -67,7 +67,7 @@ fun <T> LiquidSegmentedControl(
     } else {
         MaterialTheme.typography.labelLarge
     }
-    val unselectedContainer = MaterialTheme.colorScheme.surfaceContainerHigh
+    val unselectedContainer = raisedSonaSurfaceColor()
     val selectedContainer = MaterialTheme.colorScheme.primary
     val unselectedContent = MaterialTheme.colorScheme.onSurfaceVariant
     val selectedContent = MaterialTheme.colorScheme.onPrimary

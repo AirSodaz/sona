@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,6 +42,7 @@ import com.sona.android.app.feature.settings.onlineProviderDisplayName
 import com.sona.android.app.ui.liquid.LiquidPressCard
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.liquidPressFeedback
+import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 
@@ -142,7 +142,20 @@ internal fun LiveEngineSelectorSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
         title = stringResource(R.string.recognition_live_model),
-        skipPartiallyExpanded = true,
+        footer = {
+            OutlinedButton(
+                onClick = onOpenRecognitionSettings,
+                interactionSource = configureInteraction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidPressFeedback(configureInteraction, pressedScale = 0.97f),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.action_configure))
+            }
+        },
     ) {
         Column(
             modifier = Modifier
@@ -186,20 +199,6 @@ internal fun LiveEngineSelectorSheet(
                     },
                 )
             }
-
-            Spacer(Modifier.height(4.dp))
-            OutlinedButton(
-                onClick = onOpenRecognitionSettings,
-                interactionSource = configureInteraction,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidPressFeedback(configureInteraction, pressedScale = 0.97f),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.action_configure))
-            }
         }
     }
 }
@@ -222,7 +221,7 @@ private fun EngineOptionRow(
         containerColor = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            raisedSonaSurfaceColor()
         },
         pressedScale = 0.98f,
     ) {
@@ -284,32 +283,7 @@ internal fun RecordingSetupSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
         title = stringResource(R.string.record_setup_sheet_title),
-        skipPartiallyExpanded = true,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text(
-                text = stringResource(
-                    when {
-                        permissionIssue == MicrophonePermissionDecision.SHOW_RATIONALE ->
-                            R.string.microphone_permission_rationale
-
-                        permissionIssue == MicrophonePermissionDecision.OPEN_APP_SETTINGS ->
-                            R.string.microphone_permission_settings
-
-                        configurationMissing -> R.string.record_setup_sheet_body
-                        bootstrapState is SonaBootstrapUiState.Error -> R.string.status_error
-                        else -> R.string.status_loading
-                    },
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
+        footer = {
             when {
                 permissionIssue == MicrophonePermissionDecision.SHOW_RATIONALE -> {
                     val interaction = remember { MutableInteractionSource() }
@@ -319,7 +293,7 @@ internal fun RecordingSetupSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .liquidPressFeedback(interaction, pressedScale = 0.97f),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         Text(stringResource(R.string.action_grant_permission))
                     }
@@ -333,7 +307,7 @@ internal fun RecordingSetupSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .liquidPressFeedback(interaction, pressedScale = 0.97f),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         Text(stringResource(R.string.action_open_app_settings))
                     }
@@ -352,7 +326,7 @@ internal fun RecordingSetupSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .liquidPressFeedback(primaryInteraction, pressedScale = 0.97f),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         Text(stringResource(R.string.action_configure))
                     }
@@ -362,7 +336,7 @@ internal fun RecordingSetupSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .liquidPressFeedback(secondaryInteraction, pressedScale = 0.97f),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         Text(stringResource(R.string.recognition_live_model))
                     }
@@ -376,12 +350,30 @@ internal fun RecordingSetupSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .liquidPressFeedback(interaction, pressedScale = 0.97f),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         Text(stringResource(R.string.action_retry))
                     }
                 }
             }
-        }
+        },
+    ) {
+        Text(
+            text = stringResource(
+                when {
+                    permissionIssue == MicrophonePermissionDecision.SHOW_RATIONALE ->
+                        R.string.microphone_permission_rationale
+
+                    permissionIssue == MicrophonePermissionDecision.OPEN_APP_SETTINGS ->
+                        R.string.microphone_permission_settings
+
+                    configurationMissing -> R.string.record_setup_sheet_body
+                    bootstrapState is SonaBootstrapUiState.Error -> R.string.status_error
+                    else -> R.string.status_loading
+                },
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

@@ -1,7 +1,6 @@
 package com.sona.android.app.feature.settings
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,11 +54,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
@@ -72,7 +68,9 @@ import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaOptionSheet
+import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.llm.DEFAULT_LLM_TEMPERATURE
 import com.sona.android.application.llm.LlmConfig
 import com.sona.android.application.llm.LlmCustomProvider
@@ -422,12 +420,46 @@ private fun FeatureBindingSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = featureSlotTitle(slot),
-        skipPartiallyExpanded = true,
+        footer = {
+            Button(
+                onClick = {
+                    val effectiveTemp = if (supportsTemperature && temperatureEnabled) temperatureValue else null
+                    val effectiveReasoning = if (supportsReasoning) reasoningEnabled else null
+                    val effectiveBudget = if (effectiveReasoning == true && isBudgetMode) {
+                        parsedBudget?.takeIf { it > 0 } ?: defaultBudget
+                    } else {
+                        null
+                    }
+                    val effectiveLevel = if (effectiveReasoning == true && reasoningMode?.type != "none" && !isBudgetMode) {
+                        if (supportedLevels.any { it.wireValue == reasoningLevel }) {
+                            reasoningLevel
+                        } else {
+                            LlmModelCapabilities.defaultReasoningLevel(selectedEntry)
+                        }
+                    } else {
+                        null
+                    }
+                    onSave(
+                        binding.copy(
+                            modelId = selectedModelId,
+                            temperature = effectiveTemp,
+                            reasoningEnabled = effectiveReasoning,
+                            reasoningLevel = effectiveLevel,
+                            reasoningBudget = effectiveBudget,
+                        ),
+                    )
+                },
+                enabled = !saving && isBudgetValid,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.llm_save))
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -548,7 +580,7 @@ private fun FeatureBindingSheet(
                         "none" -> {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = raisedSonaSurfaceColor(),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
@@ -580,11 +612,7 @@ private fun FeatureBindingSheet(
                             } else {
                                 LlmModelCapabilities.defaultReasoningLevel(selectedEntry)
                             }
-                            Text(
-                                text = stringResource(R.string.llm_reasoning_level),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            SonaSheetSectionLabel(title = stringResource(R.string.llm_reasoning_level))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -601,41 +629,6 @@ private fun FeatureBindingSheet(
                     }
                 }
             }
-
-            Button(
-                onClick = {
-                    val effectiveTemp = if (supportsTemperature && temperatureEnabled) temperatureValue else null
-                    val effectiveReasoning = if (supportsReasoning) reasoningEnabled else null
-                    val effectiveBudget = if (effectiveReasoning == true && isBudgetMode) {
-                        parsedBudget?.takeIf { it > 0 } ?: defaultBudget
-                    } else {
-                        null
-                    }
-                    val effectiveLevel = if (effectiveReasoning == true && reasoningMode?.type != "none" && !isBudgetMode) {
-                        if (supportedLevels.any { it.wireValue == reasoningLevel }) {
-                            reasoningLevel
-                        } else {
-                            LlmModelCapabilities.defaultReasoningLevel(selectedEntry)
-                        }
-                    } else {
-                        null
-                    }
-                    onSave(
-                        binding.copy(
-                            modelId = selectedModelId,
-                            temperature = effectiveTemp,
-                            reasoningEnabled = effectiveReasoning,
-                            reasoningLevel = effectiveLevel,
-                            reasoningBudget = effectiveBudget,
-                        ),
-                    )
-                },
-                enabled = !saving && isBudgetValid,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.llm_save))
-            }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -665,6 +658,11 @@ private fun ProviderConfigSheet(
         )
     val baseUrlValid = !descriptor.editableApiHost || !showBaseUrlError
 
+    val hasTestTarget = descriptor.category == LlmProviderCategory.TRANSLATION ||
+        descriptor.supportsModelListing ||
+        state.testModelDraft.isNotBlank() ||
+        configuredModels.isNotEmpty()
+
     SonaSnapSheet(
         onDismissRequest = actions.onDismissProvider,
         title = llmProviderDisplayName(descriptor.id, descriptor.displayName),
@@ -678,12 +676,43 @@ private fun ProviderConfigSheet(
                 }
             }
         },
-        skipPartiallyExpanded = true,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { actions.onTestProviderConnection(descriptor.id) },
+                    enabled = hasTestTarget && testState !is LlmConnectionTestState.Testing,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Bolt, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        stringResource(
+                            if (testState is LlmConnectionTestState.Testing) {
+                                R.string.llm_testing_connection
+                            } else {
+                                R.string.llm_test_connection
+                            },
+                        ),
+                    )
+                }
+                Button(
+                    onClick = actions.onSaveProvider,
+                    enabled = !state.saving && baseUrlValid,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(if (state.saved) R.string.llm_saved else R.string.llm_save))
+                }
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 540.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -814,33 +843,29 @@ private fun ProviderConfigSheet(
             // Models management for LLM providers
             if (descriptor.category == LlmProviderCategory.LLM) {
                 HorizontalDividerCompact()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.llm_models_section),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (descriptor.supportsModelListing) {
-                        TextButton(
-                            onClick = actions.onFetchModels,
-                            enabled = !state.fetchingModels,
-                        ) {
-                            if (state.fetchingModels) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.llm_fetching_models))
-                            } else {
-                                Icon(Icons.Rounded.CloudDownload, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.llm_fetch_models))
+                SonaSheetSectionLabel(
+                    title = stringResource(R.string.llm_models_section),
+                    trailing = if (descriptor.supportsModelListing) {
+                        {
+                            TextButton(
+                                onClick = actions.onFetchModels,
+                                enabled = !state.fetchingModels,
+                            ) {
+                                if (state.fetchingModels) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.llm_fetching_models))
+                                } else {
+                                    Icon(Icons.Rounded.CloudDownload, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.llm_fetch_models))
+                                }
                             }
                         }
-                    }
-                }
+                    } else {
+                        null
+                    },
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -879,17 +904,9 @@ private fun ProviderConfigSheet(
                             val badges = capabilitySummary(entry.metadata)
                             LiquidChip(
                                 label = if (badges.isNotEmpty()) "${entry.model} ($badges)" else entry.model,
-                                selected = true,
+                                selected = state.testModelDraft == entry.model,
                                 onClick = { actions.onTestModelChanged(entry.model) },
-                                trailingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = stringResource(R.string.action_delete_model),
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .clickable { actions.onRemoveModel(entry.id) },
-                                    )
-                                },
+                                onDeleted = { actions.onRemoveModel(entry.id) },
                             )
                         }
                     }
@@ -959,41 +976,6 @@ private fun ProviderConfigSheet(
             if (testState != null) {
                 ConnectionTestBanner(testState)
             }
-
-            val hasTestTarget = descriptor.category == LlmProviderCategory.TRANSLATION ||
-                descriptor.supportsModelListing ||
-                state.testModelDraft.isNotBlank() ||
-                configuredModels.isNotEmpty()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { actions.onTestProviderConnection(descriptor.id) },
-                    enabled = hasTestTarget && testState !is LlmConnectionTestState.Testing,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.Bolt, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        stringResource(
-                            if (testState is LlmConnectionTestState.Testing) {
-                                R.string.llm_testing_connection
-                            } else {
-                                R.string.llm_test_connection
-                            },
-                        ),
-                    )
-                }
-                Button(
-                    onClick = actions.onSaveProvider,
-                    enabled = !state.saving && baseUrlValid,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(if (state.saved) R.string.llm_saved else R.string.llm_save))
-                }
-            }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -1019,17 +1001,41 @@ private fun CustomProviderSheet(
     var apiKey by remember(existing) { mutableStateOf("") }
     var apiKeyVisible by rememberSaveable(existing?.id ?: "new") { mutableStateOf(false) }
 
+    val customHostInvalid = apiHost.isNotBlank() &&
+        !LlmConfig.isEndpointValid(
+            providerId = existing?.id ?: "custom",
+            strategy = strategy.wireValue,
+            baseUrl = apiHost,
+        )
+
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(
             if (existing == null) R.string.llm_add_custom_provider else R.string.llm_edit_custom_provider,
         ),
-        skipPartiallyExpanded = true,
+        footer = {
+            Button(
+                onClick = { onSave(existing?.id, name.trim(), strategy, apiHost.trim(), apiKey) },
+                enabled = !saving && name.isNotBlank() && apiHost.isNotBlank() && !customHostInvalid,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.llm_save))
+            }
+            if (onDelete != null) {
+                OutlinedButton(
+                    onClick = onDelete,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.llm_delete_custom_provider), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1046,11 +1052,7 @@ private fun CustomProviderSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Text(
-                text = stringResource(R.string.llm_custom_provider_strategy),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            SonaSheetSectionLabel(title = stringResource(R.string.llm_custom_provider_strategy))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1064,12 +1066,6 @@ private fun CustomProviderSheet(
                 }
             }
 
-            val customHostInvalid = apiHost.isNotBlank() &&
-                !LlmConfig.isEndpointValid(
-                    providerId = existing?.id ?: "custom",
-                    strategy = strategy.wireValue,
-                    baseUrl = apiHost,
-                )
             OutlinedTextField(
                 value = apiHost,
                 onValueChange = { apiHost = it },
@@ -1118,20 +1114,6 @@ private fun CustomProviderSheet(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            Button(
-                onClick = { onSave(existing?.id, name.trim(), strategy, apiHost.trim(), apiKey) },
-                enabled = !saving && name.isNotBlank() && apiHost.isNotBlank() && !customHostInvalid,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.llm_save))
-            }
-            if (onDelete != null) {
-                OutlinedButton(onClick = onDelete, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.llm_delete_custom_provider), color = MaterialTheme.colorScheme.error)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }

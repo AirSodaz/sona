@@ -21,7 +21,6 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,11 +35,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.liquid.LiquidChip
 
 @Composable
 internal fun StorageSettingsPane(
@@ -183,11 +184,12 @@ internal fun StorageSettingsPane(
                     Text(stringResource(R.string.audio_cleanup_hint), style = MaterialTheme.typography.bodyMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GeneralDiagnosticsViewModel.AUDIO_RETENTION_DAYS.forEach { value ->
-                            FilterChip(
+                            LiquidChip(
+                                label = pluralStringResource(R.plurals.audio_cleanup_days, value, value),
                                 selected = days == value,
                                 onClick = { days = value },
                                 enabled = !state.checkingAudio,
-                                label = { Text(pluralStringResource(R.plurals.audio_cleanup_days, value, value)) },
+                                role = Role.RadioButton,
                             )
                         }
                     }

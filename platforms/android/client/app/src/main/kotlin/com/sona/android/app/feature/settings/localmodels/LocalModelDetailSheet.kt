@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,7 +54,11 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
+import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.SonaTagTone
+import com.sona.android.app.ui.liquid.SonaTonalTag
+import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LanguageMode
@@ -106,12 +109,204 @@ internal fun LocalModelDetailSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = displayName,
-        skipPartiallyExpanded = true,
+        footer = {
+            when {
+                installedModel != null -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = onValidate,
+                            enabled = !isValidating && !isDeleting,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (isValidating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.FactCheck,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_validate_model),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onRequestDelete,
+                            enabled = !isValidating && !isDeleting,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (isDeleting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_delete_model),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                activeDownload != null -> {
+                    OutlinedButton(
+                        onClick = onPauseDownload,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Pause,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.local_model_action_pause))
+                    }
+                }
+
+                isQueued -> {
+                    OutlinedButton(
+                        onClick = onCancelQueued,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.local_model_action_remove_queue))
+                    }
+                }
+
+                failedDownload != null -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (pausedDownload != null) {
+                            OutlinedButton(
+                                onClick = onDiscardPaused,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(stringResource(R.string.local_model_action_discard))
+                            }
+                        }
+                        if (failedDownload.canRetry) {
+                            Button(
+                                onClick = onRetryDownload,
+                                enabled = deviceSupported,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.local_model_action_retry))
+                            }
+                        }
+                    }
+                }
+
+                pausedDownload != null -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onDiscardPaused,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.local_model_action_discard))
+                        }
+                        Button(
+                            onClick = onResumeDownload,
+                            enabled = deviceSupported,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.local_model_action_resume))
+                        }
+                    }
+                }
+
+                else -> {
+                    Button(
+                        onClick = onDownload,
+                        enabled = deviceSupported,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.local_model_detail_download_with_size,
+                                catalogModel?.sizeLabel.orEmpty().ifBlank { "--" },
+                            ),
+                        )
+                    }
+                }
+            }
+        },
     ) {
+        val infoCardColor = raisedSonaSurfaceColor()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 580.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -185,7 +380,7 @@ internal fun LocalModelDetailSheet(
                 if (ratings.accuracy != null || ratings.speed != null) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        color = infoCardColor,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         ModelRatingMeters(
@@ -200,32 +395,24 @@ internal fun LocalModelDetailSheet(
             // Supported languages section
             if (localizedLanguages.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.local_model_detail_languages_heading),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        catalogModel?.languageMode?.let { mode ->
-                            val modeRes = when (mode) {
-                                LanguageMode.SELECTABLE -> R.string.local_model_detail_lang_mode_selectable
-                                LanguageMode.AUTO -> R.string.local_model_detail_lang_mode_auto
-                                LanguageMode.FIXED -> R.string.local_model_detail_lang_mode_fixed
-                                LanguageMode.NONE -> null
-                            }
-                            if (modeRes != null) {
-                                Text(
-                                    text = stringResource(modeRes),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    val modeRes = when (catalogModel?.languageMode) {
+                        LanguageMode.SELECTABLE -> R.string.local_model_detail_lang_mode_selectable
+                        LanguageMode.AUTO -> R.string.local_model_detail_lang_mode_auto
+                        LanguageMode.FIXED -> R.string.local_model_detail_lang_mode_fixed
+                        LanguageMode.NONE, null -> null
+                    }
+                    SonaSheetSectionLabel(
+                        title = stringResource(R.string.local_model_detail_languages_heading),
+                        trailing = modeRes?.let { res ->
+                            {
+                                SonaTonalTag(
+                                    text = stringResource(res),
+                                    tone = SonaTagTone.Neutral,
+                                    compact = true,
                                 )
                             }
-                        }
-                    }
+                        },
+                    )
                     val visibleLanguages = if (showAllLanguages || localizedLanguages.size <= COLLAPSED_LANGUAGES_LIMIT) {
                         localizedLanguages
                     } else {
@@ -236,10 +423,10 @@ internal fun LocalModelDetailSheet(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         visibleLanguages.forEach { lang ->
-                            CompactMetaTag(
+                            SonaTonalTag(
                                 text = lang,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                tone = SonaTagTone.Neutral,
+                                compact = true,
                             )
                         }
                     }
@@ -265,7 +452,7 @@ internal fun LocalModelDetailSheet(
             // Technical specs & companion dependencies
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = infoCardColor,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -274,12 +461,7 @@ internal fun LocalModelDetailSheet(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = stringResource(R.string.local_model_detail_specs_heading),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    SonaSheetSectionLabel(title = stringResource(R.string.local_model_detail_specs_heading))
                     val exactBytes = catalogModel?.exactSizeBytes
                     val sizeText = when {
                         installedModel != null && installedModel.sizeBytes > 0L ->
@@ -358,16 +540,12 @@ internal fun LocalModelDetailSheet(
                 }
             }
 
-            // Contextual actions section
+            // Contextual status & default-slot chips (primary CTA buttons live in sticky footer)
             when {
                 installedModel != null -> {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = stringResource(R.string.local_model_detail_actions_heading),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
                         if (installedModel.supports(AsrMode.STREAMING) || installedModel.supports(AsrMode.BATCH)) {
+                            SonaSheetSectionLabel(title = stringResource(R.string.local_model_detail_actions_heading))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -466,66 +644,6 @@ internal fun LocalModelDetailSheet(
                                 }
                             }
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            FilledTonalButton(
-                                onClick = onValidate,
-                                enabled = !isValidating && !isDeleting,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (isValidating) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.FactCheck,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.action_validate_model),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = onRequestDelete,
-                                enabled = !isValidating && !isDeleting,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (isDeleting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.action_delete_model),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
                     }
                 }
 
@@ -606,175 +724,54 @@ internal fun LocalModelDetailSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            OutlinedButton(
-                                onClick = onPauseDownload,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Pause,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.local_model_action_pause))
-                            }
                         }
-                    }
-                }
-
-                isQueued -> {
-                    OutlinedButton(
-                        onClick = onCancelQueued,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.local_model_action_remove_queue))
                     }
                 }
 
                 failedDownload != null -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.WarningAmber,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = resolveDownloadErrorText(failedDownload),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (pausedDownload != null) {
-                                OutlinedButton(
-                                    onClick = onDiscardPaused,
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                    ),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(stringResource(R.string.local_model_action_discard))
-                                }
-                            }
-                            if (failedDownload.canRetry) {
-                                Button(
-                                    onClick = onRetryDownload,
-                                    enabled = deviceSupported,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.local_model_action_retry))
-                                }
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = resolveDownloadErrorText(failedDownload),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                 }
 
                 pausedDownload != null -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    R.string.local_model_detail_paused_bytes,
-                                    formatLocalModelBytes(pausedDownload.downloadedBytes),
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = onDiscardPaused,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.local_model_action_discard))
-                            }
-                            Button(
-                                onClick = onResumeDownload,
-                                enabled = deviceSupported,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.local_model_action_resume))
-                            }
-                        }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.local_model_detail_paused_bytes,
+                                formatLocalModelBytes(pausedDownload.downloadedBytes),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
                     }
                 }
 
-                else -> {
-                    Button(
-                        onClick = onDownload,
-                        enabled = deviceSupported,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(
-                                R.string.local_model_detail_download_with_size,
-                                catalogModel?.sizeLabel.orEmpty().ifBlank { "--" },
-                            ),
-                        )
-                    }
-                }
+                else -> Unit
             }
 
             Spacer(Modifier.height(4.dp))
@@ -790,11 +787,11 @@ private fun DetailStatusChip(
     pausedDownload: InterruptedLocalAsrDownload?,
     failedDownload: ModelDownloadFailure?,
 ) {
-    val (text, bg, fg) = when {
+    val (text, tone, tabular) = when {
         installed -> Triple(
             stringResource(R.string.local_model_downloaded),
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.onPrimaryContainer,
+            SonaTagTone.Primary,
+            false,
         )
         activeDownload != null -> {
             val pct = activeDownload.progress?.takeIf { it.totalBytes > 0L }?.let {
@@ -802,34 +799,39 @@ private fun DetailStatusChip(
             }
             Triple(
                 if (pct != null) "$pct%" else stringResource(R.string.local_model_downloading),
-                MaterialTheme.colorScheme.primaryContainer,
-                MaterialTheme.colorScheme.onPrimaryContainer,
+                SonaTagTone.Primary,
+                pct != null,
             )
         }
         isQueued -> Triple(
             stringResource(R.string.local_model_status_queued),
-            MaterialTheme.colorScheme.secondaryContainer,
-            MaterialTheme.colorScheme.onSecondaryContainer,
+            SonaTagTone.Secondary,
+            false,
         )
         failedDownload != null -> Triple(
             stringResource(R.string.local_model_status_failed),
-            MaterialTheme.colorScheme.errorContainer,
-            MaterialTheme.colorScheme.onErrorContainer,
+            SonaTagTone.Error,
+            false,
         )
         pausedDownload != null -> Triple(
             pausedDownload.percentage?.let {
                 stringResource(R.string.local_model_status_paused_percent, it)
             } ?: stringResource(R.string.local_model_status_paused),
-            MaterialTheme.colorScheme.tertiaryContainer,
-            MaterialTheme.colorScheme.onTertiaryContainer,
+            SonaTagTone.Tertiary,
+            pausedDownload.percentage != null,
         )
         else -> Triple(
             stringResource(R.string.local_model_status_not_installed),
-            MaterialTheme.colorScheme.surfaceContainerHighest,
-            MaterialTheme.colorScheme.onSurfaceVariant,
+            SonaTagTone.Neutral,
+            false,
         )
     }
-    CompactMetaTag(text = text, containerColor = bg, contentColor = fg)
+    SonaTonalTag(
+        text = text,
+        tone = tone,
+        compact = true,
+        tabularNumbers = tabular,
+    )
 }
 
 @Composable

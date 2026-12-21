@@ -16,9 +16,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -232,6 +237,11 @@ fun LiquidPressCard(
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val nextLevel = if (LocalInSonaSheet.current) {
+        LocalSonaSurfaceLevel.current.next
+    } else {
+        LocalSonaSurfaceLevel.current
+    }
     Surface(
         modifier = modifier
             .liquidPressFeedback(
@@ -262,14 +272,17 @@ fun LiquidPressCard(
         shadowElevation = 0.dp,
         border = border,
     ) {
-        Column(content = content)
+        ProvideSonaSurfaceLevel(level = nextLevel) {
+            Column(content = content)
+        }
     }
 }
 
 /**
- * Fluid tonal pill chip modeled after FlClash's `Chip`: uses theme `primary` / `onPrimary`
- * contrast when selected, elastic jelly press deformation, optional icons, optional count badge,
- * and optional long-click.
+ * Fluid tonal pill chip modeled after `prism_ui`'s `Chip`: `CircleShape`, `36.dp` height,
+ * `primary` / `onPrimary` contrast when selected, surface-level-aware raised container when
+ * unselected (never blending into sheet backgrounds), elastic jelly press deformation, optional
+ * leading/trailing icons, optional count badge, and optional deletable `onDeleted` close icon.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -281,22 +294,26 @@ fun LiquidChip(
     enabled: Boolean = true,
     count: Long? = null,
     onLongClick: (() -> Unit)? = null,
+    onDeleted: (() -> Unit)? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
     role: Role = Role.Tab,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val deletable = onDeleted != null
+    val filled = selected && !deletable
+    val unselectedContainer = raisedSonaSurfaceColor()
     val containerColor by animateColorAsState(
-        targetValue = if (selected) {
+        targetValue = if (filled) {
             MaterialTheme.colorScheme.primary
         } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            unselectedContainer
         },
         animationSpec = SonaLiquidMotion.effectsFast(),
         label = "liquidChipBg",
     )
     val contentColor by animateColorAsState(
-        targetValue = if (selected) {
+        targetValue = if (filled) {
             MaterialTheme.colorScheme.onPrimary
         } else {
             MaterialTheme.colorScheme.onSurface
@@ -305,19 +322,44 @@ fun LiquidChip(
         label = "liquidChipFg",
     )
 
+    val effectiveTrailingIcon: (@Composable () -> Unit)? = trailingIcon ?: if (deletable) {
+        {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = null,
+                tint = if (filled) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = { onDeleted?.invoke() },
+                    ),
+            )
+        }
+    } else {
+        null
+    }
+
     Surface(
         shape = CircleShape,
         color = containerColor,
         contentColor = contentColor,
-        border = if (selected) {
+        border = if (filled) {
             null
         } else {
             BorderStroke(
                 width = 0.6.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.24f),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
             )
         },
         modifier = modifier
+            .defaultMinSize(minHeight = 36.dp)
             .semantics { this.selected = selected }
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
             .liquidElasticPress(
@@ -337,8 +379,8 @@ fun LiquidChip(
         val showCount = count != null && count > 0
         Row(
             modifier = Modifier.padding(
-                start = if (leadingIcon != null) 10.dp else 14.dp,
-                end = if (trailingIcon != null || showCount) 10.dp else 14.dp,
+                start = if (leadingIcon != null) 12.dp else 16.dp,
+                end = if (effectiveTrailingIcon != null || showCount) 12.dp else 16.dp,
                 top = 7.dp,
                 bottom = 7.dp,
             ),
@@ -353,19 +395,19 @@ fun LiquidChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (filled || selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (showCount) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (selected) {
+                    color = if (filled) {
                         contentColor.copy(alpha = 0.18f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHighest
                     },
-                    contentColor = if (selected) {
+                    contentColor = if (filled) {
                         contentColor
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -379,9 +421,9 @@ fun LiquidChip(
                     )
                 }
             }
-            if (trailingIcon != null) {
+            if (effectiveTrailingIcon != null) {
                 Box(contentAlignment = Alignment.Center) {
-                    trailingIcon()
+                    effectiveTrailingIcon()
                 }
             }
         }

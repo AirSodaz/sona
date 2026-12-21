@@ -327,34 +327,36 @@ internal fun LocalModelsSettingsPane(
                 }
             },
             title = stringResource(R.string.network_metered_confirm_title),
-        ) { dismissWithAnimation ->
+            footer = { dismissWithAnimation ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = dismissWithAnimation,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            pendingConfirm = true
+                            dismissWithAnimation()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_download_model))
+                    }
+                }
+            },
+        ) {
             Text(
                 text = stringResource(R.string.network_metered_confirm_model_message, modelName),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = dismissWithAnimation,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-                Button(
-                    onClick = {
-                        pendingConfirm = true
-                        dismissWithAnimation()
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.action_download_model))
-                }
-            }
         }
     }
 
@@ -362,19 +364,21 @@ internal fun LocalModelsSettingsPane(
         SonaSnapSheet(
             onDismissRequest = onDismissMeteredDownloadDialogs,
             title = stringResource(R.string.network_metered_blocked_title),
-        ) { dismissWithAnimation ->
+            footer = { dismissWithAnimation ->
+                Button(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.action_dismiss))
+                }
+            },
+        ) {
             Text(
                 text = stringResource(R.string.network_metered_blocked_message),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(
-                onClick = dismissWithAnimation,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.action_dismiss))
-            }
         }
     }
 
