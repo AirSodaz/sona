@@ -1,12 +1,21 @@
 import { create } from 'zustand';
 import { parseDownloadProgressPayload } from '../services/modelDownloadService';
-import { cancelDownload as tauriCancelDownload } from '../services/tauri/app';
+import {
+  cancelDownload as tauriCancelDownload,
+  listActiveDownloads as tauriListActiveDownloads,
+} from '../services/tauri/app';
 import { TauriEvent } from '../services/tauri/events';
 import { listen, type UnlistenFn } from '../services/tauri/platform/events';
+import {
+  type ActiveDownloadSnapshot,
+  type DownloadStatusEventPayload,
+  PRESET_MODELS_MAP,
+} from '../types/modelCatalog';
 import { logger } from '../utils/logger';
 
 export type ModelDownloadType = 'asr' | 'llm' | 'companion' | 'other';
 export type ModelDownloadStatus = 'downloading' | 'completed' | 'failed' | 'cancelled';
+export type ModelDownloadSource = 'frontend' | 'backend';
 
 export interface ModelDownloadItem {
   id: string; // downloadId or modelId
@@ -22,6 +31,7 @@ export interface ModelDownloadItem {
   error?: string;
   timestamp: number;
   downloadId: string;
+  source?: ModelDownloadSource;
   onRetry?: () => Promise<void> | void;
   onCancel?: () => void;
 }
@@ -31,12 +41,14 @@ export interface StartDownloadParams {
   modelName: string;
   modelType?: ModelDownloadType;
   downloadId: string;
+  source?: ModelDownloadSource;
   onRetry?: () => Promise<void> | void;
   onCancel?: () => void;
 }
 
 interface ModelDownloadState {
   downloads: Record<string, ModelDownloadItem>;
+  catalogRevision: number;
   startDownload: (params: StartDownloadParams) => void;
   updateProgress: (
     identifier: string,
@@ -51,76 +63,159 @@ interface ModelDownloadState {
   completeDownload: (modelId: string, downloadId?: string) => void;
   failDownload: (modelId: string, error?: string, downloadId?: string) => void;
   cancelDownload: (modelId: string, downloadId?: string) => Promise<boolean>;
+  syncActiveDownloads: () => Promise<void>;
+  hydrateBackendDownload: (snapshot: ActiveDownloadSnapshot) => void;
+  applyBackendStatus: (payload: DownloadStatusEventPayload) => void;
   dismissDownload: (modelId: string) => void;
   clearCompleted: () => void;
   clearAllNonActive: () => void;
 }
 
 let unlistenProgress: UnlistenFn | null = null;
+let unlistenStatus: UnlistenFn | null = null;
 let listenerPromise: Promise<void> | null = null;
 let listenerGeneration = 0;
+
 interface ProgressSample {
   lastTime: number;
   lastDownloadedBytes: number;
 }
 const progressSamples = new Map<string, ProgressSample>();
 
+export function resolveModelDownloadMeta(modelId: string): {
+  modelName: string;
+  modelType: ModelDownloadType;
+} {
+  const preset = PRESET_MODELS_MAP.get(modelId);
+  if (!preset) {
+    return { modelName: modelId, modelType: 'asr' };
+  }
+  let modelType: ModelDownloadType = 'asr';
+  if (
+    preset.type === 'vad' ||
+    preset.type === 'punctuation' ||
+    preset.type === 'speaker-segmentation' ||
+    preset.type === 'speaker-embedding' ||
+    preset.type === 'alignment'
+  ) {
+    modelType = 'companion';
+  } else if (preset.type === 'onnx-nmt') {
+    modelType = 'other';
+  }
+  return { modelName: preset.name, modelType };
+}
+
+function parseDownloadStatusPayload(payload: unknown): DownloadStatusEventPayload | null {
+  if (typeof payload !== 'object' || payload === null) {
+    return null;
+  }
+  const value = payload as Record<string, unknown>;
+  const downloadId = typeof value.downloadId === 'string' ? value.downloadId : '';
+  const modelId = typeof value.modelId === 'string' ? value.modelId : '';
+  const status = value.status;
+  if (!modelId || (status !== 'completed' && status !== 'failed' && status !== 'cancelled')) {
+    return null;
+  }
+  return {
+    downloadId,
+    modelId,
+    status,
+    path: typeof value.path === 'string' ? value.path : null,
+    error: typeof value.error === 'string' ? value.error : null,
+  };
+}
+
 export async function ensureModelDownloadListener(): Promise<void> {
   const isTauri =
     typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
-  if (!isTauri || unlistenProgress !== null) return;
+  if (!isTauri || (unlistenProgress !== null && unlistenStatus !== null)) return;
   if (listenerPromise !== null) return listenerPromise;
 
   const currentGen = ++listenerGeneration;
 
   listenerPromise = (async () => {
     try {
-      const unlisten = await listen<unknown>(TauriEvent.app.downloadProgress, (event) => {
-        const { downloaded, total, id } = parseDownloadProgressPayload(event.payload);
-        if (!id || total <= 0) return;
+      const [progressUnlisten, statusUnlisten] = await Promise.all([
+        listen<unknown>(TauriEvent.app.downloadProgress, (event) => {
+          const {
+            downloaded,
+            total,
+            id,
+            modelId: payloadModelId,
+          } = parseDownloadProgressPayload(event.payload);
+          const lookupId = id || payloadModelId || '';
+          if (!lookupId || total <= 0) return;
 
-        const currentDownloads = useModelDownloadStore.getState().downloads;
-        const isActive = Object.values(currentDownloads).some(
-          (item) => (item.downloadId === id || item.modelId === id) && item.status === 'downloading'
-        );
-        if (!isActive) {
-          progressSamples.delete(id);
-          return;
-        }
+          const store = useModelDownloadStore.getState();
+          let currentDownloads = store.downloads;
+          const matchedItem = Object.values(currentDownloads).find(
+            (item) =>
+              (item.downloadId === id ||
+                item.modelId === id ||
+                (payloadModelId !== undefined && item.modelId === payloadModelId)) &&
+              item.status === 'downloading'
+          );
 
-        const now = Date.now();
-        const sample = progressSamples.get(id);
-
-        let speedStr: string | undefined;
-        if (!sample) {
-          progressSamples.set(id, { lastTime: now, lastDownloadedBytes: downloaded });
-        } else {
-          const timeDiff = now - sample.lastTime;
-          if (timeDiff > 400) {
-            const bytesDiff = Math.max(0, downloaded - sample.lastDownloadedBytes);
-            const speedBytesPerSec = bytesDiff / (timeDiff / 1000);
-            speedStr =
-              speedBytesPerSec > 1024 * 1024
-                ? `${(speedBytesPerSec / 1024 / 1024).toFixed(1)} MB/s`
-                : `${Math.round(speedBytesPerSec / 1024)} KB/s`;
-
-            progressSamples.set(id, { lastTime: now, lastDownloadedBytes: downloaded });
+          if (!matchedItem) {
+            if (payloadModelId) {
+              store.hydrateBackendDownload({
+                downloadId: id || payloadModelId,
+                modelId: payloadModelId,
+                downloadedBytes: downloaded,
+                totalBytes: total,
+              });
+              currentDownloads = useModelDownloadStore.getState().downloads;
+            } else {
+              progressSamples.delete(lookupId);
+              return;
+            }
           }
-        }
 
-        const progress = Math.min(100, Math.round((downloaded / total) * 100));
-        useModelDownloadStore.getState().updateProgress(id, {
-          progress,
-          downloadedBytes: downloaded,
-          totalBytes: total,
-          speed: speedStr,
-        });
-      });
+          const sampleKey = matchedItem?.downloadId || id || payloadModelId || lookupId;
+          const now = Date.now();
+          const sample = progressSamples.get(sampleKey);
+
+          let speedStr: string | undefined;
+          if (!sample) {
+            progressSamples.set(sampleKey, { lastTime: now, lastDownloadedBytes: downloaded });
+          } else {
+            const timeDiff = now - sample.lastTime;
+            if (timeDiff > 400) {
+              const bytesDiff = Math.max(0, downloaded - sample.lastDownloadedBytes);
+              const speedBytesPerSec = bytesDiff / (timeDiff / 1000);
+              speedStr =
+                speedBytesPerSec > 1024 * 1024
+                  ? `${(speedBytesPerSec / 1024 / 1024).toFixed(1)} MB/s`
+                  : `${Math.round(speedBytesPerSec / 1024)} KB/s`;
+
+              progressSamples.set(sampleKey, { lastTime: now, lastDownloadedBytes: downloaded });
+            }
+          }
+
+          const progress = Math.min(100, Math.round((downloaded / total) * 100));
+          const targetIdentifier = matchedItem?.modelId ?? payloadModelId ?? lookupId;
+          if (currentDownloads[targetIdentifier] || id) {
+            useModelDownloadStore.getState().updateProgress(targetIdentifier, {
+              progress,
+              downloadedBytes: downloaded,
+              totalBytes: total,
+              speed: speedStr,
+            });
+          }
+        }),
+        listen<unknown>(TauriEvent.app.downloadStatus, (event) => {
+          const parsed = parseDownloadStatusPayload(event.payload);
+          if (!parsed) return;
+          useModelDownloadStore.getState().applyBackendStatus(parsed);
+        }),
+      ]);
 
       if (currentGen !== listenerGeneration) {
-        unlisten();
+        progressUnlisten();
+        statusUnlisten();
       } else {
-        unlistenProgress = unlisten;
+        unlistenProgress = progressUnlisten;
+        unlistenStatus = statusUnlisten;
       }
     } catch (err) {
       logger.error(
@@ -143,6 +238,10 @@ export function cleanupModelDownloadListener(): void {
     unlistenProgress();
     unlistenProgress = null;
   }
+  if (unlistenStatus) {
+    unlistenStatus();
+    unlistenStatus = null;
+  }
   listenerPromise = null;
   progressSamples.clear();
 }
@@ -154,8 +253,17 @@ if (typeof window !== 'undefined') {
 
 export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
   downloads: {},
+  catalogRevision: 0,
 
-  startDownload: ({ modelId, modelName, modelType = 'asr', downloadId, onRetry, onCancel }) => {
+  startDownload: ({
+    modelId,
+    modelName,
+    modelType = 'asr',
+    downloadId,
+    source = 'frontend',
+    onRetry,
+    onCancel,
+  }) => {
     void ensureModelDownloadListener();
     progressSamples.delete(downloadId);
     progressSamples.delete(modelId);
@@ -171,11 +279,167 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
           progress: 0,
           timestamp: Date.now(),
           downloadId,
+          source,
           onRetry,
           onCancel,
         },
       },
     }));
+  },
+
+  hydrateBackendDownload: (snapshot) => {
+    if (!snapshot.modelId) return;
+    const modelId = snapshot.modelId;
+    const { modelName, modelType } = resolveModelDownloadMeta(modelId);
+    const progress =
+      snapshot.totalBytes > 0
+        ? Math.min(100, Math.round((snapshot.downloadedBytes / snapshot.totalBytes) * 100))
+        : 0;
+    set((state) => {
+      const existing = state.downloads[modelId];
+      if (existing?.status === 'downloading') {
+        if (existing.source !== 'backend') {
+          return state;
+        }
+        return {
+          downloads: {
+            ...state.downloads,
+            [modelId]: {
+              ...existing,
+              downloadId: snapshot.downloadId || existing.downloadId,
+              progress: snapshot.totalBytes > 0 ? progress : existing.progress,
+              downloadedBytes: snapshot.downloadedBytes || existing.downloadedBytes,
+              totalBytes: snapshot.totalBytes || existing.totalBytes,
+            },
+          },
+        };
+      }
+      return {
+        downloads: {
+          ...state.downloads,
+          [modelId]: {
+            id: snapshot.downloadId,
+            modelId,
+            modelName,
+            modelType,
+            status: 'downloading',
+            progress,
+            downloadedBytes: snapshot.downloadedBytes > 0 ? snapshot.downloadedBytes : undefined,
+            totalBytes: snapshot.totalBytes > 0 ? snapshot.totalBytes : undefined,
+            timestamp: Date.now(),
+            downloadId: snapshot.downloadId,
+            source: 'backend',
+          },
+        },
+      };
+    });
+  },
+
+  applyBackendStatus: (payload) => {
+    const { modelId, downloadId, status, error } = payload;
+    set((state) => {
+      const current = state.downloads[modelId];
+      if (!current) {
+        return { catalogRevision: state.catalogRevision + 1 };
+      }
+      const matchesId =
+        !downloadId || current.downloadId === downloadId || current.source === 'backend';
+      if (!matchesId || current.status !== 'downloading') {
+        return state;
+      }
+
+      progressSamples.delete(current.downloadId);
+      progressSamples.delete(modelId);
+
+      if (status === 'completed') {
+        return {
+          catalogRevision: state.catalogRevision + 1,
+          downloads: {
+            ...state.downloads,
+            [modelId]: {
+              ...current,
+              status: 'completed',
+              progress: 100,
+              speed: undefined,
+              statusText: undefined,
+              onCancel: undefined,
+              onRetry: undefined,
+              timestamp: Date.now(),
+            },
+          },
+        };
+      }
+
+      if (status === 'cancelled') {
+        return {
+          catalogRevision: state.catalogRevision + 1,
+          downloads: {
+            ...state.downloads,
+            [modelId]: {
+              ...current,
+              status: 'cancelled',
+              speed: undefined,
+              statusText: undefined,
+              onCancel: undefined,
+              timestamp: Date.now(),
+            },
+          },
+        };
+      }
+
+      return {
+        catalogRevision: state.catalogRevision + 1,
+        downloads: {
+          ...state.downloads,
+          [modelId]: {
+            ...current,
+            status: 'failed',
+            error: error ?? current.error,
+            speed: undefined,
+            statusText: undefined,
+            onCancel: undefined,
+            timestamp: Date.now(),
+          },
+        },
+      };
+    });
+  },
+
+  syncActiveDownloads: async () => {
+    void ensureModelDownloadListener();
+    const activeSnapshots = await tauriListActiveDownloads();
+    const activeModelIds = new Set<string>();
+
+    for (const snapshot of activeSnapshots) {
+      if (snapshot.modelId) {
+        activeModelIds.add(snapshot.modelId);
+        get().hydrateBackendDownload(snapshot);
+      }
+    }
+
+    set((state) => {
+      let changed = false;
+      const next = { ...state.downloads };
+      for (const [modelId, item] of Object.entries(state.downloads)) {
+        if (
+          item.status === 'downloading' &&
+          item.source === 'backend' &&
+          !activeModelIds.has(modelId)
+        ) {
+          progressSamples.delete(item.downloadId);
+          progressSamples.delete(modelId);
+          delete next[modelId];
+          changed = true;
+        }
+      }
+      if (!changed) {
+        return state;
+      }
+      return {
+        downloads: next,
+        catalogRevision: state.catalogRevision + 1,
+      };
+    });
   },
 
   updateProgress: (identifier, { progress, downloadedBytes, totalBytes, speed, statusText }) => {
@@ -225,6 +489,7 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
       progressSamples.delete(current.downloadId);
       progressSamples.delete(modelId);
       return {
+        catalogRevision: state.catalogRevision + 1,
         downloads: {
           ...state.downloads,
           [modelId]: {
@@ -255,6 +520,7 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
       progressSamples.delete(current.downloadId);
       progressSamples.delete(modelId);
       return {
+        catalogRevision: state.catalogRevision + 1,
         downloads: {
           ...state.downloads,
           [modelId]: {
@@ -291,6 +557,7 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
           return state;
         }
         return {
+          catalogRevision: state.catalogRevision + 1,
           downloads: {
             ...state.downloads,
             [modelId]: {
@@ -311,7 +578,10 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
         logger.warn(`[ModelDownloadStore] Error during onCancel for ${modelId}:`, err);
       }
       try {
-        await tauriCancelDownload(targetDownloadId);
+        const cancelledById = await tauriCancelDownload(targetDownloadId);
+        if (!cancelledById && targetDownloadId !== modelId) {
+          await tauriCancelDownload(modelId);
+        }
       } catch (err) {
         logger.warn(
           `[ModelDownloadStore] Backend cancelDownload returned error for ${modelId}:`,

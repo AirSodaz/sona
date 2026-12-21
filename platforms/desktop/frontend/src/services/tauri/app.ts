@@ -10,6 +10,7 @@ import type { AppConfig, AppLogLevel, ResolvedAppTheme } from '../../types/confi
 import type { DiagnosticsCoreFactsSnapshot, DiagnosticsCoreInput } from '../../types/diagnostics';
 import { flattenAppConfig } from '../../types/llm';
 import type {
+  ActiveDownloadSnapshot,
   ModelCatalogSelectedIds as UiModelCatalogSelectedIds,
   ModelCatalogSnapshot as UiModelCatalogSnapshot,
 } from '../../types/modelCatalog';
@@ -83,6 +84,15 @@ export async function cancelDownload(id: string): Promise<boolean> {
     return await invokeTauri(TauriCommand.app.cancelDownload, { id });
   } catch {
     return false;
+  }
+}
+
+export async function listActiveDownloads(): Promise<ActiveDownloadSnapshot[]> {
+  try {
+    const result = await invokeTauri(TauriCommand.app.listActiveDownloads);
+    return Array.isArray(result) ? result : [];
+  } catch {
+    return [];
   }
 }
 

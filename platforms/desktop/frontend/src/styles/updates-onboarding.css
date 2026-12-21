@@ -396,10 +396,19 @@
   transition: border-color var(--transition-fast);
 }
 
+.welcome-model-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
 .welcome-model-meta {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  flex: 1;
 }
 
 .welcome-model-name-row {
@@ -441,6 +450,10 @@
 
 .welcome-progress-status {
   color: var(--color-text-muted);
+}
+
+.welcome-progress-error {
+  color: var(--color-danger);
 }
 
 .welcome-progress-done {

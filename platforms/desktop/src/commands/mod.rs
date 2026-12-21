@@ -139,6 +139,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::system::check_gpu_availability,
         crate::commands::system::force_exit,
         crate::commands::downloads::has_active_downloads,
+        crate::commands::downloads::list_active_downloads,
         crate::commands::system::update_tray_menu,
         crate::commands::system::set_minimize_to_tray,
         crate::commands::system::set_auto_start,

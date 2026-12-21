@@ -8,15 +8,19 @@ import {
 
 vi.mock('../../services/tauri/app', () => ({
   cancelDownload: vi.fn().mockResolvedValue(true),
+  listActiveDownloads: vi.fn().mockResolvedValue([]),
 }));
 
 let progressListener: ((event: { payload: unknown }) => void) | null = null;
+let statusListener: ((event: { payload: unknown }) => void) | null = null;
 const mockUnlisten = vi.fn();
 const mockListen = vi
   .fn()
   .mockImplementation((event: string, cb: (e: { payload: unknown }) => void) => {
     if (event === TauriEvent.app.downloadProgress) {
       progressListener = cb;
+    } else if (event === TauriEvent.app.downloadStatus) {
+      statusListener = cb;
     }
     return Promise.resolve(mockUnlisten);
   });
@@ -28,12 +32,15 @@ vi.mock('../../services/tauri/platform/events', () => ({
 describe('modelDownloadStore', () => {
   beforeEach(() => {
     cleanupModelDownloadListener();
-    useModelDownloadStore.setState({ downloads: {} });
+    useModelDownloadStore.setState({ downloads: {}, catalogRevision: 0 });
     vi.clearAllMocks();
     progressListener = null;
+    statusListener = null;
     mockListen.mockImplementation((event: string, cb: (e: { payload: unknown }) => void) => {
       if (event === TauriEvent.app.downloadProgress) {
         progressListener = cb;
+      } else if (event === TauriEvent.app.downloadStatus) {
+        statusListener = cb;
       }
       return Promise.resolve(mockUnlisten);
     });
@@ -235,31 +242,42 @@ describe('modelDownloadStore', () => {
   it('handles generation deduplication and cleanup during listener reconnect', async () => {
     vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
     let resolveListen1!: (unlisten: () => void) => void;
+    let resolveStatus1!: (unlisten: () => void) => void;
     const listenPromise1 = new Promise<() => void>((resolve) => {
       resolveListen1 = resolve;
     });
+    const statusPromise1 = new Promise<() => void>((resolve) => {
+      resolveStatus1 = resolve;
+    });
     const unlisten1 = vi.fn();
+    const unlistenStatus1 = vi.fn();
 
-    mockListen.mockImplementationOnce(() => listenPromise1);
+    mockListen
+      .mockImplementationOnce(() => listenPromise1)
+      .mockImplementationOnce(() => statusPromise1);
 
     const p1 = ensureModelDownloadListener();
     void ensureModelDownloadListener();
-    expect(mockListen).toHaveBeenCalledTimes(1);
+    expect(mockListen).toHaveBeenCalledTimes(2);
 
     cleanupModelDownloadListener();
 
     resolveListen1(unlisten1);
+    resolveStatus1(unlistenStatus1);
     await p1;
 
     expect(unlisten1).toHaveBeenCalledTimes(1);
+    expect(unlistenStatus1).toHaveBeenCalledTimes(1);
 
     const unlisten2 = vi.fn();
-    mockListen.mockResolvedValueOnce(unlisten2);
+    const unlistenStatus2 = vi.fn();
+    mockListen.mockResolvedValueOnce(unlisten2).mockResolvedValueOnce(unlistenStatus2);
     await ensureModelDownloadListener();
-    expect(mockListen).toHaveBeenCalledTimes(2);
+    expect(mockListen).toHaveBeenCalledTimes(4);
 
     cleanupModelDownloadListener();
     expect(unlisten2).toHaveBeenCalledTimes(1);
+    expect(unlistenStatus2).toHaveBeenCalledTimes(1);
   });
 
   it('calculates speed on progress events and cleans up sample cache', async () => {
@@ -328,28 +346,42 @@ describe('modelDownloadStore', () => {
   it('does not clear active unlistenProgress when a stale listener resolution completes', async () => {
     vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
     let resolveFirstListen: (val: typeof mockUnlisten) => void = () => {};
+    let resolveFirstStatus: (val: typeof mockUnlisten) => void = () => {};
     const unlisten1 = vi.fn();
+    const unlistenStatus1 = vi.fn();
     const unlisten2 = vi.fn();
+    const unlistenStatus2 = vi.fn();
 
-    mockListen.mockImplementationOnce(() => {
-      return new Promise((resolve) => {
-        resolveFirstListen = resolve;
-      });
-    });
+    mockListen
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstListen = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstStatus = resolve;
+          })
+      );
 
     const p1 = ensureModelDownloadListener();
 
     cleanupModelDownloadListener();
-    mockListen.mockResolvedValueOnce(unlisten2);
+    mockListen.mockResolvedValueOnce(unlisten2).mockResolvedValueOnce(unlistenStatus2);
     await ensureModelDownloadListener();
 
     resolveFirstListen(unlisten1);
+    resolveFirstStatus(unlistenStatus1);
     await p1;
 
     expect(unlisten1).toHaveBeenCalled();
+    expect(unlistenStatus1).toHaveBeenCalled();
 
     cleanupModelDownloadListener();
     expect(unlisten2).toHaveBeenCalled();
+    expect(unlistenStatus2).toHaveBeenCalled();
   });
 
   it('accepts statusText in updateProgress and resets it on terminal states', () => {
@@ -381,5 +413,58 @@ describe('modelDownloadStore', () => {
     item = useModelDownloadStore.getState().downloads['model-status-test'];
     expect(item.status).toBe('completed');
     expect(item.statusText).toBeUndefined();
+  });
+
+  it('hydrates backend active downloads via syncActiveDownloads and settles on download-status event', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    const { listActiveDownloads } = await import('../../services/tauri/app');
+    vi.mocked(listActiveDownloads).mockResolvedValueOnce([
+      {
+        downloadId: 'mcp-dl-1',
+        modelId: 'silero-v5-vad',
+        downloadedBytes: 250,
+        totalBytes: 500,
+      },
+    ]);
+
+    await ensureModelDownloadListener();
+    await useModelDownloadStore.getState().syncActiveDownloads();
+
+    const hydrated = useModelDownloadStore.getState().downloads['silero-v5-vad'];
+    expect(hydrated).toBeDefined();
+    expect(hydrated.status).toBe('downloading');
+    expect(hydrated.source).toBe('backend');
+    expect(hydrated.progress).toBe(50);
+
+    const revBefore = useModelDownloadStore.getState().catalogRevision;
+    statusListener!({
+      payload: {
+        downloadId: 'mcp-dl-1',
+        modelId: 'silero-v5-vad',
+        status: 'completed',
+        path: '/models/silero_vad.onnx',
+      },
+    });
+
+    const settled = useModelDownloadStore.getState().downloads['silero-v5-vad'];
+    expect(settled.status).toBe('completed');
+    expect(settled.progress).toBe(100);
+    expect(useModelDownloadStore.getState().catalogRevision).toBe(revBefore + 1);
+  });
+
+  it('auto-hydrates unknown backend download from 4-tuple progress event with modelId', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    await ensureModelDownloadListener();
+
+    progressListener!({
+      payload: [400, 1000, 'mcp-dl-2', 'silero-v5-vad'],
+    });
+
+    const item = useModelDownloadStore.getState().downloads['silero-v5-vad'];
+    expect(item).toBeDefined();
+    expect(item.status).toBe('downloading');
+    expect(item.source).toBe('backend');
+    expect(item.downloadId).toBe('mcp-dl-2');
+    expect(item.progress).toBe(40);
   });
 });

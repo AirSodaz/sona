@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as RecognizerModule from '../../services/tauri/recognizer';
 import { useAppUpdaterStore } from '../../stores/appUpdaterStore';
+import { useModelDownloadStore } from '../../stores/modelDownloadStore';
 import { useNotificationPanelStore } from '../../stores/notificationPanelStore';
 import { useSpeakerNotificationStore } from '../../stores/speakerNotificationStore';
 import type { TaskLedgerRecord } from '../../types/taskLedger';
@@ -41,9 +42,6 @@ const onboardingState = {
   persistedState: { version: 1, status: 'completed' },
   dismissReminder: vi.fn(),
   reopen: vi.fn(),
-  modelDownloadStatus: 'idle' as 'idle' | 'downloading' | 'completed' | 'failed',
-  modelDownloadProgress: 0,
-  modelDownloadError: '',
 };
 
 const configState = vi.hoisted(() => ({
@@ -262,9 +260,7 @@ describe('NotificationCenter task center', () => {
     automationState.notifications = [];
     onboardingState.isOpen = false;
     onboardingState.persistedState = { version: 1, status: 'completed' };
-    onboardingState.modelDownloadStatus = 'idle';
-    onboardingState.modelDownloadProgress = 0;
-    onboardingState.modelDownloadError = '';
+    useModelDownloadStore.setState({ downloads: {}, catalogRevision: 0 });
     vi.mocked(shouldShowOnboardingReminder).mockReturnValue(false);
     retryAutomationTaskFromLedgerMock.mockResolvedValue(undefined);
     resetUpdaterStore();
@@ -778,10 +774,18 @@ describe('NotificationCenter task center', () => {
     expect(screen.getByRole('dialog', { name: 'Task Center' })).toBeDefined();
   });
 
-  it('renders a model download in-progress notification when downloading in background', () => {
-    onboardingState.isOpen = false;
-    onboardingState.modelDownloadStatus = 'downloading';
-    onboardingState.modelDownloadProgress = 42;
+  it('renders unified model download in-progress notification with cancel action', () => {
+    useModelDownloadStore.getState().startDownload({
+      modelId: 'sensevoice',
+      modelName: 'SenseVoice',
+      downloadId: 'dl-sv-1',
+    });
+    useModelDownloadStore.getState().updateProgress('dl-sv-1', {
+      progress: 42,
+      downloadedBytes: 65 * 1024 * 1024,
+      totalBytes: 155 * 1024 * 1024,
+      speed: '4.2 MB/s',
+    });
 
     render(
       <NotificationCenter onOpenRecoveryCenter={vi.fn()} onOpenAutomationSettings={vi.fn()} />
@@ -789,15 +793,18 @@ describe('NotificationCenter task center', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
-    screen.getByText('Downloading models…');
-    screen.getByText('Recommended models are being downloaded in the background.');
+    screen.getByText('Downloading SenseVoice…');
     screen.getByText('42%');
+    screen.getByRole('button', { name: 'Cancel' });
   });
 
-  it('renders a model download completed notification with dismiss button', () => {
-    onboardingState.isOpen = false;
-    onboardingState.modelDownloadStatus = 'completed';
-    onboardingState.modelDownloadProgress = 100;
+  it('renders unified model download completed notification with dismiss button', () => {
+    useModelDownloadStore.getState().startDownload({
+      modelId: 'sensevoice',
+      modelName: 'SenseVoice',
+      downloadId: 'dl-sv-done',
+    });
+    useModelDownloadStore.getState().completeDownload('sensevoice', 'dl-sv-done');
 
     render(
       <NotificationCenter onOpenRecoveryCenter={vi.fn()} onOpenAutomationSettings={vi.fn()} />
@@ -805,15 +812,20 @@ describe('NotificationCenter task center', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
-    screen.getByText('Models ready');
-    screen.getByText('Local transcription models are installed and ready to use.');
+    screen.getByText('SenseVoice ready');
+    screen.getByText('Model installed and ready to use.');
     screen.getByRole('button', { name: 'Close' });
   });
 
-  it('renders a model download failed notification with retry button', () => {
-    onboardingState.isOpen = false;
-    onboardingState.modelDownloadStatus = 'failed';
-    onboardingState.modelDownloadError = 'Network timeout';
+  it('renders unified model download failed notification with retry button', () => {
+    const onRetry = vi.fn();
+    useModelDownloadStore.getState().startDownload({
+      modelId: 'sensevoice',
+      modelName: 'SenseVoice',
+      downloadId: 'dl-sv-fail',
+      onRetry,
+    });
+    useModelDownloadStore.getState().failDownload('sensevoice', 'Network timeout', 'dl-sv-fail');
 
     render(
       <NotificationCenter onOpenRecoveryCenter={vi.fn()} onOpenAutomationSettings={vi.fn()} />
@@ -821,12 +833,12 @@ describe('NotificationCenter task center', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
-    screen.getByText('Model download failed');
-    screen.getByText('Could not finish downloading the recommended models.');
+    screen.getByText('SenseVoice download failed');
+    screen.getByText('Failed to complete model download.');
     screen.getByText('Network timeout');
     const retryBtn = screen.getByRole('button', { name: 'Retry' });
     fireEvent.click(retryBtn);
-    expect(onboardingState.reopen).toHaveBeenCalled();
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
   it('closes a failed batch task via the card close button and removes queue item', () => {
     taskLedgerState.tasks = [

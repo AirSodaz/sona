@@ -16,7 +16,7 @@ import type { SettingsTab } from '../types/settings';
 import { isTaskLedgerActiveStatus, type TaskLedgerRecord } from '../types/taskLedger';
 import { getResumeOnboardingStep, shouldShowOnboardingReminder } from '../utils/onboarding';
 import { adaptModelDownloadsEntries } from './notifications/modelDownloadAdapter';
-import { adaptModelDownloadEntry, adaptOnboardingEntry } from './notifications/onboardingAdapter';
+import { adaptOnboardingEntry } from './notifications/onboardingAdapter';
 import { adaptSpeakerDegradedEntry } from './notifications/speakerDiarizationAdapter';
 import { adaptTaskLedgerEntries } from './notifications/taskLedgerAdapter';
 import { adaptUpdateEntry } from './notifications/updateAdapter';
@@ -116,18 +116,12 @@ export function useNotificationEntries({
     persistedState: onboardingState,
     dismissReminder: dismissOnboardingReminder,
     reopen: reopenOnboarding,
-    modelDownloadStatus,
-    modelDownloadProgress,
-    modelDownloadError,
   } = useOnboardingStore(
     useShallow((state) => ({
       isOpen: state.isOpen,
       persistedState: state.persistedState,
       dismissReminder: state.dismissReminder,
       reopen: state.reopen,
-      modelDownloadStatus: state.modelDownloadStatus,
-      modelDownloadProgress: state.modelDownloadProgress,
-      modelDownloadError: state.modelDownloadError,
     }))
   );
 
@@ -319,27 +313,7 @@ export function useNotificationEntries({
       result.push(onboardingEntry);
     }
 
-    // 4. Onboarding model download entry
-    const downloadEntry = adaptModelDownloadEntry(
-      isOnboardingOpen,
-      {
-        status: modelDownloadStatus,
-        progress: modelDownloadProgress,
-        error: modelDownloadError,
-      },
-      t,
-      {
-        reopenOnboarding: handleReopenOnboarding,
-        setModelDownloadIdle: () => {
-          useOnboardingStore.getState().setModelDownloadStatus('idle');
-        },
-      }
-    );
-    if (downloadEntry) {
-      result.push(downloadEntry);
-    }
-
-    // 5. Model downloads (Settings / Background)
+    // 4. Unified model downloads (FirstRunGuide / Settings / Companion / Local LLM / Backend)
     const modelDownloadEntries = adaptModelDownloadsEntries(
       modelDownloads,
       t,
@@ -388,12 +362,8 @@ export function useNotificationEntries({
 
     return result;
   }, [
-    handleReopenOnboarding,
     isOnboardingOpen,
     isRecoveryLoaded,
-    modelDownloadError,
-    modelDownloadProgress,
-    modelDownloadStatus,
     modelDownloads,
     notificationVisible,
     now,

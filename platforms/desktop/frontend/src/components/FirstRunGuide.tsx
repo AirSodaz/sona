@@ -3,10 +3,10 @@ import { useTranslation } from 'react-i18next';
 import { type ModelStepStatus, useFirstRunGuide } from '../hooks/useFirstRunGuide';
 import type { OnboardingStep } from '../types/onboarding';
 import { Dropdown } from './Dropdown';
-import { CheckIcon, DownloadIcon } from './Icons';
+import { CheckIcon, DownloadIcon, StopIcon } from './Icons';
 import { LanguageBadges } from './LanguageBadges';
 import { ModalDragStrip } from './titlebar/ModalDragStrip';
-import { Button } from './ui/Button';
+import { Button, IconButton } from './ui/Button';
 
 type OnboardingTranslate = (key: string) => string;
 
@@ -125,6 +125,7 @@ export function FirstRunGuide(): React.JSX.Element | null {
     hasModelsConfigured,
     isMicrophoneReady,
     handleModelDownload,
+    handleCancelModelDownload,
     handleRetryPermission,
     handleContinueFromModels,
     handleFinish,
@@ -242,45 +243,68 @@ export function FirstRunGuide(): React.JSX.Element | null {
                 <div className="welcome-model-list" role="list">
                   {recommendedModels.map((model) => {
                     const downloadState = downloads[model.id];
-                    const isDone = downloadState?.isFinished;
+                    const isDone = Boolean(downloadState?.isFinished);
+                    const isDownloading = Boolean(downloadState?.isDownloading);
+                    const isFailed = Boolean(downloadState?.isFailed);
                     return (
                       <div className="welcome-model-card" role="listitem" key={model.id}>
-                        <div className="welcome-model-meta">
-                          <div className="welcome-model-name-row">
-                            <strong>{model.name}</strong>
-                            <div className="welcome-model-badges">
-                              <span className="model-tag">{model.size}</span>
-                              <LanguageBadges languages={model.languages} />
+                        <div className="welcome-model-header">
+                          <div className="welcome-model-meta">
+                            <div className="welcome-model-name-row">
+                              <strong>{model.name}</strong>
+                              <div className="welcome-model-badges">
+                                <span className="model-tag">{model.size}</span>
+                                <LanguageBadges languages={model.languages} />
+                              </div>
                             </div>
+                            <span>{t(model.description)}</span>
                           </div>
-                          <span>{t(model.description)}</span>
+                          {isDownloading && (
+                            <IconButton
+                              tier="ghost"
+                              tone="danger"
+                              size="sm"
+                              icon={<StopIcon />}
+                              onClick={() => handleCancelModelDownload(model.id)}
+                              aria-label={`${t('common.cancel')} ${model.name}`}
+                              tooltip={t('common.cancel')}
+                            />
+                          )}
                         </div>
 
                         {downloadState && (
                           <div className="welcome-progress">
                             <div className="welcome-progress-info" aria-live="polite">
-                              <span className="welcome-progress-status">
+                              <span
+                                className={
+                                  isFailed ? 'welcome-progress-error' : 'welcome-progress-status'
+                                }
+                              >
                                 {downloadState.status}
                               </span>
                               <span className={isDone ? 'welcome-progress-done' : ''}>
                                 {isDone
                                   ? t('first_run.models.ready')
-                                  : `${Math.round(downloadState.percentage)}%`}
+                                  : isDownloading
+                                    ? `${Math.round(downloadState.percentage)}%`
+                                    : ''}
                               </span>
                             </div>
-                            <div
-                              className="welcome-progress-bar"
-                              role="progressbar"
-                              aria-valuenow={Math.round(downloadState.percentage)}
-                              aria-valuemin={0}
-                              aria-valuemax={100}
-                              aria-label={`${t('common.download')} ${model.name}`}
-                            >
+                            {(isDownloading || isDone) && (
                               <div
-                                className="welcome-progress-fill"
-                                style={{ width: `${downloadState.percentage}%` }}
-                              />
-                            </div>
+                                className="welcome-progress-bar"
+                                role="progressbar"
+                                aria-valuenow={Math.round(downloadState.percentage)}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-label={`${t('common.download')} ${model.name}`}
+                              >
+                                <div
+                                  className="welcome-progress-fill"
+                                  style={{ width: `${downloadState.percentage}%` }}
+                                />
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

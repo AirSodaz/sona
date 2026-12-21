@@ -10,6 +10,7 @@ import {
   getRecommendedOnboardingModels,
 } from '../../services/onboardingService';
 import { useConfigStore } from '../../stores/configStore';
+import { useModelDownloadStore } from '../../stores/modelDownloadStore';
 import { useOnboardingStore } from '../../stores/onboardingStore';
 import { useTranscriptStore } from '../../test-utils/transcriptStoreTestUtils';
 import { FirstRunGuide } from '../FirstRunGuide';
@@ -18,6 +19,10 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string) => key,
   }),
+  initReactI18next: {
+    type: '3rdParty',
+    init: () => undefined,
+  },
 }));
 
 vi.mock('../Dropdown', () => ({
@@ -52,6 +57,22 @@ vi.mock('../../services/onboardingService', () => ({
   getRecommendedOnboardingConfig: vi.fn(),
 }));
 
+vi.mock('../../services/modelService', () => ({
+  modelService: {
+    isModelInstalled: vi.fn().mockResolvedValue(false),
+    getModelPath: vi.fn().mockResolvedValue('/models/mock'),
+  },
+}));
+
+vi.mock('../../services/modelDownloadCoordinator', () => ({
+  modelDownloadCoordinator: {
+    syncActiveDownloads: vi.fn().mockResolvedValue(undefined),
+    cancelDownload: vi.fn().mockResolvedValue(true),
+    tryApplyRecommendedOnboardingConfigIfReady: vi.fn().mockResolvedValue(false),
+    isDownloading: vi.fn().mockReturnValue(false),
+  },
+}));
+
 vi.mock('../../services/audioDeviceService', () => ({
   requestMicrophonePermission: vi.fn(),
   listMicrophoneDeviceOptions: vi.fn(),
@@ -68,6 +89,8 @@ vi.mock('../../services/storageService', () => ({
 describe('FirstRunGuide', () => {
   beforeEach(() => {
     localStorage.clear();
+    vi.clearAllMocks();
+    useModelDownloadStore.setState({ downloads: {}, catalogRevision: 0 });
     vi.mocked(getRecommendedOnboardingModels).mockReturnValue([
       {
         id: 'sensevoice',
@@ -240,5 +263,39 @@ describe('FirstRunGuide', () => {
       expect(useOnboardingStore.getState().persistedState.status).toBe('deferred');
       expect(useOnboardingStore.getState().isOpen).toBe(false);
     });
+  });
+
+  it('preserves live download progress and allows cancelling when reopened from notification', async () => {
+    const { modelDownloadCoordinator } = await import('../../services/modelDownloadCoordinator');
+    useModelDownloadStore.getState().startDownload({
+      modelId: 'sensevoice',
+      modelName: 'SenseVoice',
+      downloadId: 'dl-sensevoice-1',
+    });
+    useModelDownloadStore.getState().updateProgress('dl-sensevoice-1', {
+      progress: 64,
+      statusText: 'Downloading 64%',
+    });
+
+    const { rerender } = render(<FirstRunGuide />);
+
+    // Defer (close) and reopen FirstRunGuide
+    fireEvent.click(screen.getByRole('button', { name: 'first_run.actions.later' }));
+    await waitFor(() => {
+      expect(useOnboardingStore.getState().isOpen).toBe(false);
+    });
+
+    useOnboardingStore.getState().reopen('models', 'startup');
+    rerender(<FirstRunGuide />);
+
+    await waitFor(() => {
+      screen.getByText('Downloading 64%');
+      screen.getByText('64%');
+      screen.getByRole('button', { name: 'first_run.actions.continue' });
+    });
+
+    const cancelBtn = screen.getByRole('button', { name: 'common.cancel SenseVoice' });
+    fireEvent.click(cancelBtn);
+    expect(modelDownloadCoordinator.cancelDownload).toHaveBeenCalledWith('sensevoice');
   });
 });

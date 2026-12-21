@@ -13,20 +13,21 @@ import {
   buildModelRemovalConfigPatch,
   buildRestoreDefaultModelConfigPatch,
 } from '../services/modelConfigPatches';
+import { modelDownloadCoordinator } from '../services/modelDownloadCoordinator';
 import { modelService } from '../services/modelService';
 import { confirmDownloadOnMeteredNetwork } from '../services/networkDownloadGuard';
 import { cleanInterruptedDownload } from '../services/tauri/app';
 import { resolveMirrorPreferencesFromConfig, useConfigStore } from '../stores/configStore';
 import { useDialogStore } from '../stores/dialogStore';
 import { useModelDownloadStore } from '../stores/modelDownloadStore';
-import type {
-  ModelCatalogModel,
-  ModelCatalogSnapshot,
-  ModelInfo,
-  ProgressCallback,
-  ScenarioSelectedModelIds,
+import {
+  EMPTY_SCENARIO_SELECTED_MODEL_IDS,
+  type ModelCatalogModel,
+  type ModelCatalogSnapshot,
+  type ModelInfo,
+  PRESET_MODELS_MAP,
+  type ScenarioSelectedModelIds,
 } from '../types/modelCatalog';
-import { EMPTY_SCENARIO_SELECTED_MODEL_IDS } from '../types/modelCatalog';
 import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
 import { scenarioModelFieldKey } from '../utils/scenarioModels';
@@ -112,16 +113,14 @@ export function useModelManager(isOpen: boolean) {
   const { t } = useTranslation();
 
   const inFlightModelsRef = useRef<Set<string>>(new Set());
-  const activeDownloadsRef = useRef<
-    Map<string, { downloadId: string; controller: AbortController }>
-  >(new Map());
   const storeDownloads = useModelDownloadStore((state) => state.downloads);
+  const catalogRevision = useModelDownloadStore((state) => state.catalogRevision);
+  const lastSeenCatalogRevisionRef = useRef(catalogRevision);
 
   const downloads = useMemo(() => {
     const projection: Record<string, DownloadState> = {};
     for (const [modelId, item] of Object.entries(storeDownloads)) {
       if (item.status === 'downloading') {
-        const active = activeDownloadsRef.current.get(modelId);
         let status = item.statusText || '';
         if (
           !status &&
@@ -149,7 +148,6 @@ export function useModelManager(isOpen: boolean) {
         projection[modelId] = {
           progress: item.progress ?? 0,
           status,
-          controller: active?.controller,
         };
       }
     }
@@ -242,6 +240,11 @@ export function useModelManager(isOpen: boolean) {
       return;
     }
 
+    lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
+    void modelDownloadCoordinator.syncActiveDownloads().catch((error) => {
+      logger.warn('[useModelManager] Failed to sync active downloads:', error);
+    });
+
     const loadGeneration = catalogLoadGenerationRef.current + 1;
     catalogLoadGenerationRef.current = loadGeneration;
     const cancelScheduledLoad = scheduleAfterFrame(() => {
@@ -257,6 +260,23 @@ export function useModelManager(isOpen: boolean) {
       cancelScheduledLoad();
     };
   }, [isOpen, refreshModelCatalogSnapshot]);
+
+  // Refresh catalog snapshot automatically when an external download (e.g. FirstRunGuide, MCP, background) settles.
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    if (catalogRevision === lastSeenCatalogRevisionRef.current) {
+      return;
+    }
+    lastSeenCatalogRevisionRef.current = catalogRevision;
+    void refreshModelCatalogSnapshot().catch((error) => {
+      logger.warn(
+        '[useModelManager] Failed to refresh catalog snapshot after download change:',
+        error
+      );
+    });
+  }, [catalogRevision, isOpen, refreshModelCatalogSnapshot]);
 
   const selectedModelIds = useMemo(() => {
     if (!isOpen || catalogLoadState !== 'ready') {
@@ -279,14 +299,14 @@ export function useModelManager(isOpen: boolean) {
     [config, updateConfig]
   );
 
-  // Listen for background download requests from components
+  // Listen for background download requests from components (companion VAD/punctuation models)
   useEffect(() => {
     const handleBackgroundDownload = async (event: Event) => {
       const customEvent = event as CustomEvent;
       if (customEvent.detail?.modelId) {
-        const modelId = customEvent.detail.modelId;
-        const model = getCatalogModel(modelId);
-        if (model && !downloads[modelId]) {
+        const modelId = customEvent.detail.modelId as string;
+        const model = getCatalogModel(modelId) ?? PRESET_MODELS_MAP.get(modelId);
+        if (model && !modelDownloadCoordinator.isDownloading(modelId)) {
           try {
             if (!customEvent.detail?.skipMeteredConfirm) {
               const meteredAllowed = await confirmDownloadOnMeteredNetwork({
@@ -297,16 +317,20 @@ export function useModelManager(isOpen: boolean) {
               }
             }
             const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
-            const path = await modelService.downloadModel(
+            const path = await modelDownloadCoordinator.downloadModel({
               modelId,
-              undefined,
-              undefined,
-              mirrorPrefs
-            );
+              modelName: model.name,
+              modelType: 'companion',
+              mirrorPrefs,
+            });
+            lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
             await refreshModelCatalogSnapshot();
             setModelPath(model, path);
           } catch (e) {
-            logger.error(`Background download failed for ${modelId}:`, e);
+            const errorMsg = extractErrorMessage(e);
+            if (errorMsg !== 'Download cancelled') {
+              logger.error(`Background download failed for ${modelId}:`, e);
+            }
           }
         }
       }
@@ -316,124 +340,83 @@ export function useModelManager(isOpen: boolean) {
     return () => {
       document.removeEventListener('download-background-model', handleBackgroundDownload);
     };
-  }, [downloads, getCatalogModel, refreshModelCatalogSnapshot, setModelPath, config]);
+  }, [getCatalogModel, refreshModelCatalogSnapshot, setModelPath, config]);
 
   async function executeDownload(
-    modelId: string,
-    downloadFn: (
-      id: string,
-      callback: ProgressCallback,
-      signal: AbortSignal,
-      downloadId: string
-    ) => Promise<string>,
+    model: ModelInfo,
     onSuccess: (path: string) => void | Promise<void>
   ) {
-    if (activeDownloadsRef.current.has(modelId)) return;
+    if (modelDownloadCoordinator.isDownloading(model.id)) return;
 
-    const controller = new AbortController();
-    const downloadId = `${modelId}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
-    activeDownloadsRef.current.set(modelId, { downloadId, controller });
-
-    const catalogModel = getCatalogModel(modelId);
-    const modelName = catalogModel?.name ?? modelId;
-
-    useModelDownloadStore.getState().startDownload({
-      modelId,
-      modelName,
-      modelType: 'asr',
-      downloadId,
-      onCancel: () => {
-        controller.abort();
-      },
-      onRetry: () => {
-        const targetModel = getCatalogModel(modelId);
-        if (targetModel && !activeDownloadsRef.current.has(modelId)) {
-          void handleDownload(targetModel);
-        }
-      },
-    });
+    const catalogModel = getCatalogModel(model.id);
+    const modelName = catalogModel?.name ?? model.name ?? model.id;
+    const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
 
     let downloadedPath: string;
     try {
-      try {
-        downloadedPath = await downloadFn(
-          modelId,
-          (pct, statusText) => {
-            useModelDownloadStore
-              .getState()
-              .updateProgress(downloadId, { progress: pct, statusText });
-          },
-          controller.signal,
-          downloadId
-        );
-      } catch (error) {
-        const errorMsg = extractErrorMessage(error);
-        if (errorMsg === 'Download cancelled' || controller.signal.aborted) {
-          logger.info('Download cancelled by user');
-          void useModelDownloadStore.getState().cancelDownload(modelId, downloadId);
-        } else {
-          useModelDownloadStore.getState().failDownload(modelId, errorMsg, downloadId);
-          if (errorMsg.includes('Download already in progress')) {
-            await alert(t('errors.model.already_in_progress'));
-          } else {
-            await showError({
-              code: 'model.download_failed',
-              messageKey: 'errors.model.download_failed',
-              cause: error,
-            });
+      downloadedPath = await modelDownloadCoordinator.downloadModel({
+        modelId: model.id,
+        modelName,
+        modelType:
+          model.type === 'vad' ||
+          model.type === 'punctuation' ||
+          model.type === 'speaker-segmentation' ||
+          model.type === 'speaker-embedding' ||
+          model.type === 'alignment'
+            ? 'companion'
+            : 'asr',
+        mirrorPrefs,
+        onRetry: () => {
+          const targetModel = getCatalogModel(model.id) ?? model;
+          if (!modelDownloadCoordinator.isDownloading(model.id)) {
+            void handleDownload(targetModel);
           }
-        }
-        try {
-          await refreshModelCatalogSnapshot();
-        } catch (snapError) {
-          logger.warn('Failed to refresh catalog snapshot after download error/cancel:', snapError);
-        }
-        return;
+        },
+      });
+    } catch (error) {
+      const errorMsg = extractErrorMessage(error);
+      if (errorMsg === 'Download cancelled') {
+        logger.info('Download cancelled by user');
+      } else if (errorMsg.includes('Download already in progress')) {
+        await alert(t('errors.model.already_in_progress'));
+      } else {
+        await showError({
+          code: 'model.download_failed',
+          messageKey: 'errors.model.download_failed',
+          cause: error,
+        });
       }
-
-      useModelDownloadStore.getState().completeDownload(modelId, downloadId);
+      lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
       try {
         await refreshModelCatalogSnapshot();
-        await onSuccess(downloadedPath);
-      } catch (postError) {
-        logger.error(
-          'Failed to refresh catalog snapshot or complete download callback:',
-          postError
-        );
+      } catch (snapError) {
+        logger.warn('Failed to refresh catalog snapshot after download error/cancel:', snapError);
       }
-    } finally {
-      if (activeDownloadsRef.current.get(modelId)?.downloadId === downloadId) {
-        activeDownloadsRef.current.delete(modelId);
-        inFlightModelsRef.current.delete(modelId);
-      }
+      return;
+    }
+
+    lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
+    try {
+      await refreshModelCatalogSnapshot();
+      await onSuccess(downloadedPath);
+    } catch (postError) {
+      logger.error('Failed to refresh catalog snapshot or complete download callback:', postError);
     }
   }
 
   function handleCancelDownload(modelId: string) {
-    const active = activeDownloadsRef.current.get(modelId);
-    if (active) {
-      active.controller.abort();
-      void useModelDownloadStore.getState().cancelDownload(modelId, active.downloadId);
-    } else {
-      const download = downloads[modelId];
-      if (download?.controller) {
-        download.controller.abort();
-      }
-      inFlightModelsRef.current.delete(modelId);
-      void useModelDownloadStore.getState().cancelDownload(modelId);
+    void modelDownloadCoordinator.cancelDownload(modelId).finally(() => {
+      lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
       void refreshModelCatalogSnapshot().catch((err) => {
         logger.warn('Failed to refresh catalog snapshot after cancel:', err);
       });
-    }
+    });
   }
 
   async function handleDownload(model: ModelInfo) {
-    const isDownloadingInStore =
-      useModelDownloadStore.getState().downloads[model.id]?.status === 'downloading';
     if (
       inFlightModelsRef.current.has(model.id) ||
-      activeDownloadsRef.current.has(model.id) ||
-      isDownloadingInStore
+      modelDownloadCoordinator.isDownloading(model.id)
     ) {
       return;
     }
@@ -486,14 +469,9 @@ export function useModelManager(isOpen: boolean) {
         }
       }
 
-      const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
-      await executeDownload(
-        model.id,
-        (id, cb, sig, dlId) => modelService.downloadModel(id, cb, sig, mirrorPrefs, dlId),
-        (path) => {
-          setModelPath(model, path);
-        }
-      );
+      await executeDownload(model, (path) => {
+        setModelPath(model, path);
+      });
     } finally {
       inFlightModelsRef.current.delete(model.id);
     }
@@ -544,8 +522,7 @@ export function useModelManager(isOpen: boolean) {
   async function handleDiscardDownload(model: ModelInfo) {
     if (
       inFlightModelsRef.current.has(model.id) ||
-      activeDownloadsRef.current.has(model.id) ||
-      useModelDownloadStore.getState().downloads[model.id]?.status === 'downloading'
+      modelDownloadCoordinator.isDownloading(model.id)
     ) {
       return;
     }
@@ -589,10 +566,7 @@ export function useModelManager(isOpen: boolean) {
 
       if (!confirmed) return;
 
-      if (
-        activeDownloadsRef.current.has(model.id) ||
-        useModelDownloadStore.getState().downloads[model.id]?.status === 'downloading'
-      ) {
+      if (modelDownloadCoordinator.isDownloading(model.id)) {
         return;
       }
 

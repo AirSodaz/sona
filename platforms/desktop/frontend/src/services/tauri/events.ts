@@ -7,6 +7,7 @@ type DeepValueOf<T> = T extends string
 export const TauriEvent = {
   app: {
     downloadProgress: 'download-progress',
+    downloadStatus: 'download-status',
     extractProgress: 'extract-progress',
     batchProgress: 'batch-progress',
   },
