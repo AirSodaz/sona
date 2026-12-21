@@ -90,6 +90,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +110,7 @@ import com.sona.android.app.R
 import com.sona.android.app.composition.RecordingChromeState
 import com.sona.android.app.feature.recording.formatRecordingTimer
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
+import com.sona.android.app.ui.liquid.liquidElasticPress
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.LiveRecordingState
 import kotlin.coroutines.cancellation.CancellationException
@@ -554,61 +557,76 @@ internal fun SonaNavigationPillItem(
     verticalPadding: Dp = 4.dp,
     minHeight: Dp = Dp.Unspecified,
     showLabel: Boolean = true,
+    contentColor: Color? = null,
+    contentScaleProvider: (() -> Float)? = null,
+    exposeSemantics: Boolean = true,
     containerCoordinatesProvider: (() -> LayoutCoordinates?)? = null,
     onBoundsInContainerChanged: ((Rect) -> Unit)? = null,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     val label = stringResource(destination.labelRes)
-    val appearance = rememberNavItemAppearance(isSelected)
+    val resolvedColor = contentColor ?: if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = minWidth, minHeight = minHeight)
-            .onGloballyPositioned { coordinates ->
-                val container = containerCoordinatesProvider?.invoke()
-                if (container != null && container.isAttached && coordinates.isAttached) {
-                    onBoundsInContainerChanged?.invoke(
-                        container.localBoundingBoxOf(coordinates, clipBounds = false),
-                    )
-                }
-            }
-            .clip(SonaNavChromeTokens.PillShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(bounded = true),
-                role = Role.Tab,
-                onClick = onClick,
+            .then(
+                if (containerCoordinatesProvider != null && onBoundsInContainerChanged != null) {
+                    Modifier.onGloballyPositioned { coordinates ->
+                        val container = containerCoordinatesProvider()
+                        if (container != null && container.isAttached && coordinates.isAttached) {
+                            onBoundsInContainerChanged(
+                                container.localBoundingBoxOf(coordinates, clipBounds = false),
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
+                },
             )
-            .semantics {
-                selected = isSelected
-                if (!showLabel) {
-                    contentDescription = label
-                }
-            }
+            .then(
+                if (exposeSemantics) {
+                    Modifier.semantics {
+                        role = Role.Tab
+                        selected = isSelected
+                        if (!showLabel) {
+                            contentDescription = label
+                        }
+                        onClick(label = label) {
+                            onClick()
+                            true
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
-            modifier = Modifier
-                .graphicsLayer {
-                    scaleX = appearance.scale
-                    scaleY = appearance.scale
-                    alpha = appearance.contentAlpha
-                },
+            modifier = Modifier.graphicsLayer {
+                val s = contentScaleProvider?.invoke() ?: 1f
+                scaleX = s
+                scaleY = s
+            },
         ) {
             Icon(
                 imageVector = destination.icon,
                 contentDescription = null,
-                tint = appearance.contentColor,
+                tint = resolvedColor,
                 modifier = Modifier.size(if (showLabel) 20.dp else 22.dp),
             )
             if (showLabel) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = label,
-                    color = appearance.contentColor,
+                    color = resolvedColor,
                     fontSize = 11.sp,
                     lineHeight = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -681,9 +699,9 @@ internal fun SonaCreateActionButton(
     val currentOnDragMove by rememberUpdatedState(onQuickSelectDragMove)
     val currentOnDragEnd by rememberUpdatedState(onQuickSelectDragEnd)
 
+    val clickInteractionSource = remember { MutableInteractionSource() }
+
     Surface(
-        onClick = onClick,
-        enabled = !hideButton,
         modifier = modifier
             .defaultMinSize(
                 minWidth = SonaNavChromeTokens.CreateButtonSize,
@@ -693,6 +711,10 @@ internal fun SonaCreateActionButton(
                 buttonCoords = coordinates
                 onBoundsChanged(coordinates.boundsInRoot())
             }
+            .liquidElasticPress(
+                enabled = !hideButton,
+                maxGrowth = 10.dp,
+            )
             .pointerInput(viewConfig) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -729,6 +751,14 @@ internal fun SonaCreateActionButton(
                 elevation = if (hideButton) 0.dp else shadowElevation,
                 shape = SonaNavChromeTokens.CaptureShape,
                 clip = false,
+            )
+            .clip(SonaNavChromeTokens.CaptureShape)
+            .clickable(
+                interactionSource = clickInteractionSource,
+                indication = null,
+                enabled = !hideButton,
+                role = Role.Button,
+                onClick = onClick,
             )
             .then(
                 if (hideButton) {
