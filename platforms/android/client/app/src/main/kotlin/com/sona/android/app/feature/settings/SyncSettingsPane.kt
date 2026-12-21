@@ -19,10 +19,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +63,10 @@ import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.detectProviderPresetId
 import com.sona.android.application.sync.detectS3ProviderPresetId
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.TriangleAlert
+import com.composables.icons.lucide.X
 
 data class SyncExtendedActions(
     val onPreviewJoin: ((SyncProviderConfig, String, String) -> Unit)? = null,
@@ -217,7 +217,7 @@ internal fun SyncSettingsPane(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            Icons.Rounded.CheckCircle,
+                            Lucide.CircleCheck,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp),
@@ -235,7 +235,7 @@ internal fun SyncSettingsPane(
                             },
                         ) {
                             Icon(
-                                Icons.Rounded.Close,
+                                Lucide.X,
                                 contentDescription = stringResource(R.string.action_close),
                                 modifier = Modifier.size(18.dp),
                             )
@@ -257,7 +257,7 @@ internal fun SyncSettingsPane(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            Icons.Rounded.Warning,
+                            Lucide.TriangleAlert,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(20.dp),

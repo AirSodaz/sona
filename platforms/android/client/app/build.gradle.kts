@@ -367,6 +367,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.material3:material3")
+    implementation("com.composables:icons-lucide:1.1.0")
     implementation("androidx.compose.material3.adaptive:adaptive-navigation")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")

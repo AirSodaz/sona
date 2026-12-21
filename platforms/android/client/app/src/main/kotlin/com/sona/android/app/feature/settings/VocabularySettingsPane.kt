@@ -26,12 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +84,12 @@ import com.sona.android.application.vocabulary.SummaryCustomTemplate
 import com.sona.android.application.vocabulary.VOICE_TYPING_SCOPE_ID
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import com.sona.android.application.vocabulary.findTranslationLanguage
+import com.composables.icons.lucide.Code
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.TriangleAlert
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -153,14 +154,14 @@ internal fun VocabularySettingsPane(
                                 label = stringResource(R.string.vocabulary_add_term),
                                 selected = false,
                                 onClick = { addTermDialogOpen = true },
-                                leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(16.dp)) },
+                                leadingIcon = { Icon(Lucide.Plus, null, Modifier.size(16.dp)) },
                                 role = Role.Button,
                             )
                             LiquidChip(
                                 label = stringResource(R.string.vocabulary_yaml_editor),
                                 selected = false,
                                 onClick = actions.onOpenYamlEditor,
-                                leadingIcon = { Icon(Icons.Rounded.Code, null, Modifier.size(16.dp)) },
+                                leadingIcon = { Icon(Lucide.Code, null, Modifier.size(16.dp)) },
                                 role = Role.Button,
                             )
                             LiquidChip(
@@ -218,7 +219,7 @@ internal fun VocabularySettingsPane(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Rounded.WarningAmber, null, Modifier.size(18.dp))
+                                Icon(Lucide.TriangleAlert, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = state.diagnostics.first {
@@ -566,7 +567,7 @@ private fun DictionaryTermEditorSheet(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                    Icon(Lucide.Trash2, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
                 }
@@ -871,7 +872,7 @@ private fun PolishPresetsSheet(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Icon(Lucide.Plus, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.vocabulary_polish_add_preset))
                 }
@@ -921,7 +922,7 @@ private fun PolishPresetsSheet(
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.Edit,
+                                Lucide.Pencil,
                                 contentDescription = stringResource(R.string.action_edit),
                                 tint = LocalContentColor.current,
                                 modifier = Modifier.size(18.dp),
@@ -937,7 +938,7 @@ private fun PolishPresetsSheet(
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.DeleteOutline,
+                                Lucide.Trash2,
                                 contentDescription = stringResource(R.string.action_delete),
                                 tint = if (selected) LocalContentColor.current else MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp),
@@ -1021,7 +1022,7 @@ private fun PolishKeywordSetsSheet(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Icon(Lucide.Plus, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.vocabulary_polish_add_keywords))
                 }
@@ -1064,7 +1065,7 @@ private fun PolishKeywordSetsSheet(
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.Edit,
+                                Lucide.Pencil,
                                 contentDescription = stringResource(R.string.action_edit),
                                 modifier = Modifier.size(18.dp),
                             )
@@ -1079,7 +1080,7 @@ private fun PolishKeywordSetsSheet(
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.DeleteOutline,
+                                Lucide.Trash2,
                                 contentDescription = stringResource(R.string.action_delete),
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp),
@@ -1170,7 +1171,7 @@ private fun SummaryTemplatesSheet(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Icon(Lucide.Plus, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.vocabulary_summary_add_template))
                 }
@@ -1221,7 +1222,7 @@ private fun SummaryTemplatesSheet(
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.Edit,
+                                Lucide.Pencil,
                                 contentDescription = stringResource(R.string.action_edit),
                                 tint = LocalContentColor.current,
                                 modifier = Modifier.size(18.dp),
@@ -1237,7 +1238,7 @@ private fun SummaryTemplatesSheet(
                             modifier = Modifier.size(36.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.DeleteOutline,
+                                Lucide.Trash2,
                                 contentDescription = stringResource(R.string.action_delete),
                                 tint = if (selected) LocalContentColor.current else MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(18.dp),

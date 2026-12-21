@@ -18,9 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cancel
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -40,6 +37,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.theme.LocalSonaDarkTheme
+import com.composables.icons.lucide.CircleX
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Search
 
 /**
  * Geometry and threshold tokens modeled after `prism_ui`'s `SearchField` and `FloatingFootBar`
@@ -109,7 +109,7 @@ fun SonaSearchField(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = Icons.Rounded.Search,
+                imageVector = Lucide.Search,
                 contentDescription = null,
                 tint = colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
@@ -165,7 +165,7 @@ fun SonaSearchField(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Cancel,
+                        imageVector = Lucide.CircleX,
                         contentDescription = stringResource(R.string.action_clear_search),
                         tint = colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         modifier = Modifier.size(20.dp),

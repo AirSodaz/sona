@@ -8,9 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,6 +41,9 @@ import com.sona.android.application.sync.SyncConflictResolution
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.TriangleAlert
 
 /**
  * Compact settings row opening the Conflict Center [SonaSnapSheet] drawer.
@@ -64,16 +64,11 @@ internal fun SyncConflictCenterEntryRow(
         trailingValue = if (conflicts.isEmpty()) stringResource(R.string.sync_no_conflicts) else "${conflicts.size}",
         leadingContent = {
             SonaSettingsBadge(
-                icon = if (conflicts.isEmpty()) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                containerColor = if (conflicts.isEmpty()) {
-                    MaterialTheme.colorScheme.primaryContainer
+                icon = if (conflicts.isEmpty()) Lucide.CircleCheck else Lucide.TriangleAlert,
+                tint = if (conflicts.isEmpty()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                },
-                contentColor = if (conflicts.isEmpty()) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onTertiaryContainer
+                    MaterialTheme.colorScheme.tertiary
                 },
             )
         },

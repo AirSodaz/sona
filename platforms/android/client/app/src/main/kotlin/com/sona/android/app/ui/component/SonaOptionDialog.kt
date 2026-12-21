@@ -1,13 +1,13 @@
 package com.sona.android.app.ui.component
 
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.ChevronsUpDown
+import com.composables.icons.lucide.Lucide
 
 /**
  * Option entry displayed inside option pickers such as [com.sona.android.app.ui.liquid.SonaOptionSheet].
@@ -38,7 +38,7 @@ fun SonaOptionSettingRow(
         leadingContent = leadingContent,
         trailingContent = {
             Icon(
-                imageVector = Icons.Rounded.UnfoldMore,
+                imageVector = Lucide.ChevronsUpDown,
                 contentDescription = null,
                 tint = if (enabled) {
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)

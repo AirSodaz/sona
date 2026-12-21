@@ -46,13 +46,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -121,6 +114,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import com.composables.icons.lucide.AudioLines
+import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Settings
+import com.composables.icons.lucide.TriangleAlert
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -590,7 +589,7 @@ internal fun RecordScreen(
                     ) {
                         IconButton(onClick = minimizeRecordScreen) {
                             Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                imageVector = Lucide.ChevronDown,
                                 contentDescription = stringResource(R.string.action_back),
                                 modifier = Modifier.size(28.dp),
                             )
@@ -620,7 +619,7 @@ internal fun RecordScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.GraphicEq,
+                                            imageVector = Lucide.AudioLines,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp),
                                             tint = if (configurationMissing) {
@@ -643,7 +642,7 @@ internal fun RecordScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Icon(
-                                            imageVector = Icons.Rounded.ExpandMore,
+                                            imageVector = Lucide.ChevronDown,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp),
                                             tint = if (configurationMissing) {
@@ -727,7 +726,7 @@ internal fun RecordScreen(
                         if (!isActive) {
                             IconButton(onClick = onConfigureRecognition) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Settings,
+                                    imageVector = Lucide.Settings,
                                     contentDescription = stringResource(R.string.action_configure),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -891,7 +890,7 @@ private fun RecordingNotices(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.WarningAmber,
+                    imageVector = Lucide.TriangleAlert,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(20.dp),
@@ -996,7 +995,7 @@ private fun NoticePill(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = if (isWarning) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
+                imageVector = if (isWarning) Lucide.TriangleAlert else Lucide.CircleCheck,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )

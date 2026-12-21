@@ -23,14 +23,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.InstallMobile
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,6 +70,14 @@ import com.sona.android.app.ui.theme.SonaSemanticColors
 import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.AppUpdateErrorCategory
 import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.CloudDownload
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Smartphone
+import com.sona.android.app.ui.component.SonaIcons
 
 private const val PROJECT_URL = "https://github.com/AirSodaz/sona"
 
@@ -211,7 +211,7 @@ internal fun AboutSettingsPane(
                     showDefaultTrailingChevron = false,
                     trailingContent = {
                         Icon(
-                            Icons.AutoMirrored.Rounded.OpenInNew,
+                            SonaIcons.OpenInNew,
                             contentDescription = stringResource(R.string.about_open_external),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
@@ -356,14 +356,14 @@ private fun UpdateStatus(
     onOpenRelease: (String) -> Unit,
 ) {
     val icon = when (status) {
-        AboutUpdateStatus.Idle -> Icons.Rounded.SystemUpdate
+        AboutUpdateStatus.Idle -> Lucide.CloudDownload
         AboutUpdateStatus.Checking -> null
-        is AboutUpdateStatus.UpToDate -> Icons.Rounded.CheckCircle
-        is AboutUpdateStatus.UpdateAvailable -> Icons.Rounded.SystemUpdate
-        is AboutUpdateStatus.Downloading -> Icons.Rounded.Download
+        is AboutUpdateStatus.UpToDate -> Lucide.CircleCheck
+        is AboutUpdateStatus.UpdateAvailable -> Lucide.CloudDownload
+        is AboutUpdateStatus.Downloading -> Lucide.Download
         is AboutUpdateStatus.Verifying -> null
-        is AboutUpdateStatus.ReadyToInstall -> Icons.Rounded.InstallMobile
-        is AboutUpdateStatus.Error -> Icons.Rounded.ErrorOutline
+        is AboutUpdateStatus.ReadyToInstall -> Lucide.Smartphone
+        is AboutUpdateStatus.Error -> Lucide.CircleAlert
     }
 
     val messageText = when (status) {
@@ -504,7 +504,7 @@ private fun UpdateStatus(
                         }
                         if (status.matchingAsset != null) {
                             Button(onClick = onDownloadUpdate) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Lucide.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(stringResource(R.string.about_download_install))
                             }
@@ -512,7 +512,7 @@ private fun UpdateStatus(
                             FilledTonalButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
                                 Text(stringResource(R.string.about_view_update))
                                 Spacer(Modifier.width(6.dp))
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(SonaIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -526,7 +526,7 @@ private fun UpdateStatus(
                             Text(stringResource(R.string.about_view_update))
                         }
                         Button(onClick = onInstallUpdate) {
-                            Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Lucide.Smartphone, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.about_install_now))
                         }
@@ -539,7 +539,7 @@ private fun UpdateStatus(
                                         Text(stringResource(R.string.about_view_update))
                                         Spacer(Modifier.width(6.dp))
                                         Icon(
-                                            Icons.AutoMirrored.Rounded.OpenInNew,
+                                            SonaIcons.OpenInNew,
                                             contentDescription = null,
                                             modifier = Modifier.size(18.dp),
                                         )
@@ -551,7 +551,7 @@ private fun UpdateStatus(
                                         Text(stringResource(R.string.about_view_update))
                                     }
                                     Button(onClick = onDownloadUpdate) {
-                                        Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Lucide.Smartphone, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(stringResource(R.string.about_install_now))
                                     }
@@ -561,7 +561,7 @@ private fun UpdateStatus(
                                         Text(stringResource(R.string.about_view_update))
                                     }
                                     Button(onClick = onDownloadUpdate) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(stringResource(R.string.about_retry_download))
                                     }
@@ -580,7 +580,7 @@ private fun UpdateStatus(
                                         )
                                     }
                                     Button(onClick = onDownloadUpdate) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(stringResource(R.string.about_retry_download))
                                     }
@@ -598,7 +598,7 @@ private fun UpdateStatus(
                                 }
                             }
                             FilledTonalButton(onClick = onCheckForUpdates) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                Icon(Lucide.RefreshCw, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
                                 Text(stringResource(R.string.about_check_updates))
                             }
@@ -610,7 +610,7 @@ private fun UpdateStatus(
                             onClick = onCheckForUpdates,
                             enabled = status !is AboutUpdateStatus.Checking,
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null)
+                            Icon(Lucide.RefreshCw, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.about_check_updates))
                         }

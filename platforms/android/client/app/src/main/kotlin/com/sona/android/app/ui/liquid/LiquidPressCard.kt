@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -64,6 +62,8 @@ import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.X
 
 /**
  * Draw-phase tactile press micro-scaling driven by [SonaLiquidMotion.pressSpring].
@@ -325,7 +325,7 @@ fun LiquidChip(
     val effectiveTrailingIcon: (@Composable () -> Unit)? = trailingIcon ?: if (deletable) {
         {
             Icon(
-                imageVector = Icons.Rounded.Close,
+                imageVector = Lucide.X,
                 contentDescription = null,
                 tint = if (filled) {
                     MaterialTheme.colorScheme.onPrimary

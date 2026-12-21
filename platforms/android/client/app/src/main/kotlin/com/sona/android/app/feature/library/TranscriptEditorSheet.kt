@@ -12,11 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.CallMerge
-import androidx.compose.material.icons.automirrored.rounded.CallSplit
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -50,6 +45,10 @@ import com.sona.android.app.ui.liquid.SonaTonalTag
 import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.recording.TranscriptSegment
 import kotlin.math.abs
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.X
+import com.sona.android.app.ui.component.SonaIcons
 
 /**
  * Spacious bottom-sheet editor for a single transcript segment, featuring
@@ -134,7 +133,7 @@ internal fun TranscriptEditorSheet(
         },
         trailingAction = {
             IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.Close, stringResource(R.string.action_close))
+                Icon(Lucide.X, stringResource(R.string.action_close))
             }
         },
         footer = if (inSplitMode) {
@@ -189,7 +188,7 @@ internal fun TranscriptEditorSheet(
                         enabled = textValue.text.length >= 2,
                         shape = RoundedCornerShape(16.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.CallSplit, null, modifier = Modifier.size(18.dp))
+                        Icon(SonaIcons.CallSplit, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.transcript_split))
                     }
@@ -202,7 +201,7 @@ internal fun TranscriptEditorSheet(
                         enabled = hasNext,
                         shape = RoundedCornerShape(16.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.CallMerge, null, modifier = Modifier.size(18.dp))
+                        Icon(SonaIcons.CallMerge, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(R.string.transcript_merge_next))
                     }
@@ -216,7 +215,7 @@ internal fun TranscriptEditorSheet(
                         },
                     ) {
                         Icon(
-                            Icons.Rounded.Delete,
+                            Lucide.Trash2,
                             contentDescription = stringResource(R.string.action_delete),
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(20.dp),

@@ -1,11 +1,7 @@
 package com.sona.android.app.feature.library
 
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.FileDownload
 import androidx.activity.BackEventCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -37,16 +33,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -86,6 +72,19 @@ import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.sonaCollapsibleHeader
 import com.sona.android.application.library.HistoryScope
 import com.sona.android.application.library.ProjectRecord
+import com.composables.icons.lucide.ArchiveRestore
+import com.composables.icons.lucide.CheckCheck
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.EllipsisVertical
+import com.composables.icons.lucide.FolderOpen
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.RotateCcw
+import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.SlidersHorizontal
+import com.composables.icons.lucide.Sparkles
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.X
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -264,7 +263,7 @@ internal fun LibraryHeader(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(onClick = onClearSelection) {
-                            Icon(Icons.Rounded.Close, stringResource(R.string.history_clear_selection))
+                            Icon(Lucide.X, stringResource(R.string.history_clear_selection))
                         }
                         Text(
                             text = pluralStringResource(
@@ -277,47 +276,47 @@ internal fun LibraryHeader(
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = onSelectAllMatching, enabled = !selectionBusy) {
-                            Icon(Icons.Rounded.SelectAll, stringResource(R.string.history_select_matching))
+                            Icon(Lucide.CheckCheck, stringResource(R.string.history_select_matching))
                         }
                         if (scope == HistoryScope.Trash) {
                             IconButton(onClick = onRestoreSelected, enabled = !selectionBusy) {
-                                Icon(Icons.Rounded.Restore, stringResource(R.string.history_restore))
+                                Icon(Lucide.ArchiveRestore, stringResource(R.string.history_restore))
                             }
                             IconButton(onClick = onOpenPurgeConfirmation, enabled = !selectionBusy) {
                                 Icon(
-                                    Icons.Rounded.DeleteForever,
+                                    Lucide.Trash2,
                                     stringResource(R.string.history_delete_forever),
                                     tint = MaterialTheme.colorScheme.error,
                                 )
                             }
                         } else {
                             IconButton(onClick = onOpenProjectMoveSheet, enabled = !selectionBusy) {
-                                Icon(Icons.Rounded.FolderOpen, stringResource(R.string.history_manage_selected_project))
+                                Icon(Lucide.FolderOpen, stringResource(R.string.history_manage_selected_project))
                             }
                             Box {
                                 var expanded by remember { mutableStateOf(false) }
                                 IconButton(onClick = { expanded = true }, enabled = !selectionBusy) {
-                                    Icon(Icons.Rounded.MoreVert, stringResource(R.string.action_more_options))
+                                    Icon(Lucide.EllipsisVertical, stringResource(R.string.action_more_options))
                                 }
                                 DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.history_export_selected)) },
-                                        leadingIcon = { Icon(Icons.Rounded.FileDownload, null) },
+                                        leadingIcon = { Icon(Lucide.Download, null) },
                                         onClick = { expanded = false; onExportSelected() },
                                     )
                                     if (onSummarizeSelected != null) DropdownMenuItem(
                                         text = { Text(stringResource(R.string.batch_summary_action)) },
-                                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null) },
+                                        leadingIcon = { Icon(Lucide.Sparkles, null) },
                                         onClick = { expanded = false; onSummarizeSelected() },
                                     )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.action_transcribe_current_engine)) },
-                                        leadingIcon = { Icon(Icons.Rounded.Replay, null) },
+                                        leadingIcon = { Icon(Lucide.RotateCcw, null) },
                                         onClick = { expanded = false; onRetranscribeSelected() },
                                     )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.history_move_to_trash)) },
-                                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = { Icon(Lucide.Trash2, null, tint = MaterialTheme.colorScheme.error) },
                                         onClick = { expanded = false; onTrashSelected() },
                                     )
                                 }
@@ -384,7 +383,7 @@ internal fun LibraryHeader(
                     onClick = onOpenCreateProject,
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Rounded.Add,
+                            imageVector = Lucide.Plus,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp),
@@ -440,7 +439,7 @@ internal fun LibrarySearchPill(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Search,
+                imageVector = Lucide.Search,
                 contentDescription = null,
                 tint = if (isFocused) {
                     MaterialTheme.colorScheme.primary
@@ -499,7 +498,7 @@ internal fun LibrarySearchPill(
                     enabled = enabled,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Close,
+                        imageVector = Lucide.X,
                         contentDescription = stringResource(R.string.action_clear_search),
                         modifier = Modifier.size(20.dp),
                     )
@@ -522,7 +521,7 @@ internal fun LibrarySearchPill(
                     },
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
+                        imageVector = Lucide.SlidersHorizontal,
                         contentDescription = stringResource(R.string.library_filter_and_sort),
                         tint = if (activeFilterCount > 0) {
                             MaterialTheme.colorScheme.primary

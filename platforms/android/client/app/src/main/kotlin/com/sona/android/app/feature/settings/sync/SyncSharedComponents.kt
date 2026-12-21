@@ -16,9 +16,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +53,9 @@ import com.sona.android.application.sync.WellKnownSyncProviderId
 import java.net.URI
 import java.text.DateFormat
 import java.util.Date
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.EyeOff
+import com.composables.icons.lucide.Lucide
 
 @Composable
 internal fun SecretField(
@@ -90,7 +90,7 @@ internal fun SecretField(
         keyboardActions = keyboardActions,
         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
-            val image = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility
+            val image = if (passwordVisible) Lucide.EyeOff else Lucide.Eye
             IconButton(onClick = { passwordVisible = !passwordVisible }, enabled = enabled) {
                 Icon(
                     imageVector = image,

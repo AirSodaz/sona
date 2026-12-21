@@ -18,11 +18,16 @@ import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.NetworkStatusPort
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
+import java.time.ZoneOffset
+import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -143,6 +148,73 @@ class GeneralDiagnosticsViewModelTest {
         assertEquals(1L, vm.state.value.audioCleanupResult?.removedCount)
     }
 
+    @Test
+    fun `loads redacted recent logs preview and clears it when logs are cleared`() = runTest {
+        val logger = InMemoryAppLogPort(sampleLogs = "Authorization: Bearer super-secret-token\nline 2")
+        val vm = GeneralDiagnosticsViewModel(
+            generalSettings = InMemoryGeneralSettingsPort(),
+            storageUsage = InMemoryStoragePort(),
+            diagnostics = DiagnosticsPort { mic, notif ->
+                DiagnosticsSummary(
+                    overallStatus = "ready",
+                    deviceAbi = "arm64-v8a",
+                    deviceTier = "high",
+                    cpuCores = 8,
+                    totalMemoryBytes = 8_000_000_000L,
+                    availableStorageBytes = 20_000_000_000L,
+                    microphonePermissionGranted = mic,
+                    notificationPermissionGranted = notif,
+                    liveModelCheck = DiagnosticsModelCheck("live", "Volcengine", true, "credential_configured"),
+                    batchModelCheck = DiagnosticsModelCheck("batch", "SenseVoice", true, "installed"),
+                    logFileSizeBytes = 0L,
+                    scannedAt = "2026-11-28T12:00:00Z",
+                )
+            },
+            appLogs = logger,
+            fileTransfers = InMemoryFileTransferPort(),
+            permissionChecker = { true to true },
+            deferInitialLoad = true,
+        )
+
+        vm.loadRecentLogsPreview()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        val preview = vm.state.value.recentLogsPreview
+        assertNotNull(preview)
+        assertFalse(preview.orEmpty().contains("super-secret-token"))
+        assertTrue(preview.orEmpty().contains("line 2"))
+        assertFalse(vm.state.value.loadingLogsPreview)
+
+        vm.clearLogs()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        assertEquals(0L, vm.state.value.logSizeBytes)
+        assertEquals("", vm.state.value.recentLogsPreview)
+    }
+
+    @Test
+    fun `diagnostics helpers route model checks and format scan timestamps`() {
+        assertEquals(
+            SettingsSection.ONLINE_MODELS,
+            targetSectionForModelCheck(DiagnosticsModelCheck("live", "Volcengine", false, "credential_missing")),
+        )
+        assertEquals(
+            SettingsSection.ONLINE_MODELS,
+            targetSectionForModelCheck(DiagnosticsModelCheck("live", "Volcengine", true, "credential_configured")),
+        )
+        assertEquals(
+            SettingsSection.LOCAL_MODELS,
+            targetSectionForModelCheck(DiagnosticsModelCheck("batch", "SenseVoice", false, "model_missing")),
+        )
+        assertEquals(
+            SettingsSection.LOCAL_MODELS,
+            targetSectionForModelCheck(DiagnosticsModelCheck("batch", "SenseVoice", true, "installed")),
+        )
+        assertNotNull(formatDiagnosticScanTime("2026-11-28T12:30:00Z", ZoneOffset.UTC, Locale.US))
+        assertNull(formatDiagnosticScanTime("not-a-timestamp", ZoneOffset.UTC, Locale.US))
+        assertNull(formatDiagnosticScanTime("", ZoneOffset.UTC, Locale.US))
+    }
+
     private class InMemoryGeneralSettingsPort : GeneralSettingsPort {
         private val flow = MutableStateFlow(GeneralSettings())
         override val settings: Flow<GeneralSettings> = flow
@@ -201,7 +273,9 @@ class GeneralDiagnosticsViewModelTest {
         }
     }
 
-    private class InMemoryAppLogPort : AppLogPort {
+    private class InMemoryAppLogPort(
+        private val sampleLogs: String = "sample log line",
+    ) : AppLogPort {
         private var level = AppLogLevel.INFO
         private var size = 2048L
         var applyCalls = 0
@@ -211,7 +285,7 @@ class GeneralDiagnosticsViewModelTest {
             this.level = level
         }
         override suspend fun logSizeBytes(): Long = size
-        override suspend fun readRecentLogs(maxBytes: Int): String = "sample log line"
+        override suspend fun readRecentLogs(maxBytes: Int): String = sampleLogs
         override suspend fun clearLogs() {
             size = 0L
         }

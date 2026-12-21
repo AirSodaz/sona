@@ -32,15 +32,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Redo
-import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.Forward5
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay5
-import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -94,6 +87,13 @@ import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.media.AudioPlaybackStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.ChevronUp
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RotateCcw
+import com.composables.icons.lucide.RotateCw
+import com.composables.icons.lucide.Save
+import com.sona.android.app.ui.component.SonaIcons
 
 internal fun computeScrubPositionMillis(
     touchX: Float,
@@ -366,7 +366,7 @@ private fun CompactProofreadAudioBar(
                     modifier = Modifier.size(34.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Replay5,
+                        imageVector = Lucide.RotateCcw,
                         contentDescription = stringResource(R.string.playback_back_five),
                         modifier = Modifier.size(18.dp),
                     )
@@ -377,7 +377,7 @@ private fun CompactProofreadAudioBar(
                     modifier = Modifier.size(34.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Forward5,
+                        imageVector = Lucide.RotateCw,
                         contentDescription = stringResource(R.string.playback_forward_five),
                         modifier = Modifier.size(18.dp),
                     )
@@ -526,7 +526,7 @@ private fun CollapsedAudioMiniPill(
                 )
 
                 Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    imageVector = Lucide.ChevronUp,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp),
@@ -736,7 +736,7 @@ private fun DockedAudioPlayer(
                             ),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Replay5,
+                            imageVector = Lucide.RotateCcw,
                             contentDescription = stringResource(R.string.playback_back_five),
                             modifier = Modifier.size(22.dp),
                         )
@@ -812,7 +812,7 @@ private fun DockedAudioPlayer(
                             ),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Forward5,
+                            imageVector = Lucide.RotateCw,
                             contentDescription = stringResource(R.string.playback_forward_five),
                             modifier = Modifier.size(22.dp),
                         )
@@ -828,7 +828,7 @@ private fun DockedAudioPlayer(
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            imageVector = Lucide.ChevronDown,
                             contentDescription = stringResource(R.string.playback_collapse_player),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp),
@@ -1048,10 +1048,10 @@ private fun DockedEditToolbar(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onUndo, enabled = editor.undoAvailable && !editor.saving) {
-                    Icon(Icons.AutoMirrored.Rounded.Undo, stringResource(R.string.action_undo))
+                    Icon(SonaIcons.Undo, stringResource(R.string.action_undo))
                 }
                 IconButton(onClick = onRedo, enabled = editor.redoAvailable && !editor.saving) {
-                    Icon(Icons.AutoMirrored.Rounded.Redo, stringResource(R.string.action_redo))
+                    Icon(SonaIcons.Redo, stringResource(R.string.action_redo))
                 }
             }
 
@@ -1088,7 +1088,7 @@ private fun DockedEditToolbar(
                     Text(stringResource(if (editor.dirty) R.string.action_discard else R.string.action_done))
                 }
                 FilledTonalButton(onClick = onSave, enabled = editor.dirty && !editor.saving) {
-                    Icon(Icons.Rounded.Save, null, modifier = Modifier.size(18.dp))
+                    Icon(Lucide.Save, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.action_save))
                 }
