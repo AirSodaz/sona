@@ -1312,80 +1312,110 @@
   }
 }
 
-/* --- API Server Status & Jobs --- */
-.settings-api-server-panel {
-  padding: var(--spacing-md, 16px);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--color-bg-primary) 92%, var(--color-bg-secondary)),
-    var(--color-bg-primary)
-  );
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-md, 16px);
-}
-
+/* --- API Server Status & Jobs (Hairline Metric Grid) --- */
 .api-server-status-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--spacing-md, 16px);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--color-border);
+  overflow: hidden;
 }
 
-.status-card {
+.api-metric-cell {
   display: flex;
-  align-items: center;
-  gap: var(--spacing-md, 16px);
-  padding: 16px 18px;
-  background:
-    radial-gradient(
-      circle at top right,
-      color-mix(in srgb, var(--color-primary) 8%, transparent),
-      transparent 52%
-    ),
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--color-bg-secondary) 78%, transparent),
-      color-mix(in srgb, var(--color-bg-primary) 96%, transparent)
-    );
-  border: 1px solid color-mix(in srgb, var(--color-border) 88%, transparent);
-  border-radius: var(--radius-lg, 16px);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, white 12%, transparent),
-    0 12px 24px -20px color-mix(in srgb, black 16%, transparent);
-}
-
-.status-card-icon {
-  width: 40px;
-  height: 40px;
-  display: flex;
-  align-items: center;
+  flex-direction: column;
   justify-content: center;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-bg-primary));
-  color: var(--color-primary);
+  gap: 6px;
+  padding: 16px 20px;
+  background: var(--color-bg-primary);
+  min-width: 0;
+  transition: background-color var(--transition-fast);
+}
+
+.api-metric-cell:hover {
+  background: var(--color-bg-secondary);
+}
+
+.api-metric-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.api-metric-icon {
+  color: var(--color-text-muted);
   flex-shrink: 0;
 }
 
-.status-card-content {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.status-card-label {
-  font-size: 0.72rem;
+.api-metric-label {
+  font-size: 0.78rem;
+  font-weight: 500;
   color: var(--color-text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.status-card-value {
+.api-metric-value {
   font-size: 1.05rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--color-text-primary);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.api-metric-state-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.api-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.api-state-dot.is-running {
+  background: var(--color-success, #4ea067);
+}
+
+.api-state-dot.is-stopped {
+  background: var(--color-error, #e03e3e);
+}
+
+.api-server-error-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  background: color-mix(in srgb, var(--color-error) 8%, var(--color-bg-primary));
+  color: var(--color-error);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.api-server-error-icon {
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .api-server-status-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .api-server-status-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .text-success {
@@ -1395,34 +1425,38 @@
   color: var(--color-error, #e03e3e);
 }
 
-.api-server-jobs-container {
-  background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md, 12px);
+.api-server-jobs-surface {
+  background: var(--color-bg-primary);
   overflow: hidden;
-  box-shadow: var(--shadow-sm);
 }
 
 .jobs-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.88rem;
+  font-size: 0.85rem;
 }
 
 .jobs-table th,
 .jobs-table td {
-  padding: 12px 16px;
+  padding: 11px 20px;
   text-align: left;
   border-bottom: 1px solid var(--color-border);
 }
 
 .jobs-table th {
-  background: color-mix(in srgb, var(--color-bg-secondary) 60%, transparent);
+  background: var(--color-bg-secondary);
   color: var(--color-text-muted);
-  font-weight: 700;
+  font-weight: 500;
   font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.02em;
+}
+
+.jobs-table tbody tr {
+  transition: background-color var(--transition-fast);
+}
+
+.jobs-table tbody tr:hover {
+  background: var(--color-bg-secondary);
 }
 
 .jobs-table tr:last-child td {

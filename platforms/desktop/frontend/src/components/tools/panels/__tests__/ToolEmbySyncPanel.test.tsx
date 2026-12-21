@@ -195,7 +195,7 @@ describe('ToolEmbySyncPanel', () => {
 
     await waitFor(() => {
       expect(screen.getByText('盗梦空间 Inception')).toBeDefined();
-      expect(screen.getByText(/E1 - 绝命毒师 Pilot/)).toBeDefined();
+      expect(screen.getByText('绝命毒师 Pilot')).toBeDefined();
     });
 
     const filterCheckbox = screen.getByLabelText(/Only show items missing/i);
@@ -204,9 +204,9 @@ describe('ToolEmbySyncPanel', () => {
     // Inception has Chinese subtitles, so it should be filtered out
     expect(screen.queryByText('盗梦空间 Inception')).toBeNull();
     // Episode 1 lacks Chinese subtitles, so it should remain
-    expect(screen.getByText(/E1 - 绝命毒师 Pilot/)).toBeDefined();
+    expect(screen.getByText('绝命毒师 Pilot')).toBeDefined();
     // Episode 2 has external Chinese subtitles, so it should be filtered out
-    expect(screen.queryByText(/E2 - 绝命毒师 Cat in the Bag/)).toBeNull();
+    expect(screen.queryByText('绝命毒师 Cat in the Bag')).toBeNull();
   });
 
   it('treats embedded and external subtitles equally as present (binary check)', async () => {
@@ -214,8 +214,8 @@ describe('ToolEmbySyncPanel', () => {
 
     await waitFor(() => {
       expect(screen.getByText('盗梦空间 Inception')).toBeDefined();
-      expect(screen.getByText(/E1 - 绝命毒师 Pilot/)).toBeDefined();
-      expect(screen.getByText(/E2 - 绝命毒师 Cat in the Bag/)).toBeDefined();
+      expect(screen.getByText('绝命毒师 Pilot')).toBeDefined();
+      expect(screen.getByText('绝命毒师 Cat in the Bag')).toBeDefined();
     });
 
     // Inception has embedded Chinese -> Has Subtitles
@@ -435,15 +435,15 @@ describe('ToolEmbySyncPanel', () => {
 
     await waitFor(() => {
       expect(screen.getByText('盗梦空间 Inception')).toBeDefined();
-      expect(screen.getByText(/E1 - 绝命毒师 Pilot/)).toBeDefined();
+      expect(screen.getByText('绝命毒师 Pilot')).toBeDefined();
     });
 
     const seasonHeader = screen.getByText(/绝命毒师 - Season 1/);
     fireEvent.click(seasonHeader);
-    expect(screen.queryByText(/E1 - 绝命毒师 Pilot/)).toBeNull();
+    expect(screen.queryByText('绝命毒师 Pilot')).toBeNull();
 
     fireEvent.click(seasonHeader);
-    expect(screen.getByText(/E1 - 绝命毒师 Pilot/)).toBeDefined();
+    expect(screen.getByText('绝命毒师 Pilot')).toBeDefined();
   });
 
   it('opens server config modal and plugin guide modal when clicked', async () => {

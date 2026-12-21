@@ -40,10 +40,15 @@ export function EmbyPluginGuideModal({
         </p>
 
         <div className="emby-guide-step-card">
-          <div className="emby-guide-step-title">
-            {t('emby.plugin_step1_title', {
-              defaultValue: 'Step 1: Download the plugin DLL',
-            })}
+          <div className="emby-guide-step-header">
+            <span className="emby-guide-step-num" aria-hidden="true">
+              1
+            </span>
+            <div className="emby-guide-step-title">
+              {t('emby.plugin_step1_title', {
+                defaultValue: 'Step 1: Download the plugin DLL',
+              })}
+            </div>
           </div>
           <p className="emby-guide-step-desc">
             {t('emby.plugin_step1_desc', {
@@ -73,10 +78,15 @@ export function EmbyPluginGuideModal({
         </div>
 
         <div className="emby-guide-step-card">
-          <div className="emby-guide-step-title">
-            {t('emby.plugin_step2_title', {
-              defaultValue: 'Step 2: Place the DLL in Emby plugins folder and restart',
-            })}
+          <div className="emby-guide-step-header">
+            <span className="emby-guide-step-num" aria-hidden="true">
+              2
+            </span>
+            <div className="emby-guide-step-title">
+              {t('emby.plugin_step2_title', {
+                defaultValue: 'Step 2: Place the DLL in Emby plugins folder and restart',
+              })}
+            </div>
           </div>
           <ul className="emby-guide-paths-list">
             <li>

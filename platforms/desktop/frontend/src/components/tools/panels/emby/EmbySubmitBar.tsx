@@ -72,6 +72,7 @@ export function EmbySubmitBar({
           <label className="emby-submit-checkbox">
             <input
               type="checkbox"
+              className="emby-checkbox"
               checked={overwriteExistingExternal}
               disabled={isSubmitting}
               onChange={(e) => onOverwriteExistingExternalChange(e.target.checked)}

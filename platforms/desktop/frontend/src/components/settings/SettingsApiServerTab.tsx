@@ -1,14 +1,17 @@
 import {
   Activity,
+  AlertTriangle,
   Check,
   Clock,
   Copy,
+  Cpu,
   Globe,
   HardDrive,
-  List,
+  ListOrdered,
+  PlayCircle,
+  Radio,
   RefreshCw,
   Server,
-  Zap,
 } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -486,123 +489,123 @@ export function SettingsApiServerTab(): React.JSX.Element {
       {isEnabled && (
         <SettingsSection
           title={t('settings.api_server.status_title', { defaultValue: 'Server Status' })}
-          icon={<Activity size={20} />}
+          icon={<Activity size={18} />}
         >
-          <div className="settings-api-server-panel">
-            <div className="api-server-status-grid">
-              <div className="status-card">
-                <div className="status-card-icon">
-                  <Activity size={20} />
-                </div>
-                <div className="status-card-content">
-                  <div className="status-card-label">
-                    {t('settings.api_server.status_label_state', { defaultValue: 'State' })}
-                  </div>
-                  <div className={`status-card-value ${health ? 'text-success' : 'text-error'}`}>
-                    {health
-                      ? t('settings.api_server.state_running', { defaultValue: 'Running' })
-                      : t('settings.api_server.state_stopped', { defaultValue: 'Stopped' })}
-                  </div>
-                </div>
+          <div className="api-server-status-grid">
+            <div className="api-metric-cell">
+              <div className="api-metric-header">
+                <Radio size={14} className="api-metric-icon" aria-hidden="true" />
+                <span className="api-metric-label">
+                  {t('settings.api_server.status_label_state', { defaultValue: 'State' })}
+                </span>
               </div>
-              <div className="status-card">
-                <div className="status-card-icon">
-                  <Clock size={20} />
-                </div>
-                <div className="status-card-content">
-                  <div className="status-card-label">
-                    {t('settings.api_server.status_label_uptime', { defaultValue: 'Uptime' })}
-                  </div>
-                  <div className="status-card-value">
-                    {health ? formatUptime(health.uptime) : '-'}
-                  </div>
-                </div>
-              </div>
-              <div className="status-card">
-                <div className="status-card-icon">
-                  <Zap size={20} />
-                </div>
-                <div className="status-card-content">
-                  <div className="status-card-label">
-                    {t('settings.api_server.status_label_gpu', {
-                      defaultValue: 'GPU Acceleration',
-                    })}
-                  </div>
-                  <div className="status-card-value">
-                    {(() => {
-                      const mode = (config.gpuAcceleration ?? 'auto').trim().toLowerCase();
-                      if (mode === 'cpu') {
-                        return t('common.disabled', { defaultValue: 'Disabled' });
-                      }
-                      if (info && !info.gpuAvailable) {
-                        return t('common.disabled', { defaultValue: 'Disabled' });
-                      }
-                      const caps = info?.gpuBackends;
-                      const supported = caps
-                        ? mode === 'cuda'
-                          ? caps.cuda
-                          : mode === 'vulkan'
-                            ? caps.vulkan
-                            : mode === 'metal'
-                              ? caps.metal
-                              : caps.cuda || caps.vulkan || caps.metal
-                        : Boolean(info?.gpuAvailable);
-                      return supported
-                        ? t('common.enabled', { defaultValue: 'Enabled' })
-                        : t('common.disabled', { defaultValue: 'Disabled' });
-                    })()}
-                  </div>
-                </div>
-              </div>
-              <div className="status-card">
-                <div className="status-card-icon">
-                  <Activity size={20} />
-                </div>
-                <div className="status-card-content">
-                  <div className="status-card-label">
-                    {t('settings.api_server.status_label_active_jobs', {
-                      defaultValue: 'Active Tasks',
-                    })}
-                  </div>
-                  <div className="status-card-value">{health ? health.activeJobs : '-'}</div>
-                </div>
-              </div>
-              <div className="status-card">
-                <div className="status-card-icon">
-                  <List size={20} />
-                </div>
-                <div className="status-card-content">
-                  <div className="status-card-label">
-                    {t('settings.api_server.status_label_pending_jobs', {
-                      defaultValue: 'Pending Tasks',
-                    })}
-                  </div>
-                  <div className="status-card-value">{health ? health.pendingJobs : '-'}</div>
-                </div>
-              </div>
-              <div className="status-card">
-                <div className="status-card-icon">
-                  <HardDrive size={20} />
-                </div>
-                <div className="status-card-content">
-                  <div className="status-card-label">
-                    {t('settings.api_server.status_label_cache_space', {
-                      defaultValue: 'Cache Usage',
-                    })}
-                  </div>
-                  <div className="status-card-value">
-                    {health ? formatBytes(health.cacheSpaceBytes) : '-'}
-                  </div>
-                </div>
+              <div
+                className={`api-metric-value api-metric-state-value ${health ? 'text-success' : 'text-error'}`}
+              >
+                <span
+                  className={`api-state-dot ${health ? 'is-running' : 'is-stopped'}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {health
+                    ? t('settings.api_server.state_running', { defaultValue: 'Running' })
+                    : t('settings.api_server.state_stopped', { defaultValue: 'Stopped' })}
+                </span>
               </div>
             </div>
-            {lastError && !health && (
-              <div className="settings-error-notice" style={{ marginTop: '12px' }}>
+
+            <div className="api-metric-cell">
+              <div className="api-metric-header">
+                <Clock size={14} className="api-metric-icon" aria-hidden="true" />
+                <span className="api-metric-label">
+                  {t('settings.api_server.status_label_uptime', { defaultValue: 'Uptime' })}
+                </span>
+              </div>
+              <div className="api-metric-value">{health ? formatUptime(health.uptime) : '—'}</div>
+            </div>
+
+            <div className="api-metric-cell">
+              <div className="api-metric-header">
+                <Cpu size={14} className="api-metric-icon" aria-hidden="true" />
+                <span className="api-metric-label">
+                  {t('settings.api_server.status_label_gpu', {
+                    defaultValue: 'GPU Acceleration',
+                  })}
+                </span>
+              </div>
+              <div className="api-metric-value">
+                {(() => {
+                  const mode = (config.gpuAcceleration ?? 'auto').trim().toLowerCase();
+                  if (mode === 'cpu') {
+                    return t('common.disabled', { defaultValue: 'Disabled' });
+                  }
+                  if (info && !info.gpuAvailable) {
+                    return t('common.disabled', { defaultValue: 'Disabled' });
+                  }
+                  const caps = info?.gpuBackends;
+                  const supported = caps
+                    ? mode === 'cuda'
+                      ? caps.cuda
+                      : mode === 'vulkan'
+                        ? caps.vulkan
+                        : mode === 'metal'
+                          ? caps.metal
+                          : caps.cuda || caps.vulkan || caps.metal
+                    : Boolean(info?.gpuAvailable);
+                  return supported
+                    ? t('common.enabled', { defaultValue: 'Enabled' })
+                    : t('common.disabled', { defaultValue: 'Disabled' });
+                })()}
+              </div>
+            </div>
+
+            <div className="api-metric-cell">
+              <div className="api-metric-header">
+                <PlayCircle size={14} className="api-metric-icon" aria-hidden="true" />
+                <span className="api-metric-label">
+                  {t('settings.api_server.status_label_active_jobs', {
+                    defaultValue: 'Active Tasks',
+                  })}
+                </span>
+              </div>
+              <div className="api-metric-value">{health ? health.activeJobs : '—'}</div>
+            </div>
+
+            <div className="api-metric-cell">
+              <div className="api-metric-header">
+                <ListOrdered size={14} className="api-metric-icon" aria-hidden="true" />
+                <span className="api-metric-label">
+                  {t('settings.api_server.status_label_pending_jobs', {
+                    defaultValue: 'Pending Tasks',
+                  })}
+                </span>
+              </div>
+              <div className="api-metric-value">{health ? health.pendingJobs : '—'}</div>
+            </div>
+
+            <div className="api-metric-cell">
+              <div className="api-metric-header">
+                <HardDrive size={14} className="api-metric-icon" aria-hidden="true" />
+                <span className="api-metric-label">
+                  {t('settings.api_server.status_label_cache_space', {
+                    defaultValue: 'Cache Usage',
+                  })}
+                </span>
+              </div>
+              <div className="api-metric-value">
+                {health ? formatBytes(health.cacheSpaceBytes) : '—'}
+              </div>
+            </div>
+          </div>
+          {lastError && !health && (
+            <div className="api-server-error-strip" role="alert">
+              <AlertTriangle size={14} className="api-server-error-icon" aria-hidden="true" />
+              <span>
                 {t('settings.api_server.connection_error', { defaultValue: 'Connection Error' })}:{' '}
                 {lastError}
-              </div>
-            )}
-          </div>
+              </span>
+            </div>
+          )}
         </SettingsSection>
       )}
 
@@ -797,40 +800,41 @@ export function SettingsApiServerTab(): React.JSX.Element {
       </SettingsSection>
 
       {isEnabled && (
-        <SettingsSection title={t('settings.api_server.jobs_title', { defaultValue: 'Job Queue' })}>
-          <div className="settings-api-server-panel">
-            <div className="api-server-jobs-container">
-              {Object.keys(jobs || {}).length === 0 ? (
-                <div className="empty-state-mini">
-                  <p>
-                    {t('settings.api_server.no_jobs', {
-                      defaultValue: 'No active or recent jobs.',
-                    })}
-                  </p>
-                </div>
-              ) : (
-                <table className="jobs-table">
-                  <thead>
-                    <tr>
-                      <th>{t('settings.api_server.job_id', { defaultValue: 'Job ID' })}</th>
-                      <th>{t('settings.api_server.job_status', { defaultValue: 'Status' })}</th>
+        <SettingsSection
+          title={t('settings.api_server.jobs_title', { defaultValue: 'Job Queue' })}
+          icon={<ListOrdered size={18} />}
+        >
+          <div className="api-server-jobs-surface">
+            {Object.keys(jobs || {}).length === 0 ? (
+              <div className="empty-state-mini">
+                <p>
+                  {t('settings.api_server.no_jobs', {
+                    defaultValue: 'No active or recent jobs.',
+                  })}
+                </p>
+              </div>
+            ) : (
+              <table className="jobs-table">
+                <thead>
+                  <tr>
+                    <th>{t('settings.api_server.job_id', { defaultValue: 'Job ID' })}</th>
+                    <th>{t('settings.api_server.job_status', { defaultValue: 'Status' })}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(jobs || {}).map(([id, status]) => (
+                    <tr key={id}>
+                      <td className="job-id-cell">
+                        <Tooltip content={id} placement="top">
+                          <span>{id.slice(0, 8)}...</span>
+                        </Tooltip>
+                      </td>
+                      <td>{getStatusLabel(status)}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {Object.entries(jobs || {}).map(([id, status]) => (
-                      <tr key={id}>
-                        <td className="job-id-cell">
-                          <Tooltip content={id} placement="top">
-                            <span>{id.slice(0, 8)}...</span>
-                          </Tooltip>
-                        </td>
-                        <td>{getStatusLabel(status)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </SettingsSection>
       )}
