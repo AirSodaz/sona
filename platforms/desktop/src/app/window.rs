@@ -150,6 +150,11 @@ pub fn create_main_window<R: Runtime>(
 
     let window = builder.build()?;
 
+    #[cfg(target_os = "macos")]
+    if let Err(error) = crate::platform::system::install_macos_traffic_lights(&window) {
+        log::warn!("[Window] Failed to install macOS traffic light layout error={error}");
+    }
+
     #[cfg(target_os = "windows")]
     if let Err(error) = crate::platform::system::install_custom_frame(&window) {
         log::warn!("[Window] Failed to install custom window frame error={error}");
@@ -192,6 +197,11 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+
+    #[cfg(target_os = "macos")]
+    if let Err(error) = crate::platform::system::reapply_macos_traffic_lights(&window) {
+        log::warn!("[Window] Failed to reapply macOS traffic light layout error={error}");
+    }
 }
 
 /// Hides the main window into the system tray.

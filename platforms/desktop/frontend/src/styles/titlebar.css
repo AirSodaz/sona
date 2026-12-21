@@ -5,6 +5,8 @@
 :root {
   --titlebar-height: 48px;
   --window-controls-width: 138px;
+  /* Matches macOS traffic lights at x=16pt (ending at 70pt) + 14pt breathing gap. */
+  --macos-traffic-lights-inset: 84px;
 }
 
 .app-header {
@@ -20,7 +22,7 @@ html[data-platform="macos"] .app-header {
 }
 
 html[data-platform="macos"]:not([data-window-fullscreen="true"]) .app-header {
-  padding-left: 78px;
+  padding-left: var(--macos-traffic-lights-inset);
 }
 
 .app-header .app-logo {
@@ -192,7 +194,7 @@ html[data-platform="macos"] .modal-drag-strip {
 }
 
 html[data-platform="macos"]:not([data-window-fullscreen="true"]) .modal-drag-strip {
-  left: 78px;
+  left: var(--macos-traffic-lights-inset);
 }
 
 /* Tighter popover offset to match 48px integrated header. */
