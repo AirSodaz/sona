@@ -35,7 +35,6 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  box-shadow: 0 0 0 1.5px var(--color-bg-secondary);
   flex-shrink: 0;
   pointer-events: none;
 }
@@ -45,7 +44,7 @@
 }
 
 .sync-status-dot.is-syncing {
-  background: var(--color-brand);
+  background: var(--color-info);
   animation: sync-dot-pulse 1.6s ease-in-out infinite;
 }
 

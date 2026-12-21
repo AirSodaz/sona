@@ -22,6 +22,27 @@ use serde::{Deserialize, Serialize};
 /// hover/pressed state of the custom window caption buttons.
 pub const CAPTION_BUTTON_STATE_EVENT: &str = "window-caption-button-state";
 
+/// Event emitted when Windows native non-client hit-testing receives a titlebar
+/// pointer-down or completes a non-drag left click on an `HTCAPTION` region.
+pub const TITLEBAR_INTERACTION_EVENT: &str = "window-titlebar-interaction";
+
+/// Native Windows titlebar interaction kind forwarded to the frontend so
+/// popovers can dismiss on non-client pointer-down and modals can distinguish
+/// a pure caption click from a window drag.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TitlebarInteractionKind {
+    PointerDown,
+    CaptionClick,
+}
+
+/// Payload emitted on [`TITLEBAR_INTERACTION_EVENT`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitlebarInteractionPayload {
+    pub kind: TitlebarInteractionKind,
+}
+
 /// The resolved application theme, after `auto` has been matched against the
 /// OS color-scheme preference. Only the two concrete values are accepted so
 /// that the frontend cannot accidentally hand us an unresolved preference.
@@ -332,6 +353,31 @@ const fn inset_titlebar_rect_top(rect: TitlebarHitRect, top_inset: i32) -> Title
     }
 }
 
+/// Physical-pixel window bounds `(left, top, right, bottom)` used to distinguish
+/// a pure caption click from a window move/resize/snap drag.
+#[cfg(any(target_os = "windows", test))]
+type WindowBounds = (i32, i32, i32, i32);
+
+/// Returns `true` when an `HTCAPTION` left-button interaction completed without
+/// moving, resizing, or toggling the maximized state of the window (including
+/// drags cancelled back to their starting bounds).
+#[cfg(any(target_os = "windows", test))]
+fn should_emit_caption_click(
+    before: Option<WindowBounds>,
+    after: Option<WindowBounds>,
+    was_maximized: bool,
+    is_maximized: bool,
+    moved_during_capture: bool,
+) -> bool {
+    if moved_during_capture || was_maximized != is_maximized {
+        return false;
+    }
+    match (before, after) {
+        (Some(before_bounds), Some(after_bounds)) => before_bounds == after_bounds,
+        _ => false,
+    }
+}
+
 /// Computes the `TITLEBARINFOEX.rgstate[0]` flags for a visible custom title
 /// bar while preserving `STATE_SYSTEM_FOCUSABLE` (`0x0010_0000`).
 #[cfg(any(target_os = "windows", test))]
@@ -408,9 +454,10 @@ impl ResolvedTheme {
 mod imp {
     use super::{
         CAPTION_BUTTON_STATE_EVENT, CaptionButton, CaptionButtonStatePayload, ChromePalette,
-        ResolvedTheme, TitlebarHitKind, TitlebarHitRect, TitlebarHitRegions,
+        ResolvedTheme, TITLEBAR_INTERACTION_EVENT, TitlebarHitKind, TitlebarHitRect,
+        TitlebarHitRegions, TitlebarInteractionKind, TitlebarInteractionPayload, WindowBounds,
         compute_nccalcsize_top, compute_overlay_height, hit_test_titlebar, inset_titlebar_rect_top,
-        normalize_titlebar_state, rect_to_screen_bounds,
+        normalize_titlebar_state, rect_to_screen_bounds, should_emit_caption_click,
     };
     use parking_lot::Mutex;
     use std::collections::HashMap;
@@ -438,20 +485,20 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, EnableMenuItem, GWL_STYLE, GetClientRect,
-        GetCursorPos, GetForegroundWindow, GetSystemMenu, GetWindowLongW, HTBOTTOM, HTBOTTOMLEFT,
-        HTBOTTOMRIGHT, HTCAPTION, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOP, IsWindow, IsZoomed, MF_BYCOMMAND,
+        GetCursorPos, GetForegroundWindow, GetSystemMenu, GetWindowLongW, GetWindowRect, HTBOTTOM,
+        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT,
+        HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOP, IsWindow, IsZoomed, MF_BYCOMMAND,
         MF_DISABLED, MF_ENABLED, MF_GRAYED, NCCALCSIZE_PARAMS, PostMessageW, RegisterClassW,
         SC_CLOSE, SC_KEYMENU, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXFRAME,
         SM_CXPADDEDBORDER, SM_CYFRAME, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
         ShowWindow, TITLEBARINFOEX, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, WA_INACTIVE,
         WM_ACTIVATE, WM_CAPTURECHANGED, WM_CREATE, WM_DPICHANGED, WM_ERASEBKGND,
-        WM_GETTITLEBARINFOEX, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN,
-        WM_NCRBUTTONUP, WM_NULL, WM_PAINT, WM_PARENTNOTIFY, WM_SIZE, WM_SYSCOMMAND, WNDCLASSW,
-        WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-        WS_THICKFRAME, WS_VISIBLE,
+        WM_GETTITLEBARINFOEX, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+        WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+        WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NULL, WM_PAINT, WM_PARENTNOTIFY, WM_SIZE,
+        WM_SYSCOMMAND, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+        WS_EX_NOREDIRECTIONBITMAP, WS_THICKFRAME, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -462,12 +509,16 @@ mod imp {
     const OVERLAY_CLASS_NAME: windows::core::PCWSTR = w!("SonaTitlebarHitOverlay");
 
     type StateEmitter = Arc<dyn Fn(CaptionButtonStatePayload) + Send + Sync>;
+    type InteractionEmitter = Arc<dyn Fn(TitlebarInteractionPayload) + Send + Sync>;
 
     struct WindowChromeState {
         regions: TitlebarHitRegions,
         button_state: CaptionButtonStatePayload,
         overlay_hwnd: Option<isize>,
         emitter: StateEmitter,
+        interaction_emitter: InteractionEmitter,
+        tracking_caption_origin: Option<WindowBounds>,
+        moved_during_caption_drag: bool,
     }
 
     type StateRegistry = Mutex<HashMap<isize, Arc<Mutex<WindowChromeState>>>>;
@@ -598,6 +649,21 @@ mod imp {
             allow_top_resize,
             &regions,
         )
+    }
+
+    fn get_window_bounds(hwnd: HWND) -> Option<WindowBounds> {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }
+            .ok()
+            .map(|()| (rect.left, rect.top, rect.right, rect.bottom))
+    }
+
+    fn emit_titlebar_interaction(hwnd: HWND, kind: TitlebarInteractionKind) {
+        let Some(state) = window_state(hwnd) else {
+            return;
+        };
+        let emitter = Arc::clone(&state.lock().interaction_emitter);
+        emitter(TitlebarInteractionPayload { kind });
     }
 
     fn emit_button_state_if_changed(
@@ -1062,10 +1128,48 @@ mod imp {
                 let hit = wparam.0 as u32;
                 if !parent.is_invalid() {
                     if handle_caption_button_down(parent, hit) {
+                        emit_titlebar_interaction(parent, TitlebarInteractionKind::PointerDown);
                         return LRESULT(0);
                     }
                     if is_forwardable_frame_hit(hit) {
+                        emit_titlebar_interaction(parent, TitlebarInteractionKind::PointerDown);
                         let _ = unsafe { ReleaseCapture() };
+                        if hit == HTCAPTION {
+                            let before = get_window_bounds(parent);
+                            let was_maximized = unsafe { IsZoomed(parent) }.as_bool();
+                            if let Some(state) = window_state(parent) {
+                                let mut guard = state.lock();
+                                guard.tracking_caption_origin = before;
+                                guard.moved_during_caption_drag = false;
+                            }
+                            let result = unsafe {
+                                SendMessageW(parent, WM_NCLBUTTONDOWN, Some(wparam), Some(lparam))
+                            };
+                            let after = get_window_bounds(parent);
+                            let is_maximized = unsafe { IsZoomed(parent) }.as_bool();
+                            let moved_during_capture = window_state(parent)
+                                .map(|state| {
+                                    let mut guard = state.lock();
+                                    guard.tracking_caption_origin = None;
+                                    let moved = guard.moved_during_caption_drag;
+                                    guard.moved_during_caption_drag = false;
+                                    moved
+                                })
+                                .unwrap_or(false);
+                            if should_emit_caption_click(
+                                before,
+                                after,
+                                was_maximized,
+                                is_maximized,
+                                moved_during_capture,
+                            ) {
+                                emit_titlebar_interaction(
+                                    parent,
+                                    TitlebarInteractionKind::CaptionClick,
+                                );
+                            }
+                            return result;
+                        }
                         return unsafe {
                             SendMessageW(parent, WM_NCLBUTTONDOWN, Some(wparam), Some(lparam))
                         };
@@ -1087,6 +1191,9 @@ mod imp {
                 }
             }
             WM_NCRBUTTONDOWN if is_titlebar_hit(wparam.0 as u32) => {
+                if !parent.is_invalid() {
+                    emit_titlebar_interaction(parent, TitlebarInteractionKind::PointerDown);
+                }
                 return LRESULT(0);
             }
             WM_NCRBUTTONUP if !parent.is_invalid() && is_titlebar_hit(wparam.0 as u32) => {
@@ -1150,13 +1257,27 @@ mod imp {
             WM_CAPTURECHANGED => {
                 emit_button_state_if_changed(hwnd, |s| s.set_pressed(None));
             }
+            WM_MOVING if lparam.0 != 0 => {
+                let rect = unsafe { &*(lparam.0 as *const RECT) };
+                let current = (rect.left, rect.top, rect.right, rect.bottom);
+                if let Some(state) = window_state(hwnd) {
+                    let mut guard = state.lock();
+                    if let Some(origin) = guard.tracking_caption_origin
+                        && current != origin
+                    {
+                        guard.moved_during_caption_drag = true;
+                    }
+                }
+            }
             WM_NCLBUTTONDOWN if handle_caption_button_down(hwnd, wparam.0 as u32) => {
+                emit_titlebar_interaction(hwnd, TitlebarInteractionKind::PointerDown);
                 return LRESULT(0);
             }
             WM_NCLBUTTONUP if handle_caption_button_up(hwnd, wparam.0 as u32) => {
                 return LRESULT(0);
             }
             WM_NCRBUTTONDOWN if is_titlebar_hit(wparam.0 as u32) => {
+                emit_titlebar_interaction(hwnd, TitlebarInteractionKind::PointerDown);
                 return LRESULT(0);
             }
             WM_NCRBUTTONUP if is_titlebar_hit(wparam.0 as u32) => {
@@ -1207,6 +1328,10 @@ mod imp {
         let emitter: StateEmitter = Arc::new(move |payload| {
             let _ = emitter_window.emit(CAPTION_BUTTON_STATE_EVENT, payload);
         });
+        let interaction_window = window.clone();
+        let interaction_emitter: InteractionEmitter = Arc::new(move |payload| {
+            let _ = interaction_window.emit(TITLEBAR_INTERACTION_EVENT, payload);
+        });
 
         let mut inserted = false;
         let initial_button_state = CaptionButtonStatePayload {
@@ -1220,6 +1345,9 @@ mod imp {
                 button_state: initial_button_state,
                 overlay_hwnd: None,
                 emitter,
+                interaction_emitter,
+                tracking_caption_origin: None,
+                moved_during_caption_drag: false,
             }))
         });
 
@@ -1741,6 +1869,56 @@ mod tests {
         payload.set_window_active(false);
         assert!(!payload.close_hovered);
         assert_eq!(payload.window_active, Some(false));
+    }
+
+    #[test]
+    fn distinguishes_pure_caption_clicks_from_window_drags() {
+        let origin = Some((100, 100, 1100, 800));
+        let moved = Some((124, 118, 1124, 818));
+
+        // Pure click without movement or state change emits a caption click.
+        assert!(should_emit_caption_click(
+            origin, origin, false, false, false
+        ));
+        assert!(should_emit_caption_click(origin, origin, true, true, false));
+
+        // Moving the window suppresses caption click.
+        assert!(!should_emit_caption_click(
+            origin, moved, false, false, false
+        ));
+        // Unmaximizing via drag suppresses caption click even if bounds matched.
+        assert!(!should_emit_caption_click(
+            origin, origin, true, false, false
+        ));
+        // Dragging away and cancelling back to the starting bounds suppresses caption click.
+        assert!(!should_emit_caption_click(
+            origin, origin, false, false, true
+        ));
+        // Missing window bounds never emit spurious caption clicks.
+        assert!(!should_emit_caption_click(
+            None, origin, false, false, false
+        ));
+        assert!(!should_emit_caption_click(
+            origin, None, false, false, false
+        ));
+    }
+
+    #[test]
+    fn serializes_titlebar_interaction_payloads_in_expected_wire_format() {
+        assert_eq!(
+            serde_json::to_string(&TitlebarInteractionPayload {
+                kind: TitlebarInteractionKind::PointerDown,
+            })
+            .unwrap(),
+            r#"{"kind":"pointer-down"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&TitlebarInteractionPayload {
+                kind: TitlebarInteractionKind::CaptionClick,
+            })
+            .unwrap(),
+            r#"{"kind":"caption-click"}"#
+        );
     }
 
     /// Rec. 601 relative luminance, good enough to assert light/dark ordering.

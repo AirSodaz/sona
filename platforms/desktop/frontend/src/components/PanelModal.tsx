@@ -99,7 +99,7 @@ export function PanelModal({
         )}
         onClick={onClose}
       >
-        <ModalDragStrip stopClickPropagation />
+        <ModalDragStrip shellRef={internalRef} onBackdropClick={onClose} stopClickPropagation />
         <div
           ref={internalRef}
           className={joinClassNames('panel-modal-shell', `panel-modal-size-${size}`, className)}

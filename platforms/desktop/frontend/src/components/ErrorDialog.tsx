@@ -83,7 +83,7 @@ export function ErrorDialog(): React.JSX.Element | null {
 
   return (
     <div className="settings-overlay" style={{ zIndex: 2001 }}>
-      <ModalDragStrip stopClickPropagation />
+      <ModalDragStrip shellRef={modalRef} stopClickPropagation />
       <div
         ref={modalRef}
         className="dialog-modal"

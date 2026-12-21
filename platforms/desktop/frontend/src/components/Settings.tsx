@@ -853,7 +853,7 @@ export function Settings({
 
   return (
     <div className="settings-overlay" onClick={onClose}>
-      <ModalDragStrip stopClickPropagation />
+      <ModalDragStrip shellRef={modalRef} onBackdropClick={onClose} stopClickPropagation />
       {settingsModal}
     </div>
   );

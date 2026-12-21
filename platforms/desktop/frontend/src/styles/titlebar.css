@@ -158,14 +158,27 @@ html[data-window-fullscreen="true"] .header-window-divider {
   opacity: 1;
 }
 
-/* Elevated drag strip inside full-viewport overlays without hijacking backdrop click-to-close. */
+/* Full-titlebar drag strip inside full-viewport overlays; sits behind dialog shells
+   so modal content overlapping the top band on short viewports remains clickable. */
 .modal-drag-strip {
   position: fixed;
   top: 0;
   left: 0;
   right: var(--window-controls-width);
-  height: 24px;
+  height: var(--titlebar-height);
+  z-index: 0;
+}
+
+.shared-modal-shell,
+.panel-modal-shell,
+.settings-modal,
+.dialog-modal {
+  position: relative;
   z-index: 1;
+}
+
+.welcome-screen .modal-drag-strip {
+  z-index: 2;
 }
 
 html[data-window-fullscreen="true"] .modal-drag-strip {

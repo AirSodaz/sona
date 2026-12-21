@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeCaptionHitRects,
+  computeModalStripHitRects,
   HEADER_INTERACTIVE_SELECTOR,
   toPhysicalRect,
 } from '../useTitlebarHitRegions';
@@ -53,6 +54,32 @@ describe('useTitlebarHitRegions helpers', () => {
     expect(computeCaptionHitRects(header, exclusions, 2)).toEqual([
       { x: 0, y: 0, width: 200, height: 96 },
       { x: 400, y: 0, width: 400, height: 96 },
+    ]);
+  });
+
+  it('subtracts an overlapping modal shell from the 48px modal drag strip in 2D', () => {
+    const strip = { left: 0, top: 0, right: 1062, bottom: 48 };
+
+    // Modal shell below the title bar leaves the full 48px strip intact.
+    expect(
+      computeModalStripHitRects(strip, { left: 100, top: 64, right: 900, bottom: 600 }, 1)
+    ).toEqual([{ x: 0, y: 0, width: 1062, height: 48 }]);
+
+    // Short viewport: modal shell reaches y=24 into the 48px strip, leaving top, left, and right strips.
+    expect(
+      computeModalStripHitRects(strip, { left: 100, top: 24, right: 900, bottom: 600 }, 1)
+    ).toEqual([
+      { x: 0, y: 0, width: 1062, height: 24 },
+      { x: 0, y: 24, width: 100, height: 24 },
+      { x: 900, y: 24, width: 162, height: 24 },
+    ]);
+
+    // Shell spanning the full top band leaves only left and right side strips.
+    expect(
+      computeModalStripHitRects(strip, { left: 200, top: 0, right: 800, bottom: 500 }, 2)
+    ).toEqual([
+      { x: 0, y: 0, width: 400, height: 96 },
+      { x: 1600, y: 0, width: 524, height: 96 },
     ]);
   });
 });

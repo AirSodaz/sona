@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dispatchTitlebarOutsidePointerDown } from '../../hooks/useWindowChromeState';
 import { DEFAULT_CONFIG, useConfigStore } from '../../stores/configStore';
 import { useSyncStatusStore } from '../../stores/syncStatusStore';
 import { DISABLED_SYNC_STATUS, type SyncStatusSnapshot } from '../../types/sync';
@@ -260,5 +261,23 @@ describe('SyncHeaderPill', () => {
     render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
     fireEvent.click(screen.getByRole('button', { name: /Cloud Sync/i }));
     expect(screen.getByText('No Secrets')).toBeDefined();
+  });
+
+  it('closes the popover when native titlebar outside pointer-down fires', () => {
+    setStatus({
+      state: 'idle',
+      providerId: 'webdav',
+      vaultId: 'vault-123',
+    });
+
+    render(<SyncHeaderPill onOpenSyncSettings={onOpenSyncSettings} />);
+    const btn = screen.getByRole('button', { name: /Cloud Sync/i });
+    fireEvent.click(btn);
+    expect(screen.getByRole('dialog')).toBeDefined();
+
+    act(() => {
+      dispatchTitlebarOutsidePointerDown();
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
