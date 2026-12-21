@@ -5,15 +5,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -25,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,7 +32,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
+import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SingleLineSettingRow
+import com.sona.android.app.ui.component.SonaSettingsBadge
 import com.sona.android.app.ui.liquid.SonaConfirmSheet
+import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
@@ -42,9 +45,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Compact settings row opening the Conflict Center [SonaSnapSheet] drawer.
+ */
 @Composable
-internal fun SyncConflictCenterSection(
+internal fun SyncConflictCenterEntryRow(
     conflicts: List<SyncConflict>,
     conflictDetail: SyncConflictDetail?,
     busy: Boolean,
@@ -52,7 +57,53 @@ internal fun SyncConflictCenterSection(
     onResolveConflict: (String, SyncConflictResolution) -> Unit,
     onResolveAllConflicts: ((SyncConflictResolution) -> Unit)? = null,
 ) {
-    var expanded by remember(conflicts.size) { mutableStateOf(conflicts.isNotEmpty()) }
+    var sheetOpen by rememberSaveable { mutableStateOf(false) }
+
+    SingleLineSettingRow(
+        headline = stringResource(R.string.sync_conflict_center_title, conflicts.size),
+        trailingValue = if (conflicts.isEmpty()) stringResource(R.string.sync_no_conflicts) else "${conflicts.size}",
+        leadingContent = {
+            SonaSettingsBadge(
+                icon = if (conflicts.isEmpty()) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                containerColor = if (conflicts.isEmpty()) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                },
+                contentColor = if (conflicts.isEmpty()) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                },
+            )
+        },
+        onClick = { sheetOpen = true },
+    )
+
+    if (sheetOpen) {
+        SyncConflictCenterSheet(
+            conflicts = conflicts,
+            conflictDetail = conflictDetail,
+            busy = busy,
+            onLoadConflict = onLoadConflict,
+            onResolveConflict = onResolveConflict,
+            onResolveAllConflicts = onResolveAllConflicts,
+            onDismiss = { sheetOpen = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SyncConflictCenterSheet(
+    conflicts: List<SyncConflict>,
+    conflictDetail: SyncConflictDetail?,
+    busy: Boolean,
+    onLoadConflict: (String) -> Unit,
+    onResolveConflict: (String, SyncConflictResolution) -> Unit,
+    onResolveAllConflicts: ((SyncConflictResolution) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
     var pendingBatchResolution by remember { mutableStateOf<SyncConflictResolution?>(null) }
 
     LaunchedEffect(conflicts) {
@@ -61,29 +112,25 @@ internal fun SyncConflictCenterSection(
         }
     }
 
-    SyncAccordionCard(
+    SonaSnapSheet(
+        onDismissRequest = onDismiss,
         title = stringResource(R.string.sync_conflict_center_title, conflicts.size),
-        expanded = expanded,
-        onToggleExpanded = { expanded = !expanded },
-        leadingIcon = if (conflicts.isEmpty()) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-        leadingIconTint = if (conflicts.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
     ) {
         if (conflicts.isEmpty()) {
-            Text(
-                text = stringResource(R.string.sync_no_conflicts),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.sync_no_conflicts),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                )
+            }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (conflicts.size > 1 && onResolveAllConflicts != null) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
-                            modifier = Modifier.padding(12.dp),
+                            modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
@@ -114,14 +161,10 @@ internal fun SyncConflictCenterSection(
 
                 conflicts.forEach { conflict ->
                     val detail = conflictDetail?.takeIf { it.summary.id == conflict.id }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -166,11 +209,11 @@ internal fun SyncConflictCenterSection(
 
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surface,
+                                    color = raisedSonaSurfaceColor(),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(10.dp),
+                                        modifier = Modifier.padding(12.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {

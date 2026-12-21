@@ -792,8 +792,8 @@ internal fun LibraryDetailScreen(
 
                     AnimatedVisibility(
                         visible = searchOpen && !isEditingThis && selectedTab == DetailWorkspaceTab.TRANSCRIPT,
-                        enter = expandVertically(SonaLiquidMotion.spatialSnappy()) + fadeIn(SonaLiquidMotion.effectsFast()),
-                        exit = shrinkVertically(SonaLiquidMotion.spatialSnappy()) + fadeOut(SonaLiquidMotion.effectsFast()),
+                        enter = expandVertically(SonaLiquidMotion.smoothContentSizeSpec()) + fadeIn(SonaLiquidMotion.smoothFadeSpec()),
+                        exit = shrinkVertically(SonaLiquidMotion.smoothContentSizeSpec()) + fadeOut(SonaLiquidMotion.smoothFadeSpec()),
                     ) {
                         TranscriptSearchBar(
                             query = searchQuery,
@@ -859,8 +859,8 @@ internal fun LibraryDetailScreen(
                             (assignedProject != null || showBilingualQuickToggle)
                         AnimatedVisibility(
                             visible = showMetaChipRow,
-                            enter = expandVertically(SonaLiquidMotion.spatialSnappy()) + fadeIn(SonaLiquidMotion.effectsFast()),
-                            exit = shrinkVertically(SonaLiquidMotion.spatialSnappy()) + fadeOut(SonaLiquidMotion.effectsFast()),
+                            enter = expandVertically(SonaLiquidMotion.smoothContentSizeSpec()) + fadeIn(SonaLiquidMotion.smoothFadeSpec()),
+                            exit = shrinkVertically(SonaLiquidMotion.smoothContentSizeSpec()) + fadeOut(SonaLiquidMotion.smoothFadeSpec()),
                         ) {
                             Row(
                                 modifier = Modifier

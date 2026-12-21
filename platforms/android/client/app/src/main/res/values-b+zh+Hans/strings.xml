@@ -840,7 +840,6 @@
     <string name="action_edit">编辑</string>
     <string name="vocabulary_invalid_weight">权重必须为正数</string>
     <string name="llm_translate_with_target">%1$s (%2$s)</string>
-    <string name="llm_source_language_value">%1$s: %2$s</string>
     <string name="llm_reasoning_budget">思考 Token 预算</string>
     <string name="llm_reasoning_budget_range">范围：%1$d–%2$d tokens</string>
     <string name="llm_builtin_reasoning_hint">内置深度思考（无需额外配置）</string>
@@ -897,8 +896,6 @@
     <string name="playback_collapse_player">收起播放器</string>
     <string name="playback_expand_player">展开播放器</string>
     <string name="ai_options_title">AI 选项</string>
-    <string name="ai_options_expanded">已展开</string>
-    <string name="ai_options_collapsed">已收起</string>
     <string name="action_share">分享</string>
     <string name="transcript_search_action">搜索文稿</string>
     <string name="transcript_search_placeholder">搜索文稿内容…</string>

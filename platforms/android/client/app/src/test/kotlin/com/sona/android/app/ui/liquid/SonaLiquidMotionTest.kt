@@ -214,4 +214,13 @@ class SonaLiquidMotionTest {
         // Zero-width degenerate guard
         assertEquals(1f, SonaLiquidMotion.computeDockScrubSpanPx(150f, 150f), 0.001f)
     }
+
+    @Test
+    fun `smooth content transitions use prism_ui 200ms non-overshooting specs`() {
+        assertEquals(200, SonaLiquidMotion.CONTENT_TRANSITION_DURATION_MS)
+        assertEquals(180, SonaLiquidMotion.CONTENT_FADE_DURATION_MS)
+        assertEquals(200, SonaLiquidMotion.PRESS_HIGHLIGHT_DURATION_MS)
+        assertTrue(SonaLiquidMotion.smoothContentSizeSpec<Float>() is androidx.compose.animation.core.TweenSpec)
+        assertTrue(SonaLiquidMotion.smoothFadeSpec() is androidx.compose.animation.core.TweenSpec)
+    }
 }

@@ -853,7 +853,6 @@
     <string name="action_edit">Edit</string>
     <string name="vocabulary_invalid_weight">Weight must be a positive number</string>
     <string name="llm_translate_with_target">%1$s (%2$s)</string>
-    <string name="llm_source_language_value">%1$s: %2$s</string>
     <string name="llm_reasoning_budget">Thinking token budget</string>
     <string name="llm_reasoning_budget_range" tools:ignore="PluralsCandidate">Range: %1$d–%2$d tokens</string>
     <string name="llm_builtin_reasoning_hint">Built-in deep thinking (no configuration required)</string>
@@ -912,8 +911,6 @@
     <string name="playback_collapse_player">Collapse player</string>
     <string name="playback_expand_player">Expand player</string>
     <string name="ai_options_title">AI options</string>
-    <string name="ai_options_expanded">Expanded</string>
-    <string name="ai_options_collapsed">Collapsed</string>
     <string name="action_share">Share</string>
     <string name="transcript_search_action">Search transcript</string>
     <string name="transcript_search_placeholder">Search transcript…</string>

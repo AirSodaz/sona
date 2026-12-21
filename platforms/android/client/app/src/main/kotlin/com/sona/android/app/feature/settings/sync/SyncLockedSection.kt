@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
+import com.sona.android.app.ui.component.SonaSettingsBadge
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,207 +80,203 @@ internal fun SyncLockedSection(
         }
     }
 
-    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsCategoryHeader(title = stringResource(R.string.sync_locked_title))
+        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.size(40.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(9.dp),
+                    SonaSettingsBadge(
+                        icon = Icons.Rounded.Lock,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.sync_locked_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = providerDisplayLabel(state.status.providerId),
-                                style = MaterialTheme.typography.labelSmall,
+                                text = stringResource(R.string.sync_locked_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Text(
+                                    text = providerDisplayLabel(state.status.providerId),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        state.status.vaultId?.let { id ->
+                            val endpointSummary = state.pairingInfo?.endpoint ?: state.pairingInfo?.serverUrl
+                            Text(
+                                text = if (endpointSummary.isNullOrBlank()) id else "$id · $endpointSummary",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                             )
                         }
                     }
-                    state.status.vaultId?.let { id ->
-                        val endpointSummary = state.pairingInfo?.endpoint ?: state.pairingInfo?.serverUrl
-                        Text(
-                            text = if (endpointSummary.isNullOrBlank()) id else "$id · $endpointSummary",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                 }
-            }
 
-            if (state.status.upgradeAvailable) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                if (state.status.upgradeAvailable) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = stringResource(R.string.sync_v4_upgrade_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Text(
-                            text = stringResource(
-                                R.string.sync_v4_upgrade_desc,
-                                state.status.protocolVersion ?: 3,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                }
-            }
-
-            LiquidSegmentedControl(
-                items = listOf("password", "recovery"),
-                selectedItem = unlockMethod,
-                onItemSelected = { unlockMethod = it },
-                labelProvider = { mode ->
-                    stringResource(
-                        if (mode == "recovery") {
-                            R.string.sync_recovery_key
-                        } else {
-                            R.string.sync_use_master_password
-                        },
-                    )
-                },
-                enabled = !state.busy,
-            )
-
-            if (needsManualProviderSecret) {
-                SecretField(
-                    value = providerSecret,
-                    onChange = { providerSecret = it },
-                    labelRes = if (isS3) R.string.sync_s3_secret_access_key else R.string.sync_provider_password,
-                    enabled = !state.busy,
-                    imeAction = ImeAction.Next,
-                    keyboardActions = KeyboardActions(
-                        onNext = { focusManager.moveFocus(FocusDirection.Down) },
-                    ),
-                )
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.sync_provider_secret_saved),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = { manualProviderSecret = true },
-                            enabled = !state.busy,
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(stringResource(R.string.sync_change_provider_password_link))
+                            Text(
+                                text = stringResource(R.string.sync_v4_upgrade_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.sync_v4_upgrade_desc,
+                                    state.status.protocolVersion ?: 3,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
                         }
                     }
                 }
-            }
 
-            SecretField(
-                value = masterOrRecovery,
-                onChange = { masterOrRecovery = it },
-                labelRes = if (unlockMethod == "recovery") R.string.sync_recovery_key else R.string.sync_master_password,
-                enabled = !state.busy,
-                monospace = unlockMethod == "recovery",
-                imeAction = ImeAction.Done,
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        keyboardController?.hide()
-                        focusManager.clearFocus()
-                        if (canUnlock) submitUnlock()
-                    },
-                ),
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onRequestDisconnect,
-                    enabled = !state.busy,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        text = stringResource(R.string.sync_disconnect),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Button(
-                    onClick = submitUnlock,
-                    enabled = canUnlock,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (state.busy && state.busyAction in setOf("unlock", "unlockWithRecovery", "upgrade_current_vault")) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Text(
-                        text = stringResource(
-                            if (state.status.upgradeAvailable) {
-                                R.string.sync_v4_upgrade_action
+                LiquidSegmentedControl(
+                    items = listOf("password", "recovery"),
+                    selectedItem = unlockMethod,
+                    onItemSelected = { unlockMethod = it },
+                    labelProvider = { mode ->
+                        stringResource(
+                            if (mode == "recovery") {
+                                R.string.sync_recovery_key
                             } else {
-                                R.string.sync_unlock
+                                R.string.sync_use_master_password
                             },
+                        )
+                    },
+                    enabled = !state.busy,
+                )
+
+                if (needsManualProviderSecret) {
+                    SecretField(
+                        value = providerSecret,
+                        onChange = { providerSecret = it },
+                        labelRes = if (isS3) R.string.sync_s3_secret_access_key else R.string.sync_provider_password,
+                        enabled = !state.busy,
+                        imeAction = ImeAction.Next,
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) },
                         ),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
                     )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.sync_provider_secret_saved),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = { manualProviderSecret = true },
+                                enabled = !state.busy,
+                            ) {
+                                Text(stringResource(R.string.sync_change_provider_password_link))
+                            }
+                        }
+                    }
+                }
+
+                SecretField(
+                    value = masterOrRecovery,
+                    onChange = { masterOrRecovery = it },
+                    labelRes = if (unlockMethod == "recovery") R.string.sync_recovery_key else R.string.sync_master_password,
+                    enabled = !state.busy,
+                    monospace = unlockMethod == "recovery",
+                    imeAction = ImeAction.Done,
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                            if (canUnlock) submitUnlock()
+                        },
+                    ),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onRequestDisconnect,
+                        enabled = !state.busy,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.sync_disconnect),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Button(
+                        onClick = submitUnlock,
+                        enabled = canUnlock,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (state.busy && state.busyAction in setOf("unlock", "unlockWithRecovery", "upgrade_current_vault")) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = stringResource(
+                                if (state.status.upgradeAvailable) {
+                                    R.string.sync_v4_upgrade_action
+                                } else {
+                                    R.string.sync_unlock
+                                },
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
