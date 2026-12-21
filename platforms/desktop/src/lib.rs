@@ -105,8 +105,8 @@ pub fn run_app() -> Result<(), tauri::Error> {
             #[cfg(not(target_os = "linux"))]
             let _ = (app, event);
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 let app = window.app_handle();
                 let state = app.state::<crate::app::settings::AppSettings>();
                 let minimize = state.minimize_to_tray();
@@ -126,6 +126,13 @@ pub fn run_app() -> Result<(), tauri::Error> {
                     }
                 }
             }
+            tauri::WindowEvent::Destroyed => {
+                #[cfg(target_os = "macos")]
+                if window.label() == crate::app::window::MAIN_WINDOW_LABEL {
+                    crate::platform::system::cleanup_macos_traffic_lights(window);
+                }
+            }
+            _ => {}
         })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
