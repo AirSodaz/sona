@@ -4,7 +4,7 @@ inputs:
   version:
     description: 'Vulkan SDK version'
     required: false
-    default: '1.3.296.0'
+    default: '1.4.370.0'
 
 runs:
   using: 'composite'
@@ -32,14 +32,20 @@ runs:
         $ProgressPreference = 'SilentlyContinue'
         $version = "${{ inputs.version }}"
         $vulkanDir = "C:\VulkanSDK\$version"
-        curl.exe -sSfL --retry 5 --retry-connrefused --connect-timeout 30 "https://sdk.lunarg.com/sdk/download/$version/windows/VulkanSDK-$version-Installer.exe" -o "VulkanSDK-Installer.exe"
-        $process = Start-Process -FilePath ".\VulkanSDK-Installer.exe" -ArgumentList "--root", $vulkanDir, "--accept-licenses", "--default-answer", "--confirm-command", "install" -Wait -PassThru
+        curl.exe -sSfL --retry 5 --retry-connrefused --connect-timeout 30 "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe" -o "vulkansdk-installer.exe"
+        $process = Start-Process -FilePath ".\vulkansdk-installer.exe" -ArgumentList "--root", $vulkanDir, "--accept-licenses", "--default-answer", "--confirm-command", "install" -Wait -PassThru
         if ($process.ExitCode -ne 0) { throw "Vulkan SDK installer failed with exit code $($process.ExitCode)" }
-        Remove-Item -Force "VulkanSDK-Installer.exe"
-        New-Item -ItemType Directory -Force -Path "$vulkanDir\Lib\cmake\SPIRV-Headers" | Out-Null
-        Copy-Item "$vulkanDir\Lib\cmake\SPIRV-Headers*.cmake" "$vulkanDir\Lib\cmake\SPIRV-Headers\"
-        New-Item -ItemType Directory -Force -Path "$vulkanDir\share\cmake\SPIRV-Headers" | Out-Null
-        Copy-Item "$vulkanDir\Lib\cmake\SPIRV-Headers*.cmake" "$vulkanDir\share\cmake\SPIRV-Headers\"
+        Remove-Item -Force "vulkansdk-installer.exe"
+        $spirvFlat = Get-ChildItem -Path "$vulkanDir\Lib\cmake" -Filter "SPIRV-Headers*.cmake" -File -ErrorAction SilentlyContinue
+        if ($spirvFlat) {
+          New-Item -ItemType Directory -Force -Path "$vulkanDir\Lib\cmake\SPIRV-Headers" | Out-Null
+          Copy-Item -Path $spirvFlat.FullName -Destination "$vulkanDir\Lib\cmake\SPIRV-Headers\" -Force
+          New-Item -ItemType Directory -Force -Path "$vulkanDir\share\cmake\SPIRV-Headers" | Out-Null
+          Copy-Item -Path $spirvFlat.FullName -Destination "$vulkanDir\share\cmake\SPIRV-Headers\" -Force
+        }
+        if (!(Test-Path "$vulkanDir\Bin\glslc.exe")) {
+          throw "glslc.exe not found in $vulkanDir\Bin"
+        }
 
     - name: Configure Vulkan SDK environment (Windows)
       if: runner.os == 'Windows'
@@ -47,9 +53,15 @@ runs:
       run: |
         $version = "${{ inputs.version }}"
         $vulkanDir = "C:\VulkanSDK\$version"
+        $spirvConfig = @(
+          "$vulkanDir\Lib\cmake\SPIRV-HeadersConfig.cmake",
+          "$vulkanDir\Lib\cmake\SPIRV-Headers\SPIRV-HeadersConfig.cmake",
+          "$vulkanDir\share\cmake\SPIRV-Headers\SPIRV-HeadersConfig.cmake"
+        ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+        $spirvDir = if ($spirvConfig) { Split-Path -Parent $spirvConfig } else { "$vulkanDir\Lib\cmake" }
         "VULKAN_SDK=$vulkanDir" >> $env:GITHUB_ENV
-        "SPIRV-Headers_DIR=$vulkanDir\Lib\cmake" >> $env:GITHUB_ENV
-        "CMAKE_PREFIX_PATH=$vulkanDir;$vulkanDir\Lib\cmake" >> $env:GITHUB_ENV
+        "SPIRV-Headers_DIR=$spirvDir" >> $env:GITHUB_ENV
+        "CMAKE_PREFIX_PATH=$vulkanDir;$vulkanDir\Lib\cmake;$vulkanDir\share\cmake" >> $env:GITHUB_ENV
         "$vulkanDir\Bin" >> $env:GITHUB_PATH
 
     - name: Install Vulkan SDK (Linux)
@@ -58,9 +70,12 @@ runs:
       run: |
         VERSION="${{ inputs.version }}"
         mkdir -p "${HOME}/vulkan"
-        wget -q "https://sdk.lunarg.com/sdk/download/${VERSION}/linux/vulkansdk-linux-x86_64-${VERSION}.tar.xz" -O vulkansdk-linux.tar.xz
+        curl -fsSL --retry 5 --retry-connrefused --connect-timeout 30 \
+          "https://sdk.lunarg.com/sdk/download/${VERSION}/linux/vulkansdk-linux-x86_64-${VERSION}.tar.xz" \
+          -o vulkansdk-linux.tar.xz
         tar -xf vulkansdk-linux.tar.xz -C "${HOME}/vulkan"
         rm -f vulkansdk-linux.tar.xz
+        test -x "${HOME}/vulkan/${VERSION}/x86_64/bin/glslc"
 
     - name: Configure Vulkan SDK environment (Linux)
       if: runner.os == 'Linux'
