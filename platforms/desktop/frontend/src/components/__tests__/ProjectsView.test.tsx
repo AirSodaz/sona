@@ -350,11 +350,16 @@ describe('ProjectsView', () => {
   };
 
   const waitForInitialHistoryLoad = async () => {
-    const { historyService } = await import('../../services/historyService');
+    const [{ historyService }, { historyQueryWorkspace }] = await Promise.all([
+      import('../../services/historyService'),
+      import('../../services/tauri/history'),
+    ]);
 
     await waitFor(() => {
       expect(historyService.getAll).toHaveBeenCalled();
       expect(useHistoryStore.getState().isLoading).toBe(false);
+      expect(historyQueryWorkspace).toHaveBeenCalled();
+      expect(document.querySelector('.projects-list-empty')).toBeNull();
     });
   };
 
