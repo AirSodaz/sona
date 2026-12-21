@@ -1,0 +1,244 @@
+package com.sona.android.app.feature.settings.localmodels
+
+import com.sona.android.app.MainDispatcherRule
+import com.sona.android.application.recording.AsrModelSelection
+import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.InterruptedLocalAsrDownload
+import com.sona.android.application.recording.LocalAsrCatalogModel
+import com.sona.android.application.recording.LocalAsrDownloadCancelHandle
+import com.sona.android.application.recording.LocalAsrDownloadErrorKind
+import com.sona.android.application.recording.LocalAsrDownloadException
+import com.sona.android.application.recording.LocalAsrDownloadProgress
+import com.sona.android.application.recording.LocalAsrDownloadProgressListener
+import com.sona.android.application.recording.LocalAsrDownloadStage
+import com.sona.android.application.recording.LocalAsrModel
+import com.sona.android.application.recording.LocalAsrModelValidation
+import com.sona.android.application.recording.LocalSherpaConfig
+import com.sona.android.application.recording.RecognitionSettings
+import com.sona.android.application.recording.RecognitionSettingsPort
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class ModelDownloadCoordinatorTest {
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
+
+    @Test
+    fun `processes multi-model queue sequentially and toggles foreground service`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val gateA = CompletableDeferred<Unit>()
+            val completedOrder = mutableListOf<String>()
+            val serviceCalls = mutableListOf<String>()
+            val port = QueueFakeRecognitionPort { model, _, progress ->
+                if (model.id == "model-a") {
+                    progress.onProgress(LocalAsrDownloadProgress("model-a", LocalAsrDownloadStage.DOWNLOADING, 50, 100))
+                    gateA.await()
+                }
+                completedOrder += model.id
+                installed(model.id)
+            }
+            val coordinatorScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + mainDispatcherRule.dispatcher,
+            )
+            val coordinator = ModelDownloadCoordinator(
+                settingsPort = port,
+                scope = coordinatorScope,
+                serviceController = object : ModelDownloadServiceController {
+                    override fun ensureStarted() { serviceCalls += "start" }
+                    override fun stopIfIdle() { serviceCalls += "stop" }
+                },
+            )
+
+            coordinator.enqueue(catalog("model-a"))
+            coordinator.enqueue(catalog("model-b"))
+            advanceUntilIdle()
+
+            assertEquals("state=${coordinator.state.value}", "model-a", coordinator.state.value.activeTask?.modelId)
+            assertEquals(listOf("model-b"), coordinator.state.value.queuedModels.map { it.modelId })
+
+            gateA.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(listOf("model-a", "model-b"), completedOrder)
+            assertNull(coordinator.state.value.activeTask)
+            assertTrue(coordinator.state.value.queuedModels.isEmpty())
+            assertEquals("start", serviceCalls.first())
+            assertEquals("stop", serviceCalls.last())
+            coordinatorScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+
+    @Test
+    fun `cooperative pause records interrupted progress and discard cleans it`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val cancelSignal = CompletableDeferred<Unit>()
+            val port = QueueFakeRecognitionPort(
+                onDownload = { model, cancelHandle, progress ->
+                    progress.onProgress(LocalAsrDownloadProgress(model.id, LocalAsrDownloadStage.DOWNLOADING, 400, 1000))
+                    cancelSignal.await()
+                    throw LocalAsrDownloadException(LocalAsrDownloadErrorKind.CANCELLED, "Download cancelled")
+                },
+                onCreateCancel = {
+                    LocalAsrDownloadCancelHandle { cancelSignal.complete(Unit) }
+                },
+            )
+            port.interruptedById["model-a"] = InterruptedLocalAsrDownload("model-a", 400, 1000, 40)
+
+            val coordinatorScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + mainDispatcherRule.dispatcher,
+            )
+            val coordinator = ModelDownloadCoordinator(port, coordinatorScope)
+            coordinator.enqueue(catalog("model-a"))
+            advanceUntilIdle()
+
+            coordinator.pause("model-a")
+            advanceUntilIdle()
+
+            assertNull(coordinator.state.value.activeTask)
+            assertTrue(coordinator.state.value.failedByModelId.isEmpty())
+            assertEquals("state=${coordinator.state.value}", 40, coordinator.state.value.pausedByModelId["model-a"]?.percentage)
+
+            coordinator.discardPaused("model-a")
+            advanceUntilIdle()
+
+            assertFalse("model-a" in coordinator.state.value.pausedByModelId)
+            assertEquals("model-a", port.lastDiscardedId)
+            coordinatorScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+
+    @Test
+    fun `failure on first model records categorized error without blocking queued model`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val completed = mutableListOf<String>()
+            val port = QueueFakeRecognitionPort { model, _, _ ->
+                if (model.id == "model-a") {
+                    throw LocalAsrDownloadException(LocalAsrDownloadErrorKind.INSUFFICIENT_STORAGE, "No space")
+                }
+                completed += model.id
+                installed(model.id)
+            }
+            val coordinatorScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + mainDispatcherRule.dispatcher,
+            )
+            val coordinator = ModelDownloadCoordinator(port, coordinatorScope)
+            coordinator.enqueue(catalog("model-a"))
+            coordinator.enqueue(catalog("model-b"))
+            advanceUntilIdle()
+
+            assertEquals("state=${coordinator.state.value}", listOf("model-b"), completed)
+            val failure = coordinator.state.value.failedByModelId["model-a"]
+            assertEquals(LocalAsrDownloadErrorKind.INSUFFICIENT_STORAGE, failure?.kind)
+            assertTrue(failure?.canRetry == true)
+            coordinatorScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+
+    @Test
+    fun `rate estimator computes speed and eta and classifies companions`() {
+        var now = 1_000L
+        val estimator = DownloadRateEstimator { now }
+
+        val first = estimator.sample(
+            LocalAsrDownloadProgress("m1", LocalAsrDownloadStage.DOWNLOADING, 1_000_000L, 10_000_000L),
+        )
+        assertNull(first.speedBytesPerSec)
+
+        now = 2_000L
+        val second = estimator.sample(
+            LocalAsrDownloadProgress("m1", LocalAsrDownloadStage.DOWNLOADING, 3_000_000L, 10_000_000L),
+        )
+        assertEquals(2_000_000L, second.speedBytesPerSec)
+        assertEquals(3L, second.etaSeconds)
+
+        val verifying = estimator.sample(
+            LocalAsrDownloadProgress("m1", LocalAsrDownloadStage.VERIFYING, 10_000_000L, 10_000_000L),
+        )
+        assertNull(verifying.speedBytesPerSec)
+
+        assertEquals(
+            DownloadComponentKind.VAD,
+            classifyComponent(
+                LocalAsrDownloadProgress("m1", LocalAsrDownloadStage.DOWNLOADING, 10, 20, "silero-v5-vad"),
+            ),
+        )
+        assertEquals(
+            DownloadComponentKind.PUNCTUATION,
+            classifyComponent(
+                LocalAsrDownloadProgress(
+                    "m1",
+                    LocalAsrDownloadStage.DOWNLOADING,
+                    10,
+                    20,
+                    "sherpa-onnx-punct-ct-transformer",
+                ),
+            ),
+        )
+    }
+
+    private fun catalog(id: String) = LocalAsrCatalogModel(
+        id = id,
+        displayName = id.uppercase(),
+        modelType = "sensevoice",
+        sizeLabel = "~200 MB",
+        estimatedSizeBytes = 200L * 1_024 * 1_024,
+        isRecommended = false,
+    )
+
+    private fun installed(id: String) = LocalAsrModel(
+        id = id,
+        displayName = id.uppercase(),
+        config = LocalSherpaConfig("/models/$id", 2, "sensevoice"),
+    )
+}
+
+private class QueueFakeRecognitionPort(
+    private val onCreateCancel: () -> LocalAsrDownloadCancelHandle = { LocalAsrDownloadCancelHandle {} },
+    private val onDownload: suspend (
+        LocalAsrCatalogModel,
+        LocalAsrDownloadCancelHandle?,
+        LocalAsrDownloadProgressListener,
+    ) -> LocalAsrModel,
+) : RecognitionSettingsPort {
+    private val state = MutableStateFlow(RecognitionSettings())
+    val interruptedById = mutableMapOf<String, InterruptedLocalAsrDownload>()
+    var lastDiscardedId: String? = null
+
+    override val settings: Flow<RecognitionSettings> = state
+    override suspend fun load(): RecognitionSettings = state.value
+    override suspend fun selectModel(slot: AsrSelectionSlot, selection: AsrModelSelection?) = Unit
+    override fun createDownloadCancelHandle(): LocalAsrDownloadCancelHandle = onCreateCancel()
+
+    override suspend fun downloadLocalModel(
+        model: LocalAsrCatalogModel,
+        progress: LocalAsrDownloadProgressListener,
+    ): LocalAsrModel = downloadLocalModel(model, null, progress)
+
+    override suspend fun downloadLocalModel(
+        model: LocalAsrCatalogModel,
+        cancelHandle: LocalAsrDownloadCancelHandle?,
+        progress: LocalAsrDownloadProgressListener,
+    ): LocalAsrModel = onDownload(model, cancelHandle, progress)
+
+    override suspend fun inspectInterruptedDownloads(
+        modelIds: List<String>,
+    ): Map<String, InterruptedLocalAsrDownload> =
+        interruptedById.filterKeys { it in modelIds }
+
+    override suspend fun discardInterruptedDownload(modelId: String): Boolean {
+        lastDiscardedId = modelId
+        return interruptedById.remove(modelId) != null
+    }
+
+    override suspend fun validateLocalModel(modelId: String): LocalAsrModelValidation =
+        LocalAsrModelValidation(modelId, true)
+
+    override suspend fun deleteLocalModel(modelId: String) = Unit
+}

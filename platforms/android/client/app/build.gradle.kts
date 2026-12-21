@@ -340,6 +340,7 @@ android {
         // The dynamic split list is verified against both generated APKs below.
         disable += setOf("ChromeOsAbiSupport", "GradleDependency")
         enable += setOf("MissingTranslation", "ExtraTranslation")
+        lintConfig = file("lint.xml")
         warningsAsErrors = true
     }
 

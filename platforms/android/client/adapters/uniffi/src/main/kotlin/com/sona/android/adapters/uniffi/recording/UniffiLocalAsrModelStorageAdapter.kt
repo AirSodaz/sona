@@ -1,6 +1,10 @@
 package com.sona.android.adapters.uniffi.recording
 
 import com.sona.android.application.recording.AsrMode
+import com.sona.android.application.recording.InterruptedLocalAsrDownload
+import com.sona.android.application.recording.LocalAsrDownloadCancelHandle
+import com.sona.android.application.recording.LocalAsrDownloadErrorKind
+import com.sona.android.application.recording.LocalAsrDownloadException
 import com.sona.android.application.recording.LocalAsrDownloadProgress
 import com.sona.android.application.recording.LocalAsrDownloadProgressListener
 import com.sona.android.application.recording.LocalAsrDownloadStage
@@ -16,51 +20,98 @@ import com.sona.android.application.settings.MirrorPreferences
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.sona_uniffi_bind.FfiDownloadCancelHandle
 import uniffi.sona_uniffi_bind.FfiGitHubMirrorStrategy
 import uniffi.sona_uniffi_bind.FfiHuggingFaceMirrorStrategy
 import uniffi.sona_uniffi_bind.FfiInstalledLocalAsrModel
+import uniffi.sona_uniffi_bind.FfiInterruptedDownloadInfo
 import uniffi.sona_uniffi_bind.FfiMirrorPreferences
 import uniffi.sona_uniffi_bind.FfiModelDownloadObserver
 import uniffi.sona_uniffi_bind.FfiModelDownloadProgress
 import uniffi.sona_uniffi_bind.FfiModelDownloadStage
+import uniffi.sona_uniffi_bind.SonaCoreBindingException
 import uniffi.sona_uniffi_bind.deleteLocalAsrModel
-import uniffi.sona_uniffi_bind.downloadLocalAsrModelWithMirrors
+import uniffi.sona_uniffi_bind.discardInterruptedLocalAsrDownload
+import uniffi.sona_uniffi_bind.downloadLocalAsrModelWithCancel
+import uniffi.sona_uniffi_bind.inspectInterruptedLocalAsrDownloads
+import uniffi.sona_uniffi_bind.listInstalledCompanionModelIds
 import uniffi.sona_uniffi_bind.listInstalledLocalAsrModels
 import uniffi.sona_uniffi_bind.validateLocalAsrModel
 
 internal interface UniffiLocalAsrModelStorageBindings {
     fun list(modelsDir: String, numThreads: UInt): List<FfiInstalledLocalAsrModel>
 
+    fun createCancelHandle(): LocalAsrDownloadCancelHandle = LocalAsrDownloadCancelHandle {}
+
     suspend fun download(
         modelId: String,
         modelsDir: String,
         numThreads: UInt,
         mirrorPreferences: MirrorPreferences,
+        cancelHandle: LocalAsrDownloadCancelHandle?,
         observer: FfiModelDownloadObserver,
     ): FfiInstalledLocalAsrModel
+
+    fun inspectInterrupted(
+        modelsDir: String,
+        modelIds: List<String>,
+    ): List<FfiInterruptedDownloadInfo> = emptyList()
+
+    fun discardInterrupted(modelId: String, modelsDir: String): Boolean = false
+
+    fun listInstalledCompanions(modelsDir: String): List<String> = emptyList()
 
     suspend fun validate(modelId: String, modelsDir: String): Boolean
 
     fun delete(modelId: String, modelsDir: String)
 }
 
+private class UniffiCancelHandleWrapper(
+    val native: FfiDownloadCancelHandle,
+) : LocalAsrDownloadCancelHandle {
+    override fun cancel() {
+        native.cancel()
+    }
+}
+
 internal object GeneratedUniffiLocalAsrModelStorageBindings : UniffiLocalAsrModelStorageBindings {
     override fun list(modelsDir: String, numThreads: UInt): List<FfiInstalledLocalAsrModel> =
         listInstalledLocalAsrModels(modelsDir, numThreads)
+
+    override fun createCancelHandle(): LocalAsrDownloadCancelHandle =
+        UniffiCancelHandleWrapper(FfiDownloadCancelHandle())
 
     override suspend fun download(
         modelId: String,
         modelsDir: String,
         numThreads: UInt,
         mirrorPreferences: MirrorPreferences,
+        cancelHandle: LocalAsrDownloadCancelHandle?,
         observer: FfiModelDownloadObserver,
-    ): FfiInstalledLocalAsrModel = downloadLocalAsrModelWithMirrors(
-        modelId = modelId,
-        modelsDir = modelsDir,
-        numThreads = numThreads,
-        mirrorPreferences = mirrorPreferences.toFfi(),
-        observer = observer,
-    )
+    ): FfiInstalledLocalAsrModel {
+        val nativeHandle = (cancelHandle as? UniffiCancelHandleWrapper)?.native
+            ?: FfiDownloadCancelHandle()
+        return downloadLocalAsrModelWithCancel(
+            modelId = modelId,
+            modelsDir = modelsDir,
+            numThreads = numThreads,
+            mirrorPreferences = mirrorPreferences.toFfi(),
+            cancelHandle = nativeHandle,
+            observer = observer,
+        )
+    }
+
+    override fun inspectInterrupted(
+        modelsDir: String,
+        modelIds: List<String>,
+    ): List<FfiInterruptedDownloadInfo> =
+        inspectInterruptedLocalAsrDownloads(modelsDir, modelIds)
+
+    override fun discardInterrupted(modelId: String, modelsDir: String): Boolean =
+        discardInterruptedLocalAsrDownload(modelId, modelsDir)
+
+    override fun listInstalledCompanions(modelsDir: String): List<String> =
+        listInstalledCompanionModelIds(modelsDir)
 
     override suspend fun validate(modelId: String, modelsDir: String): Boolean =
         validateLocalAsrModel(modelId, modelsDir)
@@ -101,11 +152,14 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         bindings.list(modelsDir, numThreads.toBindingThreads())
             .map { it.toApplication(sourceNamesById) }
 
+    override fun createDownloadCancelHandle(): LocalAsrDownloadCancelHandle =
+        bindings.createCancelHandle()
+
     override suspend fun downloadModel(
         modelId: String,
         numThreads: Int,
         progress: LocalAsrDownloadProgressListener,
-    ): LocalAsrModel = downloadModel(modelId, numThreads, MirrorPreferences(), progress)
+    ): LocalAsrModel = downloadModel(modelId, numThreads, MirrorPreferences(), null, progress)
 
     override suspend fun downloadModel(
         modelId: String,
@@ -116,6 +170,7 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         modelId = modelId,
         numThreads = numThreads,
         mirrorPreferences = mirror.toMirrorPreferences(),
+        cancelHandle = null,
         progress = progress,
     )
 
@@ -124,19 +179,56 @@ class UniffiLocalAsrModelStorageAdapter internal constructor(
         numThreads: Int,
         mirrorPreferences: MirrorPreferences,
         progress: LocalAsrDownloadProgressListener,
+    ): LocalAsrModel = downloadModel(
+        modelId = modelId,
+        numThreads = numThreads,
+        mirrorPreferences = mirrorPreferences,
+        cancelHandle = null,
+        progress = progress,
+    )
+
+    override suspend fun downloadModel(
+        modelId: String,
+        numThreads: Int,
+        mirrorPreferences: MirrorPreferences,
+        cancelHandle: LocalAsrDownloadCancelHandle?,
+        progress: LocalAsrDownloadProgressListener,
     ): LocalAsrModel = withContext(ioDispatcher) {
-        bindings.download(
-            modelId = modelId,
-            modelsDir = modelsDir,
-            numThreads = numThreads.toBindingThreads(),
-            mirrorPreferences = mirrorPreferences,
-            observer = object : FfiModelDownloadObserver {
-                override fun onProgress(event: FfiModelDownloadProgress) {
-                    progress.onProgress(event.toApplication())
-                }
-            },
-        ).toApplication(sourceNamesById)
+        try {
+            bindings.download(
+                modelId = modelId,
+                modelsDir = modelsDir,
+                numThreads = numThreads.toBindingThreads(),
+                mirrorPreferences = mirrorPreferences,
+                cancelHandle = cancelHandle,
+                observer = object : FfiModelDownloadObserver {
+                    override fun onProgress(event: FfiModelDownloadProgress) {
+                        progress.onProgress(event.toApplication())
+                    }
+                },
+            ).toApplication(sourceNamesById)
+        } catch (error: SonaCoreBindingException.ModelDownload) {
+            throw error.toDownloadException()
+        }
     }
+
+    override suspend fun inspectInterruptedDownloads(
+        modelIds: List<String>,
+    ): Map<String, InterruptedLocalAsrDownload> = withContext(ioDispatcher) {
+        if (modelIds.isEmpty()) return@withContext emptyMap()
+        bindings.inspectInterrupted(modelsDir, modelIds)
+            .associate { info -> info.modelId to info.toApplication() }
+    }
+
+    override suspend fun discardInterruptedDownload(modelId: String): Boolean =
+        withContext(ioDispatcher) {
+            bindings.discardInterrupted(modelId, modelsDir)
+        }
+
+    override suspend fun listInstalledCompanionModelIds(): Set<String> =
+        withContext(ioDispatcher) {
+            bindings.listInstalledCompanions(modelsDir).toSet()
+        }
 
     override suspend fun validateModel(modelId: String): Boolean = withContext(ioDispatcher) {
         bindings.validate(modelId, modelsDir)
@@ -205,7 +297,32 @@ internal fun FfiModelDownloadProgress.toApplication(): LocalAsrDownloadProgress 
         },
         downloadedBytes = downloadedBytes.toLongSaturated(),
         totalBytes = totalBytes.toLongSaturated(),
+        componentModelId = componentModelId,
     )
+
+internal fun FfiInterruptedDownloadInfo.toApplication(): InterruptedLocalAsrDownload =
+    InterruptedLocalAsrDownload(
+        modelId = modelId,
+        downloadedBytes = downloadedBytes.toLongSaturated(),
+        totalBytes = totalBytes?.toLongSaturated(),
+        percentage = percentage?.toInt(),
+    )
+
+internal fun SonaCoreBindingException.ModelDownload.toDownloadException(): LocalAsrDownloadException {
+    val kind = when (code.lowercase()) {
+        "cancelled" -> LocalAsrDownloadErrorKind.CANCELLED
+        "metered_blocked" -> LocalAsrDownloadErrorKind.METERED_BLOCKED
+        "network" -> LocalAsrDownloadErrorKind.NETWORK
+        "hash_mismatch" -> LocalAsrDownloadErrorKind.HASH_MISMATCH
+        "filesystem" -> LocalAsrDownloadErrorKind.FILESYSTEM
+        else -> LocalAsrDownloadErrorKind.UNKNOWN
+    }
+    return LocalAsrDownloadException(
+        kind = kind,
+        message = reason.ifBlank { code },
+        cause = this,
+    )
+}
 
 private fun Int.toBindingThreads(): UInt {
     require(this in 1..8) { "Model thread count must be between 1 and 8." }

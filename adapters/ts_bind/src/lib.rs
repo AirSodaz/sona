@@ -100,7 +100,8 @@ pub use sona_core::models::preset_models::{
     ModelCatalogPathMatchToken, ModelCatalogRestoreDefaults, ModelCatalogSection,
     ModelCatalogSectionType, ModelCatalogSelectedIds, ModelCatalogSelectionOptions,
     ModelCatalogSnapshot, ModelDependencyConfigKey, ModelDependencyRequest, ModelEngine,
-    ModelRules, ModelSelectionOption, ModelSelectionPaths, TimestampSupportHint,
+    ModelLabel, ModelRatings, ModelRules, ModelSelectionOption, ModelSelectionPaths,
+    TimestampSupportHint,
 };
 pub use sona_core::network::{
     GitHubMirrorStrategy, HuggingFaceMirrorStrategy, MeteredDownloadPolicy, MirrorPreferences,
@@ -765,6 +766,8 @@ pub fn desktop_types() -> specta::Types {
         .register::<ExportTranscriptFileRequest>()
         .register::<ExportTranscriptFileResult>()
         .register::<TimestampSupportHint>()
+        .register::<ModelRatings>()
+        .register::<ModelLabel>()
         .register::<ModelRules>()
         .register::<ModelCatalogSnapshot>()
         .register::<ModelCatalogModel>()
@@ -1077,6 +1080,8 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "ExportTranscriptFileRequest",
     "ExportTranscriptFileResult",
     "TimestampSupportHint",
+    "ModelRatings",
+    "ModelLabel",
     "ModelRules",
     "ModelCatalogSnapshot",
     "ModelCatalogModel",
@@ -1370,6 +1375,8 @@ mod tests {
             "ExportTranscriptFileRequest",
             "ExportTranscriptFileResult",
             "TimestampSupportHint",
+            "ModelRatings",
+            "ModelLabel",
             "ModelRules",
             "ModelCatalogSnapshot",
             "ModelCatalogModel",

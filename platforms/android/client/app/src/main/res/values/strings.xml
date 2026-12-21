@@ -229,8 +229,6 @@
     <string name="local_runtime_unavailable">Unavailable</string>
     <string name="local_model_not_installed">No local model installed</string>
     <string name="local_model_installed_heading">Installed models</string>
-    <string name="local_model_catalog_heading">Download models</string>
-    <string name="local_model_details">%1$s - %2$s</string>
     <string name="local_model_operation_failed">The model operation could not be completed.</string>
     <string name="local_model_downloaded">Installed</string>
     <string name="local_model_downloading">Downloading</string>
@@ -865,7 +863,6 @@
     <string name="local_model_mode_all">All</string>
     <string name="local_model_mode_streaming">Live</string>
     <string name="local_model_mode_batch">File</string>
-    <string name="local_model_browse_catalog">Browse models</string>
     <string name="local_model_empty_mode_filter">No models match this mode.</string>
     <string name="local_model_device_cpu" tools:ignore="PluralsCandidate">%1$d cores</string>
     <string name="local_model_device_ram">%1$s RAM</string>
@@ -1024,4 +1021,82 @@
     <string name="batch_summary_action">Generate missing summaries</string>
     <string name="batch_summary_confirm">Selected: %1$d. Send transcripts without summaries to the configured AI service one at a time using “%2$s”? Existing summaries and notes will be skipped. Charges may apply.</string>
     <string name="batch_summary_progress">Summaries %1$d/%2$d · Saved: %3$d · Skipped: %4$d · Failed: %5$d</string>
+    <string name="local_model_desc_sensevoice">Developed by Alibaba FunASR. A fast, multi-lingual model supporting Chinese, English, Japanese, Korean, and Cantonese. Includes built-in punctuation and formatting.</string>
+    <string name="local_model_desc_moonshine">Developed by Useful Sensors. A lightweight, ultra-fast on-device ASR model optimized for edge devices and real-time speech transcription.</string>
+    <string name="local_model_desc_paraformer">Developed by Alibaba FunASR. A robust streaming model optimized for Chinese, Cantonese, and English mixed-language recognition.</string>
+    <string name="local_model_desc_dolphin">Developed by Dataocean AI and Tsinghua University. A multilingual, multitask ASR model supporting 40 Eastern languages and 22 Chinese dialects.</string>
+    <string name="local_model_desc_parakeet_tdt">Developed by NVIDIA. A high-performance multilingual ASR model based on FastConformer and Token-and-Duration Transducer (TDT), featuring ultra-fast batch transcription and built-in punctuation for 25 European languages.</string>
+    <string name="local_model_desc_qwen3_asr">Developed by Alibaba Qwen. A local Qwen3-based ASR model for high-quality transcription.</string>
+    <string name="local_model_desc_funasr_nano">Developed by Alibaba FunASR. A large and highly accurate local model, supporting multiple dialects and complex transcription tasks.</string>
+    <string name="local_model_desc_x_asr">Developed by SJTU and partners. A bilingual Chinese-English streaming ASR model based on the Zipformer-Transducer architecture with built-in punctuation and low latency.</string>
+    <string name="local_model_desc_omnilingual_asr">Developed by Meta AI (FAIR). A massive multilingual ASR model supporting over 1,600 languages based on Wav2Vec 2.0 and CTC architecture for fast offline transcription.</string>
+    <string name="local_model_rating_accuracy">Accuracy</string>
+    <string name="local_model_rating_speed">Speed</string>
+    <string name="local_model_rating_a11y" tools:ignore="PluralsCandidate">%1$s %2$d out of 5</string>
+    <string name="local_model_tag_accurate">Accurate</string>
+    <string name="local_model_tag_lite">Lite</string>
+    <string name="local_model_tag_all">All tags</string>
+    <string name="local_model_available_heading">Available models</string>
+    <string name="local_model_downloads_heading">Downloads</string>
+    <string name="local_model_manage_queue">Manage queue</string>
+    <string name="local_model_queue_title">Download queue</string>
+    <string name="local_model_queue_empty">No active, queued, paused, or failed downloads.</string>
+    <string name="local_model_queue_more_waiting" tools:ignore="PluralsCandidate">%1$d more queued · Manage</string>
+    <string name="local_model_status_not_installed">Not installed</string>
+    <string name="local_model_status_queued">Queued</string>
+    <string name="local_model_status_paused">Paused</string>
+    <string name="local_model_status_paused_percent">Paused (%1$d%%)</string>
+    <string name="local_model_status_failed">Download failed</string>
+    <string name="local_model_action_pause">Pause</string>
+    <string name="local_model_action_pause_all">Pause all</string>
+    <string name="local_model_action_resume">Resume</string>
+    <string name="local_model_action_retry">Retry</string>
+    <string name="local_model_action_discard">Discard partial</string>
+    <string name="local_model_action_clear_failed">Clear failed</string>
+    <string name="local_model_action_remove_queue">Remove</string>
+    <string name="local_model_stage_companion_vad">Downloading VAD companion</string>
+    <string name="local_model_stage_companion_punct">Downloading punctuation companion</string>
+    <string name="local_model_notification_title_with_queue" tools:ignore="PluralsCandidate">%1$s (+%2$d queued)</string>
+    <string name="local_model_eta_seconds">%1$ds left</string>
+    <string name="local_model_eta_minutes">%1$dm left</string>
+    <string name="local_model_eta_minutes_seconds">%1$dm %2$ds left</string>
+    <string name="local_model_eta_hours_minutes">%1$dh %2$dm left</string>
+    <string name="local_model_error_network">Network error. Check your connection or mirror settings and retry.</string>
+    <string name="local_model_error_storage">Not enough free storage on this device to download and extract this model.</string>
+    <string name="local_model_error_hash">File integrity check failed. Discard partial data or retry.</string>
+    <string name="local_model_error_metered">Blocked by metered network download policy.</string>
+    <string name="local_model_error_unsupported">This device does not support local speech recognition.</string>
+    <string name="local_model_error_filesystem">Could not write model files to device storage.</string>
+    <string name="local_model_detail_languages_heading">Supported languages</string>
+    <string name="local_model_detail_specs_heading">Specifications &amp; dependencies</string>
+    <string name="local_model_detail_actions_heading">Defaults &amp; management</string>
+    <string name="local_model_detail_show_all_languages" tools:ignore="PluralsCandidate">Show all %1$d languages</string>
+    <string name="local_model_detail_show_less_languages">Show fewer</string>
+    <string name="local_model_detail_engine">Engine</string>
+    <string name="local_model_detail_architecture">Architecture</string>
+    <string name="local_model_detail_size">Size</string>
+    <string name="local_model_detail_timestamps">Timestamps</string>
+    <string name="local_model_detail_timestamp_token">Word / token level</string>
+    <string name="local_model_detail_timestamp_segment">Segment level</string>
+    <string name="local_model_detail_lang_mode_selectable">Selectable language or auto-detect</string>
+    <string name="local_model_detail_lang_mode_auto">Automatic language detection</string>
+    <string name="local_model_detail_lang_mode_fixed">Fixed language</string>
+    <string name="local_model_detail_companion_vad">VAD (Voice Activity Detection)</string>
+    <string name="local_model_detail_companion_punct">Punctuation restoration</string>
+    <string name="local_model_detail_companion_ready">Installed</string>
+    <string name="local_model_detail_companion_auto">Auto-downloaded with model</string>
+    <string name="local_model_detail_companion_none">Built-in (no extra companion needed)</string>
+    <string name="local_model_detail_download_with_size">Download model (%1$s)</string>
+    <string name="local_model_detail_paused_bytes">Downloaded %1$s · Resumable</string>
+    <string name="local_model_filter_title">Filter &amp; search models</string>
+    <string name="local_model_filter_action">Filter and search</string>
+    <string name="local_model_filter_search_placeholder">Search by name or language…</string>
+    <string name="local_model_filter_mode_label">Mode</string>
+    <string name="local_model_filter_tag_label">Characteristics</string>
+    <string name="local_model_filter_reset">Reset</string>
+    <string name="local_model_filter_apply">Done</string>
+    <string name="local_model_filter_active_summary" tools:ignore="PluralsCandidate">Filtered (%1$d shown)</string>
+    <string name="local_model_filter_empty">No models match the current search or filters.</string>
+    <string name="local_model_default_live_badge">Live default</string>
+    <string name="local_model_default_batch_badge">File default</string>
 </resources>

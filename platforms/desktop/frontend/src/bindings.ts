@@ -3260,6 +3260,8 @@ export type ModelCatalogModel_Deserialize = {
 	isArchive: boolean,
 	filename?: string | null,
 	engine: ModelEngine,
+	ratings?: ModelRatings_Deserialize | null,
+	labels?: ModelLabel[],
 	rules: ModelRules_Deserialize,
 	groupId?: string | null,
 	versionLabel?: string | null,
@@ -3287,6 +3289,8 @@ export type ModelCatalogModel_Serialize = {
 	isArchive: boolean,
 	filename?: string,
 	engine: ModelEngine,
+	ratings?: ModelRatings_Serialize,
+	labels?: ModelLabel[],
 	rules: ModelRules_Serialize,
 	groupId?: string,
 	versionLabel?: string,
@@ -3454,6 +3458,9 @@ export type ModelFileConfig_Serialize = {
 	vocab: string | null,
 };
 
+/**  Curated family-level marks shown as tags and used by label filters. */
+export type ModelLabel = "accurate" | "lite";
+
 export type ModelMemoryPurgeResult = ModelMemoryPurgeResult_Serialize | ModelMemoryPurgeResult_Deserialize;
 
 export type ModelMemoryPurgeResult_Deserialize = {
@@ -3502,6 +3509,21 @@ export type ModelMemorySnapshot_Serialize = {
 	 */
 	hostRuntimeRamMb: number | null,
 	loadedModels: LoadedModelMemoryEntry_Serialize[],
+};
+
+/**  Curated 1-5 quality hints rendered on model cards across desktop and mobile. */
+export type ModelRatings = ModelRatings_Serialize | ModelRatings_Deserialize;
+
+/**  Curated 1-5 quality hints rendered on model cards across desktop and mobile. */
+export type ModelRatings_Deserialize = {
+	accuracy?: number | null,
+	speed?: number | null,
+};
+
+/**  Curated 1-5 quality hints rendered on model cards across desktop and mobile. */
+export type ModelRatings_Serialize = {
+	accuracy?: number,
+	speed?: number,
 };
 
 export type ModelRuleInput = {

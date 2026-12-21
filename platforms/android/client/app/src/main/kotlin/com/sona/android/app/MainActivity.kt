@@ -167,12 +167,12 @@ class MainActivity : AppCompatActivity() {
             )
             val recognitionSettingsViewModel: RecognitionSettingsViewModel = viewModel(
                 factory = RecognitionSettingsViewModel.factory(
-                    container.recognitionSettings,
-                    container.recognitionModelCatalog,
-                    container.recognitionDeviceCapabilities,
-                    AndroidModelDownloadNotificationManager(applicationContext),
-                    container.generalSettings,
-                    container.networkStatus,
+                    settingsPort = container.recognitionSettings,
+                    catalogPort = container.recognitionModelCatalog,
+                    deviceCapabilitiesPort = container.recognitionDeviceCapabilities,
+                    downloadCoordinator = container.modelDownloadCoordinator,
+                    generalSettings = container.generalSettings,
+                    networkStatus = container.networkStatus,
                 ),
             )
             val syncSettingsViewModel: SyncSettingsViewModel = viewModel(

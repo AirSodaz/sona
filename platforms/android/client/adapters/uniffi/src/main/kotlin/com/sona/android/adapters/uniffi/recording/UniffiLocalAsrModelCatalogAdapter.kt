@@ -1,23 +1,32 @@
 package com.sona.android.adapters.uniffi.recording
 
+import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.LanguageMode
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrModelCatalogPort
+import com.sona.android.application.recording.LocalAsrModelLabel
+import com.sona.android.application.recording.LocalAsrModelRatings
+import com.sona.android.application.recording.LocalAsrModelRules
+import com.sona.android.application.recording.LocalAsrTimestampHint
 import com.sona.android.application.recording.LocalSherpaConfig
-import com.sona.android.application.recording.AsrMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiLanguageMode
+import uniffi.sona_uniffi_bind.FfiModelLabel
+import uniffi.sona_uniffi_bind.FfiModelRatings
+import uniffi.sona_uniffi_bind.FfiModelRules
 import uniffi.sona_uniffi_bind.FfiPresetModel
+import uniffi.sona_uniffi_bind.FfiTimestampSupportHint
 import uniffi.sona_uniffi_bind.presetModels
 
 class UniffiLocalAsrModelCatalogAdapter(
     private val modelSources: AndroidModelSourceRepository = AndroidModelSourceRepository(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val presetModelsProvider: () -> List<FfiPresetModel> = ::presetModels,
 ) : LocalAsrModelCatalogPort {
     override suspend fun loadModels(): List<LocalAsrCatalogModel> = withContext(ioDispatcher) {
-        val presets = presetModels().associateBy { it.id }
+        val presets = presetModelsProvider().associateBy { it.id }
         val sources = modelSources.loadSources()
         sources.mapNotNull { source ->
             val preset = presets[source.id]
@@ -29,20 +38,32 @@ class UniffiLocalAsrModelCatalogAdapter(
         }.filter { it.supportedModes.isNotEmpty() }
     }
 
-    private fun FfiPresetModel.toApplication(source: AndroidModelSource? = null): LocalAsrCatalogModel =
-        LocalAsrCatalogModel(
+    private fun FfiPresetModel.toApplication(source: AndroidModelSource? = null): LocalAsrCatalogModel {
+        val resolvedSizeLabel = size.ifBlank { source?.size.orEmpty() }
+        val exactBytes = artifacts.mapNotNull { artifact ->
+            artifact.sizeBytes?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong()
+        }.takeIf { it.isNotEmpty() }?.sum()
+        val resolvedLanguages = if (languages.isNotEmpty()) {
+            languages
+        } else {
+            source?.languages.orEmpty()
+        }
+        val fallbackName = sanitizeLocalModelDisplayName(
+            listOfNotNull(name, versionLabel).distinct().joinToString(" "),
+        )
+        return LocalAsrCatalogModel(
             id = id,
-            displayName = source?.name?.ifBlank { null }
-                ?: listOfNotNull(name, versionLabel).distinct().joinToString(" "),
+            displayName = source?.name?.ifBlank { null } ?: fallbackName.ifBlank { name },
             modelType = modelType,
-            languages = if (source != null && source.languages.isNotEmpty()) source.languages else languages,
+            languages = resolvedLanguages,
             languageMode = languageMode.toApplication(),
-            sizeLabel = if (source != null && source.size.isNotBlank()) source.size else size,
-            estimatedSizeBytes = parseSizeBytes(if (source != null && source.size.isNotBlank()) source.size else size),
+            sizeLabel = resolvedSizeLabel,
+            estimatedSizeBytes = exactBytes ?: parseSizeBytes(resolvedSizeLabel),
             isRecommended = source?.isRecommended ?: isRecommended,
             supportedModes = modes.mapNotNullTo(mutableSetOf()) {
                 when (it) {
                     "streaming" -> AsrMode.STREAMING
+                    "live" -> AsrMode.STREAMING
                     "batch" -> AsrMode.BATCH
                     else -> null
                 }
@@ -52,7 +73,17 @@ class UniffiLocalAsrModelCatalogAdapter(
                 numThreads = 2,
                 modelType = modelType,
             ),
+            versionLabel = versionLabel,
+            groupId = groupId,
+            engine = engine.ifBlank { "sherpa-onnx" },
+            descriptionKey = description,
+            fallbackDescription = source?.description,
+            ratings = ratings?.toApplication(),
+            labels = labels.mapTo(mutableSetOf()) { it.toApplication() },
+            rules = rules.toApplication(),
+            exactSizeBytes = exactBytes,
         )
+    }
 
     private fun AndroidModelSource.toApplication(): LocalAsrCatalogModel =
         LocalAsrCatalogModel(
@@ -72,6 +103,7 @@ class UniffiLocalAsrModelCatalogAdapter(
             supportedModes = modes.mapNotNullTo(mutableSetOf()) {
                 when (it) {
                     "streaming" -> AsrMode.STREAMING
+                    "live" -> AsrMode.STREAMING
                     "batch" -> AsrMode.BATCH
                     else -> null
                 }
@@ -81,6 +113,7 @@ class UniffiLocalAsrModelCatalogAdapter(
                 numThreads = 2,
                 modelType = modelType,
             ),
+            fallbackDescription = description,
         )
 }
 
@@ -103,3 +136,25 @@ private fun FfiLanguageMode.toApplication(): LanguageMode = when (this) {
     FfiLanguageMode.FIXED -> LanguageMode.FIXED
     FfiLanguageMode.NONE -> LanguageMode.NONE
 }
+
+private fun FfiModelRatings.toApplication(): LocalAsrModelRatings = LocalAsrModelRatings(
+    accuracy = accuracy?.toInt(),
+    speed = speed?.toInt(),
+)
+
+private fun FfiModelLabel.toApplication(): LocalAsrModelLabel = when (this) {
+    FfiModelLabel.ACCURATE -> LocalAsrModelLabel.ACCURATE
+    FfiModelLabel.LITE -> LocalAsrModelLabel.LITE
+}
+
+private fun FfiModelRules.toApplication(): LocalAsrModelRules = LocalAsrModelRules(
+    requiresVad = requiresVad,
+    requiresPunctuation = requiresPunctuation,
+    timestampSupportHint = timestampSupportHint?.let {
+        when (it) {
+            FfiTimestampSupportHint.TOKEN -> LocalAsrTimestampHint.TOKEN
+            FfiTimestampSupportHint.SEGMENT -> LocalAsrTimestampHint.SEGMENT
+            FfiTimestampSupportHint.UNKNOWN -> LocalAsrTimestampHint.UNKNOWN
+        }
+    },
+)

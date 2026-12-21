@@ -84,6 +84,15 @@ function normalizeCatalogModel(model: CoreModelCatalogModel): ModelCatalogModel 
     isArchive: model.isArchive,
     ...(filename === undefined ? {} : { filename }),
     engine: model.engine,
+    ...(model.ratings
+      ? {
+          ratings: {
+            ...(model.ratings.accuracy != null ? { accuracy: model.ratings.accuracy } : {}),
+            ...(model.ratings.speed != null ? { speed: model.ratings.speed } : {}),
+          },
+        }
+      : {}),
+    ...(model.labels && model.labels.length > 0 ? { labels: model.labels } : {}),
     rules: normalizeModelRules(model.rules),
     ...(groupId === undefined ? {} : { groupId }),
     ...(versionLabel === undefined ? {} : { versionLabel }),

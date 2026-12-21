@@ -2,15 +2,17 @@ use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::mapper::{
-    self, FfiInstalledLocalAsrModel, FfiMirrorPreferences, FfiModelCatalogSelectedIds,
-    FfiModelCatalogSnapshot, FfiModelSelectionPaths, FfiPresetModel, FfiResolvedModelDownload,
-    mirror_preferences_from_ffi,
+    self, FfiInstalledLocalAsrModel, FfiInterruptedDownloadInfo, FfiMirrorPreferences,
+    FfiModelCatalogSelectedIds, FfiModelCatalogSnapshot, FfiModelSelectionPaths, FfiPresetModel,
+    FfiResolvedModelDownload, mirror_preferences_from_ffi,
 };
 use crate::{SonaCoreBindingError, SonaCoreBindingResult};
 use sona_core::models::downloads::{
-    required_companion_models, resolve_model_download as core_resolve_model_download,
+    clean_interrupted_download, inspect_interrupted_download, required_companion_models,
+    resolve_model_download as core_resolve_model_download,
 };
 use sona_core::models::preset_models::{
     DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID,
@@ -43,6 +45,39 @@ pub struct FfiModelDownloadProgress {
 #[uniffi::export(foreign)]
 pub trait FfiModelDownloadObserver: Send + Sync {
     fn on_progress(&self, event: FfiModelDownloadProgress);
+}
+
+#[derive(uniffi::Object)]
+pub struct FfiDownloadCancelHandle {
+    notify: Arc<tokio::sync::Notify>,
+    cancelled: AtomicBool,
+}
+
+impl Default for FfiDownloadCancelHandle {
+    fn default() -> Self {
+        Self {
+            notify: Arc::new(tokio::sync::Notify::new()),
+            cancelled: AtomicBool::new(false),
+        }
+    }
+}
+
+#[uniffi::export]
+impl FfiDownloadCancelHandle {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+        self.notify.notify_one();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
 }
 
 pub(crate) fn default_vad_model_id() -> String {
@@ -152,8 +187,15 @@ pub(crate) async fn download_local_asr_model_with_mirror(
         .map(parse_download_mirror)
         .map(|strategy| MirrorPreferences::from_legacy_mirror(strategy.as_str()))
         .unwrap_or_default();
-    download_local_asr_model_with_options(model_id, models_dir, num_threads, mirror_prefs, observer)
-        .await
+    download_local_asr_model_with_options(
+        model_id,
+        models_dir,
+        num_threads,
+        mirror_prefs,
+        FfiDownloadCancelHandle::new(),
+        observer,
+    )
+    .await
 }
 
 pub(crate) async fn download_local_asr_model_with_mirrors(
@@ -163,10 +205,36 @@ pub(crate) async fn download_local_asr_model_with_mirrors(
     mirror_preferences: FfiMirrorPreferences,
     observer: Arc<dyn FfiModelDownloadObserver>,
 ) -> SonaCoreBindingResult<FfiInstalledLocalAsrModel> {
+    download_local_asr_model_with_cancel(
+        model_id,
+        models_dir,
+        num_threads,
+        mirror_preferences,
+        FfiDownloadCancelHandle::new(),
+        observer,
+    )
+    .await
+}
+
+pub(crate) async fn download_local_asr_model_with_cancel(
+    model_id: String,
+    models_dir: String,
+    num_threads: u32,
+    mirror_preferences: FfiMirrorPreferences,
+    cancel_handle: Arc<FfiDownloadCancelHandle>,
+    observer: Arc<dyn FfiModelDownloadObserver>,
+) -> SonaCoreBindingResult<FfiInstalledLocalAsrModel> {
     let mirror_prefs = mirror_preferences_from_ffi(mirror_preferences)
         .map_err(|reason| invalid_model_input(&reason))?;
-    download_local_asr_model_with_options(model_id, models_dir, num_threads, mirror_prefs, observer)
-        .await
+    download_local_asr_model_with_options(
+        model_id,
+        models_dir,
+        num_threads,
+        mirror_prefs,
+        cancel_handle,
+        observer,
+    )
+    .await
 }
 
 async fn download_local_asr_model_with_options(
@@ -174,16 +242,37 @@ async fn download_local_asr_model_with_options(
     models_dir: String,
     num_threads: u32,
     mirror_prefs: MirrorPreferences,
+    cancel_handle: Arc<FfiDownloadCancelHandle>,
     observer: Arc<dyn FfiModelDownloadObserver>,
 ) -> SonaCoreBindingResult<FfiInstalledLocalAsrModel> {
     validate_model_arguments(&models_dir, num_threads)?;
+    if cancel_handle.is_cancelled() {
+        return Err(map_download_error(DownloadError::Cancelled));
+    }
     let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
     require_recognition_model(&resolved)?;
 
-    ensure_downloaded(&model_id, &resolved, &mirror_prefs, observer.clone()).await?;
+    ensure_downloaded(
+        &model_id,
+        &resolved,
+        &mirror_prefs,
+        cancel_handle.clone(),
+        observer.clone(),
+    )
+    .await?;
     for companion_id in companion_model_ids(&resolved) {
+        if cancel_handle.is_cancelled() {
+            return Err(map_download_error(DownloadError::Cancelled));
+        }
         let companion = resolve_download(&companion_id, Path::new(&models_dir))?;
-        ensure_downloaded(&model_id, &companion, &mirror_prefs, observer.clone()).await?;
+        ensure_downloaded(
+            &model_id,
+            &companion,
+            &mirror_prefs,
+            cancel_handle.clone(),
+            observer.clone(),
+        )
+        .await?;
     }
 
     if !model_bundle_is_complete(&resolved) {
@@ -194,6 +283,68 @@ async fn download_local_asr_model_with_options(
     }
 
     installed_model_to_ffi(&resolved, num_threads)
+}
+
+pub(crate) fn inspect_interrupted_local_asr_downloads(
+    models_dir: String,
+    model_ids: Vec<String>,
+) -> SonaCoreBindingResult<Vec<FfiInterruptedDownloadInfo>> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let dir = Path::new(&models_dir);
+    let mut results = Vec::new();
+    for model_id in model_ids {
+        let Ok(resolved) = core_resolve_model_download(&model_id, dir) else {
+            continue;
+        };
+        if model_bundle_is_complete(&resolved) {
+            continue;
+        }
+        if let Some(info) = inspect_interrupted_download(dir, &model_id) {
+            results.push(mapper::interrupted_download_info_to_ffi(info));
+            continue;
+        }
+        for companion_id in companion_model_ids(&resolved) {
+            if let Some(mut info) = inspect_interrupted_download(dir, &companion_id) {
+                info.model_id = model_id.clone();
+                results.push(mapper::interrupted_download_info_to_ffi(info));
+                break;
+            }
+        }
+    }
+    Ok(results)
+}
+
+pub(crate) fn discard_interrupted_local_asr_download(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
+    require_recognition_model(&resolved)?;
+    clean_interrupted_download(Path::new(&models_dir), &model_id)
+        .map_err(|error| map_download_error(DownloadError::Io(error)))
+}
+
+pub(crate) fn list_installed_companion_model_ids(
+    models_dir: String,
+) -> SonaCoreBindingResult<Vec<String>> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let dir = Path::new(&models_dir);
+    let mut installed = Vec::new();
+    for companion_id in [DEFAULT_SILERO_VAD_MODEL_ID, DEFAULT_PUNCTUATION_MODEL_ID] {
+        if core_resolve_model_download(companion_id, dir)
+            .is_ok_and(|resolved| model_install_is_complete(&resolved))
+        {
+            installed.push(companion_id.to_string());
+        }
+    }
+    Ok(installed)
 }
 
 pub(crate) async fn validate_local_asr_model(
@@ -349,8 +500,12 @@ async fn ensure_downloaded(
     requested_model_id: &str,
     resolved: &sona_core::models::downloads::ResolvedModelDownload,
     mirror_prefs: &MirrorPreferences,
+    cancel_handle: Arc<FfiDownloadCancelHandle>,
     observer: Arc<dyn FfiModelDownloadObserver>,
 ) -> SonaCoreBindingResult<()> {
+    if cancel_handle.is_cancelled() {
+        return Err(map_download_error(DownloadError::Cancelled));
+    }
     if model_install_is_valid(resolved)
         .await
         .map_err(map_download_error)?
@@ -363,7 +518,7 @@ async fn ensure_downloaded(
     let proxy = global_network_proxy_config();
     download_model_with_options(
         resolved,
-        Arc::new(tokio::sync::Notify::new()),
+        cancel_handle.notify.clone(),
         mirror_prefs,
         &proxy,
         move |progress| {
@@ -528,5 +683,81 @@ mod tests {
         .unwrap();
         assert!(!primary.install_path.exists());
         assert!(vad.install_path.exists());
+    }
+
+    #[test]
+    fn preset_models_expose_ratings_and_labels() {
+        let models = preset_models();
+        let sensevoice = models
+            .iter()
+            .find(|model| model.id == SENSEVOICE_ID)
+            .expect("sensevoice preset should exist");
+        let ratings = sensevoice
+            .ratings
+            .expect("sensevoice should expose ratings");
+        assert_eq!(ratings.accuracy, Some(3));
+        assert_eq!(ratings.speed, Some(5));
+        assert!(sensevoice.labels.contains(&mapper::FfiModelLabel::Accurate));
+        assert!(sensevoice.labels.contains(&mapper::FfiModelLabel::Lite));
+    }
+
+    #[test]
+    fn interrupted_download_inspect_and_discard_round_trip() {
+        let temp = tempfile::tempdir().unwrap();
+        let models_dir = temp.path().join("models");
+        let primary = core_resolve_model_download(SENSEVOICE_ID, &models_dir).unwrap();
+        let staging_dir = sona_core::models::downloads::staging_install_path(&primary.install_path);
+        std::fs::create_dir_all(&staging_dir).unwrap();
+        let partial_file = staging_dir.join("model.int8.onnx.download");
+        std::fs::write(&partial_file, vec![0u8; 4096]).unwrap();
+
+        let interrupted = inspect_interrupted_local_asr_downloads(
+            models_dir.to_string_lossy().into_owned(),
+            vec![SENSEVOICE_ID.to_string()],
+        )
+        .unwrap();
+        assert_eq!(interrupted.len(), 1);
+        assert_eq!(interrupted[0].model_id, SENSEVOICE_ID);
+        assert_eq!(interrupted[0].downloaded_bytes, 4096);
+
+        let discarded = discard_interrupted_local_asr_download(
+            SENSEVOICE_ID.to_string(),
+            models_dir.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(discarded);
+        assert!(!partial_file.exists());
+        assert!(
+            inspect_interrupted_local_asr_downloads(
+                models_dir.to_string_lossy().into_owned(),
+                vec![SENSEVOICE_ID.to_string()],
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn list_installed_companions_and_cancel_handle() {
+        let temp = tempfile::tempdir().unwrap();
+        let models_dir = temp.path().join("models");
+        assert!(
+            list_installed_companion_model_ids(models_dir.to_string_lossy().into_owned())
+                .unwrap()
+                .is_empty()
+        );
+
+        let vad = core_resolve_model_download(DEFAULT_SILERO_VAD_MODEL_ID, &models_dir).unwrap();
+        std::fs::create_dir_all(vad.install_path.parent().unwrap()).unwrap();
+        std::fs::write(&vad.install_path, b"vad-bytes").unwrap();
+
+        let installed =
+            list_installed_companion_model_ids(models_dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(installed, vec![DEFAULT_SILERO_VAD_MODEL_ID.to_string()]);
+
+        let handle = FfiDownloadCancelHandle::new();
+        assert!(!handle.is_cancelled());
+        handle.cancel();
+        assert!(handle.is_cancelled());
     }
 }

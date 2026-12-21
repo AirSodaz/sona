@@ -1,8 +1,20 @@
 package com.sona.android.adapters.uniffi.recording
 
+import com.sona.android.application.recording.LanguageMode
+import com.sona.android.application.recording.LocalAsrModelLabel
+import com.sona.android.application.recording.LocalAsrTimestampHint
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.sona_uniffi_bind.FfiLanguageMode
+import uniffi.sona_uniffi_bind.FfiModelArtifact
+import uniffi.sona_uniffi_bind.FfiModelLabel
+import uniffi.sona_uniffi_bind.FfiModelRatings
+import uniffi.sona_uniffi_bind.FfiModelRules
+import uniffi.sona_uniffi_bind.FfiPresetModel
+import uniffi.sona_uniffi_bind.FfiTimestampSupportHint
 
 class UniffiLocalAsrModelCatalogAdapterTest {
     @Test
@@ -11,6 +23,75 @@ class UniffiLocalAsrModelCatalogAdapterTest {
         assertEquals((1.23 * 1_024 * 1_024 * 1_024).toLong(), parseSizeBytes("~1.23 GB"))
         assertEquals(629L * 1_024, parseSizeBytes("629KB"))
         assertEquals(0L, parseSizeBytes("unknown"))
+    }
+
+    @Test
+    fun `core preset metadata takes precedence over stale android source json`() = runTest {
+        val raw = """
+            {
+              "version": "1.0.0",
+              "models": [
+                {
+                  "id": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+                  "name": "SenseVoice",
+                  "modelType": "sensevoice",
+                  "quantization": "int8",
+                  "size": "~240 MB",
+                  "languages": ["zh", "en"],
+                  "languageMode": "auto",
+                  "modes": ["streaming", "batch"],
+                  "isRecommended": true,
+                  "description": "fallback"
+                }
+              ]
+            }
+        """.trimIndent()
+        val preset = FfiPresetModel(
+            id = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+            name = "SenseVoice",
+            description = "settings.descriptions.sensevoice",
+            modelType = "sensevoice",
+            modes = listOf("streaming", "batch"),
+            languages = listOf("en", "ja", "ko", "yue", "zh"),
+            languageMode = FfiLanguageMode.SELECTABLE,
+            size = "~228 MB",
+            artifacts = listOf(
+                FfiModelArtifact("https://example.com/m.onnx", "model.int8.onnx", null, 239_233_841uL),
+                FfiModelArtifact("https://example.com/t.txt", "tokens.txt", null, 315_894uL),
+            ),
+            isRecommended = false,
+            isArchive = false,
+            filename = null,
+            engine = "sherpa-onnx",
+            ratings = FfiModelRatings(accuracy = 3u, speed = 5u),
+            labels = listOf(FfiModelLabel.ACCURATE, FfiModelLabel.LITE),
+            rules = FfiModelRules(
+                requiresVad = true,
+                requiresPunctuation = false,
+                timestampSupportHint = FfiTimestampSupportHint.TOKEN,
+            ),
+            groupId = "sensevoice",
+            versionLabel = "Int8",
+        )
+        val adapter = UniffiLocalAsrModelCatalogAdapter(
+            modelSources = AndroidModelSourceRepository { raw.byteInputStream() },
+            presetModelsProvider = { listOf(preset) },
+        )
+
+        val model = adapter.loadModels().single()
+        assertEquals("SenseVoice", model.displayName)
+        assertEquals("~228 MB", model.sizeLabel)
+        assertEquals(239_549_735L, model.exactSizeBytes)
+        assertEquals(listOf("en", "ja", "ko", "yue", "zh"), model.languages)
+        assertEquals(LanguageMode.SELECTABLE, model.languageMode)
+        assertEquals("settings.descriptions.sensevoice", model.descriptionKey)
+        assertEquals(3, model.ratings?.accuracy)
+        assertEquals(5, model.ratings?.speed)
+        assertEquals(setOf(LocalAsrModelLabel.ACCURATE, LocalAsrModelLabel.LITE), model.labels)
+        assertTrue(model.rules.requiresVad)
+        assertFalse(model.rules.requiresPunctuation)
+        assertEquals(LocalAsrTimestampHint.TOKEN, model.rules.timestampSupportHint)
+        assertTrue(model.isRecommended)
     }
 
     @Test

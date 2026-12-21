@@ -13,6 +13,7 @@ import com.sona.android.application.recording.LocalAsrDownloadStage
 
 class AndroidModelDownloadNotificationManager(
     context: Context,
+    private val postOngoingProgress: Boolean = true,
 ) : ModelDownloadNotificationPort {
     private val appContext = context.applicationContext
     private val notificationManager = NotificationManagerCompat.from(appContext)
@@ -22,6 +23,9 @@ class AndroidModelDownloadNotificationManager(
         progress: LocalAsrDownloadProgress?,
         stage: ModelDownloadNotificationStage,
     ) {
+        if (!postOngoingProgress && (stage == ModelDownloadNotificationStage.STARTING || stage == ModelDownloadNotificationStage.PROGRESS)) {
+            return
+        }
         if (stage == ModelDownloadNotificationStage.CANCELLED) {
             try {
                 notificationManager.cancel(notificationId)
