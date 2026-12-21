@@ -13,18 +13,17 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.LocalModelModeFilter
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.LocalAsrCatalogModel
@@ -93,8 +92,29 @@ internal fun LocalModelFilterSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.local_model_filter_title),
-        skipPartiallyExpanded = true,
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { onCriteriaChanged(LocalModelFilterCriteria()) },
+                    enabled = criteria.isActive,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.local_model_filter_reset))
+                }
+                Button(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.local_model_filter_apply))
+                }
+            }
+        },
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -127,12 +147,7 @@ internal fun LocalModelFilterSheet(
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.local_model_filter_mode_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                SonaSheetSectionLabel(title = stringResource(R.string.local_model_filter_mode_label))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -154,12 +169,7 @@ internal fun LocalModelFilterSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.local_model_filter_tag_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                SonaSheetSectionLabel(title = stringResource(R.string.local_model_filter_tag_label))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -177,27 +187,6 @@ internal fun LocalModelFilterSheet(
                             onClick = { onCriteriaChanged(criteria.copy(tag = tag)) },
                         )
                     }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onCriteriaChanged(LocalModelFilterCriteria()) },
-                    enabled = criteria.isActive,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.local_model_filter_reset))
-                }
-                Button(
-                    onClick = dismissWithAnimation,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.local_model_filter_apply))
                 }
             }
         }

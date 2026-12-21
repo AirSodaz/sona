@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -68,7 +66,11 @@ import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidPressCard
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.liquid.SonaFormSheet
+import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.SonaTagTone
+import com.sona.android.app.ui.liquid.SonaTonalTag
+import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.data.TranscriptExportFormat
 import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.library.HistoryItem
@@ -127,7 +129,6 @@ internal fun DetailMoreActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 440.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -238,7 +239,7 @@ private fun DetailActionRow(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(18.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        containerColor = raisedSonaSurfaceColor(),
         border = BorderStroke(
             width = 0.8.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
@@ -293,11 +294,26 @@ internal fun DetailProjectPickerSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.history_projects),
+        footer = { dismissWithAnimation ->
+            FilledTonalButton(
+                onClick = {
+                    dismissWithAnimation()
+                    onCreateProject()
+                },
+                enabled = enabled,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.history_create_project))
+            }
+        },
     ) { dismissWithAnimation ->
+        val unselectedCardColor = raisedSonaSurfaceColor()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 360.dp)
                 .verticalScroll(rememberScrollState())
                 .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -312,7 +328,7 @@ internal fun DetailProjectPickerSheet(
                     containerColor = if (selected) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        MaterialTheme.colorScheme.surfaceContainer
+                        unselectedCardColor
                     },
                     contentColor = if (selected) {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -373,20 +389,6 @@ internal fun DetailProjectPickerSheet(
                 }
             }
         }
-
-        FilledTonalButton(
-            onClick = {
-                dismissWithAnimation()
-                onCreateProject()
-            },
-            enabled = enabled,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(stringResource(R.string.history_create_project))
-        }
     }
 }
 
@@ -408,10 +410,10 @@ internal fun DetailSnapshotsSheet(
                 modifier = Modifier.padding(vertical = 8.dp),
             )
         } else {
+            val cardColor = raisedSonaSurfaceColor()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 380.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -422,7 +424,7 @@ internal fun DetailSnapshotsSheet(
                             onSelectSnapshot(snapshot.id)
                         },
                         shape = RoundedCornerShape(18.dp),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        containerColor = cardColor,
                         border = BorderStroke(
                             width = 0.8.dp,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
@@ -482,6 +484,17 @@ internal fun DetailSnapshotPreviewSheet(
         dismissible = !busy,
         title = if (snapshot == null) stringResource(R.string.history_apply_dictionary)
             else stringResource(R.string.history_snapshot_title, stringResource(snapshot.reason.labelRes())),
+        footer = {
+            if (failed) Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
+            Button(
+                enabled = canSubmit,
+                onClick = { confirming = true },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(restoreLabel)
+            }
+        },
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = { compare = !compare }, enabled = !busy) {
@@ -499,7 +512,7 @@ internal fun DetailSnapshotPreviewSheet(
         }
         if (compare) {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 380.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (preview.changes.isEmpty()) item {
@@ -513,13 +526,13 @@ internal fun DetailSnapshotPreviewSheet(
                     }) {
                         Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(10.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val status = when (row.status) {
-                                TranscriptDiffStatus.MODIFIED -> R.string.history_diff_modified
-                                TranscriptDiffStatus.ADDED -> R.string.history_diff_added
-                                TranscriptDiffStatus.REMOVED -> R.string.history_diff_removed
+                            val (statusRes, tone) = when (row.status) {
+                                TranscriptDiffStatus.MODIFIED -> R.string.history_diff_modified to SonaTagTone.Primary
+                                TranscriptDiffStatus.ADDED -> R.string.history_diff_added to SonaTagTone.Secondary
+                                TranscriptDiffStatus.REMOVED -> R.string.history_diff_removed to SonaTagTone.Error
                                 TranscriptDiffStatus.UNCHANGED -> return@items
                             }
-                            Text(stringResource(status), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            SonaTonalTag(text = stringResource(statusRes), tone = tone)
                             row.current?.let { SnapshotSegment(R.string.history_diff_current, it) }
                             row.snapshot?.let { SnapshotSegment(if (replacing) R.string.history_after_replacement else R.string.history_diff_snapshot, it) }
                         }
@@ -527,13 +540,9 @@ internal fun DetailSnapshotPreviewSheet(
                 }
             }
         } else {
-            androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().weight(1f, fill = false).height(360.dp)) {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                 TranscriptStream(segments = preview.proposed, readingPreferences = readingPreferences)
             }
-        }
-        if (failed) Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
-        Button(enabled = canSubmit, onClick = { confirming = true }, modifier = Modifier.fillMaxWidth()) {
-            Text(restoreLabel)
         }
     }
     if (confirming) {
@@ -578,16 +587,27 @@ internal fun DetailExportSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = title,
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            Button(
+                enabled = enabled,
+                onClick = {
+                    dismissWithAnimation()
+                    onExport()
+                },
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.action_export))
+            }
+        },
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(R.string.history_export_format),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            SonaSheetSectionLabel(title = stringResource(R.string.history_export_format))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -602,11 +622,7 @@ internal fun DetailExportSheet(
                 }
             }
 
-            Text(
-                text = stringResource(R.string.history_export_content),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            SonaSheetSectionLabel(title = stringResource(R.string.history_export_content))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -625,19 +641,6 @@ internal fun DetailExportSheet(
                         role = Role.RadioButton,
                     )
                 }
-            }
-
-            Spacer(Modifier.height(4.dp))
-            Button(
-                enabled = enabled,
-                onClick = {
-                    dismissWithAnimation()
-                    onExport()
-                },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.action_export))
             }
         }
     }
@@ -678,7 +681,35 @@ internal fun DetailUnsavedChangesDialog(
     SonaSnapSheet(
         onDismissRequest = onCancel,
         title = stringResource(R.string.transcript_unsaved_title),
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    enabled = !editor.saving,
+                    onClick = onDiscard,
+                ) {
+                    Text(stringResource(R.string.action_discard), color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+                Button(
+                    enabled = !editor.saving && editor.error != TranscriptEditorError.STALE_TRANSCRIPT,
+                    onClick = onSave,
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            }
+        },
+    ) {
         Text(
             text = stringResource(R.string.transcript_unsaved_body),
             style = MaterialTheme.typography.bodyMedium,
@@ -690,33 +721,6 @@ internal fun DetailUnsavedChangesDialog(
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
             )
-        }
-        Spacer(Modifier.height(2.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                enabled = !editor.saving,
-                onClick = onDiscard,
-            ) {
-                Text(stringResource(R.string.action_discard), color = MaterialTheme.colorScheme.error)
-            }
-            Spacer(Modifier.weight(1f))
-            OutlinedButton(
-                onClick = dismissWithAnimation,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Text(stringResource(R.string.action_cancel))
-            }
-            Button(
-                enabled = !editor.saving && editor.error != TranscriptEditorError.STALE_TRANSCRIPT,
-                onClick = onSave,
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Text(stringResource(R.string.action_save))
-            }
         }
     }
 }
@@ -737,34 +741,36 @@ internal fun DetailLlmNotConfiguredDialog(
             }
         },
         title = stringResource(R.string.llm_not_configured),
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+                Button(
+                    onClick = {
+                        pendingConfigure = true
+                        dismissWithAnimation()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.action_configure))
+                }
+            }
+        },
+    ) {
         Text(
             text = stringResource(R.string.llm_configure_prompt),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = dismissWithAnimation,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.action_cancel))
-            }
-            Button(
-                onClick = {
-                    pendingConfigure = true
-                    dismissWithAnimation()
-                },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.action_configure))
-            }
-        }
     }
 }
 
@@ -784,15 +790,10 @@ internal fun DetailReadingSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 480.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(R.string.reading_text_size_label),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            SonaSheetSectionLabel(title = stringResource(R.string.reading_text_size_label))
             LiquidSegmentedControl(
                 items = ReadingTextSize.entries,
                 selectedItem = preferences.textSize,
@@ -804,11 +805,7 @@ internal fun DetailReadingSettingsSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Text(
-                text = stringResource(R.string.reading_line_spacing_label),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            SonaSheetSectionLabel(title = stringResource(R.string.reading_line_spacing_label))
             LiquidSegmentedControl(
                 items = ReadingLineSpacing.entries,
                 selectedItem = preferences.lineSpacing,
@@ -829,11 +826,7 @@ internal fun DetailReadingSettingsSheet(
                 enabled = controlsEnabled,
             )
 
-            Text(
-                text = stringResource(R.string.reading_display_mode_label),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            SonaSheetSectionLabel(title = stringResource(R.string.reading_display_mode_label))
             LiquidSegmentedControl(
                 items = TranscriptDisplayMode.entries,
                 selectedItem = if (hasTranslations) preferences.displayMode else TranscriptDisplayMode.ORIGINAL,
@@ -896,7 +889,6 @@ internal fun DetailSegmentActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -904,37 +896,22 @@ internal fun DetailSegmentActionsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Text(
-                        text = formatMediaTime((segment.startSeconds * 1_000).toLong()),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
+                SonaTonalTag(
+                    text = formatMediaTime((segment.startSeconds * 1_000).toLong()),
+                    tone = SonaTagTone.Primary,
+                    tabularNumbers = true,
+                )
                 segment.speaker?.label?.trim()?.takeIf(String::isNotEmpty)?.let { speaker ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = speaker,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
+                    SonaTonalTag(
+                        text = speaker,
+                        tone = SonaTagTone.Secondary,
+                    )
                 }
             }
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = raisedSonaSurfaceColor(),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 SelectionContainer {

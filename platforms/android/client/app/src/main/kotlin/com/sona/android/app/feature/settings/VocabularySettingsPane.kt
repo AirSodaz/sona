@@ -36,7 +36,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,7 +63,10 @@ import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
+import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.SonaTagTone
+import com.sona.android.app.ui.liquid.SonaTonalTag
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.vocabulary.BUILTIN_POLISH_PRESETS
 import com.sona.android.application.vocabulary.BUILTIN_SUMMARY_TEMPLATES
@@ -450,17 +452,12 @@ private fun DictionaryTermRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (weight != null) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                        ) {
-                            Text(
-                                text = ":${"%.1f".format(java.util.Locale.US, weight)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
+                        SonaTonalTag(
+                            text = ":${"%.1f".format(java.util.Locale.US, weight)}",
+                            tone = SonaTagTone.Secondary,
+                            compact = true,
+                            tabularNumbers = true,
+                        )
                     }
                 }
             }
@@ -475,19 +472,10 @@ private fun DictionaryTermRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Text(
-                text = scopeBadge,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-        }
+        SonaTonalTag(
+            text = scopeBadge,
+            tone = SonaTagTone.Neutral,
+        )
     }
 }
 
@@ -517,17 +505,60 @@ private fun DictionaryTermEditorSheet(
     var toText by remember(editingItem) { mutableStateOf(initialTerm?.to.orEmpty()) }
     var selectedScope by remember(editingItem) { mutableStateOf(editingItem?.scope ?: defaultScope) }
 
+    val trimmedWeight = weightText.trim()
+    val parsedWeight = trimmedWeight.toDoubleOrNull()
+    val isWeightValid = isReplacement ||
+        trimmedWeight.isEmpty() ||
+        (parsedWeight != null && parsedWeight.isFinite() && parsedWeight > 0.0)
+    val canSave = if (isReplacement) {
+        fromText.isNotBlank() && toText.isNotBlank()
+    } else {
+        hotwordText.isNotBlank() && isWeightValid
+    }
+
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(
             if (editingItem == null) R.string.vocabulary_add_term else R.string.vocabulary_edit_term,
         ),
-        skipPartiallyExpanded = true,
+        footer = {
+            Button(
+                onClick = {
+                    val weight = parsedWeight?.takeIf { it.isFinite() && it > 0.0 }
+                    onSave(
+                        DictionaryTermInput(
+                            text = hotwordText.trim(),
+                            from = fromText.trim(),
+                            to = toText.trim(),
+                            isReplacement = isReplacement,
+                            weight = weight,
+                        ),
+                        selectedScope,
+                    )
+                },
+                enabled = canSave,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.llm_save))
+            }
+
+            if (onDelete != null) {
+                OutlinedButton(
+                    onClick = onDelete,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -543,11 +574,7 @@ private fun DictionaryTermEditorSheet(
                 },
             )
 
-            Text(
-                text = stringResource(R.string.vocabulary_scope_label),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            SonaSheetSectionLabel(title = stringResource(R.string.vocabulary_scope_label))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -570,12 +597,6 @@ private fun DictionaryTermEditorSheet(
                     )
                 }
             }
-
-            val trimmedWeight = weightText.trim()
-            val parsedWeight = trimmedWeight.toDoubleOrNull()
-            val isWeightValid = isReplacement ||
-                trimmedWeight.isEmpty() ||
-                (parsedWeight != null && parsedWeight.isFinite() && parsedWeight > 0.0)
 
             if (!isReplacement) {
                 OutlinedTextField(
@@ -616,43 +637,6 @@ private fun DictionaryTermEditorSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-
-            val canSave = if (isReplacement) {
-                fromText.isNotBlank() && toText.isNotBlank()
-            } else {
-                hotwordText.isNotBlank() && isWeightValid
-            }
-            Button(
-                onClick = {
-                    val weight = parsedWeight?.takeIf { it.isFinite() && it > 0.0 }
-                    onSave(
-                        DictionaryTermInput(
-                            text = hotwordText.trim(),
-                            from = fromText.trim(),
-                            to = toText.trim(),
-                            isReplacement = isReplacement,
-                            weight = weight,
-                        ),
-                        selectedScope,
-                    )
-                },
-                enabled = canSave,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.llm_save))
-            }
-
-            if (onDelete != null) {
-                OutlinedButton(
-                    onClick = onDelete,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -669,6 +653,7 @@ private fun YamlDictionaryEditorSheet(
     onSave: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val hasErrors = diagnostics.any { it.severity == DictionaryDiagnosticSeverity.ERROR }
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_yaml_editor),
@@ -677,12 +662,20 @@ private fun YamlDictionaryEditorSheet(
                 Text(stringResource(R.string.vocabulary_yaml_format))
             }
         },
-        skipPartiallyExpanded = true,
+        footer = {
+            Button(
+                onClick = onSave,
+                enabled = !saving && !hasErrors,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.llm_save))
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -720,16 +713,6 @@ private fun YamlDictionaryEditorSheet(
                     )
                 }
             }
-
-            val hasErrors = diagnostics.any { it.severity == DictionaryDiagnosticSeverity.ERROR }
-            Button(
-                onClick = onSave,
-                enabled = !saving && !hasErrors,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(R.string.llm_save))
-            }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -750,12 +733,19 @@ private fun ReplacementTesterSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_replacement_tester),
-        skipPartiallyExpanded = true,
+        footer = {
+            Button(
+                onClick = onRun,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.vocabulary_test_run))
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -807,11 +797,6 @@ private fun ReplacementTesterSheet(
                 maxLines = 6,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            Button(onClick = onRun, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.vocabulary_test_run))
-            }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -832,12 +817,52 @@ private fun PolishPresetsSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_polish_preset),
-        skipPartiallyExpanded = true,
+        footer = {
+            if (editingPreset != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { editingPreset = null },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            val current = editingPreset ?: return@Button
+                            onUpsertCustom(current.copy(name = draftName.trim(), context = draftContext.trim()))
+                            editingPreset = null
+                        },
+                        enabled = draftName.isNotBlank() && draftContext.isNotBlank(),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.llm_save))
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        editingPreset = PolishCustomPreset(id = "", name = "", context = "")
+                        draftName = ""
+                        draftContext = ""
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.vocabulary_polish_add_preset))
+                }
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -890,37 +915,7 @@ private fun PolishPresetsSheet(
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { editingPreset = null }, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                    Button(
-                        onClick = {
-                            val current = editingPreset ?: return@Button
-                            onUpsertCustom(current.copy(name = draftName.trim(), context = draftContext.trim()))
-                            editingPreset = null
-                        },
-                        enabled = draftName.isNotBlank() && draftContext.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.llm_save))
-                    }
-                }
-            } else {
-                OutlinedButton(
-                    onClick = {
-                        editingPreset = PolishCustomPreset(id = "", name = "", context = "")
-                        draftName = ""
-                        draftContext = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.vocabulary_polish_add_preset))
-                }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -939,12 +934,52 @@ private fun PolishKeywordSetsSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_polish_keyword_sets),
-        skipPartiallyExpanded = true,
+        footer = {
+            if (editingSet != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { editingSet = null },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            val current = editingSet ?: return@Button
+                            onUpsertSet(current.copy(name = draftName.trim(), keywords = draftKeywords.trim()))
+                            editingSet = null
+                        },
+                        enabled = draftName.isNotBlank() && draftKeywords.isNotBlank(),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.llm_save))
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        editingSet = PolishKeywordSet(id = "", name = "", keywords = "", enabled = true)
+                        draftName = ""
+                        draftKeywords = ""
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.vocabulary_polish_add_keywords))
+                }
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -991,37 +1026,7 @@ private fun PolishKeywordSetsSheet(
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { editingSet = null }, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                    Button(
-                        onClick = {
-                            val current = editingSet ?: return@Button
-                            onUpsertSet(current.copy(name = draftName.trim(), keywords = draftKeywords.trim()))
-                            editingSet = null
-                        },
-                        enabled = draftName.isNotBlank() && draftKeywords.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.llm_save))
-                    }
-                }
-            } else {
-                OutlinedButton(
-                    onClick = {
-                        editingSet = PolishKeywordSet(id = "", name = "", keywords = "", enabled = true)
-                        draftName = ""
-                        draftKeywords = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.vocabulary_polish_add_keywords))
-                }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -1042,12 +1047,57 @@ private fun SummaryTemplatesSheet(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.vocabulary_default_summary_template),
-        skipPartiallyExpanded = true,
+        footer = {
+            if (editingTemplate != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { editingTemplate = null },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            val current = editingTemplate ?: return@Button
+                            onUpsertCustom(
+                                current.copy(
+                                    name = draftName.trim(),
+                                    instructions = draftInstructions.trim(),
+                                ),
+                            )
+                            editingTemplate = null
+                        },
+                        enabled = draftName.isNotBlank() && draftInstructions.isNotBlank(),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.llm_save))
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        editingTemplate = SummaryCustomTemplate(id = "", name = "", instructions = "")
+                        draftName = ""
+                        draftInstructions = ""
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.vocabulary_summary_add_template))
+                }
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1098,42 +1148,7 @@ private fun SummaryTemplatesSheet(
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { editingTemplate = null }, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                    Button(
-                        onClick = {
-                            val current = editingTemplate ?: return@Button
-                            onUpsertCustom(
-                                current.copy(
-                                    name = draftName.trim(),
-                                    instructions = draftInstructions.trim(),
-                                ),
-                            )
-                            editingTemplate = null
-                        },
-                        enabled = draftName.isNotBlank() && draftInstructions.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.llm_save))
-                    }
-                }
-            } else {
-                OutlinedButton(
-                    onClick = {
-                        editingTemplate = SummaryCustomTemplate(id = "", name = "", instructions = "")
-                        draftName = ""
-                        draftInstructions = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.vocabulary_summary_add_template))
-                }
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
 }

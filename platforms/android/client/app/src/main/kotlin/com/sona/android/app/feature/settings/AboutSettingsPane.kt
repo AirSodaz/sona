@@ -234,7 +234,31 @@ internal fun AboutSettingsPane(
                 }
             },
             title = stringResource(R.string.about_cellular_confirm_title),
-        ) { dismissWithAnimation ->
+            footer = { dismissWithAnimation ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = dismissWithAnimation,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            pendingConfirm = true
+                            dismissWithAnimation()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.about_cellular_confirm_action))
+                    }
+                }
+            },
+        ) {
             Text(
                 text = if (assetSize != null) {
                     stringResource(R.string.about_cellular_confirm_body_size, formatByteSize(assetSize))
@@ -244,28 +268,6 @@ internal fun AboutSettingsPane(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = dismissWithAnimation,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-                Button(
-                    onClick = {
-                        pendingConfirm = true
-                        dismissWithAnimation()
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.about_cellular_confirm_action))
-                }
-            }
         }
     }
 
@@ -281,34 +283,36 @@ internal fun AboutSettingsPane(
                 }
             },
             title = stringResource(R.string.about_install_permission_title),
-        ) { dismissWithAnimation ->
+            footer = { dismissWithAnimation ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = dismissWithAnimation,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            pendingOpenSettings = true
+                            dismissWithAnimation()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.about_install_permission_action))
+                    }
+                }
+            },
+        ) {
             Text(
                 text = stringResource(R.string.about_install_permission_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = dismissWithAnimation,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-                Button(
-                    onClick = {
-                        pendingOpenSettings = true
-                        dismissWithAnimation()
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.about_install_permission_action))
-                }
-            }
         }
     }
 

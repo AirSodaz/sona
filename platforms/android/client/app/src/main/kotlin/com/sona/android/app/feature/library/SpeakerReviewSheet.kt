@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.SonaTagTone
+import com.sona.android.app.ui.liquid.SonaTonalTag
 import com.sona.android.application.library.SpeakerChange
 import com.sona.android.application.library.SpeakerFilter
 import com.sona.android.application.library.SpeakerGroup
@@ -90,7 +92,7 @@ internal fun SpeakerReviewSheet(
             }
         }
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 520.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (target != null) item {
@@ -128,7 +130,12 @@ internal fun SpeakerReviewSheet(
                                     Icon(Icons.Rounded.PlayArrow, stringResource(R.string.segment_play_from_here))
                                 }
                             }
-                            Text(sample.displayStart, style = MaterialTheme.typography.labelSmall)
+                            SonaTonalTag(
+                                text = sample.displayStart,
+                                tone = SonaTagTone.Neutral,
+                                compact = true,
+                                tabularNumbers = true,
+                            )
                             Text(sample.text, Modifier.padding(start = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }

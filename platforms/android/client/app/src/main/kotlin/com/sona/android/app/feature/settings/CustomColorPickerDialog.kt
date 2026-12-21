@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -150,11 +149,39 @@ internal fun CustomColorPickerDialog(
             }
         },
         title = stringResource(R.string.custom_color_dialog_title),
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        keyboardController?.hide()
+                        dismissWithAnimation()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+                Button(
+                    enabled = isHexValid,
+                    onClick = {
+                        keyboardController?.hide()
+                        pendingApplyArgb = currentColor.toArgb()
+                        dismissWithAnimation()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(stringResource(R.string.custom_color_apply))
+                }
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 460.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -407,33 +434,6 @@ internal fun CustomColorPickerDialog(
                         }
                     },
             )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    keyboardController?.hide()
-                    dismissWithAnimation()
-                },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.action_cancel))
-            }
-            Button(
-                enabled = isHexValid,
-                onClick = {
-                    keyboardController?.hide()
-                    pendingApplyArgb = currentColor.toArgb()
-                    dismissWithAnimation()
-                },
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(stringResource(R.string.custom_color_apply))
-            }
         }
     }
 }

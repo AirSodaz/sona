@@ -187,7 +187,49 @@ internal fun SyncTopBarPill(
                     },
                 )
             },
-        ) { dismissWithAnimation ->
+            footer = { dismissWithAnimation ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (status.state != SyncLifecycleState.LOCKED && !isPaused) {
+                        OutlinedButton(
+                            onClick = {
+                                pendingAction = onRunNow
+                                dismissWithAnimation()
+                            },
+                            enabled = !syncState.busy && !isSyncing,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.sync_now))
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = dismissWithAnimation,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.action_close))
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            pendingAction = onOpenSyncSettings
+                            dismissWithAnimation()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.sync_open_settings_action))
+                    }
+                }
+            },
+        ) {
             Text(
                 text = stringResource(
                     R.string.sync_quick_status_summary,
@@ -221,46 +263,6 @@ internal fun SyncTopBarPill(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(12.dp),
                     )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (status.state != SyncLifecycleState.LOCKED && !isPaused) {
-                    OutlinedButton(
-                        onClick = {
-                            pendingAction = onRunNow
-                            dismissWithAnimation()
-                        },
-                        enabled = !syncState.busy && !isSyncing,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.sync_now))
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = dismissWithAnimation,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.action_close))
-                    }
-                }
-                Button(
-                    onClick = {
-                        pendingAction = onOpenSyncSettings
-                        dismissWithAnimation()
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.sync_open_settings_action))
                 }
             }
         }

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -554,7 +553,7 @@ internal fun LibraryScreen(
                     }
                     if (showQueue) {
                         SonaSnapSheet(onDismissRequest = { showQueue = false }, title = queueTitle) {
-                            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+                            LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
                                 items(visibleTasks, key = AudioImportTask::jobId) { taskCard(it) }
                             }
                         }

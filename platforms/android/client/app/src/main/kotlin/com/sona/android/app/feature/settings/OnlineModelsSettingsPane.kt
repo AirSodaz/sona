@@ -13,14 +13,12 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -41,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -76,7 +73,10 @@ import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.SonaTagTone
+import com.sona.android.app.ui.liquid.SonaTonalTag
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
@@ -226,7 +226,6 @@ internal fun OnlineModelsSettingsPane(
                     }
                 }
             },
-            skipPartiallyExpanded = true,
         ) {
             OnlineProviderConfigSheetContent(
                 provider = sheetProvider,
@@ -307,7 +306,6 @@ private fun OnlineProviderConfigSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 540.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -318,37 +316,17 @@ private fun OnlineProviderConfigSheetContent(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.credential_api_key),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    val statusColor = if (hasApiKey) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = statusColor.copy(alpha = 0.12f),
-                    ) {
-                        Text(
+                SonaSheetSectionLabel(
+                    title = stringResource(R.string.credential_api_key),
+                    trailing = {
+                        SonaTonalTag(
                             text = stringResource(
                                 if (hasApiKey) R.string.credential_configured else R.string.credential_not_configured,
                             ),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = statusColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            tone = if (hasApiKey) SonaTagTone.Primary else SonaTagTone.Error,
                         )
-                    }
-                }
+                    },
+                )
 
                 OutlinedTextField(
                     value = state.apiKeyInput,
@@ -510,11 +488,8 @@ private fun OnlineProviderConfigSheetContent(
 
         // Supported Models
         if (provider.models.isNotEmpty()) {
-            Text(
-                text = stringResource(R.string.online_provider_models_heading),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+            SonaSheetSectionLabel(
+                title = stringResource(R.string.online_provider_models_heading),
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 
@@ -714,17 +689,11 @@ private fun OnlineProviderConfigSheetContent(
 
 @Composable
 private fun ModeTagChip(label: String) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-    }
+    SonaTonalTag(
+        text = label,
+        tone = SonaTagTone.Secondary,
+        compact = true,
+    )
 }
 
 private fun isOnlineModelSelected(

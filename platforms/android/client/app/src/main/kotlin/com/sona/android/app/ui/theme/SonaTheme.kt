@@ -12,6 +12,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.sona.android.application.settings.AppearanceSettings
@@ -128,6 +129,8 @@ internal fun resolveSonaSemanticColors(
     }
 }
 
+val LocalSonaDarkTheme = staticCompositionLocalOf { false }
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private val SonaExpressiveMotionScheme: MotionScheme = MotionScheme.expressive()
 
@@ -173,6 +176,7 @@ fun SonaTheme(
     }
 
     CompositionLocalProvider(
+        LocalSonaDarkTheme provides darkTheme,
         LocalSonaSemanticColors provides semanticColors,
         LocalSonaRecordingColor provides semanticColors.recording,
         LocalSonaRecordingContainerColor provides semanticColors.recordingContainer,

@@ -320,29 +320,7 @@ internal fun AiWorkspacePane(
                 savingDraft = false
             },
             title = stringResource(if (summary == null) R.string.llm_summary_write else R.string.llm_summary_edit_title),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedTextField(
-                    value = draftContent,
-                    enabled = !llm.summarySaving,
-                    onValueChange = { draftContent = it },
-                    minLines = 6,
-                    maxLines = 14,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (operationError || changedElsewhere) {
-                    Text(
-                        stringResource(if (changedElsewhere) R.string.llm_summary_conflict else R.string.history_operation_failed),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
+            footer = {
                 Button(
                     onClick = {
                         savingDraft = true
@@ -364,6 +342,29 @@ internal fun AiWorkspacePane(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(stringResource(R.string.llm_summary_delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = draftContent,
+                    enabled = !llm.summarySaving,
+                    onValueChange = { draftContent = it },
+                    minLines = 6,
+                    maxLines = 14,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (operationError || changedElsewhere) {
+                    Text(
+                        stringResource(if (changedElsewhere) R.string.llm_summary_conflict else R.string.history_operation_failed),
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         }
