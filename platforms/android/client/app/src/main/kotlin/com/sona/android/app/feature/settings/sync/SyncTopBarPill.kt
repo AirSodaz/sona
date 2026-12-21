@@ -9,16 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PauseCircleOutline
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -43,6 +33,15 @@ import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.sync.SyncLifecycleState
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.CirclePause
+import com.composables.icons.lucide.Cloud
+import com.composables.icons.lucide.CloudOff
+import com.composables.icons.lucide.Lock
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Settings
+import com.composables.icons.lucide.TriangleAlert
 
 @Composable
 internal fun SyncTopBarPill(
@@ -71,7 +70,7 @@ internal fun SyncTopBarPill(
             modifier = modifier,
         ) {
             Icon(
-                imageVector = if (isPaused) Icons.Rounded.PauseCircleOutline else Icons.Rounded.CloudDone,
+                imageVector = if (isPaused) Lucide.CirclePause else Lucide.Cloud,
                 contentDescription = stringResource(R.string.settings_sync_heading),
                 tint = if (isPaused) {
                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
@@ -110,17 +109,17 @@ internal fun SyncTopBarPill(
                         color = contentColor,
                     )
                     hasConflicts -> Icon(
-                        imageVector = Icons.Rounded.WarningAmber,
+                        imageVector = Lucide.TriangleAlert,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                     )
                     isLocked -> Icon(
-                        imageVector = Icons.Rounded.Lock,
+                        imageVector = Lucide.Lock,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                     )
                     else -> Icon(
-                        imageVector = Icons.Rounded.ErrorOutline,
+                        imageVector = Lucide.CircleAlert,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                     )
@@ -174,10 +173,10 @@ internal fun SyncTopBarPill(
             trailingAction = {
                 Icon(
                     imageVector = when {
-                        isError -> Icons.Rounded.CloudOff
-                        isLocked -> Icons.Rounded.Lock
-                        hasConflicts -> Icons.Rounded.WarningAmber
-                        else -> Icons.Rounded.CloudSync
+                        isError -> Lucide.CloudOff
+                        isLocked -> Lucide.Lock
+                        hasConflicts -> Lucide.TriangleAlert
+                        else -> Lucide.RefreshCw
                     },
                     contentDescription = null,
                     tint = if (isError || isLocked) {
@@ -202,7 +201,7 @@ internal fun SyncTopBarPill(
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(stringResource(R.string.sync_now))
                         }
@@ -223,7 +222,7 @@ internal fun SyncTopBarPill(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Lucide.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.sync_open_settings_action))
                     }

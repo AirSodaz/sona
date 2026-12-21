@@ -31,10 +31,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Colorize
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -83,6 +79,10 @@ import com.sona.android.application.settings.ReadingPreferences
 import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.ThemeMode
 import com.sona.android.application.settings.TranscriptDisplayMode
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pipette
+import com.composables.icons.lucide.Wallpaper
 
 private sealed interface ColorSwatchEntry {
     val stableKey: String
@@ -422,7 +422,7 @@ private fun ColorPaletteSwatchCarousel(
                             scheme = dynamicScheme,
                             selected = effectiveColorSource == ColorSource.SYSTEM_DYNAMIC,
                             enabled = enabled,
-                            badgeIcon = Icons.Rounded.Wallpaper,
+                            badgeIcon = Lucide.Wallpaper,
                             onClick = onSelectSystemDynamicColor,
                         )
                     }
@@ -482,7 +482,7 @@ private fun ColorPaletteSwatchCarousel(
                         scheme = customScheme,
                         selected = effectiveColorSource == ColorSource.CUSTOM,
                         enabled = enabled,
-                        badgeIcon = Icons.Rounded.Colorize,
+                        badgeIcon = Lucide.Pipette,
                         onClick = onOpenCustomColorPicker,
                     )
                 }
@@ -560,7 +560,7 @@ private fun PaletteSwatchItem(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Check,
+                            imageVector = Lucide.Check,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(14.dp),

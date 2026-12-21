@@ -11,10 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +40,10 @@ import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncScopeConfig
+import com.composables.icons.lucide.Info
+import com.composables.icons.lucide.KeyRound
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.SlidersHorizontal
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -140,7 +140,7 @@ internal fun SyncScopeMatrix(
             SingleLineSettingRow(
                 headline = stringResource(R.string.sync_customize_scope_summary, moduleCount, credCount),
                 leadingContent = {
-                    SonaSettingsBadge(icon = Icons.Rounded.Tune)
+                    SonaSettingsBadge(icon = Lucide.SlidersHorizontal)
                 },
                 onClick = { detailsSheetOpen = true },
                 enabled = enabled,
@@ -266,7 +266,7 @@ private fun SyncScopeDetailsContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Info,
+                    imageVector = Lucide.Info,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.size(16.dp),
@@ -345,7 +345,7 @@ private fun SyncScopeDetailsContent(
                 caption = stringResource(R.string.sync_credentials_section_hint),
                 trailing = {
                     Icon(
-                        imageVector = Icons.Rounded.Key,
+                        imageVector = Lucide.KeyRound,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),

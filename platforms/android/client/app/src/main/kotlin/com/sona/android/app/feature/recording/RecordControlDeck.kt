@@ -21,12 +21,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +57,10 @@ import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.recording.AudioEnergyBands
 import com.sona.android.application.recording.LiveRecordingState
 import kotlinx.coroutines.flow.Flow
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Mic
+import com.composables.icons.lucide.TriangleAlert
 
 internal enum class RecordControlDeckMode {
     IDLE,
@@ -232,7 +233,7 @@ internal fun RecordControlDeck(
                             .liquidPressFeedback(startInteraction, enabled = enabled, pressedScale = 0.95f),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Mic,
+                            imageVector = Lucide.Mic,
                             contentDescription = null,
                             modifier = Modifier.size(20.dp),
                         )
@@ -295,7 +296,7 @@ internal fun RecordingCompletedToast(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                imageVector = if (hasWarning) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
+                imageVector = if (hasWarning) Lucide.TriangleAlert else Lucide.CircleCheck,
                 contentDescription = null,
                 tint = if (hasWarning) {
                     MaterialTheme.colorScheme.error

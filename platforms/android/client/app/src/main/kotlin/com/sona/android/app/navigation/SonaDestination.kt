@@ -1,11 +1,11 @@
 package com.sona.android.app.navigation
 
 import androidx.annotation.StringRes
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.sona.android.app.R
+import com.composables.icons.lucide.FolderOpen
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Settings
 
 enum class SonaDestination(
     val route: String,
@@ -13,11 +13,11 @@ enum class SonaDestination(
     val icon: ImageVector,
     val routePattern: String = route,
 ) {
-    LIBRARY("library", R.string.destination_library, Icons.Rounded.FolderOpen),
+    LIBRARY("library", R.string.destination_library, Lucide.FolderOpen),
     SETTINGS(
         route = "settings",
         labelRes = R.string.destination_settings,
-        icon = Icons.Rounded.Settings,
+        icon = Lucide.Settings,
         routePattern = "settings?section={section}",
     ),
     ;

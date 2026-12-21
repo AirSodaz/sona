@@ -53,16 +53,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -128,6 +118,16 @@ import com.sona.android.application.sync.validateSyncServerUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.composables.icons.lucide.Camera
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.EyeOff
+import com.composables.icons.lucide.Image
+import com.composables.icons.lucide.Info
+import com.composables.icons.lucide.KeyRound
+import com.composables.icons.lucide.Lucide
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -307,7 +307,7 @@ internal fun ImportPairingCodeDialog(
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Lucide.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(R.string.sync_paste_from_clipboard))
                 }
@@ -315,7 +315,7 @@ internal fun ImportPairingCodeDialog(
                     onClick = { qrImageLauncher.launch("image/*") },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Lucide.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(R.string.sync_import_qr_image))
                 }
@@ -335,7 +335,7 @@ internal fun ImportPairingCodeDialog(
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Lucide.Camera, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(R.string.sync_scan_qr_camera))
                 }
@@ -393,7 +393,7 @@ internal fun ImportPairingCodeDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    Icons.Rounded.Info,
+                    Lucide.Info,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
@@ -784,7 +784,7 @@ internal fun PairNewDeviceDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
-                            Icons.Rounded.Info,
+                            Lucide.Info,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
@@ -863,7 +863,7 @@ internal fun PairNewDeviceDialog(
                         copiedNotice = true
                     },
                 ) {
-                    Icon(if (copiedNotice) Icons.Rounded.Check else Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(if (copiedNotice) Lucide.Check else Lucide.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(if (copiedNotice) R.string.sync_copied else R.string.sync_copy_pairing_token))
                 }
@@ -1115,7 +1115,7 @@ internal fun RecoveryKeyBackupDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Lucide.KeyRound, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Text(
                     text = stringResource(R.string.sync_backup_wizard_desc),
                     style = MaterialTheme.typography.bodySmall,
@@ -1139,7 +1139,7 @@ internal fun RecoveryKeyBackupDialog(
                 ) {
                     OutlinedButton(onClick = { revealed = !revealed }) {
                         Icon(
-                            if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            if (revealed) Lucide.EyeOff else Lucide.Eye,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1154,7 +1154,7 @@ internal fun RecoveryKeyBackupDialog(
                         },
                     ) {
                         Icon(
-                            if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            if (copied) Lucide.Check else Lucide.Copy,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -1162,7 +1162,7 @@ internal fun RecoveryKeyBackupDialog(
                         Text(stringResource(if (copied) R.string.sync_copied else R.string.action_copy))
                     }
                     OutlinedButton(onClick = { exportLauncher.launch("sona-recovery-key.txt") }) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Lucide.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(stringResource(R.string.action_export))
                     }

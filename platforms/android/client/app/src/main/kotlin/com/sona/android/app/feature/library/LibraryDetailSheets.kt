@@ -19,19 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.FindReplace
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Group
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -81,6 +69,19 @@ import com.sona.android.application.settings.ReadingLineSpacing
 import com.sona.android.application.settings.ReadingPreferences
 import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.TranscriptDisplayMode
+import com.composables.icons.lucide.Clock
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.FolderOpen
+import com.composables.icons.lucide.History
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Replace
+import com.composables.icons.lucide.RotateCcw
+import com.composables.icons.lucide.Share2
+import com.composables.icons.lucide.Users
 
 @Composable
 internal fun DetailMoreActionsSheet(
@@ -137,39 +138,39 @@ internal fun DetailMoreActionsSheet(
         ) {
             if (canEditTranscript && onEditTranscript != null) {
                 DetailActionRow(
-                    icon = Icons.Rounded.Edit,
+                    icon = Lucide.Pencil,
                     label = stringResource(R.string.transcript_edit),
                     enabled = actionsReady && isTranscriptReady && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onEditTranscript) },
                 )
             }
             DetailActionRow(
-                icon = Icons.Rounded.Edit,
+                icon = Lucide.Pencil,
                 label = stringResource(R.string.history_edit_title),
                 enabled = actionsReady && item != null && !operationInProgress,
                 onClick = { dispatchAfterDismiss(onEditTitle) },
             )
             DetailActionRow(
-                icon = Icons.Rounded.ContentCopy,
+                icon = Lucide.Copy,
                 label = stringResource(R.string.transcript_copy_all),
                 enabled = actionsReady && isTranscriptReady && !operationInProgress,
                 onClick = { dispatchAfterDismiss(onCopyFullTranscript) },
             )
             DetailActionRow(
-                icon = Icons.Rounded.Share,
+                icon = Lucide.Share2,
                 label = stringResource(R.string.transcript_share_all),
                 enabled = actionsReady && isTranscriptReady && !operationInProgress,
                 onClick = { dispatchAfterDismiss(onShareTranscript) },
             )
             DetailActionRow(
-                icon = Icons.Rounded.FileDownload,
+                icon = Lucide.Download,
                 label = stringResource(R.string.history_export_transcript),
                 enabled = actionsReady && isTranscriptReady && !operationInProgress,
                 onClick = { dispatchAfterDismiss(onExport) },
             )
             if (item?.audioAvailable == true && item.status == HistoryItemStatus.COMPLETE) {
                 DetailActionRow(
-                    icon = Icons.Rounded.FileDownload,
+                    icon = Lucide.Download,
                     label = stringResource(R.string.history_export_audio),
                     enabled = actionsReady && !operationInProgress && isTranscriptLoaded,
                     onClick = { dispatchAfterDismiss(onExportAudio) },
@@ -177,27 +178,27 @@ internal fun DetailMoreActionsSheet(
             }
             if (onExportSummary != null) {
                 DetailActionRow(
-                    icon = Icons.Rounded.FileDownload,
+                    icon = Lucide.Download,
                     label = stringResource(R.string.history_export_summary),
                     enabled = actionsReady && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onExportSummary) },
                 )
             }
             DetailActionRow(
-                icon = Icons.Rounded.FolderOpen,
+                icon = Lucide.FolderOpen,
                 label = stringResource(R.string.history_projects),
                 enabled = actionsReady && item != null && !operationInProgress,
                 onClick = { dispatchAfterDismiss(onOpenProjects) },
             )
             DetailActionRow(
-                icon = Icons.Rounded.History,
+                icon = Lucide.History,
                 label = stringResource(R.string.history_snapshots),
                 enabled = actionsReady,
                 onClick = { dispatchAfterDismiss(onOpenSnapshots) },
             )
             if (onReviewSpeakers != null) {
                 DetailActionRow(
-                    icon = Icons.Rounded.Group,
+                    icon = Lucide.Users,
                     label = stringResource(R.string.speaker_review),
                     enabled = actionsReady,
                     onClick = { dispatchAfterDismiss(onReviewSpeakers) },
@@ -205,7 +206,7 @@ internal fun DetailMoreActionsSheet(
             }
             if (onPreviewReplacements != null) {
                 DetailActionRow(
-                    icon = Icons.Rounded.FindReplace,
+                    icon = Lucide.Replace,
                     label = stringResource(R.string.history_apply_dictionary),
                     enabled = actionsReady && isTranscriptReady && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onPreviewReplacements) },
@@ -213,14 +214,14 @@ internal fun DetailMoreActionsSheet(
             }
             if (item != null) {
                 DetailActionRow(
-                    icon = Icons.Rounded.Replay,
+                    icon = Lucide.RotateCcw,
                     label = stringResource(R.string.action_transcribe_current_engine),
                     enabled = actionsReady && item.audioAvailable && item.status == HistoryItemStatus.COMPLETE &&
                         item.deletedAtEpochMillis == null && !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onRetranscribeCurrent) },
                 )
                 DetailActionRow(
-                    icon = Icons.Rounded.CloudSync,
+                    icon = Lucide.RefreshCw,
                     label = stringResource(R.string.action_cloud_transcribe),
                     enabled = actionsReady && item.audioAvailable && item.deletedAtEpochMillis == null &&
                         !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
@@ -284,7 +285,7 @@ internal fun DetailProjectPickerSheet(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Lucide.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(stringResource(R.string.history_create_project))
             }
@@ -860,19 +861,19 @@ internal fun DetailSegmentActionsSheet(
             }
 
             DetailActionRow(
-                icon = Icons.Rounded.ContentCopy,
+                icon = Lucide.Copy,
                 label = stringResource(R.string.segment_copy),
                 enabled = actionsReady,
                 onClick = { dispatchAfterDismiss(onCopyPlain) },
             )
             DetailActionRow(
-                icon = Icons.Rounded.Schedule,
+                icon = Lucide.Clock,
                 label = stringResource(R.string.segment_copy_with_timestamp),
                 enabled = actionsReady,
                 onClick = { dispatchAfterDismiss(onCopyWithTimestamp) },
             )
             DetailActionRow(
-                icon = Icons.Rounded.Share,
+                icon = Lucide.Share2,
                 label = stringResource(R.string.segment_share),
                 enabled = actionsReady,
                 onClick = { dispatchAfterDismiss(onShare) },
@@ -887,7 +888,7 @@ internal fun DetailSegmentActionsSheet(
             }
             if (onSetSpeaker != null) {
                 DetailActionRow(
-                    icon = Icons.Rounded.Group,
+                    icon = Lucide.Users,
                     label = stringResource(R.string.speaker_set),
                     enabled = actionsReady,
                     onClick = { dispatchAfterDismiss(onSetSpeaker) },
@@ -895,7 +896,7 @@ internal fun DetailSegmentActionsSheet(
             }
             if (canEdit) {
                 DetailActionRow(
-                    icon = Icons.Rounded.Edit,
+                    icon = Lucide.Pencil,
                     label = stringResource(R.string.segment_edit_this),
                     enabled = actionsReady,
                     onClick = { dispatchAfterDismiss(onEditSegment) },

@@ -35,15 +35,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Replay
-import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -86,6 +78,8 @@ import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.feature.settings.summaryTemplateDisplayName
 import com.sona.android.app.navigation.SonaNavMotion
+import com.sona.android.app.ui.component.SonaEmptyBackdropShape
+import com.sona.android.app.ui.component.SonaEmptyState
 import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaSnapSheet
@@ -113,6 +107,16 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.CloudDownload
+import com.composables.icons.lucide.FileAudio
+import com.composables.icons.lucide.FolderOpen
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RotateCcw
+import com.composables.icons.lucide.SearchX
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.TriangleAlert
+import com.composables.icons.lucide.X
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -444,7 +448,7 @@ internal fun LibraryScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Icon(Lucide.CloudDownload, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Text(
                                     text = stringResource(
                                         if (startupUpdateReadyToInstall) {
@@ -463,7 +467,7 @@ internal fun LibraryScreen(
                                     modifier = Modifier.size(32.dp),
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Close,
+                                        Lucide.X,
                                         contentDescription = stringResource(R.string.action_dismiss),
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -480,7 +484,7 @@ internal fun LibraryScreen(
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = onDismissRetranscription) {
-                            Icon(Icons.Rounded.Close, stringResource(R.string.action_dismiss))
+                            Icon(Lucide.X, stringResource(R.string.action_dismiss))
                         }
                     }
                 }
@@ -497,7 +501,7 @@ internal fun LibraryScreen(
                             TextButton(onClick = onCancelBatchSummary) { Text(stringResource(R.string.action_cancel)) }
                         } else {
                             IconButton(onClick = onDismissBatchSummary) {
-                                Icon(Icons.Rounded.Close, stringResource(R.string.action_dismiss))
+                                Icon(Lucide.X, stringResource(R.string.action_dismiss))
                             }
                         }
                     }
@@ -517,7 +521,7 @@ internal fun LibraryScreen(
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = onDismissExport) {
-                            Icon(Icons.Rounded.Close, stringResource(R.string.action_dismiss))
+                            Icon(Lucide.X, stringResource(R.string.action_dismiss))
                         }
                     }
                 }
@@ -576,7 +580,7 @@ internal fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Icon(Lucide.TriangleAlert, contentDescription = null, modifier = Modifier.size(20.dp))
                             Text(
                                 text = if (state.enqueueFailure != null) {
                                     stringResource(R.string.library_import_not_queued, state.notQueuedCount, stringResource(legacyFailed.reason.messageRes()))
@@ -594,7 +598,7 @@ internal fun LibraryScreen(
                                 modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
+                                    imageVector = Lucide.X,
                                     contentDescription = stringResource(R.string.action_close),
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -637,6 +641,8 @@ internal fun LibraryScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                         state.items.isEmpty() -> LibraryEmpty(
+                            hasActiveFilter = hasActiveFilter,
+                            inTrash = state.query.scope == HistoryScope.Trash,
                             modifier = Modifier.fillMaxSize(),
                         )
                         else -> {
@@ -903,7 +909,7 @@ internal fun AudioImportTaskCard(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = if (isFailed) Icons.Rounded.WarningAmber else Icons.Rounded.AudioFile,
+                    imageVector = if (isFailed) Lucide.TriangleAlert else Lucide.FileAudio,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
                 )
@@ -928,7 +934,7 @@ internal fun AudioImportTaskCard(
                 if (isFailed) {
                     if (task.canRetryManually) {
                         IconButton(onClick = onRetry, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Replay, contentDescription = stringResource(R.string.action_retry))
+                            Icon(Lucide.RotateCcw, contentDescription = stringResource(R.string.action_retry))
                         }
                     }
                     if (task.failure == AudioImportFailure.CONFIGURATION) {
@@ -938,7 +944,7 @@ internal fun AudioImportTaskCard(
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = Lucide.X,
                             contentDescription = stringResource(R.string.action_close),
                             modifier = Modifier.size(18.dp),
                         )
@@ -946,7 +952,7 @@ internal fun AudioImportTaskCard(
                 } else {
                     IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = Lucide.X,
                             contentDescription = stringResource(R.string.library_import_cancel),
                             modifier = Modifier.size(18.dp),
                         )
@@ -984,41 +990,37 @@ internal fun LibraryLoading(modifier: Modifier = Modifier) {
 
 @Composable
 private fun LibraryEmpty(
+    hasActiveFilter: Boolean,
+    inTrash: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier.padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                modifier = Modifier.size(72.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(34.dp),
-                    )
-                }
-            }
-            Text(
-                text = stringResource(R.string.library_empty),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
+    val icon = when {
+        hasActiveFilter -> Lucide.SearchX
+        inTrash -> Lucide.Trash2
+        else -> Lucide.FolderOpen
     }
+    val backdropShape = when {
+        hasActiveFilter -> SonaEmptyBackdropShape.SQUIRCLE
+        inTrash -> SonaEmptyBackdropShape.CIRCLE
+        else -> SonaEmptyBackdropShape.COOKIE_9
+    }
+    val titleRes = when {
+        hasActiveFilter -> R.string.library_empty_search_title
+        inTrash -> R.string.library_empty_trash_title
+        else -> R.string.library_empty
+    }
+    val subtitleRes = when {
+        hasActiveFilter -> R.string.library_empty_search_subtitle
+        inTrash -> R.string.library_empty_trash_subtitle
+        else -> R.string.library_empty_subtitle
+    }
+    SonaEmptyState(
+        icon = icon,
+        title = stringResource(titleRes),
+        description = stringResource(subtitleRes),
+        backdropShape = backdropShape,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -1026,27 +1028,18 @@ private fun LibraryEmptyError(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(32.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.library_load_failed),
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-            )
+    SonaEmptyState(
+        icon = Lucide.CircleAlert,
+        title = stringResource(R.string.library_load_failed),
+        isError = true,
+        backdropShape = SonaEmptyBackdropShape.SQUIRCLE,
+        modifier = modifier,
+        action = {
             FilledTonalButton(onClick = onRetry) {
                 Text(stringResource(R.string.action_retry))
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable

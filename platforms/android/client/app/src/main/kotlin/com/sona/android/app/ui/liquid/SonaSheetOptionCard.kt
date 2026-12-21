@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.ui.component.prismPressHighlight
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.Lucide
 
 /**
  * Shared geometry and motion tokens for vertical large option cards inside [SonaSnapSheet].
@@ -213,7 +213,7 @@ fun SonaSheetOptionCard(
                 if (showCheckmark && selected) {
                     Spacer(Modifier.width(if (trailingContent != null) 4.dp else 12.dp))
                     Icon(
-                        imageVector = Icons.Rounded.Check,
+                        imageVector = Lucide.Check,
                         contentDescription = null,
                         tint = LocalContentColor.current,
                         modifier = Modifier.size(20.dp),

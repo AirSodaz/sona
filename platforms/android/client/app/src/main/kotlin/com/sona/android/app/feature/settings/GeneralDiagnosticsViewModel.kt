@@ -47,6 +47,8 @@ data class GeneralDiagnosticsUiState(
     val loadingDiagnostics: Boolean = false,
     val clearingCache: Boolean = false,
     val exportingLogs: Boolean = false,
+    val recentLogsPreview: String? = null,
+    val loadingLogsPreview: Boolean = false,
     val isMeteredNetwork: Boolean = false,
     val notice: GeneralDiagnosticsNotice? = null,
     val lastFreedBytes: Long = 0L,
@@ -295,6 +297,34 @@ class GeneralDiagnosticsViewModel(
         }
     }
 
+    fun loadRecentLogsPreview() {
+        if (mutableState.value.loadingLogsPreview) return
+        mutableState.update { it.copy(loadingLogsPreview = true) }
+        viewModelScope.launch {
+            try {
+                val raw = appLogs.readRecentLogs(maxBytes = RECENT_LOG_PREVIEW_MAX_BYTES)
+                val redacted = LogRedactor.redact(raw)
+                val logBytes = appLogs.logSizeBytes()
+                mutableState.update {
+                    it.copy(
+                        recentLogsPreview = redacted,
+                        logSizeBytes = logBytes,
+                        loadingLogsPreview = false,
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                mutableState.update {
+                    it.copy(
+                        loadingLogsPreview = false,
+                        notice = GeneralDiagnosticsNotice.OPERATION_FAILED,
+                    )
+                }
+            }
+        }
+    }
+
     fun clearLogs() {
         viewModelScope.launch {
             try {
@@ -302,6 +332,7 @@ class GeneralDiagnosticsViewModel(
                 mutableState.update {
                     it.copy(
                         logSizeBytes = 0L,
+                        recentLogsPreview = "",
                         notice = GeneralDiagnosticsNotice.LOGS_CLEARED,
                     )
                 }
@@ -355,6 +386,7 @@ class GeneralDiagnosticsViewModel(
 
     companion object {
         val AUDIO_RETENTION_DAYS = listOf(7, 30, 90, 180, 365)
+        private const val RECENT_LOG_PREVIEW_MAX_BYTES = 64 * 1024
 
         fun factory(
             generalSettings: GeneralSettingsPort,

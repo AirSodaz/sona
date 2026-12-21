@@ -13,19 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,6 +72,19 @@ import com.sona.android.application.sync.WellKnownSyncProviderId
 import com.sona.android.application.sync.detectProviderPresetId
 import com.sona.android.application.sync.detectS3ProviderPresetId
 import com.sona.android.application.sync.validateSyncServerUrl
+import com.composables.icons.lucide.Camera
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Image
+import com.composables.icons.lucide.KeyRound
+import com.composables.icons.lucide.Link
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.SlidersHorizontal
+import com.composables.icons.lucide.Sparkles
+import com.composables.icons.lucide.TriangleAlert
+import com.sona.android.app.ui.component.SonaIcons
 
 internal fun prefillEndpointForPreset(defaultEndpoint: String): String =
     if ('<' in defaultEndpoint) "" else defaultEndpoint
@@ -249,7 +249,7 @@ internal fun SyncSetupSection(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Lucide.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = stringResource(R.string.sync_import_pairing_token),
@@ -288,7 +288,7 @@ internal fun SyncSetupSection(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
-                            Icons.AutoMirrored.Rounded.OpenInNew,
+                            SonaIcons.OpenInNew,
                             contentDescription = null,
                             modifier = Modifier.size(15.dp),
                         )
@@ -551,7 +551,7 @@ internal fun SyncSetupSection(
                             Spacer(modifier = Modifier.width(6.dp))
                         } else if (state.testSuccessProviderName != null) {
                             Icon(
-                                Icons.Rounded.CheckCircle,
+                                Lucide.CircleCheck,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(16.dp),
@@ -583,7 +583,7 @@ internal fun SyncSetupSection(
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
-                                Icons.Rounded.ErrorOutline,
+                                Lucide.CircleAlert,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(16.dp),
@@ -686,7 +686,7 @@ internal fun SyncSetupSection(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        Icons.Rounded.ErrorOutline,
+                        Lucide.CircleAlert,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(20.dp),
@@ -731,7 +731,7 @@ internal fun SyncSetupSection(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                 } else {
-                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Lucide.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                 }
                 Text(stringResource(R.string.sync_connect_and_check_storage))
@@ -896,7 +896,7 @@ internal fun SyncSetupSection(
             headline = stringResource(R.string.sync_advanced_title),
             trailingValue = remoteRootSummary,
             leadingContent = {
-                SonaSettingsBadge(icon = Icons.Rounded.Tune)
+                SonaSettingsBadge(icon = Lucide.SlidersHorizontal)
             },
             enabled = !state.busy,
             onClick = { showAdvanced = true },
@@ -1018,7 +1018,7 @@ internal fun SyncSetupSection(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Warning,
+                        imageVector = Lucide.TriangleAlert,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onTertiaryContainer,
                         modifier = Modifier.size(20.dp),
@@ -1073,7 +1073,7 @@ internal fun SyncSetupSection(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    Icons.Rounded.ErrorOutline,
+                    Lucide.CircleAlert,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(20.dp),

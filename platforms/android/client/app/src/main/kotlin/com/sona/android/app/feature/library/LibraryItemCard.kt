@@ -23,13 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -68,6 +61,13 @@ import com.sona.android.application.library.HistoryItemKind
 import com.sona.android.application.library.HistoryItemStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import com.composables.icons.lucide.ArchiveRestore
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.FileAudio
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Mic
+import com.composables.icons.lucide.Trash2
+import com.sona.android.app.ui.component.SonaIcons
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -149,7 +149,7 @@ internal fun SwipeableLibraryItemRow(
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Icon(
-                        imageVector = if (inTrash) Icons.Rounded.Restore else Icons.Rounded.Delete,
+                        imageVector = if (inTrash) Lucide.ArchiveRestore else Lucide.Trash2,
                         contentDescription = stringResource(
                             if (inTrash) R.string.history_restore else R.string.history_move_to_trash,
                         ),
@@ -286,9 +286,9 @@ internal fun LibraryItemRow(
                     ) { isSelected ->
                         Icon(
                             imageVector = when {
-                                isSelected -> Icons.Rounded.Check
-                                item.kind == HistoryItemKind.BATCH -> Icons.Rounded.AudioFile
-                                else -> Icons.Rounded.Mic
+                                isSelected -> Lucide.Check
+                                item.kind == HistoryItemKind.BATCH -> Lucide.FileAudio
+                                else -> Lucide.Mic
                             },
                             contentDescription = null,
                             modifier = Modifier.size(20.dp),
@@ -329,7 +329,7 @@ internal fun LibraryItemRow(
 
             Spacer(Modifier.width(8.dp))
             Icon(
-                imageVector = Icons.Rounded.ChevronRight,
+                imageVector = SonaIcons.ChevronRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
             )

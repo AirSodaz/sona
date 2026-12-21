@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,6 +35,8 @@ import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.recording.LocalAsrModelLabel
 import com.sona.android.application.recording.LocalAsrModelRatings
 import java.util.Locale
+import com.composables.icons.lucide.AudioLines
+import com.composables.icons.lucide.Lucide
 
 internal const val DEFAULT_VAD_COMPANION_ID = "silero-v5-vad"
 internal const val DEFAULT_PUNCTUATION_COMPANION_ID =
@@ -90,7 +90,7 @@ internal fun ModelBrandLogo(
         } else {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
+                    imageVector = Lucide.AudioLines,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(size * 0.52f),

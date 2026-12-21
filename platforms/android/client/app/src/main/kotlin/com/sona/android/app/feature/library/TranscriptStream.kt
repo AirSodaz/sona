@@ -27,9 +27,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +67,9 @@ import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import com.composables.icons.lucide.LocateFixed
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pencil
 
 internal fun findActiveTranscriptSegmentIndex(
     segments: List<TranscriptSegment>,
@@ -367,7 +367,7 @@ internal fun TranscriptStream(
 
                             if (isEditing) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Edit,
+                                    imageVector = Lucide.Pencil,
                                     contentDescription = stringResource(R.string.transcript_edit),
                                     tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
                                     modifier = Modifier.size(16.dp),
@@ -526,7 +526,7 @@ internal fun TranscriptStream(
                 shape = RoundedCornerShape(20.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.MyLocation,
+                    imageVector = Lucide.LocateFixed,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                 )

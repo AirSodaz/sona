@@ -13,11 +13,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +41,10 @@ import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDownloadStage
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.X
 
 @Composable
 internal fun LocalModelDownloadQueueSheet(
@@ -266,7 +267,7 @@ internal fun LocalModelDownloadQueueSheet(
                                         modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Close,
+                                            imageVector = Lucide.X,
                                             contentDescription = stringResource(R.string.local_model_action_remove_queue),
                                             modifier = Modifier.size(18.dp),
                                         )
@@ -336,7 +337,7 @@ internal fun LocalModelDownloadQueueSheet(
                                         modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            imageVector = Lucide.Trash2,
                                             contentDescription = stringResource(R.string.local_model_action_discard),
                                             tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(18.dp),
@@ -397,7 +398,7 @@ internal fun LocalModelDownloadQueueSheet(
                                             modifier = Modifier.size(36.dp),
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.Refresh,
+                                                imageVector = Lucide.RefreshCw,
                                                 contentDescription = stringResource(R.string.local_model_action_retry),
                                                 modifier = Modifier.size(18.dp),
                                             )
@@ -408,7 +409,7 @@ internal fun LocalModelDownloadQueueSheet(
                                         modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Close,
+                                            imageVector = Lucide.X,
                                             contentDescription = stringResource(R.string.action_dismiss),
                                             modifier = Modifier.size(18.dp),
                                         )

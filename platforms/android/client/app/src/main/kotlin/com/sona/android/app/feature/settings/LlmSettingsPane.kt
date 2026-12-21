@@ -22,18 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -90,6 +78,18 @@ import com.sona.android.application.llm.LlmProviderCategory
 import com.sona.android.application.llm.LlmProviderDescriptor
 import com.sona.android.application.llm.LlmReasoningLevel
 import kotlin.math.roundToInt
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.CloudDownload
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.EyeOff
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.X
+import com.composables.icons.lucide.Zap
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -216,7 +216,7 @@ internal fun LlmSettingsPane(
                         headline = stringResource(R.string.llm_add_custom_provider),
                         leadingContent = {
                             Icon(
-                                imageVector = Icons.Rounded.Add,
+                                imageVector = Lucide.Plus,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                             )
@@ -277,7 +277,7 @@ internal fun LlmSettingsPane(
                         headline = stringResource(R.string.llm_clear_all),
                         trailingContent = {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
+                                imageVector = Lucide.Trash2,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.error,
                             )
@@ -687,7 +687,7 @@ private fun ProviderConfigSheet(
             {
                 IconButton(onClick = { actions.onOpenAddCustomProvider(custom) }) {
                     Icon(
-                        Icons.Rounded.Edit,
+                        Lucide.Pencil,
                         contentDescription = stringResource(R.string.llm_edit_custom_provider),
                     )
                 }
@@ -704,7 +704,7 @@ private fun ProviderConfigSheet(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Rounded.Bolt, null, Modifier.size(18.dp))
+                    Icon(Lucide.Zap, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text(
                         stringResource(
@@ -825,7 +825,7 @@ private fun ProviderConfigSheet(
                         Row {
                             IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
                                 Icon(
-                                    imageVector = if (apiKeyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    imageVector = if (apiKeyVisible) Lucide.EyeOff else Lucide.Eye,
                                     contentDescription = stringResource(
                                         if (apiKeyVisible) R.string.llm_hide_api_key else R.string.llm_show_api_key,
                                     ),
@@ -834,7 +834,7 @@ private fun ProviderConfigSheet(
                             if (state.hasStoredApiKey) {
                                 IconButton(onClick = actions.onClearStoredApiKey) {
                                     Icon(
-                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        imageVector = Lucide.Trash2,
                                         contentDescription = stringResource(R.string.action_delete),
                                         tint = MaterialTheme.colorScheme.error,
                                     )
@@ -873,7 +873,7 @@ private fun ProviderConfigSheet(
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.llm_fetching_models))
                                 } else {
-                                    Icon(Icons.Rounded.CloudDownload, null, Modifier.size(16.dp))
+                                    Icon(Lucide.CloudDownload, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.llm_fetch_models))
                                 }
@@ -935,7 +935,7 @@ private fun ProviderConfigSheet(
                         OutlinedTextField(
                             value = discoveredModelSearch,
                             onValueChange = { discoveredModelSearch = it },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            leadingIcon = { Icon(Lucide.Search, contentDescription = null) },
                             placeholder = { Text(stringResource(R.string.llm_search_models)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
@@ -966,7 +966,7 @@ private fun ProviderConfigSheet(
                                 selected = enabled,
                                 onClick = { actions.onToggleDiscoveredModel(discovered, !enabled) },
                                 leadingIcon = if (enabled) {
-                                    { Icon(Icons.Rounded.Check, null, Modifier.size(14.dp)) }
+                                    { Icon(Lucide.Check, null, Modifier.size(14.dp)) }
                                 } else {
                                     null
                                 },
@@ -1117,7 +1117,7 @@ private fun CustomProviderSheet(
                 trailingIcon = {
                     IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
                         Icon(
-                            imageVector = if (apiKeyVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            imageVector = if (apiKeyVisible) Lucide.EyeOff else Lucide.Eye,
                             contentDescription = stringResource(
                                 if (apiKeyVisible) R.string.llm_hide_api_key else R.string.llm_show_api_key,
                             ),
@@ -1150,7 +1150,7 @@ internal fun SettingsErrorBanner(
             modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Lucide.CircleAlert, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
                 text = message,
@@ -1159,7 +1159,7 @@ internal fun SettingsErrorBanner(
             )
             IconButton(onClick = onDismiss) {
                 Icon(
-                    Icons.Rounded.Close,
+                    Lucide.X,
                     contentDescription = stringResource(R.string.action_dismiss),
                     modifier = Modifier.size(18.dp),
                 )
@@ -1183,7 +1183,7 @@ private fun ConnectionTestBanner(state: LlmConnectionTestState) {
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Check, null, Modifier.size(18.dp))
+                    Icon(Lucide.Check, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = stringResource(R.string.llm_test_success_latency, state.latencyMs),
@@ -1203,7 +1203,7 @@ private fun ConnectionTestBanner(state: LlmConnectionTestState) {
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(18.dp))
+                    Icon(Lucide.CircleAlert, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = stringResource(llmFailureStringRes(state.category)),

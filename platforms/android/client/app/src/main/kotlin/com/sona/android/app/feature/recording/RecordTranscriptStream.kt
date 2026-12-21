@@ -23,9 +23,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -52,6 +49,9 @@ import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.liquidPressFeedback
 import com.sona.android.application.recording.TranscriptSegment
 import kotlinx.coroutines.launch
+import com.composables.icons.lucide.ArrowDown
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Mic
 
 @Composable
 internal fun FlowingTranscriptStream(
@@ -119,7 +119,7 @@ internal fun FlowingTranscriptStream(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Mic,
+                        imageVector = Lucide.Mic,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                         modifier = Modifier.size(40.dp),
@@ -172,7 +172,7 @@ internal fun FlowingTranscriptStream(
                     shape = RoundedCornerShape(20.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ArrowDownward,
+                        imageVector = Lucide.ArrowDown,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )

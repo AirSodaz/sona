@@ -43,15 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.TextFields
-import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -128,6 +119,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.ChevronUp
+import com.composables.icons.lucide.EllipsisVertical
+import com.composables.icons.lucide.Languages
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Search
+import com.composables.icons.lucide.Type
+import com.composables.icons.lucide.X
 
 private enum class DetailWorkspaceTab {
     TRANSCRIPT,
@@ -742,7 +742,7 @@ internal fun LibraryDetailScreen(
                                     },
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Check,
+                                        imageVector = Lucide.Check,
                                         contentDescription = stringResource(R.string.action_save),
                                         tint = MaterialTheme.colorScheme.primary,
                                     )
@@ -761,7 +761,7 @@ internal fun LibraryDetailScreen(
                                         },
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Search,
+                                            imageVector = Lucide.Search,
                                             contentDescription = stringResource(R.string.transcript_search_action),
                                             tint = if (searchOpen) {
                                                 MaterialTheme.colorScheme.primary
@@ -774,7 +774,7 @@ internal fun LibraryDetailScreen(
 
                                 IconButton(onClick = { readingSheetVisible = true }) {
                                     Icon(
-                                        imageVector = Icons.Rounded.TextFields,
+                                        imageVector = Lucide.Type,
                                         contentDescription = stringResource(R.string.reading_settings_title),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -783,7 +783,7 @@ internal fun LibraryDetailScreen(
 
                             IconButton(onClick = { moreActionsSheetVisible = true }) {
                                 Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
+                                    imageVector = Lucide.EllipsisVertical,
                                     contentDescription = stringResource(R.string.action_more_options),
                                 )
                             }
@@ -884,7 +884,7 @@ internal fun LibraryDetailScreen(
                                         selected = effectiveDisplayMode != TranscriptDisplayMode.ORIGINAL,
                                         leadingIcon = {
                                             Icon(
-                                                imageVector = Icons.Rounded.Translate,
+                                                imageVector = Lucide.Languages,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(16.dp),
                                             )
@@ -1287,7 +1287,7 @@ private fun TranscriptSearchBar(
                         }
                         IconButton(onClick = { onQueryChange("") }) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
+                                imageVector = Lucide.X,
                                 contentDescription = stringResource(R.string.transcript_search_clear),
                                 modifier = Modifier.size(18.dp),
                             )
@@ -1308,7 +1308,7 @@ private fun TranscriptSearchBar(
             enabled = matchCount > 0,
         ) {
             Icon(
-                imageVector = Icons.Rounded.KeyboardArrowUp,
+                imageVector = Lucide.ChevronUp,
                 contentDescription = stringResource(R.string.transcript_search_previous),
             )
         }
@@ -1317,13 +1317,13 @@ private fun TranscriptSearchBar(
             enabled = matchCount > 0,
         ) {
             Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
+                imageVector = Lucide.ChevronDown,
                 contentDescription = stringResource(R.string.transcript_search_next),
             )
         }
         IconButton(onClick = onClose) {
             Icon(
-                imageVector = Icons.Rounded.Close,
+                imageVector = Lucide.X,
                 contentDescription = stringResource(R.string.transcript_search_close),
             )
         }

@@ -36,22 +36,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -62,6 +54,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,8 +67,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -117,10 +108,17 @@ import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
-import com.sona.android.application.recording.LocalAsrDeviceCapabilities
-import com.sona.android.application.recording.LocalAsrDeviceTier
 import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.recording.LocalAsrModel
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.SlidersHorizontal
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.TriangleAlert
+import com.composables.icons.lucide.X
+import com.sona.android.app.ui.component.SonaIcons
 
 internal fun shouldShowRuntimeStatus(bootstrapState: SonaBootstrapUiState): Boolean =
     bootstrapState !is SonaBootstrapUiState.Ready || !bootstrapState.snapshot.localRuntimePackaged
@@ -139,6 +137,7 @@ internal fun filterLocalCatalogModels(
     criteria = LocalModelFilterCriteria(mode = filter),
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LocalModelsSettingsPane(
     bootstrapState: SonaBootstrapUiState,
@@ -385,7 +384,11 @@ internal fun LocalModelsSettingsPane(
     }
 
     val horizontalInset = rememberSonaListHorizontalPadding()
-    Box(modifier = modifier.fillMaxSize()) {
+    PullToRefreshBox(
+        isRefreshing = state.catalogLoading && state.catalogModels.isNotEmpty(),
+        onRefresh = onRefreshCatalog,
+        modifier = modifier.fillMaxSize(),
+    ) {
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -404,12 +407,16 @@ internal fun LocalModelsSettingsPane(
                 RuntimeStatusStrip(bootstrapState)
             }
 
-            CompactDeviceStatusStrip(
-                capabilities = state.deviceCapabilities,
-                operationError = state.operationError,
-                refreshEnabled = !state.catalogLoading,
-                onRefreshCatalog = onRefreshCatalog,
-            )
+            if (!deviceSupported || state.operationError) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!deviceSupported) {
+                        InlineWarningStrip(stringResource(R.string.local_device_unsupported))
+                    }
+                    if (state.operationError) {
+                        InlineWarningStrip(stringResource(R.string.local_model_operation_failed))
+                    }
+                }
+            }
 
             AnimatedVisibility(
                 visible = state.downloadManager.hasAnyTasks,
@@ -472,7 +479,7 @@ internal fun LocalModelsSettingsPane(
                                 },
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Tune,
+                                    imageVector = Lucide.SlidersHorizontal,
                                     contentDescription = stringResource(R.string.local_model_filter_action),
                                     tint = if (filterCriteria.isActive) {
                                         MaterialTheme.colorScheme.primary
@@ -616,7 +623,7 @@ private fun RuntimeStatusStrip(bootstrapState: SonaBootstrapUiState) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.WarningAmber,
+                    imageVector = Lucide.TriangleAlert,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
@@ -636,139 +643,6 @@ private fun RuntimeStatusStrip(bootstrapState: SonaBootstrapUiState) {
 }
 
 @Composable
-private fun CompactDeviceStatusStrip(
-    capabilities: LocalAsrDeviceCapabilities?,
-    operationError: Boolean,
-    refreshEnabled: Boolean,
-    onRefreshCatalog: () -> Unit,
-) {
-    val refreshInteraction = remember { MutableInteractionSource() }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(
-                width = 0.8.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-            ),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (capabilities != null) {
-                    val (badgeBg, badgeFg, tierText) = when (capabilities.tier) {
-                        LocalAsrDeviceTier.HIGH -> Triple(
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.onPrimaryContainer,
-                            stringResource(R.string.local_device_tier_high),
-                        )
-                        LocalAsrDeviceTier.STANDARD -> Triple(
-                            MaterialTheme.colorScheme.secondaryContainer,
-                            MaterialTheme.colorScheme.onSecondaryContainer,
-                            stringResource(R.string.local_device_tier_standard),
-                        )
-                        LocalAsrDeviceTier.LIMITED -> Triple(
-                            MaterialTheme.colorScheme.tertiaryContainer,
-                            MaterialTheme.colorScheme.onTertiaryContainer,
-                            stringResource(R.string.local_device_tier_limited),
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = badgeBg,
-                        contentColor = badgeFg,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Memory,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = tierText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-
-                    val summaryText = listOf(
-                        stringResource(R.string.local_model_device_cpu, capabilities.cpuCores),
-                        stringResource(
-                            R.string.local_model_device_ram,
-                            formatLocalModelBytes(capabilities.totalMemoryBytes),
-                        ),
-                        stringResource(
-                            R.string.local_model_device_free,
-                            formatLocalModelBytes(capabilities.availableStorageBytes),
-                        ),
-                    ).joinToString(" · ")
-                    val summaryA11y = stringResource(
-                        R.string.local_device_summary,
-                        tierText,
-                        capabilities.cpuCores.toString(),
-                        formatLocalModelBytes(capabilities.totalMemoryBytes),
-                        formatLocalModelBytes(capabilities.availableStorageBytes),
-                    )
-                    Text(
-                        text = summaryText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .semantics { contentDescription = summaryA11y },
-                    )
-                } else {
-                    Text(
-                        text = stringResource(R.string.settings_local_models_heading),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                IconButton(
-                    onClick = onRefreshCatalog,
-                    enabled = refreshEnabled,
-                    interactionSource = refreshInteraction,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .liquidPressFeedback(
-                            interactionSource = refreshInteraction,
-                            enabled = refreshEnabled,
-                            pressedScale = 0.9f,
-                        ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = stringResource(R.string.action_refresh_model_catalog),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-        }
-
-        if (capabilities?.supported == false) {
-            InlineWarningStrip(stringResource(R.string.local_device_unsupported))
-        }
-        if (operationError) {
-            InlineWarningStrip(stringResource(R.string.local_model_operation_failed))
-        }
-    }
-}
-
-@Composable
 private fun InlineWarningStrip(text: String) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -782,7 +656,7 @@ private fun InlineWarningStrip(text: String) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.WarningAmber,
+                imageVector = Lucide.TriangleAlert,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
             )
@@ -896,7 +770,7 @@ private fun DownloadTasksGroup(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        imageVector = SonaIcons.ChevronRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
@@ -1084,7 +958,7 @@ private fun PausedDownloadRow(
             modifier = Modifier.size(34.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
+                imageVector = Lucide.Trash2,
                 contentDescription = stringResource(R.string.local_model_action_discard),
                 tint = MaterialTheme.colorScheme.error,
                 modifier = Modifier.size(18.dp),
@@ -1141,7 +1015,7 @@ private fun FailedDownloadRow(
                 modifier = Modifier.size(34.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Refresh,
+                    imageVector = Lucide.RefreshCw,
                     contentDescription = stringResource(R.string.local_model_action_retry),
                     modifier = Modifier.size(18.dp),
                 )
@@ -1152,7 +1026,7 @@ private fun FailedDownloadRow(
             modifier = Modifier.size(34.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Close,
+                imageVector = Lucide.X,
                 contentDescription = stringResource(R.string.action_dismiss),
                 modifier = Modifier.size(18.dp),
             )
@@ -1203,7 +1077,7 @@ private fun InstalledModelRow(
                 )
                 validationResult?.let { valid ->
                     Icon(
-                        imageVector = if (valid) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                        imageVector = if (valid) Lucide.CircleCheck else Lucide.TriangleAlert,
                         contentDescription = stringResource(
                             if (valid) R.string.local_model_valid else R.string.local_model_invalid,
                         ),
@@ -1243,7 +1117,7 @@ private fun InstalledModelRow(
             }
         }
         Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            imageVector = SonaIcons.ChevronRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
             modifier = Modifier.size(20.dp),
@@ -1383,7 +1257,7 @@ private fun AvailableModelRow(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Refresh,
+                        imageVector = Lucide.RefreshCw,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                     )
@@ -1431,7 +1305,7 @@ private fun AvailableModelRow(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Download,
+                        imageVector = Lucide.Download,
                         contentDescription = stringResource(R.string.action_download_model),
                         modifier = Modifier.size(15.dp),
                     )

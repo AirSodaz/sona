@@ -27,9 +27,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -109,6 +106,9 @@ import com.sona.android.application.recording.AsrSelectionSlot
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlinx.coroutines.launch
+import com.composables.icons.lucide.Languages
+import com.composables.icons.lucide.Lucide
+import com.sona.android.app.ui.component.SonaIcons
 
 /**
  * Pure single-source-of-truth stack transitions for single-pane mobile Settings navigation.
@@ -773,13 +773,13 @@ internal fun SettingsRootList(
                             val hasNextRow = index < sections.lastIndex ||
                                 category == SettingsCategory.APPEARANCE_AND_LANGUAGE
                             if (hasNextRow) {
-                                TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndentWithBadge)
+                                TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndentWithIcon)
                             }
                         }
                         if (category == SettingsCategory.APPEARANCE_AND_LANGUAGE) {
                             SettingsListEntryRow(
                                 headline = stringResource(R.string.language_label),
-                                icon = Icons.Rounded.Language,
+                                icon = Lucide.Languages,
                                 selected = false,
                                 showChevron = true,
                                 trailingValue = stringResource(appLanguage.labelRes),
@@ -825,7 +825,7 @@ private fun SettingsListEntryRow(
                     )
                     if (showChevron) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            imageVector = SonaIcons.ChevronRight,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.size(20.dp),
@@ -1032,6 +1032,7 @@ private fun SettingsDetailPane(
                         onShown = diagVm::refresh,
                         onLogLevelChanged = diagVm::setLogLevel,
                         onRefreshDiagnostics = diagVm::refresh,
+                        onLoadRecentLogs = diagVm::loadRecentLogsPreview,
                         onExportLogs = diagVm::exportLogs,
                         onClearLogs = diagVm::clearLogs,
                         onOpenModelsSettings = onOpenModelsSettings,

@@ -22,15 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,6 +77,15 @@ import com.sona.android.application.recording.CredentialStatus
 import com.sona.android.application.recording.OnlineAsrProviderConfig
 import com.sona.android.application.recording.OnlineAsrProviderDescriptor
 import com.sona.android.application.recording.OnlineAsrProviderIds
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.EyeOff
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Save
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.Zap
+import com.sona.android.app.ui.component.SonaIcons
 
 @Composable
 internal fun OnlineModelsSettingsPane(
@@ -222,7 +222,7 @@ internal fun OnlineModelsSettingsPane(
                         Text(stringResource(R.string.online_provider_get_api_key))
                         Spacer(Modifier.width(4.dp))
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            imageVector = SonaIcons.OpenInNew,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
@@ -375,9 +375,9 @@ private fun OnlineProviderConfigSheetContent(
                         IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
                             Icon(
                                 imageVector = if (apiKeyVisible) {
-                                    Icons.Rounded.VisibilityOff
+                                    Lucide.EyeOff
                                 } else {
-                                    Icons.Rounded.Visibility
+                                    Lucide.Eye
                                 },
                                 contentDescription = stringResource(
                                     if (apiKeyVisible) {
@@ -419,7 +419,7 @@ private fun OnlineProviderConfigSheetContent(
                             shape = MaterialTheme.shapes.medium,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
+                                imageVector = Lucide.Trash2,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -433,7 +433,7 @@ private fun OnlineProviderConfigSheetContent(
                         shape = MaterialTheme.shapes.medium,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Save,
+                            imageVector = Lucide.Save,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -478,7 +478,7 @@ private fun OnlineProviderConfigSheetContent(
                                     },
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Check,
+                                        imageVector = Lucide.Check,
                                         contentDescription = stringResource(R.string.action_save),
                                     )
                                 }
@@ -562,17 +562,17 @@ private fun OnlineProviderConfigSheetContent(
                                             strokeWidth = 2.dp,
                                         )
                                         is OnlineModelTestState.Success -> Icon(
-                                            imageVector = Icons.Rounded.Check,
+                                            imageVector = Lucide.Check,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
                                         )
                                         is OnlineModelTestState.Error -> Icon(
-                                            imageVector = Icons.Rounded.ErrorOutline,
+                                            imageVector = Lucide.CircleAlert,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.error,
                                         )
                                         null -> Icon(
-                                            imageVector = Icons.Rounded.Bolt,
+                                            imageVector = Lucide.Zap,
                                             contentDescription = stringResource(R.string.online_model_test_connection),
                                         )
                                     }
@@ -646,7 +646,7 @@ private fun OnlineProviderConfigSheetContent(
                                         leadingIcon = if (isLiveDefault) {
                                             {
                                                 Icon(
-                                                    Icons.Rounded.Check,
+                                                    Lucide.Check,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                 )
@@ -671,7 +671,7 @@ private fun OnlineProviderConfigSheetContent(
                                         leadingIcon = if (isBatchDefault) {
                                             {
                                                 Icon(
-                                                    Icons.Rounded.Check,
+                                                    Lucide.Check,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                 )

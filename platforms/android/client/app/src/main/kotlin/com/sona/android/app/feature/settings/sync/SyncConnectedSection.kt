@@ -23,31 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QrCode
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -108,6 +85,29 @@ import com.sona.android.application.sync.SyncPolicy
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncScopeConfig
+import com.composables.icons.lucide.ArrowUp
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.CircleAlert
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Clock
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.Eye
+import com.composables.icons.lucide.EyeOff
+import com.composables.icons.lucide.HardDrive
+import com.composables.icons.lucide.History
+import com.composables.icons.lucide.Info
+import com.composables.icons.lucide.Layers
+import com.composables.icons.lucide.Lock
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.MonitorSmartphone
+import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.QrCode
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Shield
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.TriangleAlert
+import com.composables.icons.lucide.X
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -284,7 +284,7 @@ internal fun SyncConnectedSection(
                                 modifier = Modifier.size(24.dp),
                             ) {
                                 Icon(
-                                    Icons.Rounded.Edit,
+                                    Lucide.Pencil,
                                     contentDescription = stringResource(R.string.sync_rename_device_title),
                                     modifier = Modifier.size(14.dp),
                                     tint = MaterialTheme.colorScheme.primary,
@@ -299,7 +299,7 @@ internal fun SyncConnectedSection(
                     enabled = !state.busy && !isSyncing,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 ) {
-                    Icon(Icons.Rounded.QrCode, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Lucide.QrCode, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = stringResource(R.string.sync_pair_btn),
@@ -317,13 +317,13 @@ internal fun SyncConnectedSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SyncMetricTile(
-                        icon = Icons.Rounded.Schedule,
+                        icon = Lucide.Clock,
                         label = stringResource(R.string.sync_metric_last_sync),
                         value = formatFriendlySyncTime(state.status.lastSuccessAtEpochMillis, R.string.sync_never),
                         modifier = Modifier.weight(1f),
                     )
                     SyncMetricTile(
-                        icon = Icons.Rounded.ArrowUpward,
+                        icon = Lucide.ArrowUp,
                         label = stringResource(R.string.sync_metric_pending),
                         value = state.status.pendingOperationCount.toString(),
                         valueColor = if (state.status.pendingOperationCount > 0) {
@@ -339,7 +339,7 @@ internal fun SyncConnectedSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SyncMetricTile(
-                        icon = Icons.Rounded.Layers,
+                        icon = Lucide.Layers,
                         label = stringResource(R.string.sync_metric_scope),
                         value = committedScope.matchedPreset()?.let { stringResource(it.labelRes()) }
                             ?: if (state.status.scope != null) {
@@ -350,7 +350,7 @@ internal fun SyncConnectedSection(
                         modifier = Modifier.weight(1f),
                     )
                     SyncMetricTile(
-                        icon = Icons.Rounded.WarningAmber,
+                        icon = Lucide.TriangleAlert,
                         label = stringResource(R.string.sync_metric_conflicts),
                         value = state.status.conflictCount.toString(),
                         valueColor = if (state.status.conflictCount > 0) {
@@ -364,7 +364,7 @@ internal fun SyncConnectedSection(
 
                 if (state.status.state == SyncLifecycleState.ERROR && state.status.nextRetryAtEpochMillis != null) {
                     SyncMetricTile(
-                        icon = Icons.Rounded.Refresh,
+                        icon = Lucide.RefreshCw,
                         label = stringResource(R.string.sync_metric_next_retry),
                         value = formatFriendlySyncTime(state.status.nextRetryAtEpochMillis, R.string.sync_not_scheduled),
                         containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
@@ -400,7 +400,7 @@ internal fun SyncConnectedSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                Icons.Rounded.ErrorOutline,
+                                Lucide.CircleAlert,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(16.dp),
@@ -501,7 +501,7 @@ internal fun SyncConnectedSection(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                     } else {
-                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
@@ -538,7 +538,7 @@ internal fun SyncConnectedSection(
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier.weight(0.9f),
                 ) {
-                    Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Lucide.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = stringResource(R.string.sync_lock),
@@ -559,7 +559,7 @@ internal fun SyncConnectedSection(
                 headline = stringResource(R.string.sync_edit_storage_title),
                 trailingValue = locationSummary ?: providerDisplayLabel(state.status.providerId),
                 leadingContent = {
-                    SonaSettingsBadge(icon = Icons.Rounded.Storage)
+                    SonaSettingsBadge(icon = Lucide.HardDrive)
                 },
                 enabled = !state.busy && !isSyncing,
                 onClick = { showEditStorageDialog = true },
@@ -707,20 +707,20 @@ internal fun SyncConnectedSection(
                 onResolveConflict = onResolveConflict,
                 onResolveAllConflicts = onResolveAllConflicts,
             )
-            TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndentWithBadge)
+            TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndentWithIcon)
             SingleLineSettingRow(
                 headline = stringResource(R.string.sync_devices_activity_title, activeDevices.size),
                 trailingValue = "${activeDevices.size}",
                 leadingContent = {
-                    SonaSettingsBadge(icon = Icons.Rounded.Devices)
+                    SonaSettingsBadge(icon = Lucide.MonitorSmartphone)
                 },
                 onClick = { devicesActivitySheetOpen = true },
             )
-            TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndentWithBadge)
+            TwoLineItemDivider(startIndent = SonaCardDefaults.DividerIndentWithIcon)
             SingleLineSettingRow(
                 headline = stringResource(R.string.sync_security_title),
                 leadingContent = {
-                    SonaSettingsBadge(icon = Icons.Rounded.Shield)
+                    SonaSettingsBadge(icon = Lucide.Shield)
                 },
                 onClick = { securitySheetOpen = true },
             )
@@ -760,7 +760,7 @@ internal fun SyncConnectedSection(
             title = stringResource(R.string.sync_devices_activity_title, activeDevices.size),
             trailingAction = {
                 TextButton(onClick = onRefreshDevices, enabled = !state.busy) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(R.string.sync_refresh_action))
                 }
@@ -828,7 +828,7 @@ internal fun SyncConnectedSection(
                                             enabled = !state.busy,
                                         ) {
                                             Icon(
-                                                Icons.Rounded.Edit,
+                                                Lucide.Pencil,
                                                 contentDescription = stringResource(R.string.sync_rename_device_title),
                                             )
                                         }
@@ -838,7 +838,7 @@ internal fun SyncConnectedSection(
                                             enabled = !state.busy,
                                             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                         ) {
-                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Lucide.Trash2, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(2.dp))
                                             Text(stringResource(R.string.sync_remove_device_action))
                                         }
@@ -854,7 +854,7 @@ internal fun SyncConnectedSection(
                         title = stringResource(R.string.sync_activity_log_header),
                         trailing = {
                             Icon(
-                                Icons.Rounded.History,
+                                Lucide.History,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -985,7 +985,7 @@ internal fun SyncConnectedSection(
                                                 modifier = Modifier.size(28.dp),
                                             ) {
                                                 Icon(
-                                                    Icons.Rounded.Close,
+                                                    Lucide.X,
                                                     contentDescription = stringResource(R.string.action_dismiss),
                                                     modifier = Modifier.size(16.dp),
                                                 )
@@ -1011,7 +1011,7 @@ internal fun SyncConnectedSection(
                                         ) {
                                             OutlinedButton(onClick = { isRecoveryKeyRevealed = !isRecoveryKeyRevealed }) {
                                                 Icon(
-                                                    if (isRecoveryKeyRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                    if (isRecoveryKeyRevealed) Lucide.EyeOff else Lucide.Eye,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                 )
@@ -1025,7 +1025,7 @@ internal fun SyncConnectedSection(
                                                 },
                                             ) {
                                                 Icon(
-                                                    if (copiedRecoveryKey) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                                    if (copiedRecoveryKey) Lucide.Check else Lucide.Copy,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                 )
@@ -1033,7 +1033,7 @@ internal fun SyncConnectedSection(
                                                 Text(stringResource(if (copiedRecoveryKey) R.string.sync_copied else R.string.action_copy))
                                             }
                                             OutlinedButton(onClick = { keyExporter.launch("sona-recovery-key.txt") }) {
-                                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Icon(Lucide.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(stringResource(R.string.action_export))
                                             }
@@ -1152,7 +1152,7 @@ internal fun SyncConnectedSection(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Icon(
-                                        Icons.Rounded.CheckCircle,
+                                        Lucide.CircleCheck,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(16.dp),
@@ -1176,7 +1176,7 @@ internal fun SyncConnectedSection(
                                     verticalAlignment = Alignment.Top,
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Info,
+                                        Lucide.Info,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -71,17 +69,14 @@ object SonaCardDefaults {
     val SingleLineMinHeight: Dp = 50.dp
     val TwoLineMinHeight: Dp = 54.dp
 
-    /** `prism_ui` `listBadgeSize = 30`, `AppCorner.sm = 8`, `listBadgeTitleGap = 12`. */
-    val BadgeSize: Dp = 30.dp
-    val BadgeCornerRadius: Dp = 8.dp
-    val BadgeIconSize: Dp = 18.dp
-    val BadgeTitleGap: Dp = 12.dp
+    /** `prism_ui` `ListRow` unboxed leading icon (`_ItemLineIcon = 22.dp`). */
+    val LeadingIconSize: Dp = 22.dp
     val LeadingIconGap: Dp = 14.dp
 
     /** Divider start indents aligned precisely to the title ink start. */
     val DividerIndent: Dp = 16.dp
-    val DividerIndentWithIcon: Dp = 50.dp
-    val DividerIndentWithBadge: Dp = 58.dp
+    val DividerIndentWithIcon: Dp = 52.dp
+    val DividerIndentWithBadge: Dp = DividerIndentWithIcon
 
     val SectionGap: Dp = 24.dp
     val HeaderBottomGap: Dp = 6.dp
@@ -129,37 +124,30 @@ fun Modifier.prismPressHighlight(
 }
 
 /**
- * Compact `30.dp` rounded-square icon badge modeled after `prism_ui` `GlyphBadge`.
+ * Unboxed `22.dp` leading icon modeled after `prism_ui` `ListRow` (`_ItemLineIcon`), tinted with
+ * muted `onSurfaceVariant` (never pure black `onSurface`) and `primary` when selected.
  */
 @Composable
 fun SonaSettingsBadge(
     icon: ImageVector,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
-    containerColor: Color = if (selected) {
+    tint: Color = if (selected) {
         MaterialTheme.colorScheme.primary
     } else {
-        MaterialTheme.colorScheme.primaryContainer
-    },
-    contentColor: Color = if (selected) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        MaterialTheme.colorScheme.onPrimaryContainer
+        MaterialTheme.colorScheme.onSurfaceVariant
     },
 ) {
-    Surface(
-        shape = RoundedCornerShape(SonaCardDefaults.BadgeCornerRadius),
-        color = containerColor,
-        contentColor = contentColor,
-        modifier = modifier.size(SonaCardDefaults.BadgeSize),
+    Box(
+        modifier = modifier.size(SonaCardDefaults.LeadingIconSize),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(SonaCardDefaults.BadgeIconSize),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(SonaCardDefaults.LeadingIconSize),
+        )
     }
 }
 
@@ -274,7 +262,7 @@ fun TwoLineItemRow(
     showDefaultTrailingChevron: Boolean = true,
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
-    leadingGap: Dp = SonaCardDefaults.BadgeTitleGap,
+    leadingGap: Dp = SonaCardDefaults.LeadingIconGap,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
     Row(
@@ -348,7 +336,7 @@ fun TwoLineItemRow(
             }
         } else if (showDefaultTrailingChevron && onClick != null) {
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                imageVector = SonaIcons.ChevronRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                 modifier = Modifier
@@ -447,7 +435,7 @@ fun SingleLineSettingRow(
     showDefaultTrailingChevron: Boolean = true,
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
-    leadingGap: Dp = SonaCardDefaults.BadgeTitleGap,
+    leadingGap: Dp = SonaCardDefaults.LeadingIconGap,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
 ) {
     Row(
@@ -520,7 +508,7 @@ fun SingleLineSettingRow(
                 trailingContent()
             } else if (showDefaultTrailingChevron && onClick != null) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    imageVector = SonaIcons.ChevronRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                     modifier = Modifier.size(20.dp),
@@ -574,7 +562,7 @@ fun SingleLineSwitchRow(
     ) {
         if (leadingContent != null) {
             Box(
-                modifier = Modifier.padding(end = SonaCardDefaults.BadgeTitleGap),
+                modifier = Modifier.padding(end = SonaCardDefaults.LeadingIconGap),
                 contentAlignment = Alignment.Center,
             ) {
                 leadingContent()

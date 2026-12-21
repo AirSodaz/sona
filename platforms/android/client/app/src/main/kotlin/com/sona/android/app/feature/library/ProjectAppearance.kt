@@ -10,11 +10,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,6 +24,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.application.library.ProjectRecord
+import com.composables.icons.lucide.Code
+import com.composables.icons.lucide.FileText
+import com.composables.icons.lucide.Folder
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Mic
 
 // Stored identifiers match the desktop project picker. Unknown icons and custom colors
 // stay untouched when editing a name or description.
@@ -58,10 +58,10 @@ internal fun ProjectVisual(project: ProjectRecord) {
 @Composable
 private fun ProjectGlyph(id: String, color: Color) {
     val image = when (id) {
-        "system:mic" -> Icons.Rounded.Mic
-        "system:file" -> Icons.Rounded.Description
-        "system:code" -> Icons.Rounded.Code
-        else -> Icons.Rounded.Folder
+        "system:mic" -> Lucide.Mic
+        "system:file" -> Lucide.FileText
+        "system:code" -> Lucide.Code
+        else -> Lucide.Folder
     }
     Icon(image, null, tint = color, modifier = Modifier.size(20.dp))
 }

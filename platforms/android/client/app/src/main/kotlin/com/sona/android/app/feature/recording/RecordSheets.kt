@@ -12,8 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -38,6 +36,8 @@ import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.liquidPressFeedback
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Settings
 
 internal data class LiveOnlineEngineOption(
     val providerId: String,
@@ -145,7 +145,7 @@ internal fun LiveEngineSelectorSheet(
                     .liquidPressFeedback(configureInteraction, pressedScale = 0.97f),
                 shape = RoundedCornerShape(16.dp),
             ) {
-                Icon(Icons.Rounded.Settings, null, modifier = Modifier.size(18.dp))
+                Icon(Lucide.Settings, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.action_configure))
             }

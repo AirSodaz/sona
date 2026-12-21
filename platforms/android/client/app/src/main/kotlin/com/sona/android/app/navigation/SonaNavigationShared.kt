@@ -38,10 +38,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -118,6 +114,10 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import com.composables.icons.lucide.FileAudio
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Mic
+import com.composables.icons.lucide.Plus
 
 enum class SonaNavigationChromeMode {
     FLOATING_DOCK,
@@ -855,7 +855,7 @@ internal fun SonaCreateActionButton(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Add,
+                            imageVector = Lucide.Plus,
                             contentDescription = null,
                             modifier = Modifier.size(24.dp),
                         )
@@ -1285,7 +1285,7 @@ internal fun SonaCreateMenuOverlay(
                                 },
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Add,
+                                    imageVector = Lucide.Plus,
                                     contentDescription = null,
                                     tint = onPrimaryColor,
                                     modifier = Modifier
@@ -1295,7 +1295,7 @@ internal fun SonaCreateMenuOverlay(
                                         },
                                 )
                                 Icon(
-                                    imageVector = Icons.Rounded.Add,
+                                    imageVector = Lucide.Plus,
                                     contentDescription = null,
                                     tint = expandedToggleContentColor,
                                     modifier = Modifier
@@ -1408,7 +1408,7 @@ private fun SonaCreateMenuCardContent(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         SonaCreateMenuItem(
-            icon = Icons.Rounded.Mic,
+            icon = Lucide.Mic,
             label = stringResource(R.string.create_option_live_recording),
             badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
             badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1417,7 +1417,7 @@ private fun SonaCreateMenuCardContent(
             onClick = onStartLiveRecording,
         )
         SonaCreateMenuItem(
-            icon = Icons.Rounded.AudioFile,
+            icon = Lucide.FileAudio,
             label = stringResource(R.string.create_option_batch_transcription),
             badgeContainerColor = MaterialTheme.colorScheme.secondaryContainer,
             badgeContentColor = MaterialTheme.colorScheme.onSecondaryContainer,

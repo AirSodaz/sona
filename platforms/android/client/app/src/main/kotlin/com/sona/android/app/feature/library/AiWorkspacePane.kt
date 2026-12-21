@@ -23,15 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -78,6 +69,15 @@ import com.sona.android.application.vocabulary.BUILTIN_POLISH_PRESETS
 import com.sona.android.application.vocabulary.BUILTIN_SUMMARY_TEMPLATES
 import com.sona.android.application.vocabulary.findTranslationLanguage
 import java.util.Locale
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Languages
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Share2
+import com.composables.icons.lucide.SlidersHorizontal
+import com.composables.icons.lucide.Sparkles
+import com.composables.icons.lucide.WandSparkles
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -220,7 +220,7 @@ internal fun AiWorkspacePane(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = Lucide.Sparkles,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier.size(28.dp),
@@ -400,7 +400,7 @@ private fun PrimaryAiActionsRow(
                 shape = RoundedCornerShape(18.dp),
                 contentPadding = buttonPadding,
             ) {
-                Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                Icon(Lucide.Sparkles, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(text = stringResource(R.string.llm_summarize))
             }
@@ -411,7 +411,7 @@ private fun PrimaryAiActionsRow(
             shape = RoundedCornerShape(18.dp),
             contentPadding = buttonPadding,
         ) {
-            Icon(Icons.Rounded.Translate, null, modifier = Modifier.size(16.dp))
+            Icon(Lucide.Languages, null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
             Text(
                 text = if (currentTargetName.isNotBlank()) {
@@ -433,7 +433,7 @@ private fun PrimaryAiActionsRow(
             shape = RoundedCornerShape(18.dp),
             contentPadding = buttonPadding,
         ) {
-            Icon(Icons.Rounded.AutoFixHigh, null, modifier = Modifier.size(16.dp))
+            Icon(Lucide.WandSparkles, null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
             Text(text = stringResource(R.string.llm_polish))
         }
@@ -586,7 +586,7 @@ private fun SummaryReadingCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = Lucide.Sparkles,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
@@ -603,14 +603,14 @@ private fun SummaryReadingCard(
                 Row {
                     if (onEdit != null) IconButton(onClick = onEdit) {
                         Icon(
-                            imageVector = Icons.Rounded.Edit,
+                            imageVector = Lucide.Pencil,
                             contentDescription = stringResource(R.string.llm_summary_edit),
                             modifier = Modifier.size(20.dp),
                         )
                     }
                     IconButton(onClick = onCopy) {
                         Icon(
-                            imageVector = if (summaryCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            imageVector = if (summaryCopied) Lucide.Check else Lucide.Copy,
                             contentDescription = stringResource(
                                 if (summaryCopied) R.string.sync_copied else R.string.action_copy,
                             ),
@@ -624,7 +624,7 @@ private fun SummaryReadingCard(
                     }
                     IconButton(onClick = onShare) {
                         Icon(
-                            imageVector = Icons.Rounded.Share,
+                            imageVector = Lucide.Share2,
                             contentDescription = stringResource(R.string.action_share),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp),
@@ -667,7 +667,7 @@ private fun AiOptionsEntryCard(
             headline = stringResource(R.string.ai_options_title),
             supportingText = optionsSummary.takeIf { it.isNotBlank() },
             leadingContent = {
-                SonaSettingsBadge(icon = Icons.Rounded.Tune)
+                SonaSettingsBadge(icon = Lucide.SlidersHorizontal)
             },
             enabled = enabled,
             onClick = onClick,
@@ -766,7 +766,7 @@ private fun AiOptionsSheet(
                     headline = stringResource(R.string.llm_translate_source_language),
                     trailingValue = currentSourceName,
                     leadingContent = {
-                        SonaSettingsBadge(icon = Icons.Rounded.Translate)
+                        SonaSettingsBadge(icon = Lucide.Languages)
                     },
                     enabled = actionsEnabled,
                     onClick = onOpenSourcePicker,

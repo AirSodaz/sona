@@ -16,16 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.FactCheck
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +58,15 @@ import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.recording.LocalAsrModel
 import com.sona.android.application.recording.LocalAsrTimestampHint
+import com.composables.icons.lucide.Check
+import com.composables.icons.lucide.CircleCheck
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.RefreshCw
+import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.TriangleAlert
+import com.composables.icons.lucide.X
+import com.sona.android.app.ui.component.SonaIcons
 
 private const val COLLAPSED_LANGUAGES_LIMIT = 12
 
@@ -129,7 +130,7 @@ internal fun LocalModelDetailSheet(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.FactCheck,
+                                    imageVector = SonaIcons.FactCheck,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -158,7 +159,7 @@ internal fun LocalModelDetailSheet(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    imageVector = Lucide.Trash2,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -196,7 +197,7 @@ internal fun LocalModelDetailSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = Lucide.X,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -230,7 +231,7 @@ internal fun LocalModelDetailSheet(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Refresh,
+                                    imageVector = Lucide.RefreshCw,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -255,7 +256,7 @@ internal fun LocalModelDetailSheet(
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
+                                imageVector = Lucide.Trash2,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -287,7 +288,7 @@ internal fun LocalModelDetailSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Download,
+                            imageVector = Lucide.Download,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -566,7 +567,7 @@ internal fun LocalModelDetailSheet(
                                         leadingIcon = if (isLiveDefault) {
                                             {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Check,
+                                                    imageVector = Lucide.Check,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                 )
@@ -592,7 +593,7 @@ internal fun LocalModelDetailSheet(
                                         leadingIcon = if (isBatchDefault) {
                                             {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Check,
+                                                    imageVector = Lucide.Check,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp),
                                                 )
@@ -627,9 +628,9 @@ internal fun LocalModelDetailSheet(
                                 ) {
                                     Icon(
                                         imageVector = if (valid) {
-                                            Icons.Rounded.CheckCircle
+                                            Lucide.CircleCheck
                                         } else {
-                                            Icons.Rounded.WarningAmber
+                                            Lucide.TriangleAlert
                                         },
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp),
@@ -741,7 +742,7 @@ internal fun LocalModelDetailSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
+                                imageVector = Lucide.TriangleAlert,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
