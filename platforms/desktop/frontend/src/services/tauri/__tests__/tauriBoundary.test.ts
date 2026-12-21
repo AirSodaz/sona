@@ -23,6 +23,7 @@ import {
   getDiagnosticsCoreSnapshot,
   getModelCatalogSnapshot,
   getModelMemorySnapshot,
+  listActiveDownloads,
   loadAppConfig,
   loadDeviceConfig,
   loadPortableConfig,
@@ -242,6 +243,23 @@ describe('tauri boundary wrappers', () => {
 
     expect(result).toBe(true);
     expect(invoke).toHaveBeenCalledWith(TauriCommand.app.hasActiveDownloads);
+  });
+
+  it('listActiveDownloads forwards to centralized command id and returns active snapshots', async () => {
+    const snapshots = [
+      {
+        downloadId: 'dl-1',
+        modelId: 'silero-v5-vad',
+        downloadedBytes: 128,
+        totalBytes: 256,
+      },
+    ];
+    vi.mocked(invoke).mockResolvedValueOnce(snapshots);
+
+    const result = await listActiveDownloads();
+
+    expect(result).toEqual(snapshots);
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.app.listActiveDownloads);
   });
 
   it('invokeTauri forwards the payload when provided', async () => {

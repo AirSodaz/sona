@@ -6,15 +6,19 @@ import {
   listMicrophoneDeviceOptions,
   requestMicrophonePermission,
 } from '../services/audioDeviceService';
+import { modelDownloadCoordinator } from '../services/modelDownloadCoordinator';
+import { modelService } from '../services/modelService';
 import {
   downloadRecommendedOnboardingModels,
   getRecommendedOnboardingConfig,
   getRecommendedOnboardingModels,
 } from '../services/onboardingService';
 import { useConfigStore } from '../stores/configStore';
+import { type ModelDownloadItem, useModelDownloadStore } from '../stores/modelDownloadStore';
 import { useOnboardingStore } from '../stores/onboardingStore';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
 import type { OnboardingStep } from '../types/onboarding';
+import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
 import { hasRequiredOnboardingModels } from '../utils/onboarding';
 
@@ -24,7 +28,11 @@ export type PermissionState = 'idle' | 'granted' | 'denied';
 export interface DownloadProgressState {
   percentage: number;
   status: string;
+  isDownloading?: boolean;
   isFinished?: boolean;
+  isFailed?: boolean;
+  isCancelled?: boolean;
+  error?: string;
 }
 
 function getActiveStepIndex(currentStep: OnboardingStep): number {
@@ -52,27 +60,56 @@ function getPreferredMicrophoneId(
   return options[0]?.value || 'default';
 }
 
+function formatStoreDownloadStatus(
+  item: ModelDownloadItem,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string {
+  if (item.statusText) {
+    return item.statusText;
+  }
+  if (item.downloadedBytes != null && item.totalBytes != null && item.totalBytes > 0) {
+    const downloadedMB = Math.round(item.downloadedBytes / 1024 / 1024);
+    const totalMB = Math.round(item.totalBytes / 1024 / 1024);
+    const label = t('settings.model_download_status.download_label', {
+      defaultValue: 'Downloading',
+    });
+    return item.speed
+      ? t('settings.model_download_status.downloading', {
+          label,
+          downloadedMB,
+          totalMB,
+          speed: item.speed,
+        })
+      : `${label}... ${downloadedMB}MB / ${totalMB}MB`;
+  }
+  if (item.speed) {
+    return item.speed;
+  }
+  return t('first_run.models.preparing');
+}
+
 export function useFirstRunGuide() {
   const { t } = useTranslation();
   const config = useConfigStore((state) => state.config);
   const setConfig = useConfigStore((state) => state.setConfig);
   const setMode = useTranscriptRuntimeStore((state) => state.setMode);
-  const { isOpen, currentStep, setStep, defer, complete, setModelDownloadStatus } =
-    useOnboardingStore(
-      useShallow((state) => ({
-        isOpen: state.isOpen,
-        currentStep: state.currentStep,
-        setStep: state.setStep,
-        defer: state.defer,
-        complete: state.complete,
-        setModelDownloadStatus: state.setModelDownloadStatus,
-      }))
-    );
+  const { isOpen, currentStep, setStep, defer, complete } = useOnboardingStore(
+    useShallow((state) => ({
+      isOpen: state.isOpen,
+      currentStep: state.currentStep,
+      setStep: state.setStep,
+      defer: state.defer,
+      complete: state.complete,
+    }))
+  );
+  const storeDownloads = useModelDownloadStore((state) => state.downloads);
+  const catalogRevision = useModelDownloadStore((state) => state.catalogRevision);
 
   const recommendedModels = useMemo(() => getRecommendedOnboardingModels(), []);
-  const [modelStepStatus, setModelStepStatus] = useState<ModelStepStatus>('idle');
-  const [modelError, setModelError] = useState('');
-  const [downloads, setDownloads] = useState<Record<string, DownloadProgressState>>({});
+  const [isInitiatingDownload, setIsInitiatingDownload] = useState(false);
+  const [localModelError, setLocalModelError] = useState('');
+  const [localDownloads, setLocalDownloads] = useState<Record<string, DownloadProgressState>>({});
+  const [installedRecommendedIds, setInstalledRecommendedIds] = useState<Set<string>>(new Set());
   const [deviceOptions, setDeviceOptions] = useState<DeviceOption[]>([
     { label: t('settings.mic_auto'), value: 'default' },
   ]);
@@ -84,23 +121,77 @@ export function useFirstRunGuide() {
   const [microphoneRefreshToken, setMicrophoneRefreshToken] = useState(0);
 
   const hasModelsConfigured = hasRequiredOnboardingModels(config);
+  const allRecommendedInstalled =
+    recommendedModels.length > 0 &&
+    recommendedModels.every((model) => installedRecommendedIds.has(model.id));
 
   const noopClose = useCallback(() => {}, []);
 
+  // Reset only microphone transient UI state on close; never wipe active model download progress.
   useEffect(() => {
     if (isOpen) {
       return;
     }
 
     queueMicrotask(() => {
-      setModelStepStatus('idle');
-      setModelError('');
-      setDownloads({});
       setPermissionState('idle');
       setIsLoadingDevices(false);
       setSelectedMicrophoneId(config.microphoneId || 'default');
     });
   }, [config.microphoneId, isOpen]);
+
+  // Sync active backend downloads & installed state whenever FirstRunGuide opens or downloads settle.
+  useEffect(() => {
+    if (!isOpen || catalogRevision < 0) {
+      return;
+    }
+
+    let active = true;
+
+    async function syncRecommendedModelStates() {
+      try {
+        await modelDownloadCoordinator.syncActiveDownloads();
+      } catch (error) {
+        logger.warn('[Onboarding] Failed to sync active downloads:', error);
+      }
+
+      const installedEntries = await Promise.all(
+        recommendedModels.map(async (model) => {
+          try {
+            const installed = await modelService.isModelInstalled(model.id);
+            return [model.id, installed] as const;
+          } catch {
+            return [model.id, false] as const;
+          }
+        })
+      );
+
+      if (!active) {
+        return;
+      }
+
+      const nextInstalled = new Set<string>();
+      for (const [modelId, installed] of installedEntries) {
+        if (installed) {
+          nextInstalled.add(modelId);
+        }
+      }
+      setInstalledRecommendedIds(nextInstalled);
+
+      if (
+        recommendedModels.length > 0 &&
+        recommendedModels.every((model) => nextInstalled.has(model.id))
+      ) {
+        void modelDownloadCoordinator.tryApplyRecommendedOnboardingConfigIfReady();
+      }
+    }
+
+    void syncRecommendedModelStates();
+
+    return () => {
+      active = false;
+    };
+  }, [catalogRevision, isOpen, recommendedModels]);
 
   useEffect(() => {
     if (!isOpen || currentStep !== 'microphone' || microphoneRefreshToken < 0) {
@@ -137,52 +228,164 @@ export function useFirstRunGuide() {
     };
   }, [config.microphoneId, currentStep, isOpen, microphoneRefreshToken, t]);
 
+  const downloads = useMemo<Record<string, DownloadProgressState>>(() => {
+    const projected: Record<string, DownloadProgressState> = {};
+
+    for (const model of recommendedModels) {
+      const storeItem = storeDownloads[model.id];
+      const isInstalled = installedRecommendedIds.has(model.id);
+
+      if (storeItem?.status === 'downloading') {
+        projected[model.id] = {
+          percentage: storeItem.progress ?? 0,
+          status: formatStoreDownloadStatus(storeItem, t),
+          isDownloading: true,
+        };
+      } else if (isInstalled || storeItem?.status === 'completed') {
+        projected[model.id] = {
+          percentage: 100,
+          status: t('first_run.models.ready'),
+          isFinished: true,
+        };
+      } else if (storeItem?.status === 'failed') {
+        projected[model.id] = {
+          percentage: storeItem.progress ?? 0,
+          status: t('first_run.models.error'),
+          isFailed: true,
+          error: storeItem.error,
+        };
+      } else if (storeItem?.status === 'cancelled') {
+        projected[model.id] = {
+          percentage: storeItem.progress ?? 0,
+          status: t('task_center.status.cancelled', { defaultValue: 'Cancelled' }),
+          isCancelled: true,
+        };
+      } else if (isInitiatingDownload && localDownloads[model.id]) {
+        projected[model.id] = {
+          ...localDownloads[model.id],
+          isDownloading: !localDownloads[model.id].isFinished,
+        };
+      }
+    }
+
+    return projected;
+  }, [
+    installedRecommendedIds,
+    isInitiatingDownload,
+    localDownloads,
+    recommendedModels,
+    storeDownloads,
+    t,
+  ]);
+
+  const hasAnyDownloading = useMemo(
+    () =>
+      recommendedModels.some((model) => storeDownloads[model.id]?.status === 'downloading') ||
+      (isInitiatingDownload &&
+        !recommendedModels.some((model) => {
+          const status = storeDownloads[model.id]?.status;
+          return status === 'failed' || status === 'cancelled';
+        })),
+    [isInitiatingDownload, recommendedModels, storeDownloads]
+  );
+
+  const failedStoreItem = useMemo(
+    () =>
+      recommendedModels
+        .map((model) => storeDownloads[model.id])
+        .find((item) => item?.status === 'failed' && !installedRecommendedIds.has(item.modelId)),
+    [installedRecommendedIds, recommendedModels, storeDownloads]
+  );
+
+  const modelError = useMemo(() => {
+    if (hasAnyDownloading || hasModelsConfigured || allRecommendedInstalled) {
+      return '';
+    }
+    return failedStoreItem?.error || localModelError;
+  }, [
+    allRecommendedInstalled,
+    failedStoreItem?.error,
+    hasAnyDownloading,
+    hasModelsConfigured,
+    localModelError,
+  ]);
+
+  const modelStepStatus: ModelStepStatus = useMemo(() => {
+    if (hasAnyDownloading) {
+      return 'downloading';
+    }
+    if (hasModelsConfigured || allRecommendedInstalled) {
+      return 'idle';
+    }
+    if (failedStoreItem || localModelError) {
+      return 'error';
+    }
+    return 'idle';
+  }, [
+    allRecommendedInstalled,
+    failedStoreItem,
+    hasAnyDownloading,
+    hasModelsConfigured,
+    localModelError,
+  ]);
+
   async function handleModelDownload(): Promise<void> {
-    setModelStepStatus('downloading');
-    setModelDownloadStatus('downloading', 0);
-    setModelError('');
+    if (hasAnyDownloading) {
+      return;
+    }
+
+    setIsInitiatingDownload(true);
+    setLocalModelError('');
 
     const initialProgress: Record<string, DownloadProgressState> = {};
-    const progressTracker: Record<string, number> = {};
     recommendedModels.forEach((model) => {
-      initialProgress[model.id] = { percentage: 0, status: t('first_run.models.preparing') };
-      progressTracker[model.id] = 0;
+      if (!installedRecommendedIds.has(model.id)) {
+        initialProgress[model.id] = {
+          percentage: 0,
+          status: t('first_run.models.preparing'),
+          isDownloading: true,
+        };
+      }
     });
-    setDownloads(initialProgress);
+    setLocalDownloads(initialProgress);
 
     try {
       const paths = await downloadRecommendedOnboardingModels((update) => {
-        setDownloads((previousState) => ({
+        setLocalDownloads((previousState) => ({
           ...previousState,
           [update.modelId]: {
             percentage: update.percentage,
             status: update.status,
             isFinished: update.isFinished,
+            isDownloading: !update.isFinished,
           },
         }));
-        progressTracker[update.modelId] = update.percentage;
-        const values = Object.values(progressTracker);
-        const overall = values.reduce((sum, v) => sum + v, 0) / values.length;
-        setModelDownloadStatus('downloading', Math.round(overall));
       });
 
+      setInstalledRecommendedIds(new Set(recommendedModels.map((model) => model.id)));
       setConfig(getRecommendedOnboardingConfig(paths));
-      setModelStepStatus('idle');
-      setModelDownloadStatus('completed', 100);
+      setLocalModelError('');
     } catch (error) {
       if (error instanceof Error && error.name === 'MeteredDownloadCancelledError') {
-        setModelStepStatus('idle');
-        setModelError('');
-        setModelDownloadStatus('idle', 0);
+        setLocalModelError('');
+        return;
+      }
+      const errorMsg = extractErrorMessage(error);
+      if (errorMsg === 'Download cancelled' || errorMsg.toLowerCase().includes('cancelled')) {
+        setLocalModelError('');
         return;
       }
       logger.error('[Onboarding] Failed to download recommended models:', error);
-      setModelStepStatus('error');
-      const errorMsg = error instanceof Error ? error.message : t('first_run.models.error_detail');
-      setModelError(errorMsg);
-      setModelDownloadStatus('failed', 0, errorMsg);
+      setLocalModelError(errorMsg || t('first_run.models.error_detail'));
+    } finally {
+      setIsInitiatingDownload(false);
+      setLocalDownloads({});
     }
   }
+
+  const handleCancelModelDownload = useCallback((modelId: string) => {
+    void modelDownloadCoordinator.cancelDownload(modelId);
+  }, []);
 
   async function handleRetryPermission(): Promise<void> {
     setPermissionState('idle');
@@ -221,11 +424,12 @@ export function useFirstRunGuide() {
     setSelectedMicrophoneId,
     isLoadingDevices,
     permissionState,
-    hasModelsConfigured,
+    hasModelsConfigured: hasModelsConfigured || allRecommendedInstalled,
     activeStepIndex,
     isMicrophoneReady,
     noopClose,
     handleModelDownload,
+    handleCancelModelDownload,
     handleRetryPermission,
     handleContinueFromModels,
     handleFinish,

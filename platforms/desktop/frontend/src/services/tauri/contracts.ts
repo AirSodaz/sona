@@ -70,6 +70,7 @@ import type {
   MediaServerSubtitleUploadPayload,
   MediaServerToolOverrides,
 } from '../../types/mediaServer';
+import type { ActiveDownloadSnapshot } from '../../types/modelCatalog';
 import type { ProjectRecord } from '../../types/project';
 import type {
   AsrRuntimeMetricsSnapshot,
@@ -244,6 +245,10 @@ type ManualTauriCommandContractMap = {
   [TauriCommand.app.cancelDownload]: {
     args: { id: string };
     result: boolean;
+  };
+  [TauriCommand.app.listActiveDownloads]: {
+    args: undefined;
+    result: ActiveDownloadSnapshot[];
   };
   [TauriCommand.app.openLogFolder]: {
     args: undefined;

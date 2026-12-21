@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { modelDownloadCoordinator } from '../../services/modelDownloadCoordinator';
 import { modelService } from '../../services/modelService';
 import { cleanInterruptedDownload } from '../../services/tauri/app';
 import { useConfigStore } from '../../stores/configStore';
@@ -163,6 +164,7 @@ vi.mock('../../services/tauri/app', () => ({
   cleanInterruptedDownload: vi.fn().mockResolvedValue(true),
   checkInterruptedDownload: vi.fn().mockResolvedValue(null),
   cancelDownload: vi.fn().mockResolvedValue(true),
+  listActiveDownloads: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock('../../services/modelService', () => ({
@@ -558,7 +560,8 @@ describe('useModelManager restoreDefaultModelSettings', () => {
 
 describe('useModelManager download lifecycle and errors (H1-H8)', () => {
   beforeEach(() => {
-    useModelDownloadStore.setState({ downloads: {} });
+    modelDownloadCoordinator.resetForTests();
+    useModelDownloadStore.setState({ downloads: {}, catalogRevision: 0 });
     vi.mocked(modelService.downloadModel).mockReset();
     vi.mocked(modelService.checkHardware).mockReset();
     vi.mocked(modelService.getModelCatalogSnapshot).mockReset();
@@ -919,6 +922,72 @@ describe('useModelManager download lifecycle and errors (H1-H8)', () => {
 
     await act(async () => {
       finishAbort();
+    });
+  });
+
+  it('refreshes catalog snapshot automatically when an external download completes while Settings is open', async () => {
+    vi.mocked(modelService.getModelCatalogSnapshot)
+      .mockResolvedValueOnce(buildInstalledCatalogSnapshot([]))
+      .mockResolvedValueOnce(buildInstalledCatalogSnapshot([SENSEVOICE_INT8_ID]));
+
+    useModelDownloadStore.getState().startDownload({
+      modelId: SENSEVOICE_INT8_ID,
+      modelName: 'SenseVoice',
+      downloadId: 'dl-external-firstguide',
+    });
+
+    const { result } = renderHook(() => useModelManager(true));
+
+    await waitFor(() => {
+      expect(result.current.catalogLoadState).toBe('ready');
+    });
+    expect(result.current.downloads[SENSEVOICE_INT8_ID]).toBeDefined();
+    expect(result.current.installedModels.has(SENSEVOICE_INT8_ID)).toBe(false);
+
+    act(() => {
+      useModelDownloadStore
+        .getState()
+        .completeDownload(SENSEVOICE_INT8_ID, 'dl-external-firstguide');
+    });
+
+    await waitFor(() => {
+      expect(result.current.installedModels.has(SENSEVOICE_INT8_ID)).toBe(true);
+    });
+    expect(result.current.downloads[SENSEVOICE_INT8_ID]).toBeUndefined();
+  });
+
+  it('routes download-background-model events through unified modelDownloadStore', async () => {
+    vi.mocked(modelService.getModelCatalogSnapshot).mockResolvedValue(
+      buildInstalledCatalogSnapshot([])
+    );
+    const { promise, resolve } = Promise.withResolvers<string>();
+    vi.mocked(modelService.downloadModel).mockImplementation(async () => promise);
+
+    const { result } = renderHook(() => useModelManager(true));
+    await waitFor(() => {
+      expect(result.current.catalogLoadState).toBe('ready');
+    });
+
+    act(() => {
+      document.dispatchEvent(
+        new CustomEvent('download-background-model', {
+          detail: { modelId: SILERO_VAD_ID, skipMeteredConfirm: true },
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(useModelDownloadStore.getState().downloads[SILERO_VAD_ID]?.status).toBe('downloading');
+    });
+    expect(result.current.downloads[SILERO_VAD_ID]).toBeDefined();
+
+    await act(async () => {
+      resolve(`/models/${SILERO_VAD_ID}`);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(useModelDownloadStore.getState().downloads[SILERO_VAD_ID]?.status).toBe('completed');
     });
   });
 });

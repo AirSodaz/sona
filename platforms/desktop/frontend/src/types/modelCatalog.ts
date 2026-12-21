@@ -174,6 +174,21 @@ export interface ModelCatalogSelectedIds {
   alignment?: string | null;
 }
 
+export interface ActiveDownloadSnapshot {
+  downloadId: string;
+  modelId: string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
+export interface DownloadStatusEventPayload {
+  downloadId: string;
+  modelId: string;
+  status: 'completed' | 'failed' | 'cancelled';
+  path?: string | null;
+  error?: string | null;
+}
+
 /** Selected preset-model ids for per-scenario (live/batch) companion models. */
 export type ScenarioSelectedModelIds = Record<
   | 'liveSpeakerSegmentation'

@@ -16,6 +16,13 @@ pub async fn has_active_downloads(services: State<'_, DesktopServices>) -> Resul
 }
 
 #[tauri::command]
+pub async fn list_active_downloads(
+    services: State<'_, DesktopServices>,
+) -> Result<Vec<crate::platform::model_downloads::ActiveDownloadSnapshot>, String> {
+    Ok(services.downloads.list_active_downloads().await)
+}
+
+#[tauri::command]
 pub async fn download_file(
     services: State<'_, DesktopServices>,
     url: String,

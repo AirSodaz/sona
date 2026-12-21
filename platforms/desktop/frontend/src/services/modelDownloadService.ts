@@ -10,9 +10,11 @@ interface DownloadProgressPayloadObject {
   0?: number;
   1?: number;
   2?: string;
+  3?: string;
   downloaded?: number;
   total?: number;
   id?: string;
+  modelId?: string;
 }
 
 type DownloadFile = (input: {
@@ -55,13 +57,15 @@ export function parseDownloadProgressPayload(payload: unknown): {
   downloaded: number;
   total: number;
   id: string;
+  modelId?: string;
 } {
   if (Array.isArray(payload)) {
-    const [downloaded, total, id] = payload;
+    const [downloaded, total, id, modelId] = payload;
     return {
       downloaded: typeof downloaded === 'number' ? downloaded : 0,
       total: typeof total === 'number' ? total : 0,
       id: typeof id === 'string' ? id : '',
+      ...(typeof modelId === 'string' && modelId ? { modelId } : {}),
     };
   }
 
@@ -77,8 +81,19 @@ export function parseDownloadProgressPayload(payload: unknown): {
       typeof value[1] === 'number' ? value[1] : typeof value.total === 'number' ? value.total : 0;
     const id =
       typeof value[2] === 'string' ? value[2] : typeof value.id === 'string' ? value.id : '';
+    const modelId =
+      typeof value[3] === 'string'
+        ? value[3]
+        : typeof value.modelId === 'string'
+          ? value.modelId
+          : '';
 
-    return { downloaded, total, id };
+    return {
+      downloaded,
+      total,
+      id,
+      ...(modelId ? { modelId } : {}),
+    };
   }
 
   return { downloaded: 0, total: 0, id: '' };
@@ -257,8 +272,13 @@ export class ModelDownloadService {
     let uiLastDownloaded = 0;
     let lastTime = Date.now();
     const unlisten = await this.ports.listen<unknown>(TauriEvent.app.downloadProgress, (event) => {
-      const { downloaded, total, id } = parseDownloadProgressPayload(event.payload);
-      if (id !== resolvedDownloadId || total <= 0) return;
+      const {
+        downloaded,
+        total,
+        id,
+        modelId: eventModelId,
+      } = parseDownloadProgressPayload(event.payload);
+      if ((id !== resolvedDownloadId && eventModelId !== modelId) || total <= 0) return;
 
       if (downloaded < lastDownloaded) {
         uiLastDownloaded = 0;

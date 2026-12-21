@@ -10,6 +10,30 @@ import { logger } from './logger';
 export const ONBOARDING_STORAGE_KEY = 'sona-onboarding';
 export const LEGACY_FIRST_RUN_KEY = 'sona-first-run-completed';
 export const ONBOARDING_VERSION = 1;
+export const RECOMMENDED_RECOGNITION_MODEL_ID =
+  'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17';
+export const RECOMMENDED_VAD_MODEL_ID = 'silero-v5-vad';
+
+export interface RecommendedOnboardingPaths {
+  streamingModelPath: string;
+  batchModelPath: string;
+  vadModelPath: string;
+}
+
+/**
+ * Builds the config fragment applied after onboarding downloads complete.
+ */
+export function getRecommendedOnboardingConfig(
+  paths: RecommendedOnboardingPaths
+): Partial<AppConfig> {
+  return {
+    streamingModelPath: paths.streamingModelPath,
+    batchModelPath: paths.batchModelPath,
+    liveVadModelPath: paths.vadModelPath,
+    batchVadModelPath: paths.vadModelPath,
+    enableITN: true,
+  };
+}
 export type {
   OnboardingEntryContext,
   OnboardingState,

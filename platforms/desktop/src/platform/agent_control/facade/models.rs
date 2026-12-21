@@ -22,7 +22,6 @@ pub async fn download_preset_model(
         .unwrap_or_else(|| format!("mcp-{}", uuid::Uuid::new_v4()));
     let emitter = services.emitter.clone();
     let downloads_service = services.downloads.clone();
-    let dl_id_clone = download_id.clone();
     let model_id = req.model_id;
 
     let loaded_config = services.config.load().ok().flatten();
@@ -50,29 +49,40 @@ pub async fn download_preset_model(
             .map_err(|e| e.to_string())?;
     }
 
-    let notify = std::sync::Arc::new(tokio::sync::Notify::new());
-    let _download_guard = services
+    match services
         .downloads
-        .register_download(download_id.clone(), notify);
-
-    let models_dir_clone = models_dir.clone();
-    tokio::spawn(async move {
-        let _guard = _download_guard;
-        if let Err(e) = crate::platform::model_downloads::download_preset_model_with_preferences(
-            emitter,
-            &models_dir_clone,
-            &downloads_service,
-            model_id,
-            dl_id_clone,
-            mirror_prefs,
-        )
-        .await
-        {
-            log::error!("[AgentControl] Background model download failed: {e}");
+        .acquire_or_join_model_download(model_id.clone(), download_id)
+    {
+        crate::platform::model_downloads::ModelDownloadSlot::Owner {
+            download_id,
+            notify,
+            guard,
+        } => {
+            let models_dir_clone = models_dir.clone();
+            let dl_id_clone = download_id.clone();
+            tokio::spawn(async move {
+                if let Err(e) = crate::platform::model_downloads::run_owned_preset_model_download(
+                    emitter,
+                    &models_dir_clone,
+                    &downloads_service,
+                    model_id,
+                    dl_id_clone,
+                    notify,
+                    guard,
+                    mirror_prefs,
+                )
+                .await
+                {
+                    log::error!("[AgentControl] Background model download failed: {e}");
+                }
+            });
+            Ok(download_id)
         }
-    });
-
-    Ok(download_id)
+        crate::platform::model_downloads::ModelDownloadSlot::Joined {
+            canonical_download_id,
+            ..
+        } => Ok(canonical_download_id),
+    }
 }
 
 pub async fn cancel_download(

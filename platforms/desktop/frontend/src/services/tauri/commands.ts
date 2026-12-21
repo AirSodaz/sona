@@ -35,6 +35,7 @@ export const TauriCommand = {
     getModelMemorySnapshot: 'get_model_memory_snapshot',
     getPathStatuses: 'get_path_statuses',
     hasActiveDownloads: 'has_active_downloads',
+    listActiveDownloads: 'list_active_downloads',
     forceExit: 'force_exit',
     updateTrayMenu: 'update_tray_menu',
     setMinimizeToTray: 'set_minimize_to_tray',

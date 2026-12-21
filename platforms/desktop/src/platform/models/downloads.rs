@@ -4,9 +4,49 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 
 const DOWNLOAD_PROGRESS_EVENT: &str = "download-progress";
+const DOWNLOAD_STATUS_EVENT: &str = "download-status";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveDownloadSnapshot {
+    pub download_id: String,
+    pub model_id: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadStatusEventPayload {
+    pub download_id: String,
+    pub model_id: String,
+    pub status: &'static str,
+    pub path: Option<String>,
+    pub error: Option<String>,
+}
+
+struct ActiveDownloadRecord {
+    model_id: Option<String>,
+    notify: Arc<Notify>,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    is_alias: bool,
+}
+
+struct InFlightModelDownload {
+    download_id: String,
+    notify: Arc<Notify>,
+    completion_rx: tokio::sync::watch::Receiver<Option<Result<String, String>>>,
+}
+
+#[derive(Default)]
+struct DownloadRegistry {
+    downloads: HashMap<String, ActiveDownloadRecord>,
+    in_flight_models: HashMap<String, InFlightModelDownload>,
+}
 
 pub struct DownloadRegistrationGuard {
-    downloads: Arc<std::sync::Mutex<HashMap<String, Arc<Notify>>>>,
+    registry: Arc<std::sync::Mutex<DownloadRegistry>>,
     id: Option<String>,
     notify: Arc<Notify>,
 }
@@ -20,19 +60,86 @@ impl DownloadRegistrationGuard {
 impl Drop for DownloadRegistrationGuard {
     fn drop(&mut self) {
         if let Some(id) = self.id.take()
-            && let Ok(mut downloads) = self.downloads.lock()
-            && downloads
+            && let Ok(mut registry) = self.registry.lock()
+            && registry
+                .downloads
                 .get(&id)
-                .is_some_and(|current| Arc::ptr_eq(current, &self.notify))
+                .is_some_and(|current| Arc::ptr_eq(&current.notify, &self.notify))
         {
-            downloads.remove(&id);
+            registry.downloads.remove(&id);
         }
     }
 }
 
+pub struct ModelDownloadOwnerGuard {
+    registry: Arc<std::sync::Mutex<DownloadRegistry>>,
+    download_id: Option<String>,
+    model_id: Option<String>,
+    notify: Arc<Notify>,
+    completion_tx: Option<tokio::sync::watch::Sender<Option<Result<String, String>>>>,
+}
+
+impl ModelDownloadOwnerGuard {
+    pub fn download_id(&self) -> Option<&str> {
+        self.download_id.as_deref()
+    }
+
+    pub fn finish(mut self, result: Result<String, String>) {
+        self.cleanup_registry();
+        if let Some(tx) = self.completion_tx.take() {
+            let _ = tx.send(Some(result));
+        }
+    }
+
+    fn cleanup_registry(&mut self) {
+        let download_id = self.download_id.take();
+        let model_id = self.model_id.take();
+        if let Ok(mut registry) = self.registry.lock() {
+            if let Some(id) = download_id
+                && registry
+                    .downloads
+                    .get(&id)
+                    .is_some_and(|current| Arc::ptr_eq(&current.notify, &self.notify))
+            {
+                registry.downloads.remove(&id);
+            }
+            if let Some(mid) = model_id
+                && registry
+                    .in_flight_models
+                    .get(&mid)
+                    .is_some_and(|current| Arc::ptr_eq(&current.notify, &self.notify))
+            {
+                registry.in_flight_models.remove(&mid);
+            }
+        }
+    }
+}
+
+impl Drop for ModelDownloadOwnerGuard {
+    fn drop(&mut self) {
+        self.cleanup_registry();
+        if let Some(tx) = self.completion_tx.take() {
+            let _ = tx.send(Some(Err("Download cancelled".to_string())));
+        }
+    }
+}
+
+pub enum ModelDownloadSlot {
+    Owner {
+        download_id: String,
+        notify: Arc<Notify>,
+        guard: ModelDownloadOwnerGuard,
+    },
+    Joined {
+        canonical_download_id: String,
+        completion_rx: tokio::sync::watch::Receiver<Option<Result<String, String>>>,
+        _alias_guard: Option<DownloadRegistrationGuard>,
+    },
+}
+
 #[derive(Clone)]
 pub struct DownloadState {
-    downloads: Arc<std::sync::Mutex<HashMap<String, Arc<Notify>>>>,
+    registry: Arc<std::sync::Mutex<DownloadRegistry>>,
     client: Arc<std::sync::RwLock<Option<(u64, DownloadClient)>>>,
 }
 
@@ -45,7 +152,7 @@ impl Default for DownloadState {
 impl DownloadState {
     pub fn new() -> Self {
         Self {
-            downloads: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            registry: Arc::new(std::sync::Mutex::new(DownloadRegistry::default())),
             client: Arc::new(std::sync::RwLock::new(None)),
         }
     }
@@ -70,26 +177,183 @@ impl DownloadState {
         id: String,
         notify: Arc<Notify>,
     ) -> DownloadRegistrationGuard {
-        if let Ok(mut downloads) = self.downloads.lock() {
-            downloads.insert(id.clone(), notify.clone());
+        self.register_download_record(id, None, notify, false)
+    }
+
+    fn register_download_record(
+        &self,
+        id: String,
+        model_id: Option<String>,
+        notify: Arc<Notify>,
+        is_alias: bool,
+    ) -> DownloadRegistrationGuard {
+        if let Ok(mut registry) = self.registry.lock() {
+            registry.downloads.insert(
+                id.clone(),
+                ActiveDownloadRecord {
+                    model_id,
+                    notify: notify.clone(),
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    is_alias,
+                },
+            );
         }
         DownloadRegistrationGuard {
-            downloads: Arc::clone(&self.downloads),
+            registry: Arc::clone(&self.registry),
             id: Some(id),
             notify,
         }
     }
 
+    pub(crate) fn acquire_or_join_model_download(
+        &self,
+        model_id: String,
+        download_id: String,
+    ) -> ModelDownloadSlot {
+        if let Ok(mut registry) = self.registry.lock() {
+            if let Some(existing) = registry.in_flight_models.get(&model_id) {
+                let canonical_download_id = existing.download_id.clone();
+                let completion_rx = existing.completion_rx.clone();
+                let notify = Arc::clone(&existing.notify);
+                let alias_guard = if download_id != canonical_download_id {
+                    registry.downloads.insert(
+                        download_id.clone(),
+                        ActiveDownloadRecord {
+                            model_id: Some(model_id),
+                            notify: Arc::clone(&notify),
+                            downloaded_bytes: 0,
+                            total_bytes: 0,
+                            is_alias: true,
+                        },
+                    );
+                    Some(DownloadRegistrationGuard {
+                        registry: Arc::clone(&self.registry),
+                        id: Some(download_id),
+                        notify,
+                    })
+                } else {
+                    None
+                };
+                return ModelDownloadSlot::Joined {
+                    canonical_download_id,
+                    completion_rx,
+                    _alias_guard: alias_guard,
+                };
+            }
+
+            let notify = registry
+                .downloads
+                .get(&download_id)
+                .map(|record| Arc::clone(&record.notify))
+                .unwrap_or_else(|| Arc::new(Notify::new()));
+            let (completion_tx, completion_rx) = tokio::sync::watch::channel(None);
+
+            registry.downloads.insert(
+                download_id.clone(),
+                ActiveDownloadRecord {
+                    model_id: Some(model_id.clone()),
+                    notify: Arc::clone(&notify),
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    is_alias: false,
+                },
+            );
+            registry.in_flight_models.insert(
+                model_id.clone(),
+                InFlightModelDownload {
+                    download_id: download_id.clone(),
+                    notify: Arc::clone(&notify),
+                    completion_rx,
+                },
+            );
+
+            return ModelDownloadSlot::Owner {
+                download_id: download_id.clone(),
+                notify: Arc::clone(&notify),
+                guard: ModelDownloadOwnerGuard {
+                    registry: Arc::clone(&self.registry),
+                    download_id: Some(download_id),
+                    model_id: Some(model_id),
+                    notify,
+                    completion_tx: Some(completion_tx),
+                },
+            };
+        }
+
+        // Poisoned mutex fallback: create an unshared owner slot so the download can proceed.
+        let notify = Arc::new(Notify::new());
+        let (completion_tx, _) = tokio::sync::watch::channel(None);
+        ModelDownloadSlot::Owner {
+            download_id: download_id.clone(),
+            notify: Arc::clone(&notify),
+            guard: ModelDownloadOwnerGuard {
+                registry: Arc::clone(&self.registry),
+                download_id: Some(download_id),
+                model_id: Some(model_id),
+                notify,
+                completion_tx: Some(completion_tx),
+            },
+        }
+    }
+
+    pub(crate) fn update_progress(
+        &self,
+        download_id: &str,
+        downloaded_bytes: u64,
+        total_bytes: u64,
+    ) {
+        if let Ok(mut registry) = self.registry.lock()
+            && let Some(record) = registry.downloads.get_mut(download_id)
+        {
+            record.downloaded_bytes = downloaded_bytes;
+            record.total_bytes = total_bytes;
+        }
+    }
+
+    pub(crate) async fn list_active_downloads(&self) -> Vec<ActiveDownloadSnapshot> {
+        let Ok(registry) = self.registry.lock() else {
+            return Vec::new();
+        };
+        let mut snapshots: Vec<ActiveDownloadSnapshot> = registry
+            .downloads
+            .iter()
+            .filter(|(_, record)| !record.is_alias)
+            .map(|(download_id, record)| ActiveDownloadSnapshot {
+                download_id: download_id.clone(),
+                model_id: record.model_id.clone(),
+                downloaded_bytes: record.downloaded_bytes,
+                total_bytes: record.total_bytes,
+            })
+            .collect();
+        snapshots.sort_by(|left, right| left.download_id.cmp(&right.download_id));
+        snapshots
+    }
+
     #[cfg(test)]
     pub(crate) async fn insert_download(&self, id: String, notify: Arc<Notify>) {
-        if let Ok(mut downloads) = self.downloads.lock() {
-            downloads.insert(id, notify);
+        if let Ok(mut registry) = self.registry.lock() {
+            registry.downloads.insert(
+                id,
+                ActiveDownloadRecord {
+                    model_id: None,
+                    notify,
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    is_alias: false,
+                },
+            );
         }
     }
 
     #[cfg(test)]
     pub(crate) async fn remove_download(&self, id: &str) -> Option<Arc<Notify>> {
-        self.downloads.lock().ok()?.remove(id)
+        self.registry
+            .lock()
+            .ok()?
+            .downloads
+            .remove(id)
+            .map(|record| record.notify)
     }
 
     pub(crate) async fn notify_download(&self, id: &str) -> bool {
@@ -102,14 +366,25 @@ impl DownloadState {
     }
 
     pub(crate) async fn has_active_downloads(&self) -> bool {
-        self.downloads
+        self.registry
             .lock()
-            .map(|d| !d.is_empty())
+            .map(|registry| !registry.downloads.is_empty())
             .unwrap_or(false)
     }
 
     async fn notify_for_download(&self, id: &str) -> Option<Arc<Notify>> {
-        self.downloads.lock().ok()?.get(id).cloned()
+        let registry = self.registry.lock().ok()?;
+        if let Some(record) = registry.downloads.get(id) {
+            return Some(Arc::clone(&record.notify));
+        }
+        if let Some(in_flight) = registry.in_flight_models.get(id) {
+            return Some(Arc::clone(&in_flight.notify));
+        }
+        registry
+            .downloads
+            .values()
+            .find(|record| record.model_id.as_deref() == Some(id))
+            .map(|record| Arc::clone(&record.notify))
     }
 }
 
@@ -130,8 +405,10 @@ pub async fn download_file(
     let _download_guard = state.register_download(id.clone(), notify.clone());
 
     let id_clone = id.clone();
+    let state_for_progress = state.clone();
     let mut last_emit = std::time::Instant::now();
     let progress_cb = Box::new(move |downloaded: u64, total: u64| {
+        state_for_progress.update_progress(&id_clone, downloaded, total);
         if downloaded == total || last_emit.elapsed().as_millis() >= 100 {
             let _ = emitter.emit(
                 DOWNLOAD_PROGRESS_EVENT,
@@ -184,53 +461,138 @@ pub async fn download_preset_model_with_preferences(
     download_id: String,
     mirror_prefs: sona_core::network::MirrorPreferences,
 ) -> Result<String, String> {
+    match state.acquire_or_join_model_download(model_id.clone(), download_id) {
+        ModelDownloadSlot::Owner {
+            download_id,
+            notify,
+            guard,
+        } => {
+            run_owned_preset_model_download(
+                emitter,
+                models_dir,
+                state,
+                model_id,
+                download_id,
+                notify,
+                guard,
+                mirror_prefs,
+            )
+            .await
+        }
+        ModelDownloadSlot::Joined {
+            canonical_download_id: _,
+            mut completion_rx,
+            _alias_guard,
+        } => {
+            let result = completion_rx
+                .wait_for(|value| value.is_some())
+                .await
+                .map_err(|_| "Download cancelled".to_string())?
+                .clone()
+                .unwrap_or_else(|| Err("Download cancelled".to_string()));
+            drop(_alias_guard);
+            result
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_owned_preset_model_download(
+    emitter: Arc<dyn crate::platform::event::EventEmitterPort>,
+    models_dir: &std::path::Path,
+    state: &DownloadState,
+    model_id: String,
+    download_id: String,
+    notify: Arc<Notify>,
+    guard: ModelDownloadOwnerGuard,
+    mirror_prefs: sona_core::network::MirrorPreferences,
+) -> Result<String, String> {
     use sona_core::models::downloads::resolve_model_download;
     use sona_core::network::global_network_proxy_config;
-    use sona_model_downloads::{download_model_with_options, installed_model_is_valid};
+    use sona_model_downloads::{
+        DownloadError, download_model_with_options, installed_model_is_valid,
+    };
 
-    let notify = state
-        .notify_for_download(&download_id)
-        .await
-        .unwrap_or_else(|| Arc::new(Notify::new()));
-    let _download_guard = state.register_download(download_id.clone(), notify.clone());
-
-    let resolved =
-        resolve_model_download(&model_id, models_dir).map_err(|error| error.to_string())?;
-    if installed_model_is_valid(&resolved)
-        .await
-        .map_err(|error| error.to_string())?
-    {
-        return Ok(resolved.install_path.to_string_lossy().into_owned());
-    }
-    let emitter_clone = Arc::clone(&emitter);
-    let event_download_id = download_id.clone();
     let proxy_cfg = global_network_proxy_config();
-    let result = download_model_with_options(
-        &resolved,
-        notify,
-        &mirror_prefs,
-        &proxy_cfg,
-        move |progress| {
-            if progress.stage == sona_model_downloads::ModelDownloadStage::Downloading {
-                let _ = emitter_clone.emit(
-                    DOWNLOAD_PROGRESS_EVENT,
-                    serde_json::json!([
+    let outcome: Result<String, (bool, String)> = async {
+        let resolved = resolve_model_download(&model_id, models_dir)
+            .map_err(|error| (false, error.to_string()))?;
+        if installed_model_is_valid(&resolved)
+            .await
+            .map_err(|error| (false, error.to_string()))?
+        {
+            return Ok(resolved.install_path.to_string_lossy().into_owned());
+        }
+
+        let emitter_clone = Arc::clone(&emitter);
+        let event_download_id = download_id.clone();
+        let event_model_id = model_id.clone();
+        let state_for_progress = state.clone();
+
+        download_model_with_options(
+            &resolved,
+            notify,
+            &mirror_prefs,
+            &proxy_cfg,
+            move |progress| {
+                if progress.stage == sona_model_downloads::ModelDownloadStage::Downloading {
+                    state_for_progress.update_progress(
+                        &event_download_id,
                         progress.downloaded_bytes,
                         progress.total_bytes,
-                        &event_download_id,
-                    ]),
-                );
-            }
-        },
-    )
-    .await;
-    drop(_download_guard);
-
-    result
+                    );
+                    let _ = emitter_clone.emit(
+                        DOWNLOAD_PROGRESS_EVENT,
+                        serde_json::json!([
+                            progress.downloaded_bytes,
+                            progress.total_bytes,
+                            &event_download_id,
+                            &event_model_id,
+                        ]),
+                    );
+                }
+            },
+        )
+        .await
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|error| {
-            sona_core::network::sanitize_proxy_error_text(&error.to_string(), &proxy_cfg)
+            let is_cancelled = matches!(error, DownloadError::Cancelled);
+            let sanitized =
+                sona_core::network::sanitize_proxy_error_text(&error.to_string(), &proxy_cfg);
+            (is_cancelled, sanitized)
         })
+    }
+    .await;
+
+    let (result, status_payload) = match outcome {
+        Ok(path) => (
+            Ok(path.clone()),
+            DownloadStatusEventPayload {
+                download_id,
+                model_id,
+                status: "completed",
+                path: Some(path),
+                error: None,
+            },
+        ),
+        Err((is_cancelled, error_msg)) => (
+            Err(error_msg.clone()),
+            DownloadStatusEventPayload {
+                download_id,
+                model_id,
+                status: if is_cancelled { "cancelled" } else { "failed" },
+                path: None,
+                error: Some(error_msg),
+            },
+        ),
+    };
+
+    guard.finish(result.clone());
+    if let Ok(payload) = serde_json::to_value(&status_payload) {
+        let _ = emitter.emit(DOWNLOAD_STATUS_EVENT, payload);
+    }
+
+    result
 }
 
 pub async fn download_preset_model_for_app<R: tauri::Runtime>(
@@ -565,6 +927,7 @@ where
     };
 
     let client = state.client()?;
+    let state_for_progress = state.clone();
     let result = download_addon(
         &client,
         &cuda_dir,
@@ -574,6 +937,11 @@ where
         notify,
         move |progress| {
             if progress.stage == sona_model_downloads::ModelDownloadStage::Downloading {
+                state_for_progress.update_progress(
+                    &event_download_id,
+                    progress.downloaded_bytes,
+                    progress.total_bytes,
+                );
                 let _ = emitter_clone.emit(
                     DOWNLOAD_PROGRESS_EVENT,
                     serde_json::json!([
@@ -702,5 +1070,95 @@ mod tests {
         let res = state.client();
         sona_core::network::set_global_network_proxy_config(previous);
         assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn duplicate_in_process_model_download_joins_owner_and_shares_result() {
+        let state = DownloadState::new();
+
+        let owner = state
+            .acquire_or_join_model_download("sensevoice".to_string(), "dl-firstguide".to_string());
+        let (owner_guard, owner_notify) = match owner {
+            ModelDownloadSlot::Owner {
+                download_id,
+                notify,
+                guard,
+            } => {
+                assert_eq!(download_id, "dl-firstguide");
+                assert_eq!(guard.download_id(), Some("dl-firstguide"));
+                (guard, notify)
+            }
+            ModelDownloadSlot::Joined { .. } => panic!("expected owner slot"),
+        };
+
+        state.update_progress("dl-firstguide", 50, 100);
+
+        let joined = state
+            .acquire_or_join_model_download("sensevoice".to_string(), "dl-settings".to_string());
+        let (canonical_id, mut rx, alias_guard) = match joined {
+            ModelDownloadSlot::Joined {
+                canonical_download_id,
+                completion_rx,
+                _alias_guard,
+            } => (canonical_download_id, completion_rx, _alias_guard),
+            ModelDownloadSlot::Owner { .. } => panic!("expected joined slot"),
+        };
+        assert_eq!(canonical_id, "dl-firstguide");
+
+        // list_active_downloads exposes only the canonical entry (not the alias)
+        let active = state.list_active_downloads().await;
+        assert_eq!(
+            active,
+            vec![ActiveDownloadSnapshot {
+                download_id: "dl-firstguide".to_string(),
+                model_id: Some("sensevoice".to_string()),
+                downloaded_bytes: 50,
+                total_bytes: 100,
+            }]
+        );
+
+        // Cancelling by alias id, canonical id, or model_id all resolve to owner_notify
+        let by_alias = state.notify_for_download("dl-settings").await.unwrap();
+        let by_model = state.notify_for_download("sensevoice").await.unwrap();
+        assert!(Arc::ptr_eq(&by_alias, &owner_notify));
+        assert!(Arc::ptr_eq(&by_model, &owner_notify));
+
+        let waiter =
+            tokio::spawn(
+                async move { rx.wait_for(|v| v.is_some()).await.unwrap().clone().unwrap() },
+            );
+
+        owner_guard.finish(Ok("/models/sensevoice".to_string()));
+        drop(alias_guard);
+
+        assert_eq!(waiter.await.unwrap(), Ok("/models/sensevoice".to_string()));
+        assert!(!state.has_active_downloads().await);
+        assert!(state.list_active_downloads().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropping_owner_guard_unblocks_joiner_and_cleans_registry() {
+        let state = DownloadState::new();
+        let owner = state.acquire_or_join_model_download("vad".to_string(), "dl-1".to_string());
+        let owner_guard = match owner {
+            ModelDownloadSlot::Owner { guard, .. } => guard,
+            ModelDownloadSlot::Joined { .. } => panic!("expected owner"),
+        };
+        let joined = state.acquire_or_join_model_download("vad".to_string(), "dl-2".to_string());
+        let (mut rx, alias_guard) = match joined {
+            ModelDownloadSlot::Joined {
+                completion_rx,
+                _alias_guard,
+                ..
+            } => (completion_rx, _alias_guard),
+            ModelDownloadSlot::Owner { .. } => panic!("expected joined"),
+        };
+
+        drop(owner_guard);
+        let outcome = rx.wait_for(|v| v.is_some()).await.unwrap().clone().unwrap();
+        assert_eq!(outcome, Err("Download cancelled".to_string()));
+
+        drop(alias_guard);
+        assert!(!state.has_active_downloads().await);
     }
 }
