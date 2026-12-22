@@ -68,6 +68,12 @@ function prepareDesktopBundle(commandArgs) {
           process.env.MACOSX_DEPLOYMENT_TARGET,
         ),
       }
+    : target === 'x86_64-pc-windows-msvc'
+    ? {
+        ...process.env,
+        // Both the CLI sidecar and Tauri host build llama-cpp-sys-2, which forwards CMAKE_*.
+        CMAKE_PROJECT_ggml_INCLUDE: path.join(repoRoot, 'providers', 'asr', 'local', 'llama_cpp', 'ggml.cmake'),
+      }
     : process.env;
   fs.mkdirSync(path.join(repoRoot, 'target', target, 'release', 'build', 'deps'), { recursive: true });
   fs.mkdirSync(path.join(repoRoot, 'target', 'release', 'build', 'deps'), { recursive: true });
@@ -126,7 +132,7 @@ function prepareDesktopBundle(commandArgs) {
         SHERPA_ONNX_LIB_DIR: runtimeLibDir,
         LD_LIBRARY_PATH: linuxLdLibraryPath,
       }
-    : process.env;
+    : preparerEnvironment;
   return {
     args: withBundleConfig(commandArgs, bundleConfig),
     environment,

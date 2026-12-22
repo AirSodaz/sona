@@ -27,7 +27,7 @@ test('tauri wrapper passes generated config to build and bundle while dev preser
 
   const run = (command, commandArgs = [], environment = {}) => {
     fs.rmSync(logPath, { force: true });
-    const { MACOSX_DEPLOYMENT_TARGET: _ignored, ...baseEnvironment } = process.env;
+    const { MACOSX_DEPLOYMENT_TARGET: _ignored, CMAKE_PROJECT_ggml_INCLUDE: _ggml, ...baseEnvironment } = process.env;
     const result = spawnSync(
       node,
       [path.join(repoRoot, 'platforms', 'desktop', 'scripts', 'tauri.js'), command, ...commandArgs],
@@ -63,6 +63,14 @@ test('tauri wrapper passes generated config to build and bundle while dev preser
   }
   const devInvocation = run('dev', ['--config', customDevConfig, '--help']);
   assert.deepEqual(devInvocation.args.slice(0, 3), ['dev', '--config', customDevConfig]);
+  const windows = run('build', ['--target', 'x86_64-pc-windows-msvc']);
+  const ggmlInclude = path.join('providers', 'asr', 'local', 'llama_cpp', 'ggml.cmake');
+  assert.ok(fs.existsSync(path.join(sourceRepoRoot, ggmlInclude)));
+  assert.equal(windows.preparedGgmlInclude, path.join(repoRoot, ggmlInclude));
+  assert.equal(windows.ggmlInclude, windows.preparedGgmlInclude);
+  const armWindows = run('build', ['--target', 'aarch64-pc-windows-msvc']);
+  assert.equal(armWindows.preparedGgmlInclude, undefined);
+  assert.equal(armWindows.ggmlInclude, undefined);
   const macInvocation = run('build', ['--target', macTarget]);
   assert.equal(
     macInvocation.sherpaLibDir,
