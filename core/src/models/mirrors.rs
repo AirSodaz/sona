@@ -69,6 +69,9 @@ mod tests {
             }
         }
         for model in local_json["models"].as_array().expect("local models") {
+            if !model["download"].is_object() {
+                continue;
+            }
             let model_id = model["id"].as_str().expect("local id");
             let filename = model["filename"].as_str().expect("local filename");
             known_artifacts.insert((model_id.to_string(), filename.to_string()));
@@ -82,6 +85,10 @@ mod tests {
                 assert!(
                     url.starts_with("https://www.modelscope.cn/models/"),
                     "unexpected mirror origin for {model_id}/{filename}: {url}"
+                );
+                assert!(
+                    !url.chars().any(|c| c.is_whitespace() || c.is_control()),
+                    "mirror URL contains whitespace or control chars for {model_id}/{filename}: {url}"
                 );
                 assert!(
                     known_artifacts.contains(&(model_id.clone(), filename.clone())),

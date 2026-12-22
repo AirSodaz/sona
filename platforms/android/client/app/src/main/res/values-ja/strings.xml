@@ -722,7 +722,7 @@
     <string name="network_hf_mirror">Hugging Face ダウンロードミラー</string>
     <string name="network_hf_custom_url">カスタム Hugging Face ミラー URL</string>
     <string name="network_hf_custom_url_hint">https://huggingface.co を置き換える http:// または https:// のオリジンを入力してください。</string>
-    <string name="network_hf_mirror_auto_desc">公式への直接接続を優先し、必要に応じて hf-mirror.com にフォールバックします</string>
+    <string name="network_hf_mirror_auto_desc">公式への直接接続を優先し、必要に応じて ModelScope または hf-mirror.com にフォールバックします</string>
     <string name="network_hf_mirror_custom_desc">カスタム Hugging Face ミラー URL を優先して使用します</string>
     <string name="network_mirror_custom">カスタムミラー URL</string>
     <string name="network_current_connection">現在の接続状態</string>

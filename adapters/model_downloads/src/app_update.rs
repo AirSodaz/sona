@@ -239,6 +239,7 @@ pub async fn download_update_package_with_preferences(
 
     let progress_holder = on_progress.map(|cb| Arc::new(std::sync::Mutex::new(cb)));
 
+    let pubkey = updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY);
     for candidate in &candidates {
         if cancel_notify.notified().now_or_never().is_some() {
             let _ = tokio::fs::remove_file(&temp_path).await;
@@ -260,8 +261,27 @@ pub async fn download_update_package_with_preferences(
             .await
         {
             Ok(()) => {
-                downloaded = true;
-                break;
+                let data = match tokio::fs::read(&temp_path).await {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&temp_path).await;
+                        return Err(DownloadError::Io(e));
+                    }
+                };
+                match verify_update_signature(&data, expected_signature, pubkey) {
+                    Ok(()) => {
+                        downloaded = true;
+                        break;
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "[AppUpdate] Signature verification failed from {}, trying next candidate",
+                            sona_core::runtime::logging::redacted_endpoint(candidate)
+                        );
+                        let _ = tokio::fs::remove_file(&temp_path).await;
+                        last_err = Some(e);
+                    }
+                }
             }
             Err(DownloadError::Cancelled) => {
                 let _ = tokio::fs::remove_file(&temp_path).await;
@@ -279,21 +299,6 @@ pub async fn download_update_package_with_preferences(
             let endpoint = sona_core::runtime::logging::redacted_endpoint(asset_url);
             DownloadError::Validation(format!("Failed to download update package from {endpoint}"))
         }));
-    }
-
-    // Read bytes and verify signature
-    let data = match tokio::fs::read(&temp_path).await {
-        Ok(d) => d,
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return Err(DownloadError::Io(e));
-        }
-    };
-
-    let pubkey = updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY);
-    if let Err(e) = verify_update_signature(&data, expected_signature, pubkey) {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err(e);
     }
 
     publish_download_file(&temp_path, target_file).await?;

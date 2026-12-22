@@ -3,8 +3,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::downloads::{
-    DownloadClient, DownloadError, DownloadFileOperation, publish_download_file, sha256_file,
-    temporary_download_path,
+    DownloadClient, DownloadError, DownloadFileOperation, publish_download_file,
+    remove_download_file, sha256_file, temporary_download_path, verify_download_file,
 };
 use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
 use sona_core::models::downloads::{ResolvedModelDownload, resolve_model_download};
@@ -326,10 +326,12 @@ where
 
     let client = DownloadClient::from_proxy_config(proxy)?;
     let download_progress = progress.clone();
+    let verifying_progress = progress.clone();
     download_from_candidates_with_guard(
         &client,
         &candidates,
         &temp_download_path,
+        expected_sha.as_deref(),
         cancel,
         move |downloaded_bytes, total_bytes| {
             report_progress(
@@ -341,35 +343,18 @@ where
                 },
             );
         },
+        move || {
+            report_progress(
+                &verifying_progress,
+                ModelDownloadProgress {
+                    stage: ModelDownloadStage::Verifying,
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                },
+            );
+        },
     )
     .await?;
-
-    report_progress(
-        &progress,
-        ModelDownloadProgress {
-            stage: ModelDownloadStage::Verifying,
-            downloaded_bytes: 0,
-            total_bytes: 0,
-        },
-    );
-
-    if let Some(expected_sha) = expected_sha {
-        let actual_sha = match sha256_file(&temp_download_path).await {
-            Ok(sha) => sha,
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&temp_download_path).await;
-                return Err(error);
-            }
-        };
-        if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
-            let _ = tokio::fs::remove_file(&temp_download_path).await;
-            return Err(DownloadError::HashMismatch {
-                path: temp_download_path,
-                expected: expected_sha.clone(),
-                actual: actual_sha,
-            });
-        }
-    }
 
     report_progress(
         &progress,
@@ -424,8 +409,10 @@ async fn download_from_candidates_with_guard(
     client: &DownloadClient,
     candidates: &[String],
     temp_path: &Path,
+    expected_sha256: Option<&str>,
     cancel: Arc<tokio::sync::Notify>,
     on_bytes: impl FnMut(u64, u64) + Send + 'static,
+    mut on_verifying: impl FnMut() + Send,
 ) -> Result<(), DownloadError> {
     let mut download_error = None;
     let progress_cb = Arc::new(Mutex::new(on_bytes));
@@ -446,8 +433,25 @@ async fn download_from_candidates_with_guard(
             .await;
         match result {
             Ok(()) => {
-                download_error = None;
-                break;
+                on_verifying();
+                match verify_download_file(temp_path, expected_sha256).await {
+                    Ok(()) => {
+                        download_error = None;
+                        break;
+                    }
+                    Err(error @ DownloadError::HashMismatch { .. }) => {
+                        log::warn!(
+                            "[ModelDownload] Hash mismatch from {}, trying next candidate",
+                            sona_core::runtime::logging::redacted_endpoint(candidate_url)
+                        );
+                        remove_download_file(temp_path).await;
+                        download_error = Some(error);
+                    }
+                    Err(error) => {
+                        remove_download_file(temp_path).await;
+                        return Err(error);
+                    }
+                }
             }
             Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
             Err(error) => download_error = Some(error),
@@ -517,10 +521,12 @@ where
         let candidates =
             download_candidates_for_preferences(&artifact.url, mirror_prefs, alternate_url);
         let artifact_progress = progress.clone();
+        let verifying_progress = progress.clone();
         download_from_candidates_with_guard(
             &client,
             &candidates,
             &temp_path,
+            artifact.sha256.as_deref(),
             cancel.clone(),
             move |downloaded_bytes, _| {
                 report_progress(
@@ -533,23 +539,20 @@ where
                     },
                 );
             },
+            move || {
+                report_progress(
+                    &verifying_progress,
+                    ModelDownloadProgress {
+                        stage: ModelDownloadStage::Verifying,
+                        downloaded_bytes: completed_before_artifact,
+                        total_bytes: expected_total,
+                    },
+                );
+            },
         )
         .await?;
 
-        report_progress(
-            &progress,
-            ModelDownloadProgress {
-                stage: ModelDownloadStage::Verifying,
-                downloaded_bytes: completed_bytes,
-                total_bytes: expected_total,
-            },
-        );
-        crate::downloads::complete_download_file(
-            &temp_path,
-            &staged_path,
-            artifact.sha256.as_deref(),
-        )
-        .await?;
+        crate::downloads::complete_download_file(&temp_path, &staged_path, None).await?;
         completed_bytes = completed_bytes.saturating_add(artifact_size);
     }
 
@@ -973,5 +976,119 @@ mod tests {
             b"existing"
         );
         assert!(!staging_install_path(&resolved.install_path).exists());
+    }
+
+    #[tokio::test]
+    async fn download_candidates_fall_back_on_sha256_mismatch() {
+        use axum::Router;
+        use axum::routing::get;
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let expected_body = b"verified-model-bytes".to_vec();
+        let expected_sha = hex::encode(Sha256::digest(&expected_body));
+        let bad_hits = Arc::new(AtomicUsize::new(0));
+        let good_hits = Arc::new(AtomicUsize::new(0));
+
+        let bad_hits_route = Arc::clone(&bad_hits);
+        let good_hits_route = Arc::clone(&good_hits);
+        let good_body = expected_body.clone();
+        let app = Router::new()
+            .route(
+                "/stale-mirror",
+                get(move || {
+                    let hits = Arc::clone(&bad_hits_route);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        "stale-or-html-response"
+                    }
+                }),
+            )
+            .route(
+                "/good-mirror",
+                get(move || {
+                    let hits = Arc::clone(&good_hits_route);
+                    let body = good_body.clone();
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        body
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().join("model.onnx.download");
+        let client = DownloadClient::try_new().unwrap();
+        let candidates = vec![
+            format!("http://{addr}/stale-mirror"),
+            format!("http://{addr}/good-mirror"),
+        ];
+
+        let verifying_calls = Arc::new(AtomicUsize::new(0));
+        let verifying_calls_cb = Arc::clone(&verifying_calls);
+        download_from_candidates_with_guard(
+            &client,
+            &candidates,
+            &temp_path,
+            Some(&expected_sha),
+            Arc::new(tokio::sync::Notify::new()),
+            |_, _| {},
+            move || {
+                verifying_calls_cb.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(bad_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(good_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(verifying_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read(&temp_path).unwrap(), expected_body);
+        assert!(!download_source_sidecar_path(&temp_path).exists());
+    }
+
+    #[tokio::test]
+    async fn download_candidates_return_hash_mismatch_and_clean_up_when_all_fail() {
+        use axum::Router;
+        use axum::routing::get;
+
+        let app = Router::new()
+            .route("/bad-1", get(|| async { "corrupted-1" }))
+            .route("/bad-2", get(|| async { "corrupted-2" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().join("model.onnx.download");
+        let client = DownloadClient::try_new().unwrap();
+        let candidates = vec![
+            format!("http://{addr}/bad-1"),
+            format!("http://{addr}/bad-2"),
+        ];
+
+        let err = download_from_candidates_with_guard(
+            &client,
+            &candidates,
+            &temp_path,
+            Some(&"0".repeat(64)),
+            Arc::new(tokio::sync::Notify::new()),
+            |_, _| {},
+            || {},
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(err, DownloadError::HashMismatch { .. }));
+        assert!(!temp_path.exists());
+        assert!(!download_source_sidecar_path(&temp_path).exists());
     }
 }

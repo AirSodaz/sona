@@ -5,8 +5,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 use crate::downloads::{
-    DownloadClient, DownloadError, DownloadFileOperation, remove_download_file, sha256_file,
-    temporary_download_path,
+    DownloadClient, DownloadError, DownloadFileOperation, remove_download_file,
+    temporary_download_path, verify_download_file,
 };
 use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
 use crate::models::{ModelDownloadProgress, ModelDownloadStage};
@@ -785,6 +785,35 @@ where
             .await;
         match download_result {
             Ok(()) => {
+                if let Some(expected_sha) = expected_sha256 {
+                    report_progress(
+                        &progress,
+                        ModelDownloadProgress {
+                            stage: ModelDownloadStage::Verifying,
+                            downloaded_bytes: 0,
+                            total_bytes: 0,
+                        },
+                    );
+                    match verify_download_file(&temp_download_path, Some(expected_sha)).await {
+                        Ok(()) => {
+                            downloaded = true;
+                            break;
+                        }
+                        Err(error @ DownloadError::HashMismatch { .. }) => {
+                            log::warn!(
+                                "[CudaAddon] Hash mismatch from {}, trying next candidate",
+                                sona_core::runtime::logging::redacted_endpoint(candidate_url)
+                            );
+                            remove_download_file(&temp_download_path).await;
+                            last_error = Some(error);
+                            continue;
+                        }
+                        Err(error) => {
+                            remove_download_file(&temp_download_path).await;
+                            return Err(error);
+                        }
+                    }
+                }
                 downloaded = true;
                 break;
             }
@@ -800,12 +829,12 @@ where
     }
 
     if !downloaded {
-        let _ = tokio::fs::remove_file(&temp_download_path).await;
+        remove_download_file(&temp_download_path).await;
         return Err(last_error.unwrap_or(DownloadError::Cancelled));
     }
 
     if let Err(error) = tokio::fs::rename(&temp_download_path, &temp_archive_path).await {
-        let _ = tokio::fs::remove_file(&temp_download_path).await;
+        remove_download_file(&temp_download_path).await;
         return Err(DownloadError::file_system(
             DownloadFileOperation::Publish,
             &temp_archive_path,
@@ -813,31 +842,6 @@ where
         ));
     }
 
-    if let Some(expected_sha) = expected_sha256 {
-        report_progress(
-            &progress,
-            ModelDownloadProgress {
-                stage: ModelDownloadStage::Verifying,
-                downloaded_bytes: 0,
-                total_bytes: 0,
-            },
-        );
-        let actual_sha = match sha256_file(&temp_archive_path).await {
-            Ok(sha) => sha,
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&temp_archive_path).await;
-                return Err(error);
-            }
-        };
-        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-            let _ = tokio::fs::remove_file(&temp_archive_path).await;
-            return Err(DownloadError::HashMismatch {
-                path: temp_archive_path,
-                expected: expected_sha.to_string(),
-                actual: actual_sha,
-            });
-        }
-    }
     if let Err(reason) = prepare_before_install().await {
         let _ = tokio::fs::remove_file(&temp_archive_path).await;
         return Err(DownloadError::Validation(reason));

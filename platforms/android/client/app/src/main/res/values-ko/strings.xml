@@ -722,7 +722,7 @@
     <string name="network_hf_mirror">Hugging Face 다운로드 미러</string>
     <string name="network_hf_custom_url">사용자 지정 Hugging Face 미러 URL</string>
     <string name="network_hf_custom_url_hint">https://huggingface.co를 대체할 http:// 또는 https:// 미러 주소를 입력하세요.</string>
-    <string name="network_hf_mirror_auto_desc">공식 주소에 먼저 연결하고 필요 시 hf-mirror.com으로 대체합니다</string>
+    <string name="network_hf_mirror_auto_desc">공식 주소에 먼저 연결하고 필요 시 ModelScope 또는 hf-mirror.com으로 대체합니다</string>
     <string name="network_hf_mirror_custom_desc">사용자 지정 Hugging Face 미러 URL을 우선 사용합니다</string>
     <string name="network_mirror_custom">사용자 지정 미러 URL</string>
     <string name="network_current_connection">현재 네트워크 상태</string>

@@ -722,7 +722,7 @@
     <string name="network_hf_mirror">Hugging Face 下载镜像</string>
     <string name="network_hf_custom_url">自定义 Hugging Face 镜像地址</string>
     <string name="network_hf_custom_url_hint">请输入以 http:// 或 https:// 开头的镜像域名，用于替换 https://huggingface.co。</string>
-    <string name="network_hf_mirror_auto_desc">优先尝试官方直连，必要时自动回退到 hf-mirror.com</string>
+    <string name="network_hf_mirror_auto_desc">优先尝试官方直连，必要时自动回退到 ModelScope 或 hf-mirror.com</string>
     <string name="network_hf_mirror_custom_desc">优先使用自定义的 Hugging Face 镜像地址</string>
     <string name="network_mirror_custom">自定义镜像 URL</string>
     <string name="network_current_connection">当前网络状态</string>

@@ -22,8 +22,8 @@ enum class DownloadMirror(val wireValue: String) {
 enum class GitHubMirrorStrategy(val wireValue: String) {
     AUTO("auto"),
     DIRECT("direct"),
-    GH_NET("ghnet"),
     GH_PROXY("ghproxy"),
+    GH_NET("ghnet"),
     CUSTOM("custom"),
     ;
 
