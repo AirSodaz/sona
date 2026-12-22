@@ -260,9 +260,11 @@ fn inspect_and_clean_interrupted_download_single_file() {
     // Initially, no interrupted download
     assert!(inspect_interrupted_download(&models_dir, model_id).is_none());
 
-    // Create a partial .download file
+    // Create a partial .download file and its .source sidecar
     let temp_file = models_dir.join("silero_vad.onnx.download");
+    let source_sidecar = models_dir.join("silero_vad.onnx.download.source");
     std::fs::write(&temp_file, b"partial-data").unwrap();
+    std::fs::write(&source_sidecar, "https://example.com/silero_vad.onnx").unwrap();
 
     let info = inspect_interrupted_download(&models_dir, model_id)
         .expect("should find interrupted download");
@@ -274,6 +276,7 @@ fn inspect_and_clean_interrupted_download_single_file() {
     let cleaned = clean_interrupted_download(&models_dir, model_id).unwrap();
     assert!(cleaned);
     assert!(!temp_file.exists());
+    assert!(!source_sidecar.exists());
     assert!(inspect_interrupted_download(&models_dir, model_id).is_none());
 }
 

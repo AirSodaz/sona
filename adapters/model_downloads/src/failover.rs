@@ -78,6 +78,45 @@ impl Default for FailoverPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct HealthBucketKey {
     source: DownloadSource,
+    github_api: bool,
+}
+
+fn is_github_api_candidate(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.host_str().is_some_and(|host| {
+        host.trim_end_matches('.')
+            .eq_ignore_ascii_case("api.github.com")
+    }) {
+        return true;
+    }
+    let trimmed_path = parsed.path().trim_start_matches('/');
+    if (trimmed_path.starts_with("https://") || trimmed_path.starts_with("http://"))
+        && let Ok(inner) = reqwest::Url::parse(trimmed_path)
+        && inner.host_str().is_some_and(|host| {
+            host.trim_end_matches('.')
+                .eq_ignore_ascii_case("api.github.com")
+        })
+    {
+        return true;
+    }
+    false
+}
+
+fn health_bucket_for_url(source: DownloadSource, url: &str) -> HealthBucketKey {
+    HealthBucketKey {
+        source,
+        github_api: source == DownloadSource::GitHub && is_github_api_candidate(url),
+    }
+}
+
+fn health_bucket_for_candidates(source: DownloadSource, candidates: &[String]) -> HealthBucketKey {
+    HealthBucketKey {
+        source,
+        github_api: source == DownloadSource::GitHub
+            && candidates.iter().any(|url| is_github_api_candidate(url)),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -144,7 +183,7 @@ impl MirrorHealthCache {
                 return candidates.to_vec();
             };
             Self::reset_if_stale(&mut guard, proxy_gen, now, ttl);
-            let bucket = HealthBucketKey { source };
+            let bucket = health_bucket_for_candidates(source, candidates);
             guard
                 .hosts
                 .iter()
@@ -206,7 +245,10 @@ impl MirrorHealthCache {
             return;
         };
         Self::reset_if_stale(&mut guard, proxy_gen, now, ttl);
-        let key = (HealthBucketKey { source }, candidate_origin_key(failed_url));
+        let key = (
+            health_bucket_for_url(source, failed_url),
+            candidate_origin_key(failed_url),
+        );
         let entry = guard.hosts.entry(key).or_insert(HostHealthEntry {
             last_success: None,
             demoted_until: None,
@@ -231,13 +273,14 @@ impl MirrorHealthCache {
             return;
         };
         Self::reset_if_stale(&mut guard, proxy_gen, now, ttl);
+        let bucket = health_bucket_for_url(source, winner_url);
         let winner_host = candidate_origin_key(winner_url);
         for loser in slower_losers {
             let loser_host = candidate_origin_key(loser);
             if loser_host == winner_host {
                 continue;
             }
-            let key = (HealthBucketKey { source }, loser_host);
+            let key = (bucket, loser_host);
             let entry = guard.hosts.entry(key).or_insert(HostHealthEntry {
                 last_success: None,
                 demoted_until: None,
@@ -245,7 +288,7 @@ impl MirrorHealthCache {
             entry.last_success = None;
             entry.demoted_until = Some(now + ttl);
         }
-        let key = (HealthBucketKey { source }, winner_host);
+        let key = (bucket, winner_host);
         guard.hosts.insert(
             key,
             HostHealthEntry {
@@ -357,7 +400,8 @@ impl StreamMonitor {
     fn record_bytes(&mut self, now: Instant, bytes: u64, window: Duration) {
         if bytes > 0 {
             self.last_byte_at = now;
-            let bucket_width = (window / 16).clamp(Duration::from_millis(10), Duration::from_millis(250));
+            let bucket_width =
+                (window / 16).clamp(Duration::from_millis(10), Duration::from_millis(250));
             if let Some((last_ts, last_bytes)) = self.samples.back_mut()
                 && now.saturating_duration_since(*last_ts) < bucket_width
             {
@@ -387,9 +431,14 @@ impl StreamMonitor {
         downloaded: u64,
         total_size: u64,
         policy: &FailoverPolicy,
+        enable_low_speed_check: bool,
     ) -> Option<StreamAbortReason> {
         if now.saturating_duration_since(self.last_byte_at) >= policy.stall_timeout_with_fallback {
             return Some(StreamAbortReason::Stalled);
+        }
+
+        if !enable_low_speed_check {
+            return None;
         }
 
         self.prune(now, policy.low_speed_window);
@@ -447,7 +496,9 @@ fn is_retryable_header_error(error: &DownloadError) -> bool {
 
 fn final_retry_backoff(policy: &FailoverPolicy, attempt_index: usize) -> Duration {
     let shift = attempt_index.saturating_sub(1).min(2) as u32;
-    policy.final_retry_base_backoff.saturating_mul(1_u32 << shift)
+    policy
+        .final_retry_base_backoff
+        .saturating_mul(1_u32 << shift)
 }
 
 struct HeaderWinner {
@@ -523,14 +574,16 @@ async fn send_header_request(
                 };
             }
             Err(_) => {
+                let timeout_label = if header_timeout < Duration::from_secs(1) {
+                    format!("{}ms", header_timeout.as_millis())
+                } else {
+                    format!("{}s", header_timeout.as_secs())
+                };
                 return HeaderAttemptOutcome::Failed {
                     url,
                     error: sanitize_network_error(
                         &client,
-                        &format!(
-                            "Timed out waiting for response headers after {}s",
-                            header_timeout.as_secs()
-                        ),
+                        &format!("Timed out waiting for response headers after {timeout_label}"),
                     ),
                 };
             }
@@ -569,8 +622,31 @@ async fn acquire_next_response(
     let mut in_flight_meta: Vec<(usize, String)> = Vec::new();
     let mut next_launch_seq: usize = 0;
     let mut failed_urls: Vec<String> = Vec::new();
+    let mut retryable_http: VecDeque<String> = VecDeque::new();
+    let mut retryable_network: VecDeque<String> = VecDeque::new();
+    let mut header_retries_per_url: HashMap<String, usize> = HashMap::new();
     let mut last_error: Option<DownloadError> = None;
     let mut final_retry_count: usize = 0;
+
+    let push_unique_vec = |list: &mut Vec<String>, candidate: String| {
+        if !list.iter().any(|u| u == &candidate) {
+            list.push(candidate);
+        }
+    };
+    let push_unique_deque = |list: &mut VecDeque<String>, candidate: String| {
+        if !list.iter().any(|u| u == &candidate) {
+            list.push_back(candidate);
+        }
+    };
+
+    if let Some(deadline) = overall_deadline
+        && Instant::now() >= deadline
+    {
+        return Err((
+            sanitize_network_error(client, "Download lookup timed out"),
+            failed_urls,
+        ));
+    }
 
     let max_concurrent = if allow_hedging {
         policy.max_inflight_hedges.max(1)
@@ -725,6 +801,11 @@ async fn acquire_next_response(
                 }
                 // Dropping `in_flight` cancels all losing requests immediately.
                 drop(in_flight);
+                for failed in retryable_http.into_iter().chain(retryable_network) {
+                    if failed != url {
+                        push_unique_vec(&mut failed_urls, failed);
+                    }
+                }
                 return Ok(HeaderWinner {
                     url,
                     response,
@@ -742,56 +823,26 @@ async fn acquire_next_response(
                 );
                 in_flight_meta.retain(|(_, candidate)| candidate != &url);
 
-                let is_sole_final = remaining.is_empty()
-                    && in_flight.is_empty()
-                    && !has_soft_fallbacks;
-                let deadline_ok = overall_deadline.is_none_or(|d| Instant::now() < d);
-                if is_sole_final
-                    && allow_final_header_retries
-                    && deadline_ok
-                    && is_retryable_header_error(&error)
-                    && final_retry_count < policy.max_final_header_retries
+                let is_retryable_http = matches!(
+                    &error,
+                    DownloadError::HttpStatus(status)
+                        if status.is_server_error()
+                            || *status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                );
+                let is_retryable_net = matches!(&error, DownloadError::Network(_));
+                if allow_final_header_retries
+                    && !has_soft_fallbacks
+                    && (is_retryable_http || is_retryable_net)
                 {
-                    final_retry_count += 1;
-                    let mut backoff = final_retry_backoff(policy, final_retry_count);
-                    if let Some(deadline) = overall_deadline {
-                        let left = deadline.saturating_duration_since(Instant::now());
-                        if left.is_zero() {
-                            failed_urls.push(url);
-                            last_error = Some(error);
-                            break;
-                        }
-                        backoff = backoff.min(left);
+                    if is_retryable_http {
+                        retryable_network.retain(|u| u != &url);
+                        push_unique_deque(&mut retryable_http, url);
+                    } else if !retryable_http.iter().any(|u| u == &url) {
+                        push_unique_deque(&mut retryable_network, url);
                     }
-                    log::warn!(
-                        "[ModelDownload] Retrying final candidate {} header (attempt #{}, backoff={}ms)",
-                        redacted_endpoint(&url),
-                        final_retry_count + 1,
-                        backoff.as_millis()
-                    );
-                    tokio::select! {
-                        biased;
-                        _ = cancel.notified() => {
-                            return Err((DownloadError::Cancelled, failed_urls));
-                        }
-                        () = tokio::time::sleep(backoff) => {}
-                    }
-                    if overall_deadline.is_some_and(|d| Instant::now() >= d) {
-                        last_error = Some(error);
-                        break;
-                    }
-                    launch_one(
-                        url,
-                        false,
-                        &mut in_flight,
-                        &mut in_flight_meta,
-                        &mut next_launch_seq,
-                    );
-                    next_hedge_at = None;
-                    continue;
+                } else {
+                    push_unique_vec(&mut failed_urls, url);
                 }
-
-                failed_urls.push(url);
                 last_error = Some(error);
 
                 // Immediately fill slot with the next untried candidate without waiting for hedge timer.
@@ -807,6 +858,91 @@ async fn acquire_next_response(
                         &mut next_launch_seq,
                     );
                 }
+
+                // If every untried candidate has failed and nothing is in flight, retry the best
+                // transient failure (prioritizing fast HTTP 5xx/429 over timeouts/network errors).
+                let all_untried_exhausted =
+                    remaining.is_empty() && in_flight.is_empty() && !has_soft_fallbacks;
+                let deadline_ok = overall_deadline.is_none_or(|d| Instant::now() < d);
+                if all_untried_exhausted
+                    && allow_final_header_retries
+                    && deadline_ok
+                    && final_retry_count < policy.max_final_header_retries
+                {
+                    let pick_next_retry = |http: &mut VecDeque<String>,
+                                           net: &mut VecDeque<String>,
+                                           counts: &HashMap<String, usize>|
+                     -> Option<String> {
+                        let best_http = http
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(idx, u)| (counts.get(*u).copied().unwrap_or(0), *idx))
+                            .map(|(idx, u)| (idx, counts.get(u).copied().unwrap_or(0)));
+                        let best_net = net
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(idx, u)| (counts.get(*u).copied().unwrap_or(0), *idx))
+                            .map(|(idx, u)| (idx, counts.get(u).copied().unwrap_or(0)));
+                        match (best_http, best_net) {
+                            (Some((h_idx, h_cnt)), Some((n_idx, n_cnt))) => {
+                                if h_cnt <= n_cnt {
+                                    http.remove(h_idx)
+                                } else {
+                                    net.remove(n_idx)
+                                }
+                            }
+                            (Some((h_idx, _)), None) => http.remove(h_idx),
+                            (None, Some((n_idx, _))) => net.remove(n_idx),
+                            (None, None) => None,
+                        }
+                    };
+                    if let Some(retry_url) = pick_next_retry(
+                        &mut retryable_http,
+                        &mut retryable_network,
+                        &header_retries_per_url,
+                    ) {
+                        *header_retries_per_url.entry(retry_url.clone()).or_insert(0) += 1;
+                        final_retry_count += 1;
+                        let mut backoff = final_retry_backoff(policy, final_retry_count);
+                        if let Some(deadline) = overall_deadline {
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            if left.is_zero() {
+                                push_unique_vec(&mut failed_urls, retry_url);
+                                break;
+                            }
+                            backoff = backoff.min(left);
+                        }
+                        log::warn!(
+                            "[ModelDownload] Retrying final candidate {} header (attempt #{}, backoff={}ms)",
+                            redacted_endpoint(&retry_url),
+                            final_retry_count + 1,
+                            backoff.as_millis()
+                        );
+                        tokio::select! {
+                            biased;
+                            _ = cancel.notified() => {
+                                return Err((DownloadError::Cancelled, failed_urls));
+                            }
+                            () = tokio::time::sleep(backoff) => {}
+                        }
+                        if overall_deadline.is_some_and(|d| Instant::now() >= d) {
+                            push_unique_vec(&mut failed_urls, retry_url);
+                            break;
+                        }
+                        let has_more_retries =
+                            !retryable_http.is_empty() || !retryable_network.is_empty();
+                        launch_one(
+                            retry_url,
+                            has_more_retries,
+                            &mut in_flight,
+                            &mut in_flight_meta,
+                            &mut next_launch_seq,
+                        );
+                        next_hedge_at = None;
+                        continue;
+                    }
+                }
+
                 next_hedge_at =
                     if allow_hedging && !remaining.is_empty() && in_flight.len() < max_concurrent {
                         Some(tokio::time::Instant::now() + policy.hedge_delay)
@@ -815,6 +951,10 @@ async fn acquire_next_response(
                     };
             }
         }
+    }
+
+    for failed in retryable_http.into_iter().chain(retryable_network) {
+        push_unique_vec(&mut failed_urls, failed);
     }
 
     Err((
@@ -846,7 +986,8 @@ async fn stream_response_to_file(
     sent_range: bool,
     file: &mut tokio::fs::File,
     existing_size: u64,
-    has_fallback: bool,
+    enable_stall_check: bool,
+    enable_low_speed_check: bool,
     policy: &FailoverPolicy,
     cancel: &Notify,
     progress_cb: &ProgressCallback,
@@ -886,7 +1027,7 @@ async fn stream_response_to_file(
 
     let mut outcome = StreamOutcome::Completed;
     loop {
-        if has_fallback {
+        if enable_stall_check {
             tokio::select! {
                 biased;
                 _ = cancel.notified() => {
@@ -894,7 +1035,13 @@ async fn stream_response_to_file(
                     break;
                 }
                 _ = tick_interval.tick() => {
-                    if let Some(reason) = monitor.check(Instant::now(), downloaded, total_size, policy) {
+                    if let Some(reason) = monitor.check(
+                        Instant::now(),
+                        downloaded,
+                        total_size,
+                        policy,
+                        enable_low_speed_check,
+                    ) {
                         let msg = format_stream_abort_reason(reason, policy);
                         log::warn!(
                             "[ModelDownload] Aborting {} to fail over: {}",
@@ -1166,8 +1313,10 @@ where
                 fallback_candidates_after_winner.push(loser.clone());
             }
         }
-        let has_fallback =
-            !patient_mode && (!remaining.is_empty() || !fallback_candidates_after_winner.is_empty());
+        let has_untried_fallback = !patient_mode
+            && (!remaining.is_empty() || !fallback_candidates_after_winner.is_empty());
+        let has_any_fallback =
+            !patient_mode && (has_untried_fallback || !soft_fallbacks.is_empty());
 
         if let Some(parent) = sidecar_path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
@@ -1178,7 +1327,7 @@ where
         log::info!(
             "[ModelDownload] Streaming from {} (has_fallback={}, patient_mode={})",
             redacted_endpoint(&winner_url),
-            has_fallback,
+            has_any_fallback,
             patient_mode
         );
 
@@ -1194,7 +1343,7 @@ where
             let (response, sent_range) = match current_response.take() {
                 Some(resp) => resp,
                 None => {
-                    let timeout = if has_fallback {
+                    let timeout = if has_any_fallback {
                         policy.header_timeout_with_fallback
                     } else {
                         policy.header_timeout_final
@@ -1217,7 +1366,7 @@ where
                             ..
                         } => (response, sent_range),
                         HeaderAttemptOutcome::Failed { error, .. } => {
-                            let can_retry_resume_header = !has_fallback
+                            let can_retry_resume_header = !has_any_fallback
                                 && is_retryable_header_error(&error)
                                 && zero_progress_retries < policy.max_zero_progress_retries_final
                                 && total_resumes < policy.max_total_stream_resumes_final;
@@ -1239,6 +1388,9 @@ where
                                 }
                                 continue;
                             }
+                            if has_any_fallback && is_retryable_header_error(&error) {
+                                soft_aborted = true;
+                            }
                             last_error = Some(error);
                             break;
                         }
@@ -1253,7 +1405,8 @@ where
                 sent_range,
                 file,
                 current_size,
-                has_fallback,
+                has_any_fallback,
+                has_untried_fallback,
                 &policy,
                 &cancel,
                 &progress_cb,
@@ -1275,7 +1428,7 @@ where
                     error,
                     made_progress,
                 } => {
-                    let can_retry = if has_fallback {
+                    let can_retry = if has_any_fallback {
                         total_resumes < policy.max_stream_recoveries_with_fallback
                     } else {
                         if made_progress {
@@ -1292,7 +1445,7 @@ where
                             total_resumes,
                             sanitize_log_text(&error.to_string())
                         );
-                        if has_fallback {
+                        if has_any_fallback {
                             soft_aborted = true;
                         }
                         last_error = Some(error);
@@ -1301,7 +1454,7 @@ where
 
                     zero_progress_retries += 1;
                     total_resumes += 1;
-                    let backoff = if has_fallback {
+                    let backoff = if has_any_fallback {
                         policy.stream_recovery_backoff_with_fallback
                     } else {
                         final_retry_backoff(&policy, zero_progress_retries)
@@ -1560,8 +1713,10 @@ where
                 fallback_candidates_after_winner.push(loser.clone());
             }
         }
-        let has_fallback =
-            !patient_mode && (!remaining.is_empty() || !fallback_candidates_after_winner.is_empty());
+        let has_untried_fallback = !patient_mode
+            && (!remaining.is_empty() || !fallback_candidates_after_winner.is_empty());
+        let has_any_fallback =
+            !patient_mode && (has_untried_fallback || !soft_fallbacks.is_empty());
 
         let mut current_response = Some(winner.response);
         let mut byte_retries = 0usize;
@@ -1572,6 +1727,11 @@ where
             let response = match current_response.take() {
                 Some(resp) => resp,
                 None => {
+                    let retry_header_timeout = if has_any_fallback {
+                        policy.header_timeout_with_fallback
+                    } else {
+                        policy.header_timeout_final
+                    };
                     let outcome = tokio::select! {
                         biased;
                         _ = cancel.notified() => return Err(DownloadError::Cancelled),
@@ -1579,14 +1739,14 @@ where
                             client.clone(),
                             winner_url.clone(),
                             None,
-                            policy.header_timeout_final,
+                            retry_header_timeout,
                             None,
                         ) => res,
                     };
                     match outcome {
                         HeaderAttemptOutcome::Ready { response, .. } => response,
                         HeaderAttemptOutcome::Failed { error, .. } => {
-                            if !has_fallback
+                            if !has_any_fallback
                                 && is_retryable_header_error(&error)
                                 && byte_retries < policy.max_final_byte_stream_retries
                             {
@@ -1598,6 +1758,9 @@ where
                                     _ = tokio::time::sleep(backoff) => {}
                                 }
                                 continue;
+                            }
+                            if has_any_fallback && is_retryable_header_error(&error) {
+                                soft_aborted = true;
                             }
                             last_error = Some(error);
                             break;
@@ -1631,12 +1794,18 @@ where
 
             let mut stream_err: Option<DownloadError> = None;
             loop {
-                if has_fallback {
+                if has_any_fallback {
                     tokio::select! {
                         biased;
                         _ = cancel.notified() => return Err(DownloadError::Cancelled),
                         _ = tick_interval.tick() => {
-                            if let Some(reason) = monitor.check(Instant::now(), buffer.len() as u64, total_size, &policy) {
+                            if let Some(reason) = monitor.check(
+                                Instant::now(),
+                                buffer.len() as u64,
+                                total_size,
+                                &policy,
+                                has_untried_fallback,
+                            ) {
                                 let msg = format_stream_abort_reason(reason, &policy);
                                 soft_aborted = true;
                                 stream_err = Some(sanitize_network_error(client, &msg));
@@ -1714,24 +1883,36 @@ where
                     redacted_endpoint(&winner_url),
                     sanitize_log_text(&err.to_string())
                 );
-                if !has_fallback
-                    && matches!(err, DownloadError::Network(_))
-                    && byte_retries < policy.max_final_byte_stream_retries
-                {
-                    byte_retries += 1;
-                    let backoff = final_retry_backoff(&policy, byte_retries);
-                    log::warn!(
-                        "[ModelDownload] Retrying final byte download from {} (attempt #{}, backoff={}ms)",
-                        redacted_endpoint(&winner_url),
-                        byte_retries + 1,
-                        backoff.as_millis()
-                    );
-                    tokio::select! {
-                        biased;
-                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
-                        _ = tokio::time::sleep(backoff) => {}
+                let is_network_err = matches!(err, DownloadError::Network(_));
+                if !soft_aborted && is_network_err {
+                    let retry_budget = if has_any_fallback {
+                        policy.max_stream_recoveries_with_fallback
+                    } else {
+                        policy.max_final_byte_stream_retries
+                    };
+                    if byte_retries < retry_budget {
+                        byte_retries += 1;
+                        let backoff = if has_any_fallback {
+                            policy.stream_recovery_backoff_with_fallback
+                        } else {
+                            final_retry_backoff(&policy, byte_retries)
+                        };
+                        log::warn!(
+                            "[ModelDownload] Retrying byte download from {} (attempt #{}, backoff={}ms)",
+                            redacted_endpoint(&winner_url),
+                            byte_retries + 1,
+                            backoff.as_millis()
+                        );
+                        tokio::select! {
+                            biased;
+                            _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                            _ = tokio::time::sleep(backoff) => {}
+                        }
+                        continue;
                     }
-                    continue;
+                    if has_any_fallback {
+                        soft_aborted = true;
+                    }
                 }
                 last_error = Some(err);
                 break;
@@ -1929,7 +2110,14 @@ where
                 fallback_candidates_after_winner.push(loser.clone());
             }
         }
-        let body_timeout = overall_deadline.map_or(policy.header_timeout_with_fallback, |d| {
+        let has_more_candidates =
+            !remaining.is_empty() || !fallback_candidates_after_winner.is_empty();
+        let default_body_timeout = if has_more_candidates {
+            policy.header_timeout_with_fallback
+        } else {
+            policy.header_timeout_final
+        };
+        let body_timeout = overall_deadline.map_or(default_body_timeout, |d| {
             d.saturating_duration_since(Instant::now())
                 .max(Duration::from_millis(1))
         });
@@ -2802,13 +2990,20 @@ mod tests {
         let untried = "http://127.0.0.1:9/untried".to_string();
         let reordered = health.reorder_candidates(
             DownloadSource::HuggingFace,
-            &[candidates[0].clone(), candidates[1].clone(), untried.clone()],
+            &[
+                candidates[0].clone(),
+                candidates[1].clone(),
+                untried.clone(),
+            ],
             Instant::now(),
             1,
             Duration::from_secs(60),
         );
         // Speculative mirror was launched AFTER primary, so it must remain tier-1 (ahead of untried).
-        assert_eq!(reordered, vec![candidates[0].clone(), candidates[1].clone(), untried]);
+        assert_eq!(
+            reordered,
+            vec![candidates[0].clone(), candidates[1].clone(), untried]
+        );
     }
 
     #[tokio::test]
@@ -3114,5 +3309,331 @@ mod tests {
             "expected bucketed samples, got {}",
             monitor.samples.len()
         );
+    }
+
+    #[test]
+    fn github_api_health_bucket_is_isolated_from_release_downloads() {
+        let cache = MirrorHealthCache::new();
+        let now = Instant::now();
+        let ttl = Duration::from_secs(600);
+
+        let api_candidates = vec![
+            "https://api.github.com/repos/AirSodaz/sona/releases?per_page=100".to_string(),
+            "https://gh-proxy.org/https://api.github.com/repos/AirSodaz/sona/releases?per_page=100"
+                .to_string(),
+            "https://ghproxy.net/https://api.github.com/repos/AirSodaz/sona/releases?per_page=100"
+                .to_string(),
+        ];
+        let release_candidates = vec![
+            "https://github.com/AirSodaz/sona/releases/download/v1.0.0/app.zip".to_string(),
+            "https://gh-proxy.org/https://github.com/AirSodaz/sona/releases/download/v1.0.0/app.zip"
+                .to_string(),
+            "https://ghproxy.net/https://github.com/AirSodaz/sona/releases/download/v1.0.0/app.zip"
+                .to_string(),
+        ];
+
+        // A proxy rejecting api.github.com must not demote it for github.com release downloads.
+        cache.record_failure(DownloadSource::GitHub, &api_candidates[1], now, 1, ttl);
+
+        let reordered_release = cache.reorder_candidates(
+            DownloadSource::GitHub,
+            &release_candidates,
+            now + Duration::from_secs(1),
+            1,
+            ttl,
+        );
+        assert_eq!(reordered_release, release_candidates);
+
+        let reordered_api = cache.reorder_candidates(
+            DownloadSource::GitHub,
+            &api_candidates,
+            now + Duration::from_secs(1),
+            1,
+            ttl,
+        );
+        assert_eq!(
+            reordered_api,
+            vec![
+                api_candidates[0].clone(),
+                api_candidates[2].clone(),
+                api_candidates[1].clone(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn hedged_transient_503_mirror_is_retried_ahead_of_hung_primary() {
+        let payload = b"mirror-recovered-after-503".to_vec();
+        let expected_sha = sha256_hex(&payload);
+        let primary_hits = Arc::new(AtomicUsize::new(0));
+        let mirror_hits = Arc::new(AtomicUsize::new(0));
+
+        let p_hits = Arc::clone(&primary_hits);
+        let hung_primary = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let hits = Arc::clone(&p_hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    "hung"
+                }
+            }),
+        ))
+        .await;
+
+        let m_hits = Arc::clone(&mirror_hits);
+        let m_body = payload.clone();
+        let transient_mirror = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let hits = Arc::clone(&m_hits);
+                let body = m_body.clone();
+                async move {
+                    let call = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if call == 1 {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        (StatusCode::OK, body).into_response()
+                    }
+                }
+            }),
+        ))
+        .await;
+
+        let mut policy = fast_policy();
+        policy.hedge_delay = Duration::from_millis(60);
+        policy.header_timeout_with_fallback = Duration::from_millis(220);
+        policy.header_timeout_final = Duration::from_millis(600);
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().join("model.onnx.download");
+        let client = DownloadClient::try_new().unwrap();
+        let health = MirrorHealthCache::new();
+        let candidates = vec![
+            format!("{hung_primary}/file"),
+            format!("{transient_mirror}/file"),
+        ];
+
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &candidates,
+            &temp_path,
+            Arc::new(Notify::new()),
+            policy,
+            &health,
+            1,
+            |_, _| {},
+            || {},
+            |path| {
+                let path = path.to_path_buf();
+                let sha = expected_sha.clone();
+                async move { verify_download_file(&path, Some(&sha)).await }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner, candidates[1]);
+        assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(mirror_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read(&temp_path).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn download_bytes_preserves_flaky_mirror_for_patient_fallback() {
+        let full_payload = b"recovered-desktop-update!".to_vec();
+        let flaky_hits = Arc::new(AtomicUsize::new(0));
+
+        let blocked_primary = spawn_server(Router::new().route(
+            "/update",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                "hung"
+            }),
+        ))
+        .await;
+
+        let f_hits = Arc::clone(&flaky_hits);
+        let full_clone = full_payload.clone();
+        let flaky_mirror = spawn_server(Router::new().route(
+            "/update",
+            get(move || {
+                let hits = Arc::clone(&f_hits);
+                let body = full_clone.clone();
+                async move {
+                    let call = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if call <= 2 {
+                        // First hit + 1 non-final recovery attempt both flush headers then truncate early.
+                        let stream = futures_util::stream::unfold(0u8, |step| async move {
+                            if step == 0 {
+                                Some((
+                                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(
+                                        b"part",
+                                    )),
+                                    1,
+                                ))
+                            } else if step == 1 {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                                None
+                            } else {
+                                None
+                            }
+                        });
+                        (
+                            StatusCode::OK,
+                            [(axum::http::header::CONTENT_LENGTH, "25")],
+                            Body::from_stream(stream),
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            StatusCode::OK,
+                            [(axum::http::header::CONTENT_LENGTH, "25")],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        ))
+        .await;
+
+        let dead_mirror = spawn_server(
+            Router::new().route("/update", get(|| async { StatusCode::SERVICE_UNAVAILABLE })),
+        )
+        .await;
+
+        let mut policy = fast_policy();
+        policy.hedge_delay = Duration::from_millis(60);
+        policy.header_timeout_with_fallback = Duration::from_millis(200);
+        policy.header_timeout_final = Duration::from_millis(300);
+
+        let client = DownloadClient::try_new().unwrap();
+        let candidates = vec![
+            format!("{blocked_primary}/update"),
+            format!("{flaky_mirror}/update"),
+            format!("{dead_mirror}/update"),
+        ];
+        let expected_for_verify = full_payload.clone();
+
+        let bytes = download_bytes_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &candidates,
+            1024,
+            1024,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_| {},
+            |_| {},
+            move |buf| {
+                if buf == expected_for_verify.as_slice() {
+                    Ok(())
+                } else {
+                    Err(DownloadError::Validation("payload mismatch".to_string()))
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(bytes, full_payload);
+        assert_eq!(flaky_hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn stalled_final_untried_candidate_fails_over_to_soft_fallback() {
+        let payload = vec![b's'; 500];
+        let expected_sha = sha256_hex(&payload);
+        let slow_hits = Arc::new(AtomicUsize::new(0));
+
+        let s_hits = Arc::clone(&slow_hits);
+        let slow_mirror = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let hits = Arc::clone(&s_hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let stream = futures_util::stream::unfold(0usize, |step| async move {
+                        if step >= 10 {
+                            return None;
+                        }
+                        tokio::time::sleep(Duration::from_millis(35)).await;
+                        Some((
+                            Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b's'; 50])),
+                            step + 1,
+                        ))
+                    });
+                    (
+                        [(axum::http::header::CONTENT_LENGTH, "500")],
+                        Body::from_stream(stream),
+                    )
+                }
+            }),
+        ))
+        .await;
+
+        let stalled_last = spawn_server(Router::new().route(
+            "/file",
+            get(|| async {
+                let stream = async_stream_stall();
+                (
+                    [(axum::http::header::CONTENT_LENGTH, "100000")],
+                    Body::from_stream(stream),
+                )
+            }),
+        ))
+        .await;
+
+        let mut policy = fast_policy();
+        policy.low_speed_min_remaining_secs = 0;
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().join("model.onnx.download");
+        let client = DownloadClient::try_new().unwrap();
+        let candidates = vec![
+            format!("{slow_mirror}/file"),
+            format!("{stalled_last}/file"),
+        ];
+
+        let started = Instant::now();
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::HuggingFace,
+            &MirrorPreferences::default(),
+            &candidates,
+            &temp_path,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |path| {
+                let path = path.to_path_buf();
+                let sha = expected_sha.clone();
+                async move { verify_download_file(&path, Some(&sha)).await }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner, candidates[0]);
+        assert!(
+            slow_hits.load(Ordering::SeqCst) >= 2,
+            "expected slow mirror to complete in patient mode after stalled candidate aborted"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "stalled last untried candidate should fail over quickly, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(std::fs::read(&temp_path).unwrap(), payload);
     }
 }
