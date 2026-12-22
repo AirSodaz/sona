@@ -1,11 +1,13 @@
+use std::collections::BTreeMap;
 use std::ffi::CString;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use sona_core::runtime::gpu::VulkanUnavailableReason;
+use sona_core::runtime::gpu::{EngineGpuBackends, VulkanUnavailableReason};
 
 /// Minimum Vulkan API version required by `ggml-vulkan` (Vulkan 1.2.0).
 pub(crate) const VK_API_VERSION_1_2: u32 = (1 << 22) | (2 << 12);
@@ -16,12 +18,18 @@ const PROBE_EXIT_LOAD_FAILED: u8 = 20;
 const PROBE_EXIT_NO_DEVICE: u8 = 21;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(15);
+const MAX_PROBE_STDERR_BYTES: usize = 64 * 1024;
+/// Matches `GGML_BACKEND_API_VERSION` in pinned `llama-cpp-sys-2 = "=0.1.161"`.
+#[cfg(target_os = "windows")]
+const GGML_BACKEND_API_VERSION: std::ffi::c_int = 3;
 
 static SUBPROCESS_PROBE_ENABLED: AtomicBool = AtomicBool::new(false);
 static VULKAN_UNAVAILABLE_REASON: OnceLock<Option<VulkanUnavailableReason>> = OnceLock::new();
 
 unsafe extern "C" {
     fn ggml_backend_load(path: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    #[cfg(target_os = "windows")]
+    fn ggml_backend_register(reg: *mut std::ffi::c_void);
     fn ggml_backend_reg_count() -> usize;
 }
 
@@ -42,7 +50,23 @@ pub fn enable_subprocess_vulkan_probe() {
 /// initialization.
 pub fn maybe_run_vulkan_probe_child() -> Option<ExitCode> {
     let raw_path = std::env::var_os(VULKAN_PROBE_CHILD_ENV)?;
+    if raw_path.is_empty() || raw_path.to_string_lossy().trim().is_empty() {
+        return None;
+    }
     Some(run_vulkan_probe_child(&PathBuf::from(raw_path)))
+}
+
+/// Returns llama.cpp GPU backend capabilities together with the structured
+/// reason Vulkan is unavailable (when `caps.vulkan` is `false`).
+pub fn gpu_backend_capabilities_with_vulkan_reason()
+-> (EngineGpuBackends, Option<VulkanUnavailableReason>) {
+    let caps = crate::batch::gpu_backend_capabilities();
+    let reason = if caps.vulkan {
+        None
+    } else {
+        vulkan_unavailable_reason()
+    };
+    (caps, reason)
 }
 
 /// Returns the cached reason Vulkan is unavailable on this runtime, or `None`
@@ -151,37 +175,49 @@ fn suppress_process_error_dialogs_for_probe_child() {
 /// Ensures the best dynamic CPU backend module is loaded before `LlamaBackend::init()`
 /// so `llama_backend_init()` does not fall back to `ggml_backend_load_all()` (which
 /// would blindly load `ggml-vulkan` without our pre-flight and subprocess guards).
-pub(crate) fn load_dynamic_cpu_backend_if_needed() {
+pub(crate) fn load_dynamic_cpu_backend_if_needed() -> Result<(), String> {
     if !cfg!(feature = "vulkan") {
-        return;
+        return Ok(());
     }
 
     // Trigger delay-load of `ggml.dll` / `ggml-base.dll` before scoring CPU modules.
     let existing = unsafe { ggml_backend_reg_count() };
     if existing > 0 {
-        return;
+        return Ok(());
     }
 
     let candidate_dirs = collect_backend_search_dirs();
     let Some(best_cpu_path) = select_best_cpu_backend_module(&candidate_dirs) else {
-        log::warn!(
-            "[llama-cpp] no dynamic ggml-cpu backend module found in {:?}",
-            candidate_dirs
+        let message = format!(
+            "No dynamic ggml-cpu backend module found in {candidate_dirs:?}; refusing to fall back to ggml_backend_load_all()"
         );
-        return;
+        log::error!("[llama-cpp] {message}");
+        return Err(message);
     };
 
-    if load_ggml_backend_file(&best_cpu_path).is_some() {
-        log::info!(
-            "[llama-cpp] loaded dynamic CPU backend from {}",
+    if load_ggml_backend_file(&best_cpu_path).is_none() {
+        let message = format!(
+            "Failed to load dynamic CPU backend {}; refusing to fall back to ggml_backend_load_all()",
             best_cpu_path.display()
         );
-    } else {
-        log::warn!(
-            "[llama-cpp] ggml_backend_load failed for CPU backend {}",
-            best_cpu_path.display()
-        );
+        log::error!("[llama-cpp] {message}");
+        return Err(message);
     }
+
+    if unsafe { ggml_backend_reg_count() } == 0 {
+        let message = format!(
+            "Dynamic CPU backend {} loaded without registering any ggml backend; refusing to fall back to ggml_backend_load_all()",
+            best_cpu_path.display()
+        );
+        log::error!("[llama-cpp] {message}");
+        return Err(message);
+    }
+
+    log::info!(
+        "[llama-cpp] loaded dynamic CPU backend from {}",
+        best_cpu_path.display()
+    );
+    Ok(())
 }
 
 /// Safely probes and loads the dynamic `ggml-vulkan` backend module.
@@ -249,11 +285,164 @@ fn has_registered_vulkan_gpu_device() -> bool {
 }
 
 fn load_ggml_backend_file(path: &Path) -> Option<*mut std::ffi::c_void> {
-    let c_path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
     #[cfg(target_os = "windows")]
     let _guard = WindowsErrorDialogGuard::suppress_critical_errors();
-    let reg = unsafe { ggml_backend_load(c_path.as_ptr()) };
-    (!reg.is_null()).then_some(reg)
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(ascii_path) = resolve_windows_ascii_path_for_ggml(path)
+            && let Ok(c_path) = CString::new(ascii_path.as_bytes())
+        {
+            let reg = unsafe { ggml_backend_load(c_path.as_ptr()) };
+            if !reg.is_null() {
+                return Some(reg);
+            }
+        }
+        load_ggml_backend_via_wide_api(path)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let c_path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+        let reg = unsafe { ggml_backend_load(c_path.as_ptr()) };
+        (!reg.is_null()).then_some(reg)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_ascii_path_for_ggml(path: &Path) -> Option<String> {
+    if let Some(s) = path.to_str()
+        && s.is_ascii()
+    {
+        return Some(s.to_owned());
+    }
+    windows_short_path_ascii(path)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_short_path_ascii(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    unsafe extern "system" {
+        fn GetShortPathNameW(
+            lpszLongPath: *const u16,
+            lpszShortPath: *mut u16,
+            cchBuffer: u32,
+        ) -> u32;
+    }
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let required = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+    if required == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; required as usize];
+    let written = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), required) };
+    if written == 0 || written >= required {
+        return None;
+    }
+    buffer.truncate(written as usize);
+    let short = String::from_utf16(&buffer).ok()?;
+    short.is_ascii().then_some(short)
+}
+
+/// Loads a ggml backend DLL via UTF-16 `LoadLibraryExW` and registers it with
+/// `ggml_backend_register`, bypassing `ggml_backend_load(const char*)`'s ANSI
+/// code-page path decoding on Windows when the install path contains non-ASCII
+/// characters and 8.3 short paths are unavailable.
+#[cfg(target_os = "windows")]
+fn load_ggml_backend_via_wide_api(path: &Path) -> Option<*mut std::ffi::c_void> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+    const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+
+    unsafe extern "system" {
+        fn LoadLibraryExW(
+            lpLibFileName: *const u16,
+            hFile: *mut std::ffi::c_void,
+            dwFlags: u32,
+        ) -> *mut std::ffi::c_void;
+        fn LoadLibraryW(lpLibFileName: *const u16) -> *mut std::ffi::c_void;
+        fn GetProcAddress(
+            hModule: *mut std::ffi::c_void,
+            lpProcName: *const std::ffi::c_char,
+        ) -> *mut std::ffi::c_void;
+        fn FreeLibrary(hLibModule: *mut std::ffi::c_void) -> i32;
+    }
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe {
+        let h = LoadLibraryExW(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        );
+        if h.is_null() {
+            LoadLibraryW(wide.as_ptr())
+        } else {
+            h
+        }
+    };
+    if handle.is_null() {
+        return None;
+    }
+
+    let score_sym = unsafe { GetProcAddress(handle, c"ggml_backend_score".as_ptr()) };
+    if !score_sym.is_null() {
+        type ScoreFn = unsafe extern "C" fn() -> std::ffi::c_int;
+        let score_fn: ScoreFn = unsafe { std::mem::transmute(score_sym) };
+        if unsafe { score_fn() } == 0 {
+            unsafe {
+                let _ = FreeLibrary(handle);
+            }
+            return None;
+        }
+    }
+
+    let init_sym = unsafe { GetProcAddress(handle, c"ggml_backend_init".as_ptr()) };
+    if init_sym.is_null() {
+        unsafe {
+            let _ = FreeLibrary(handle);
+        }
+        return None;
+    }
+
+    type InitFn = unsafe extern "C" fn() -> *mut std::ffi::c_void;
+    let init_fn: InitFn = unsafe { std::mem::transmute(init_sym) };
+    let reg = unsafe { init_fn() };
+    if reg.is_null() {
+        unsafe {
+            let _ = FreeLibrary(handle);
+        }
+        return None;
+    }
+
+    // `api_version` is the first `int` field of `struct ggml_backend_reg`.
+    let api_version = unsafe { *(reg as *const std::ffi::c_int) };
+    if api_version != GGML_BACKEND_API_VERSION {
+        log::warn!(
+            "[llama-cpp] incompatible ggml backend API version for {}: backend={api_version} expected={GGML_BACKEND_API_VERSION}",
+            path.display()
+        );
+        unsafe {
+            let _ = FreeLibrary(handle);
+        }
+        return None;
+    }
+
+    // Intentionally retain `handle` for the lifetime of the process since
+    // `ggml_backend_register` does not take ownership of the module handle.
+    unsafe { ggml_backend_register(reg) };
+    Some(reg)
 }
 
 fn run_vulkan_probe_child(vulkan_lib_path: &Path) -> ExitCode {
@@ -302,7 +491,7 @@ fn probe_vulkan_in_subprocess(vulkan_lib_path: &Path) -> Result<(), VulkanUnavai
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = match command.spawn() {
+    let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
             log::warn!(
@@ -313,24 +502,77 @@ fn probe_vulkan_in_subprocess(vulkan_lib_path: &Path) -> Result<(), VulkanUnavai
         }
     };
 
-    let deadline = Instant::now() + PROBE_TIMEOUT;
+    wait_for_probe_child(child, PROBE_TIMEOUT)
+}
+
+fn read_stdout_for_marker(reader: impl Read, marker: &str) -> bool {
+    let mut buf_reader = BufReader::new(reader);
+    let mut line_buf = Vec::new();
+    let mut found = false;
+    loop {
+        line_buf.clear();
+        match buf_reader.read_until(b'\n', &mut line_buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                if !found && String::from_utf8_lossy(&line_buf).trim() == marker {
+                    found = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    found
+}
+
+fn read_stderr_bounded(mut reader: impl Read, max_bytes: usize) -> String {
+    let mut captured = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if captured.len() < max_bytes {
+                    let remaining = max_bytes - captured.len();
+                    captured.extend_from_slice(&chunk[..n.min(remaining)]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&captured).into_owned()
+}
+
+fn wait_for_probe_child(
+    mut child: Child,
+    timeout: Duration,
+) -> Result<(), VulkanUnavailableReason> {
+    // Drain stdout and stderr concurrently while waiting so verbose ggml or
+    // Vulkan driver output cannot fill the OS pipe buffer and deadlock the probe.
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || read_stdout_for_marker(stdout, VULKAN_PROBE_OK_MARKER))
+    });
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || read_stderr_bounded(stderr, MAX_PROBE_STDERR_BYTES))
+    });
+
+    let join_readers = || {
+        let marker_seen = stdout_handle.and_then(|h| h.join().ok()).unwrap_or(false);
+        let stderr = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        (marker_seen, stderr)
+    };
+
+    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(_status)) => {
-                let output = match child.wait_with_output() {
-                    Ok(output) => output,
-                    Err(error) => {
-                        log::warn!("[llama-cpp] failed to collect Vulkan probe output: {error}");
-                        return Err(VulkanUnavailableReason::ProbeCrashed);
-                    }
-                };
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let outcome = interpret_probe_child_result(output.status.code(), &stdout);
+            Ok(Some(status)) => {
+                let (marker_seen, stderr) = join_readers();
+                let outcome = interpret_probe_child_result(status.code(), marker_seen);
                 if let Err(reason) = outcome {
                     log::warn!(
                         "[llama-cpp] Vulkan subprocess probe failed ({reason:?}, status={:?}): {}",
-                        output.status.code(),
+                        status.code(),
                         stderr.trim()
                     );
                 }
@@ -340,9 +582,10 @@ fn probe_vulkan_in_subprocess(vulkan_lib_path: &Path) -> Result<(), VulkanUnavai
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = join_readers();
                     log::warn!(
                         "[llama-cpp] Vulkan subprocess probe timed out after {}ms",
-                        PROBE_TIMEOUT.as_millis()
+                        timeout.as_millis()
                     );
                     return Err(VulkanUnavailableReason::ProbeTimedOut);
                 }
@@ -351,6 +594,7 @@ fn probe_vulkan_in_subprocess(vulkan_lib_path: &Path) -> Result<(), VulkanUnavai
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = join_readers();
                 log::warn!("[llama-cpp] error waiting on Vulkan probe subprocess: {error}");
                 return Err(VulkanUnavailableReason::ProbeCrashed);
             }
@@ -360,16 +604,10 @@ fn probe_vulkan_in_subprocess(vulkan_lib_path: &Path) -> Result<(), VulkanUnavai
 
 fn interpret_probe_child_result(
     exit_code: Option<i32>,
-    stdout: &str,
+    marker_seen: bool,
 ) -> Result<(), VulkanUnavailableReason> {
     match exit_code {
-        Some(0)
-            if stdout
-                .lines()
-                .any(|line| line.trim() == VULKAN_PROBE_OK_MARKER) =>
-        {
-            Ok(())
-        }
+        Some(0) if marker_seen => Ok(()),
         Some(code) if code == i32::from(PROBE_EXIT_NO_DEVICE) => {
             Err(VulkanUnavailableReason::NoCompatibleDevice)
         }
@@ -612,8 +850,43 @@ fn is_cpu_variant_filename(file_name: &str) -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        lower.starts_with("libggml-cpu-") && lower.ends_with(".so")
+        lower.starts_with("libggml-cpu-") && (lower.ends_with(".so") || lower.contains(".so."))
     }
+}
+
+fn cpu_variant_canonical_key(file_name: &str) -> String {
+    let lower = file_name.to_ascii_lowercase();
+    #[cfg(not(target_os = "windows"))]
+    if let Some(idx) = lower.find(".so.") {
+        return lower[..idx + 3].to_owned();
+    }
+    lower
+}
+
+fn deduplicate_cpu_variants(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut by_key: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let key = cpu_variant_canonical_key(name);
+        let is_unversioned = name.to_ascii_lowercase() == key;
+        match by_key.get(&key) {
+            None => {
+                by_key.insert(key, path);
+            }
+            Some(existing) => {
+                let existing_unversioned = existing
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.to_ascii_lowercase() == key);
+                if is_unversioned && !existing_unversioned {
+                    by_key.insert(key, path);
+                }
+            }
+        }
+    }
+    by_key.into_values().collect()
 }
 
 fn cpu_base_filename() -> &'static str {
@@ -676,18 +949,19 @@ fn select_best_cpu_backend_module(search_dirs: &[PathBuf]) -> Option<PathBuf> {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        let mut variants: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.is_file()
-                    && path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(is_cpu_variant_filename)
-            })
-            .collect();
-        variants.sort();
+        let variants = deduplicate_cpu_variants(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.is_file()
+                        && path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(is_cpu_variant_filename)
+                })
+                .collect(),
+        );
 
         for path in variants {
             if let Some(score) = query_ggml_backend_score(&path)
@@ -849,31 +1123,50 @@ mod tests {
 
     #[test]
     fn probe_child_exit_interpretation_distinguishes_ok_no_device_load_fail_and_crash() {
-        assert_eq!(
-            interpret_probe_child_result(Some(0), "some log\nSONA_VULKAN_PROBE_OK\n"),
-            Ok(())
-        );
+        assert_eq!(interpret_probe_child_result(Some(0), true), Ok(()));
         // Exit 0 without our marker means the child didn't run the probe path -> treat as crash.
         assert_eq!(
-            interpret_probe_child_result(Some(0), ""),
+            interpret_probe_child_result(Some(0), false),
             Err(VulkanUnavailableReason::ProbeCrashed)
         );
         assert_eq!(
-            interpret_probe_child_result(Some(i32::from(PROBE_EXIT_NO_DEVICE)), ""),
+            interpret_probe_child_result(Some(i32::from(PROBE_EXIT_NO_DEVICE)), false),
             Err(VulkanUnavailableReason::NoCompatibleDevice)
         );
         assert_eq!(
-            interpret_probe_child_result(Some(i32::from(PROBE_EXIT_LOAD_FAILED)), ""),
+            interpret_probe_child_result(Some(i32::from(PROBE_EXIT_LOAD_FAILED)), false),
             Err(VulkanUnavailableReason::LoadFailed)
         );
         assert_eq!(
-            interpret_probe_child_result(Some(-1073741819), ""),
+            interpret_probe_child_result(Some(-1073741819), false),
             Err(VulkanUnavailableReason::ProbeCrashed)
         );
         assert_eq!(
-            interpret_probe_child_result(None, ""),
+            interpret_probe_child_result(None, false),
             Err(VulkanUnavailableReason::ProbeCrashed)
         );
+    }
+
+    #[test]
+    fn probe_stdout_reader_finds_marker_after_large_output() {
+        let mut noisy = vec![b'x'; 256 * 1024];
+        noisy.push(b'\n');
+        noisy.extend_from_slice(b"SONA_VULKAN_PROBE_OK\n");
+        assert!(read_stdout_for_marker(
+            noisy.as_slice(),
+            VULKAN_PROBE_OK_MARKER
+        ));
+        assert!(!read_stdout_for_marker(
+            b"no marker here\n".as_slice(),
+            VULKAN_PROBE_OK_MARKER
+        ));
+    }
+
+    #[test]
+    fn probe_stderr_reader_drains_all_bytes_while_capping_retained_log() {
+        let noisy = vec![b'e'; MAX_PROBE_STDERR_BYTES + 16_384];
+        let captured = read_stderr_bounded(noisy.as_slice(), MAX_PROBE_STDERR_BYTES);
+        assert_eq!(captured.len(), MAX_PROBE_STDERR_BYTES);
     }
 
     #[test]
@@ -888,9 +1181,25 @@ mod tests {
         #[cfg(not(target_os = "windows"))]
         {
             assert!(is_cpu_variant_filename("libggml-cpu-haswell.so"));
+            assert!(is_cpu_variant_filename("libggml-cpu-haswell.so.0"));
+            assert!(is_cpu_variant_filename("libggml-cpu-haswell.so.0.9.4"));
             assert!(is_cpu_variant_filename("libggml-cpu-x64.so"));
             assert!(!is_cpu_variant_filename("libggml-cpu.so"));
             assert!(!is_cpu_variant_filename("libggml-vulkan.so"));
+
+            let deduped = deduplicate_cpu_variants(vec![
+                PathBuf::from("/lib/libggml-cpu-haswell.so.0.9.4"),
+                PathBuf::from("/lib/libggml-cpu-haswell.so.0"),
+                PathBuf::from("/lib/libggml-cpu-haswell.so"),
+                PathBuf::from("/lib/libggml-cpu-x64.so.0"),
+            ]);
+            assert_eq!(
+                deduped,
+                vec![
+                    PathBuf::from("/lib/libggml-cpu-haswell.so"),
+                    PathBuf::from("/lib/libggml-cpu-x64.so.0"),
+                ]
+            );
         }
     }
 }

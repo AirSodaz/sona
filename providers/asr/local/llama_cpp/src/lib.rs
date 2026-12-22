@@ -44,7 +44,8 @@ pub use llm::{
 pub use streaming::{LlamaCppStreamingFactory, Qwen3PseudoStreamDecoder};
 pub use translation::LlamaCppTranslationAdapter;
 pub use vulkan_probe::{
-    enable_subprocess_vulkan_probe, maybe_run_vulkan_probe_child, vulkan_unavailable_reason,
+    enable_subprocess_vulkan_probe, gpu_backend_capabilities_with_vulkan_reason,
+    maybe_run_vulkan_probe_child, vulkan_unavailable_reason,
 };
 
 /// Preloads llama.cpp / ggml / mtmd shared libraries on Windows before any

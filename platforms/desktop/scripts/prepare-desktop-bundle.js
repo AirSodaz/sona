@@ -406,22 +406,19 @@ export function stageLlamaCppRuntimeLibraries(
     && fs.existsSync(filePath)
   ));
 
+  const stagedFileNames = new Set(sourceFiles.map((filePath) => path.basename(filePath)));
   for (const sourcePath of sourceFiles) {
     const fileName = path.basename(sourcePath);
-    fs.copyFileSync(sourcePath, path.join(runtimeLibDir, fileName));
+    copyRuntimeLibraryEntry(sourcePath, path.join(runtimeLibDir, fileName), target, stagedFileNames);
     if (fs.existsSync(releaseDir)) {
       try {
-        const releaseDest = path.join(releaseDir, fileName);
-        fs.rmSync(releaseDest, { force: true });
-        fs.copyFileSync(sourcePath, releaseDest);
+        copyRuntimeLibraryEntry(sourcePath, path.join(releaseDir, fileName), target, stagedFileNames);
       } catch {}
     }
     const releaseDepsDir = path.join(releaseDir, 'deps');
     if (fs.existsSync(releaseDepsDir)) {
       try {
-        const depsDest = path.join(releaseDepsDir, fileName);
-        fs.rmSync(depsDest, { force: true });
-        fs.copyFileSync(sourcePath, depsDest);
+        copyRuntimeLibraryEntry(sourcePath, path.join(releaseDepsDir, fileName), target, stagedFileNames);
       } catch {}
     }
   }
@@ -541,6 +538,27 @@ function isVulkanBackendLibrary(name, target) {
 
 function isMetalBackendLibrary(name, target) {
   return target.includes('apple') && /^libggml-metal(?:\.\d+)*\.dylib$/u.test(name);
+}
+
+function copyRuntimeLibraryEntry(sourcePath, destPath, target, stagedFileNames) {
+  if (path.resolve(sourcePath) === path.resolve(destPath)) return;
+  fs.rmSync(destPath, { force: true });
+  if (!target.includes('windows')) {
+    try {
+      if (fs.lstatSync(sourcePath).isSymbolicLink()) {
+        const linkTarget = fs.readlinkSync(sourcePath);
+        if (
+          path.basename(linkTarget) === linkTarget
+          && linkTarget !== path.basename(destPath)
+          && stagedFileNames.has(linkTarget)
+        ) {
+          fs.symlinkSync(linkTarget, destPath);
+          return;
+        }
+      }
+    } catch {}
+  }
+  fs.copyFileSync(sourcePath, destPath);
 }
 
 function walkFiles(directoryPath) {

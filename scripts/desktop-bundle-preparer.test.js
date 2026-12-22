@@ -861,3 +861,53 @@ test('desktop bundle preparer stages dynamic backends from out/backends (ggml-cp
     }
   }
 });
+
+test('desktop bundle preparer preserves same-directory symlinks for Linux dynamic backends', { skip: process.platform === 'win32' }, async () => {
+  const { stageLlamaCppRuntimeLibraries } = await loadDesktopBundlePreparer();
+  const target = 'x86_64-unknown-linux-gnu';
+  const root = makeTempRepo();
+  const runtimeLibDir = path.join(root, 'runtime-libs');
+  const outDir = path.join(
+    root,
+    'target',
+    target,
+    'release',
+    'build',
+    'llama-cpp-sys-2-deadbeef',
+    'out',
+  );
+  const coreDir = path.join(outDir, 'lib');
+  const backendsDir = path.join(outDir, 'backends');
+  fs.mkdirSync(coreDir, { recursive: true });
+  fs.mkdirSync(backendsDir, { recursive: true });
+  fs.mkdirSync(runtimeLibDir, { recursive: true });
+
+  for (const name of ['libggml.so', 'libggml-base.so', 'libllama.so', 'libllama-common.so', 'libmtmd.so']) {
+    fs.writeFileSync(path.join(coreDir, name), name);
+  }
+  fs.writeFileSync(path.join(backendsDir, 'libggml-cpu-haswell.so.0.9.4'), 'haswell-real');
+  fs.symlinkSync('libggml-cpu-haswell.so.0.9.4', path.join(backendsDir, 'libggml-cpu-haswell.so.0'));
+  fs.symlinkSync('libggml-cpu-haswell.so.0', path.join(backendsDir, 'libggml-cpu-haswell.so'));
+  fs.writeFileSync(path.join(backendsDir, 'libggml-vulkan.so.0.9.4'), 'vulkan-real');
+  fs.symlinkSync('libggml-vulkan.so.0.9.4', path.join(backendsDir, 'libggml-vulkan.so.0'));
+  fs.symlinkSync('libggml-vulkan.so.0', path.join(backendsDir, 'libggml-vulkan.so'));
+
+  const previousVulkan = process.env.LLAMA_ENABLE_VULKAN;
+  process.env.LLAMA_ENABLE_VULKAN = '1';
+  try {
+    stageLlamaCppRuntimeLibraries(root, target, runtimeLibDir);
+  } finally {
+    if (previousVulkan === undefined) {
+      delete process.env.LLAMA_ENABLE_VULKAN;
+    } else {
+      process.env.LLAMA_ENABLE_VULKAN = previousVulkan;
+    }
+  }
+
+  assert.equal(fs.lstatSync(path.join(runtimeLibDir, 'libggml-cpu-haswell.so.0.9.4')).isFile(), true);
+  assert.equal(fs.lstatSync(path.join(runtimeLibDir, 'libggml-cpu-haswell.so.0')).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(path.join(runtimeLibDir, 'libggml-cpu-haswell.so.0')), 'libggml-cpu-haswell.so.0.9.4');
+  assert.equal(fs.lstatSync(path.join(runtimeLibDir, 'libggml-cpu-haswell.so')).isSymbolicLink(), true);
+  assert.equal(fs.readlinkSync(path.join(runtimeLibDir, 'libggml-cpu-haswell.so')), 'libggml-cpu-haswell.so.0');
+  assert.equal(fs.lstatSync(path.join(runtimeLibDir, 'libggml-vulkan.so')).isSymbolicLink(), true);
+});

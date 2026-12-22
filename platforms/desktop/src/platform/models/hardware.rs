@@ -5,15 +5,7 @@ pub(crate) use sona_sherpa_onnx::gpu::GpuAccelerationPlan;
 pub async fn check_gpu_backend_capabilities() -> GpuBackendCapabilities {
     let (sherpa_res, llama_res, nvidia_gpu_detected) = tokio::join!(
         sona_sherpa_onnx::gpu::check_gpu_availability(),
-        tokio::task::spawn_blocking(|| {
-            let caps = sona_llama_cpp::gpu_backend_capabilities();
-            let vulkan_reason = if caps.vulkan {
-                None
-            } else {
-                sona_llama_cpp::vulkan_unavailable_reason()
-            };
-            (caps, vulkan_reason)
-        }),
+        tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities_with_vulkan_reason),
         tokio::task::spawn_blocking(sona_core::runtime::gpu::has_nvidia_gpu),
     );
     let sherpa_cuda = sherpa_res.unwrap_or(false);

@@ -138,33 +138,37 @@ export function buildHardwareChecks(
     if (modeSupported === false) {
       const explicitGpuRequested =
         gpuMode === 'cuda' || gpuMode === 'vulkan' || gpuMode === 'metal';
+      const vulkanRelevant = gpuMode === 'vulkan' || gpuMode === 'auto' || gpuMode === 'directml';
       const vulkanReason = hardware?.gpuBackends?.vulkanUnavailableReason ?? null;
       const vulkanDetail =
-        vulkanReason && vulkanReason !== 'not_compiled'
+        vulkanRelevant && vulkanReason && vulkanReason !== 'not_compiled'
           ? formatVulkanUnavailableReason(t, vulkanReason)
           : null;
       const unavailableMeta = vulkanDetail ? `${gpuMeta} · Vulkan: ${vulkanDetail}` : gpuMeta;
 
       if (explicitGpuRequested) {
+        const defaultMsg =
+          gpuMode === 'cuda'
+            ? 'CUDA acceleration was requested, but no compatible CUDA runtime was detected; Sona will fall back to CPU.'
+            : 'The selected GPU backend ({{mode}}) is unavailable on this runtime; Sona will fall back to CPU.';
+        const baseDescription = tr(t, 'settings.diagnostics.gpu_explicit_unavailable', defaultMsg, {
+          mode: modeLabel,
+        });
         if (gpuMode === 'vulkan' && vulkanDetail) {
           return check(
             'gpu-acceleration',
             tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
             'warning',
-            vulkanDetail,
+            `${baseDescription} (${vulkanDetail})`,
             openModelSettingsAction(t),
-            gpuMeta
+            unavailableMeta
           );
         }
-        const defaultMsg =
-          gpuMode === 'cuda'
-            ? 'CUDA acceleration was requested, but no compatible CUDA runtime was detected; Sona will fall back to CPU.'
-            : 'The selected GPU backend ({{mode}}) is unavailable on this runtime; Sona will fall back to CPU.';
         return check(
           'gpu-acceleration',
           tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
           'warning',
-          tr(t, 'settings.diagnostics.gpu_explicit_unavailable', defaultMsg, { mode: modeLabel }),
+          baseDescription,
           openModelSettingsAction(t),
           unavailableMeta
         );
