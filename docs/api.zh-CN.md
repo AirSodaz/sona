@@ -74,6 +74,8 @@ Authorization: Bearer your_secure_key
 }
 ```
 
+响应中还包含 `gpuBackends`（CUDA/Vulkan/Metal 可用性及逐引擎能力）与 `availableModels`（已安装的本地模型及已配置且支持批量转写的云端 ASR 模型）。
+
 ---
 
 ### 2. 服务健康与统计 (Server Health)
@@ -218,23 +220,33 @@ curl -X POST http://127.0.0.1:14200/v1/transcriptions \
 ```
 
 ##### C. 成功完成 (Completed)
-语音识别成功。返回包含毫秒级时间戳的分段转录文本列表：
+语音识别成功。返回包含秒级时间戳的分段转录文本列表：
 ```json
 {
   "Completed": [
     {
-      "id": 0,
-      "start": 120,
-      "end": 2840,
+      "id": "seg-0",
       "text": "你好，欢迎使用 Sona。",
-      "speaker": "Speaker 0"
+      "start": 0.12,
+      "end": 2.84,
+      "isFinal": true,
+      "speaker": {
+        "id": "anonymous-1",
+        "label": "Speaker 0",
+        "kind": "anonymous"
+      }
     },
     {
-      "id": 1,
-      "start": 3100,
-      "end": 5600,
+      "id": "seg-1",
       "text": "我们正在您的本地机器上处理语音识别。",
-      "speaker": "Speaker 1"
+      "start": 3.1,
+      "end": 5.6,
+      "isFinal": true,
+      "speaker": {
+        "id": "anonymous-2",
+        "label": "Speaker 1",
+        "kind": "anonymous"
+      }
     }
   ]
 }
