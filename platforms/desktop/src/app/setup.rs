@@ -143,7 +143,7 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(mcp_controller.clone());
 
     let mcp_config = agent_facade.load_app_config();
-    if mcp_config.mcp_enabled.unwrap_or(true) {
+    if mcp_config.mcp_enabled.unwrap_or(false) {
         mcp_controller.start(Some(app.handle().clone()), agent_facade);
     }
     let media_server_registry = crate::integrations::media_server::MediaServerRegistry::new();

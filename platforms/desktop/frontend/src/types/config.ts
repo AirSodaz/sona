@@ -564,7 +564,7 @@ export interface HistoryStorageConfig {
 export type McpPermissionMode = 'full' | 'read_only' | 'granular';
 
 export interface McpConfig {
-  /** Master switch for MCP IPC agent control server. Default: true. */
+  /** Master switch for MCP IPC agent control server. Default: false. */
   mcpEnabled?: boolean;
   /** Permission mode for agent calls: 'full' | 'read_only' | 'granular'. Default: 'full'. */
   mcpPermissionMode?: McpPermissionMode;

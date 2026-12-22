@@ -54,7 +54,7 @@ export function ToolsSidebar(): React.JSX.Element {
 
   const isVtActive = Boolean(vtConfig.voiceTypingEnabled);
   const isApiActive = Boolean(apiConfig.httpServerEnabled);
-  const isMcpEnabled = Boolean(mcpConfig.mcpEnabled ?? mcpStatus?.enabled ?? true);
+  const isMcpEnabled = Boolean(mcpConfig.mcpEnabled ?? mcpStatus?.enabled ?? false);
   const isMcpRunning = Boolean(mcpStatus?.running);
   useEffect(() => {
     if (!mcpStatus) {

@@ -141,7 +141,7 @@ pub fn default_config() -> Value {
         ("huggingfaceCustomMirrorUrl", json!("")),
         ("meteredDownloadPolicy", json!("ask")),
         ("historyAudioRetentionDays", Value::Null),
-        ("mcpEnabled", json!(true)),
+        ("mcpEnabled", json!(false)),
         ("mcpPermissionMode", json!("full")),
         ("mcpAllowRecording", json!(true)),
         ("mcpAllowTranscriptEdit", json!(true)),

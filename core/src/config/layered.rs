@@ -798,7 +798,7 @@ impl Default for DesktopDeviceConfig {
             http_server_job_ttl_minutes: DEFAULT_JOB_TTL_MINUTES as i64,
             http_server_ip_whitelist: DEFAULT_SERVE_IP_WHITELIST.to_string(),
             history_audio_retention_days: None,
-            mcp_enabled: true,
+            mcp_enabled: false,
             mcp_permission_mode: "full".to_string(),
             mcp_allow_recording: true,
             mcp_allow_transcript_edit: true,
@@ -1812,7 +1812,7 @@ fn apply_desktop_patch(target: &mut DesktopDeviceConfig, patch: &DesktopDevicePa
         .apply_option(&mut target.history_audio_retention_days);
     patch
         .mcp_enabled
-        .apply_with_default(&mut target.mcp_enabled, || true);
+        .apply_with_default(&mut target.mcp_enabled, || false);
     patch
         .mcp_permission_mode
         .apply_with_default(&mut target.mcp_permission_mode, || "full".to_string());

@@ -236,7 +236,7 @@ fn normalize_current_config(existing: Value) -> Value {
         "batchSpeakerDiarizationEnabled",
         json!(batch_speaker_diarization_enabled),
     );
-    let mcp_enabled = bool_at(&config, "mcpEnabled").unwrap_or(true);
+    let mcp_enabled = bool_at(&config, "mcpEnabled").unwrap_or(false);
     let mcp_permission_mode = string_or_default(&config, "mcpPermissionMode", "full");
     let mcp_allow_recording = bool_at(&config, "mcpAllowRecording").unwrap_or(true);
     let mcp_allow_transcript_edit = bool_at(&config, "mcpAllowTranscriptEdit").unwrap_or(true);
@@ -1052,7 +1052,7 @@ fn upgrade_config(parsed: Value, default_rule_set_name: &str) -> Value {
         ),
         (
             "mcpEnabled",
-            json!(bool_at(&parsed, "mcpEnabled").unwrap_or(true)),
+            json!(bool_at(&parsed, "mcpEnabled").unwrap_or(false)),
         ),
         (
             "mcpPermissionMode",
