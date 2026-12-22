@@ -36,6 +36,7 @@ pub fn modelscope_mirror_url(model_id: &str, filename: &str) -> Option<&'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn missing_model_or_filename_yields_none() {
@@ -46,6 +47,59 @@ mod tests {
                 "not-curated.tar.bz2"
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn curated_entries_use_modelscope_urls_and_match_known_manifests() {
+        let preset_json: serde_json::Value =
+            serde_json::from_str(include_str!("preset-models.json"))
+                .expect("preset-models.json should be valid");
+        let local_json: serde_json::Value =
+            serde_json::from_str(include_str!("../llm/local-models.json"))
+                .expect("local-models.json should be valid");
+
+        let mut known_artifacts = HashSet::new();
+        for model in preset_json.as_array().expect("preset array") {
+            let model_id = model["id"].as_str().expect("preset id");
+            for artifact in model["artifacts"].as_array().expect("artifacts") {
+                let filename = artifact["filename"].as_str().expect("filename");
+                known_artifacts.insert((model_id.to_string(), filename.to_string()));
+            }
+        }
+        for model in local_json["models"].as_array().expect("local models") {
+            let model_id = model["id"].as_str().expect("local id");
+            let filename = model["filename"].as_str().expect("local filename");
+            known_artifacts.insert((model_id.to_string(), filename.to_string()));
+        }
+
+        let mirrors = model_mirrors();
+        assert!(!mirrors.modelscope.is_empty());
+        for (model_id, files) in &mirrors.modelscope {
+            assert!(!files.is_empty(), "empty mirror map for {model_id}");
+            for (filename, url) in files {
+                assert!(
+                    url.starts_with("https://www.modelscope.cn/models/"),
+                    "unexpected mirror origin for {model_id}/{filename}: {url}"
+                );
+                assert!(
+                    known_artifacts.contains(&(model_id.clone(), filename.clone())),
+                    "curated mirror does not match any preset/local model artifact: {model_id}/{filename}"
+                );
+            }
+        }
+
+        assert_eq!(
+            modelscope_mirror_url("silero-vad", "silero_vad.onnx"),
+            Some(
+                "https://www.modelscope.cn/models/pengzhendong/silero-vad/resolve/master/v4/silero_vad.onnx"
+            )
+        );
+        assert_eq!(
+            modelscope_mirror_url("qwen3.5-4b", "Qwen3.5-4B-Q4_K_M.gguf"),
+            Some(
+                "https://www.modelscope.cn/models/unsloth/Qwen3.5-4B-GGUF/resolve/master/Qwen3.5-4B-Q4_K_M.gguf"
+            )
         );
     }
 }

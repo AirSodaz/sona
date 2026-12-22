@@ -37,9 +37,7 @@ describe('detectDownloadSource', () => {
 
 describe('applyDownloadMirror', () => {
   it('rewrites only supported hosts', () => {
-    expect(applyDownloadMirror(GITHUB_URL, 'ghproxy')).toBe(
-      `https://mirror.ghproxy.com/${GITHUB_URL}`
-    );
+    expect(applyDownloadMirror(GITHUB_URL, 'ghproxy')).toBe(`https://gh-proxy.org/${GITHUB_URL}`);
     expect(applyDownloadMirror(GITHUB_URL, 'ghnet')).toBe(`https://ghproxy.net/${GITHUB_URL}`);
     expect(applyDownloadMirror(HUGGINGFACE_URL, 'hf-mirror')).toBe(
       'https://hf-mirror.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true'
@@ -55,15 +53,20 @@ describe('downloadCandidates', () => {
   it('chains direct, auto mirror, and alternate for GitHub', () => {
     expect(downloadCandidates(GITHUB_URL, 'auto', ALTERNATE_URL)).toEqual([
       GITHUB_URL,
+      `https://gh-proxy.org/${GITHUB_URL}`,
       `https://ghproxy.net/${GITHUB_URL}`,
-      `https://mirror.ghproxy.com/${GITHUB_URL}`,
       ALTERNATE_URL,
     ]);
   });
 
-  it('chains direct and hf-mirror for HuggingFace', () => {
+  it('chains direct, ModelScope alternate, and hf-mirror for HuggingFace auto', () => {
     expect(downloadCandidates(HUGGINGFACE_URL, 'auto', null)).toEqual([
       HUGGINGFACE_URL,
+      'https://hf-mirror.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true',
+    ]);
+    expect(downloadCandidates(HUGGINGFACE_URL, 'auto', ALTERNATE_URL)).toEqual([
+      HUGGINGFACE_URL,
+      ALTERNATE_URL,
       'https://hf-mirror.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true',
     ]);
   });
@@ -86,8 +89,8 @@ describe('downloadCandidates', () => {
     expect(downloadCandidates(MODELSCOPE_URL, 'auto', MODELSCOPE_URL)).toEqual([MODELSCOPE_URL]);
     expect(downloadCandidates(GITHUB_URL, 'auto', GITHUB_URL)).toEqual([
       GITHUB_URL,
+      `https://gh-proxy.org/${GITHUB_URL}`,
       `https://ghproxy.net/${GITHUB_URL}`,
-      `https://mirror.ghproxy.com/${GITHUB_URL}`,
     ]);
   });
 
@@ -106,6 +109,7 @@ describe('downloadCandidates', () => {
     ).toEqual([
       `https://gh.example.com/${GITHUB_URL}`,
       GITHUB_URL,
+      `https://gh-proxy.org/${GITHUB_URL}`,
       `https://ghproxy.net/${GITHUB_URL}`,
       ALTERNATE_URL,
     ]);

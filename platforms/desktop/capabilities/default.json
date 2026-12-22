@@ -91,7 +91,7 @@
           "url": "https://objects.githubusercontent.com/**"
         },
         {
-          "url": "https://mirror.ghproxy.com/**"
+          "url": "https://gh-proxy.org/**"
         },
         {
           "url": "https://ghproxy.net/**"

@@ -682,12 +682,12 @@
     <string name="general_storage_clear_cache">Clear Cache</string>
     <string name="mirror_auto">Auto</string>
     <string name="mirror_direct">Direct (Official)</string>
-    <string name="mirror_ghproxy">mirror.ghproxy.com</string>
+    <string name="mirror_ghproxy">gh-proxy.org</string>
     <string name="mirror_ghnet">ghproxy.net</string>
     <string name="mirror_hfmirror">hf-mirror.com</string>
     <string name="mirror_auto_desc">Try official source first, then fall back to mirrors automatically</string>
     <string name="mirror_direct_desc">Use GitHub or Hugging Face directly without mirrors</string>
-    <string name="mirror_ghproxy_desc">Prefer mirror.ghproxy.com for GitHub releases and models</string>
+    <string name="mirror_ghproxy_desc">Prefer gh-proxy.org for GitHub releases and models</string>
     <string name="mirror_ghnet_desc">Prefer ghproxy.net for GitHub releases and models</string>
     <string name="mirror_hfmirror_desc">Prefer hf-mirror.com for Hugging Face model files</string>
     <string name="log_level_trace">Trace</string>

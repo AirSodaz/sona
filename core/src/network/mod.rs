@@ -38,8 +38,8 @@ mod tests {
             resolve_download_candidates(GITHUB_URL, &auto_prefs, Some(MODELSCOPE_URL)),
             vec![
                 GITHUB_URL.to_string(),
-                format!("{GHNET_PREFIX}{GITHUB_URL}"),
                 format!("{GHPROXY_PREFIX}{GITHUB_URL}"),
+                format!("{GHNET_PREFIX}{GITHUB_URL}"),
                 MODELSCOPE_URL.to_string(),
             ]
         );
@@ -67,6 +67,7 @@ mod tests {
             vec![
                 format!("https://gh.example.com/{GITHUB_URL}"),
                 GITHUB_URL.to_string(),
+                format!("{GHPROXY_PREFIX}{GITHUB_URL}"),
                 format!("{GHNET_PREFIX}{GITHUB_URL}"),
             ]
         );
@@ -74,6 +75,16 @@ mod tests {
 
     #[test]
     fn resolves_huggingface_candidates_independently_from_github() {
+        let auto_prefs = MirrorPreferences::default();
+        assert_eq!(
+            resolve_download_candidates(HUGGINGFACE_URL, &auto_prefs, Some(MODELSCOPE_URL)),
+            vec![
+                HUGGINGFACE_URL.to_string(),
+                MODELSCOPE_URL.to_string(),
+                "https://hf-mirror.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true".to_string(),
+            ]
+        );
+
         let prefs = MirrorPreferences {
             github_mirror: GitHubMirrorStrategy::Direct,
             huggingface_mirror: HuggingFaceMirrorStrategy::Custom,

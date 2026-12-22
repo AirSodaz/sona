@@ -141,7 +141,7 @@ interface GeneralSettingsPort {
 }
 
 object DownloadUrlResolver {
-    private const val GHPROXY_PREFIX = "https://mirror.ghproxy.com/"
+    private const val GHPROXY_PREFIX = "https://gh-proxy.org/"
     private const val GHNET_PREFIX = "https://ghproxy.net/"
     private const val HF_MIRROR_ORIGIN = "https://hf-mirror.com"
     private const val HUGGINGFACE_ORIGIN = "https://huggingface.co"
@@ -160,13 +160,14 @@ object DownloadUrlResolver {
             val ghProxy = "$GHPROXY_PREFIX$originalUrl"
             return when (preferences.githubMirror) {
                 GitHubMirrorStrategy.DIRECT -> listOf(originalUrl)
-                GitHubMirrorStrategy.AUTO -> listOf(originalUrl, ghNet, ghProxy)
+                GitHubMirrorStrategy.AUTO -> listOf(originalUrl, ghProxy, ghNet)
                 GitHubMirrorStrategy.GH_NET -> listOf(ghNet, originalUrl, ghProxy)
                 GitHubMirrorStrategy.GH_PROXY -> listOf(ghProxy, originalUrl, ghNet)
                 GitHubMirrorStrategy.CUSTOM -> buildList {
                     normalizeCustomGitHubMirrorPrefix(preferences.githubCustomMirrorUrl)
                         ?.let { add("$it$originalUrl") }
                     add(originalUrl)
+                    add(ghProxy)
                     add(ghNet)
                 }
             }.distinct()

@@ -671,12 +671,12 @@
     <string name="general_storage_clear_cache">キャッシュを削除</string>
     <string name="mirror_auto">自動</string>
     <string name="mirror_direct">ダイレクト（公式）</string>
-    <string name="mirror_ghproxy">mirror.ghproxy.com</string>
+    <string name="mirror_ghproxy">gh-proxy.org</string>
     <string name="mirror_ghnet">ghproxy.net</string>
     <string name="mirror_hfmirror">hf-mirror.com</string>
     <string name="mirror_auto_desc">公式ソースを優先し、失敗時にミラーへ自動フォールバックします</string>
     <string name="mirror_direct_desc">ミラーを使用せず GitHub や Hugging Face に直接接続します</string>
-    <string name="mirror_ghproxy_desc">GitHub のリリースやモデルで mirror.ghproxy.com を優先します</string>
+    <string name="mirror_ghproxy_desc">GitHub のリリースやモデルで gh-proxy.org を優先します</string>
     <string name="mirror_ghnet_desc">GitHub のリリースやモデルで ghproxy.net を優先します</string>
     <string name="mirror_hfmirror_desc">Hugging Face のモデルファイルで hf-mirror.com を優先します</string>
     <string name="log_level_trace">Trace</string>

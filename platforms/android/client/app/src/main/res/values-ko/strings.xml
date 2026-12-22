@@ -671,12 +671,12 @@
     <string name="general_storage_clear_cache">캐시 지우기</string>
     <string name="mirror_auto">자동</string>
     <string name="mirror_direct">직접 연결(공식)</string>
-    <string name="mirror_ghproxy">mirror.ghproxy.com</string>
+    <string name="mirror_ghproxy">gh-proxy.org</string>
     <string name="mirror_ghnet">ghproxy.net</string>
     <string name="mirror_hfmirror">hf-mirror.com</string>
     <string name="mirror_auto_desc">공식 소스를 먼저 시도하고 실패 시 미러로 자동 전환합니다</string>
     <string name="mirror_direct_desc">미러 없이 GitHub 또는 Hugging Face에 직접 연결합니다</string>
-    <string name="mirror_ghproxy_desc">GitHub 릴리스 및 모델에 mirror.ghproxy.com을 우선 사용합니다</string>
+    <string name="mirror_ghproxy_desc">GitHub 릴리스 및 모델에 gh-proxy.org를 우선 사용합니다</string>
     <string name="mirror_ghnet_desc">GitHub 릴리스 및 모델에 ghproxy.net을 우선 사용합니다</string>
     <string name="mirror_hfmirror_desc">Hugging Face 모델 파일에 hf-mirror.com을 우선 사용합니다</string>
     <string name="log_level_trace">Trace</string>

@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(
             apply_download_mirror(GITHUB_URL, DownloadMirror::GhProxy).as_deref(),
             Some(
-                "https://mirror.ghproxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+                "https://gh-proxy.org/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
             ),
         );
         assert_eq!(
@@ -180,9 +180,21 @@ mod tests {
             ),
             vec![
                 GITHUB_URL.to_string(),
-                format!("{GHNET_PREFIX}{GITHUB_URL}"),
                 format!("{GHPROXY_PREFIX}{GITHUB_URL}"),
+                format!("{GHNET_PREFIX}{GITHUB_URL}"),
                 "https://modelscope.cn/m".to_string(),
+            ],
+        );
+        assert_eq!(
+            download_candidates(
+                HUGGINGFACE_URL,
+                DownloadMirror::Auto,
+                Some("https://www.modelscope.cn/models/org/repo/resolve/master/model.gguf"),
+            ),
+            vec![
+                HUGGINGFACE_URL.to_string(),
+                "https://www.modelscope.cn/models/org/repo/resolve/master/model.gguf".to_string(),
+                "https://hf-mirror.com/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/abc/model.gguf?download=true".to_string(),
             ],
         );
         assert_eq!(
@@ -238,8 +250,8 @@ mod tests {
             download_candidates(GITHUB_URL, DownloadMirror::Auto, Some(GITHUB_URL)),
             vec![
                 GITHUB_URL.to_string(),
-                format!("{GHNET_PREFIX}{GITHUB_URL}"),
                 format!("{GHPROXY_PREFIX}{GITHUB_URL}"),
+                format!("{GHNET_PREFIX}{GITHUB_URL}"),
             ],
         );
     }
