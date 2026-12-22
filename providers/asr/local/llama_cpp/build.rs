@@ -25,7 +25,7 @@ fn main() {
         return;
     };
 
-    let Some(source_dir) = find_llama_runtime_dir(&profile_dir, &target_os) else {
+    let Some((source_dir, backends_dir)) = find_llama_runtime_dirs(&profile_dir, &target_os) else {
         return;
     };
 
@@ -33,12 +33,23 @@ fn main() {
         "cargo:rustc-env=SONA_LLAMA_CPP_LIB_DIR={}",
         source_dir.display()
     );
+    if let Some(ref backends) = backends_dir {
+        println!(
+            "cargo:rustc-env=SONA_LLAMA_CPP_BACKENDS_DIR={}",
+            backends.display()
+        );
+    }
 
     let deps_dir = profile_dir.join("deps");
     let _ = fs::create_dir_all(&deps_dir);
 
-    copy_llama_runtime_libs(&source_dir, &profile_dir, &target_os);
-    copy_llama_runtime_libs(&source_dir, &deps_dir, &target_os);
+    copy_llama_runtime_libs(
+        &source_dir,
+        backends_dir.as_deref(),
+        &profile_dir,
+        &target_os,
+    );
+    copy_llama_runtime_libs(&source_dir, backends_dir.as_deref(), &deps_dir, &target_os);
 
     // Note: Cargo applies `rustc-link-arg` from a library crate's build script
     // only to this crate's own targets; downstream binaries (`platforms/desktop`
@@ -65,22 +76,29 @@ fn resolve_profile_dir(out_path: &Path) -> Option<PathBuf> {
         .or_else(|| out_path.ancestors().nth(3).map(Path::to_path_buf))
 }
 
-fn find_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf> {
+fn find_llama_runtime_dirs(
+    profile_dir: &Path,
+    target_os: &str,
+) -> Option<(PathBuf, Option<PathBuf>)> {
     // Prefer libraries freshly built by llama-cpp-sys-2 over LLAMA_CPP_LIB_DIR
     // fallback binaries so self-compiled GPU backends and matching ABIs are used.
-    if let Some(compiled_dir) = find_compiled_llama_runtime_dir(profile_dir, target_os) {
-        return Some(compiled_dir);
+    if let Some(compiled_dirs) = find_compiled_llama_runtime_dirs(profile_dir, target_os) {
+        return Some(compiled_dirs);
     }
 
     if let Ok(explicit_dir) = env::var("LLAMA_CPP_LIB_DIR") {
         let explicit_path = PathBuf::from(explicit_dir);
+        let backends_dir = explicit_path
+            .join("backends")
+            .is_dir()
+            .then(|| explicit_path.join("backends"));
         for candidate in [
             explicit_path.clone(),
             explicit_path.join("bin"),
             explicit_path.join("lib"),
         ] {
             if find_anchor_library(&candidate, target_os).is_some() {
-                return Some(candidate);
+                return Some((candidate, backends_dir));
             }
         }
     }
@@ -121,7 +139,10 @@ fn collect_llama_sys_out_dirs(build_dir: &Path) -> Vec<PathBuf> {
     out_dirs
 }
 
-fn find_compiled_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Option<PathBuf> {
+fn find_compiled_llama_runtime_dirs(
+    profile_dir: &Path,
+    target_os: &str,
+) -> Option<(PathBuf, Option<PathBuf>)> {
     let build_dir = profile_dir.join("build");
     if !build_dir.is_dir() {
         return None;
@@ -131,19 +152,27 @@ fn find_compiled_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Optio
 
     let want_vulkan = cfg!(feature = "vulkan") && target_os != "macos";
     let want_metal = cfg!(feature = "metal") && target_os == "macos";
-    let mut best: Option<(bool, SystemTime, PathBuf)> = None;
+    let mut best: Option<(bool, SystemTime, PathBuf, Option<PathBuf>)> = None;
 
     for out_dir in out_dirs {
+        let backends_candidate = out_dir.join("backends");
+        let backends_dir = backends_candidate.is_dir().then_some(backends_candidate);
         let subdirs = match target_os {
-            "windows" => [out_dir.join("bin"), out_dir.join("lib"), out_dir],
-            _ => [out_dir.join("lib"), out_dir.join("lib64"), out_dir],
+            "windows" => [out_dir.join("bin"), out_dir.join("lib"), out_dir.clone()],
+            _ => [out_dir.join("lib"), out_dir.join("lib64"), out_dir.clone()],
         };
         for dir in subdirs {
             let Some(anchor_mtime) = find_anchor_library(&dir, target_os) else {
                 continue;
             };
-            let has_vulkan = dir_has_vulkan_backend(&dir, target_os);
-            let has_metal = dir_has_metal_backend(&dir, target_os);
+            let has_vulkan = dir_has_vulkan_backend(&dir, target_os)
+                || backends_dir
+                    .as_deref()
+                    .is_some_and(|b| dir_has_vulkan_backend(b, target_os));
+            let has_metal = dir_has_metal_backend(&dir, target_os)
+                || backends_dir
+                    .as_deref()
+                    .is_some_and(|b| dir_has_metal_backend(b, target_os));
             let backend_matches = if want_vulkan {
                 has_vulkan
             } else if want_metal {
@@ -154,18 +183,18 @@ fn find_compiled_llama_runtime_dir(profile_dir: &Path, target_os: &str) -> Optio
 
             let replace = match &best {
                 None => true,
-                Some((best_match, best_mtime, _)) => {
+                Some((best_match, best_mtime, _, _)) => {
                     (backend_matches && !best_match)
                         || (backend_matches == *best_match && anchor_mtime > *best_mtime)
                 }
             };
             if replace {
-                best = Some((backend_matches, anchor_mtime, dir));
+                best = Some((backend_matches, anchor_mtime, dir, backends_dir.clone()));
             }
         }
     }
 
-    best.map(|(_, _, dir)| dir)
+    best.map(|(_, _, dir, backends)| (dir, backends))
 }
 
 fn find_anchor_library(dir: &Path, target_os: &str) -> Option<SystemTime> {
@@ -230,19 +259,52 @@ fn is_llama_runtime_lib(file_name: &str, target_os: &str) -> bool {
     }
 }
 
-fn copy_llama_runtime_libs(src_dir: &Path, dst_dir: &Path, target_os: &str) {
-    if src_dir == dst_dir {
+fn dir_has_cpu_variants(dir: &Path, target_os: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| is_cpu_variant_lib(name, target_os))
+    })
+}
+
+fn is_cpu_variant_lib(file_name: &str, target_os: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    match target_os {
+        "windows" => lower.starts_with("ggml-cpu-") && lower.ends_with(".dll"),
+        "macos" => lower.starts_with("libggml-cpu-") && lower.contains(".dylib"),
+        _ => lower.starts_with("libggml-cpu-") && lower.contains(".so"),
+    }
+}
+
+fn copy_llama_runtime_libs(
+    src_dir: &Path,
+    backends_dir: Option<&Path>,
+    dst_dir: &Path,
+    target_os: &str,
+) {
+    if src_dir == dst_dir && backends_dir.is_none() {
         return;
     }
-    let src_has_vulkan = dir_has_vulkan_backend(src_dir, target_os);
+    let src_has_vulkan = dir_has_vulkan_backend(src_dir, target_os)
+        || backends_dir.is_some_and(|b| dir_has_vulkan_backend(b, target_os));
     let dst_had_vulkan = dir_has_vulkan_backend(dst_dir, target_os);
-    let src_has_metal = dir_has_metal_backend(src_dir, target_os);
+    let src_has_metal = dir_has_metal_backend(src_dir, target_os)
+        || backends_dir.is_some_and(|b| dir_has_metal_backend(b, target_os));
     let dst_had_metal = dir_has_metal_backend(dst_dir, target_os);
-    let backend_switched = (src_has_vulkan != dst_had_vulkan) || (src_has_metal != dst_had_metal);
+    let src_has_cpu_variants = dir_has_cpu_variants(src_dir, target_os)
+        || backends_dir.is_some_and(|b| dir_has_cpu_variants(b, target_os));
+    let dst_had_cpu_variants = dir_has_cpu_variants(dst_dir, target_os);
+    let backend_switched = (src_has_vulkan != dst_had_vulkan)
+        || (src_has_metal != dst_had_metal)
+        || (src_has_cpu_variants != dst_had_cpu_variants);
 
-    if (!src_has_vulkan || !src_has_metal)
-        && let Ok(dst_entries) = fs::read_dir(dst_dir)
-    {
+    if let Ok(dst_entries) = fs::read_dir(dst_dir) {
         for entry in dst_entries.flatten() {
             let path = entry.path();
             let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -252,32 +314,49 @@ fn copy_llama_runtime_libs(src_dir: &Path, dst_dir: &Path, target_os: &str) {
                 !src_has_vulkan && is_gpu_backend_lib(file_name, target_os, "ggml-vulkan");
             let stale_metal =
                 !src_has_metal && is_gpu_backend_lib(file_name, target_os, "ggml-metal");
-            if stale_vulkan || stale_metal {
+            let stale_cpu_variant =
+                !src_has_cpu_variants && is_cpu_variant_lib(file_name, target_os);
+            let stale_single_cpu =
+                src_has_cpu_variants && is_gpu_backend_lib(file_name, target_os, "ggml-cpu");
+            if stale_vulkan || stale_metal || stale_cpu_variant || stale_single_cpu {
                 let _ = fs::remove_file(&path);
             }
         }
     }
 
-    let Ok(entries) = fs::read_dir(src_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+    let mut dirs_to_copy = Vec::new();
+    if src_dir != dst_dir {
+        dirs_to_copy.push(src_dir);
+    }
+    if let Some(backends) = backends_dir
+        && backends != dst_dir
+        && backends != src_dir
+    {
+        dirs_to_copy.push(backends);
+    }
+
+    for dir in dirs_to_copy {
+        let Ok(entries) = fs::read_dir(dir) else {
             continue;
         };
-        if !is_llama_runtime_lib(file_name, target_os) {
-            continue;
-        }
-        let dst = dst_dir.join(file_name);
-        if backend_switched || should_copy(&path, &dst) {
-            // Unlink before copying so hard links created by llama-cpp-sys-2 are
-            // never truncated and overwritten in place.
-            let _ = fs::remove_file(&dst);
-            let _ = fs::copy(&path, &dst);
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !is_llama_runtime_lib(file_name, target_os) {
+                continue;
+            }
+            let dst = dst_dir.join(file_name);
+            if backend_switched || should_copy(&path, &dst) {
+                // Unlink before copying so hard links created by llama-cpp-sys-2 are
+                // never truncated and overwritten in place.
+                let _ = fs::remove_file(&dst);
+                let _ = fs::copy(&path, &dst);
+            }
         }
     }
 }

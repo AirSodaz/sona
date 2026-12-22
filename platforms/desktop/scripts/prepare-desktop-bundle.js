@@ -387,9 +387,12 @@ export function stageLlamaCppRuntimeLibraries(
   const prebuiltFiles = llamaLibDir && fs.existsSync(llamaLibDir)
     ? walkFiles(llamaLibDir)
     : [];
-  const preferredBuildDir = selectPreferredLlamaBuildDir(buildOutputs, target);
-  const compiledBuildFiles = preferredBuildDir
-    ? walkFiles(preferredBuildDir)
+  const preferredBuild = selectPreferredLlamaBuildDir(buildOutputs, target);
+  const compiledBuildFiles = preferredBuild
+    ? [
+      ...walkFiles(preferredBuild.dirPath),
+      ...(preferredBuild.backendsDir ? walkFiles(preferredBuild.backendsDir) : []),
+    ]
     : buildOutputs.flatMap((directoryPath) => walkFiles(directoryPath));
   // Prefer libraries freshly built by llama-cpp-sys-2 over LLAMA_CPP_LIB_DIR
   // fallback binaries so self-compiled GPU backends (e.g. ggml-vulkan) and
@@ -484,6 +487,11 @@ function selectPreferredLlamaBuildDir(buildOutputs, target) {
   let best = null;
 
   for (const outDir of buildOutputs) {
+    const backendsCandidate = path.join(outDir, 'backends');
+    const backendsDir = fs.existsSync(backendsCandidate) ? backendsCandidate : null;
+    const backendsEntries = backendsDir
+      ? fs.readdirSync(backendsDir, { withFileTypes: true })
+      : [];
     const candidateDirs = target.includes('windows')
       ? [path.join(outDir, 'bin'), path.join(outDir, 'lib'), outDir]
       : [path.join(outDir, 'lib'), path.join(outDir, 'lib64'), outDir];
@@ -498,8 +506,10 @@ function selectPreferredLlamaBuildDir(buildOutputs, target) {
         }, -1);
       if (anchorMtimeMs < 0) continue;
 
-      const hasVulkan = entries.some((entry) => isVulkanBackendLibrary(entry.name, target) && fs.existsSync(path.join(dirPath, entry.name)));
-      const hasMetal = entries.some((entry) => isMetalBackendLibrary(entry.name, target) && fs.existsSync(path.join(dirPath, entry.name)));
+      const hasVulkan = entries.some((entry) => isVulkanBackendLibrary(entry.name, target) && fs.existsSync(path.join(dirPath, entry.name)))
+        || backendsEntries.some((entry) => isVulkanBackendLibrary(entry.name, target) && fs.existsSync(path.join(backendsDir, entry.name)));
+      const hasMetal = entries.some((entry) => isMetalBackendLibrary(entry.name, target) && fs.existsSync(path.join(dirPath, entry.name)))
+        || backendsEntries.some((entry) => isMetalBackendLibrary(entry.name, target) && fs.existsSync(path.join(backendsDir, entry.name)));
       const backendMatches = wantVulkan
         ? hasVulkan
         : wantMetal
@@ -509,12 +519,12 @@ function selectPreferredLlamaBuildDir(buildOutputs, target) {
         || (backendMatches && !best.backendMatches)
         || (backendMatches === best.backendMatches && anchorMtimeMs > best.anchorMtimeMs);
       if (replace) {
-        best = { dirPath, backendMatches, anchorMtimeMs };
+        best = { dirPath, backendsDir, backendMatches, anchorMtimeMs };
       }
     }
   }
 
-  return best?.dirPath ?? null;
+  return best ? { dirPath: best.dirPath, backendsDir: best.backendsDir } : null;
 }
 
 function llamaAnchorLibraryRegex(target) {
@@ -546,21 +556,28 @@ function isLlamaCppDynamicLibrary(name, target) {
 }
 
 function requiredLlamaCppRuntimeLibraryAnchors(target) {
-  const names = ['ggml', 'ggml-base', 'ggml-cpu', 'llama', 'llama-common', 'mtmd'];
-  if (vulkanEnabled() && (target.includes('windows') || target.includes('linux'))) {
+  const dynamicVulkan = vulkanEnabled() && (target.includes('windows') || target.includes('linux'));
+  const names = ['ggml', 'ggml-base', 'llama', 'llama-common', 'mtmd'];
+  if (dynamicVulkan) {
     names.push('ggml-vulkan');
   }
   if (metalEnabled() && target.includes('apple')) {
     names.push('ggml-metal');
   }
   if (target.includes('windows')) {
-    return names.map((name) => new RegExp(`^${name}\\.dll$`, 'iu'));
+    const cpuAnchor = dynamicVulkan
+      ? /^ggml-cpu(?:-[a-z0-9._-]+)?\.dll$/iu
+      : /^ggml-cpu\.dll$/iu;
+    return [cpuAnchor, ...names.map((name) => new RegExp(`^${name}\\.dll$`, 'iu'))];
   }
   if (target.includes('apple')) {
-    return names.map((name) => new RegExp(`^lib${name}(?:\\.\\d+)*\\.dylib$`, 'u'));
+    return [/^libggml-cpu(?:\.\d+)*\.dylib$/u, ...names.map((name) => new RegExp(`^lib${name}(?:\\.\\d+)*\\.dylib$`, 'u'))];
   }
   if (target.includes('linux')) {
-    return names.map((name) => new RegExp(`^lib${name}\\.so(?:\\.\\d+)*$`, 'u'));
+    const cpuAnchor = dynamicVulkan
+      ? /^libggml-cpu(?:-[a-z0-9._-]+)?\.so(?:\.\d+)*$/u
+      : /^libggml-cpu\.so(?:\.\d+)*$/u;
+    return [cpuAnchor, ...names.map((name) => new RegExp(`^lib${name}\\.so(?:\\.\\d+)*$`, 'u'))];
   }
   throw new Error(`Unsupported desktop bundle target: ${target}`);
 }

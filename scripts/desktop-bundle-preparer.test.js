@@ -809,3 +809,55 @@ test('desktop bundle preparer ensures cargo build and deps directories exist', a
   assert.equal(fs.existsSync(path.join(root, 'target', 'release', 'build', 'deps')), true);
   assert.equal(fs.existsSync(path.join(root, 'target', 'debug', 'build', 'deps')), true);
 });
+
+test('desktop bundle preparer stages dynamic backends from out/backends (ggml-cpu-* and ggml-vulkan) on Windows and Linux', async () => {
+  const { stageLlamaCppRuntimeLibraries } = await loadDesktopBundlePreparer();
+
+  for (const target of ['x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu']) {
+    const root = makeTempRepo();
+    const runtimeLibDir = path.join(root, 'runtime-libs');
+    const outDir = path.join(
+      root,
+      'target',
+      target,
+      'release',
+      'build',
+      'llama-cpp-sys-2-deadbeef',
+      'out',
+    );
+    const coreDir = path.join(outDir, target.includes('windows') ? 'bin' : 'lib');
+    const backendsDir = path.join(outDir, 'backends');
+    fs.mkdirSync(coreDir, { recursive: true });
+    fs.mkdirSync(backendsDir, { recursive: true });
+    fs.mkdirSync(runtimeLibDir, { recursive: true });
+
+    const coreNames = target.includes('windows')
+      ? ['ggml.dll', 'ggml-base.dll', 'llama.dll', 'llama-common.dll', 'mtmd.dll']
+      : ['libggml.so', 'libggml-base.so', 'libllama.so', 'libllama-common.so', 'libmtmd.so'];
+    const backendNames = target.includes('windows')
+      ? ['ggml-cpu-x64.dll', 'ggml-cpu-haswell.dll', 'ggml-vulkan.dll']
+      : ['libggml-cpu-x64.so', 'libggml-cpu-haswell.so', 'libggml-vulkan.so'];
+    for (const name of coreNames) {
+      fs.writeFileSync(path.join(coreDir, name), name);
+    }
+    for (const name of backendNames) {
+      fs.writeFileSync(path.join(backendsDir, name), name);
+    }
+
+    const previousVulkan = process.env.LLAMA_ENABLE_VULKAN;
+    process.env.LLAMA_ENABLE_VULKAN = '1';
+    try {
+      stageLlamaCppRuntimeLibraries(root, target, runtimeLibDir);
+    } finally {
+      if (previousVulkan === undefined) {
+        delete process.env.LLAMA_ENABLE_VULKAN;
+      } else {
+        process.env.LLAMA_ENABLE_VULKAN = previousVulkan;
+      }
+    }
+
+    for (const name of [...coreNames, ...backendNames]) {
+      assert.equal(fs.existsSync(path.join(runtimeLibDir, name)), true, `missing ${name} for ${target}`);
+    }
+  }
+});

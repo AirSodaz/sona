@@ -352,3 +352,45 @@ test('tauri bundle verification requires ggml-metal for Metal-enabled macOS buil
   const metalResult = runVerifier({ ...process.env, LLAMA_ENABLE_METAL: '1' });
   assert.equal(metalResult.status, 0, metalResult.stderr || metalResult.stdout);
 });
+
+test('tauri bundle verification accepts dynamic ggml-cpu-* variants for Vulkan-enabled Windows builds', () => {
+  const target = 'x86_64-pc-windows-msvc';
+  const root = makeTempRepo();
+  const stagingRoot = path.join(root, 'target', 'desktop-bundle', target);
+  const sidecarsDir = path.join(stagingRoot, 'sidecars');
+  const runtimeLibDir = path.join(stagingRoot, 'runtime-libs');
+  const configPath = path.join(stagingRoot, 'tauri.bundle.conf.json');
+  fs.mkdirSync(sidecarsDir, { recursive: true });
+  fs.mkdirSync(runtimeLibDir, { recursive: true });
+  fs.writeFileSync(path.join(sidecarsDir, `ffmpeg-${target}.exe`), 'ffmpeg');
+  fs.writeFileSync(path.join(sidecarsDir, `sona-cli-${target}.exe`), 'cli');
+  fs.writeFileSync(path.join(sidecarsDir, `sona-mcp-${target}.exe`), 'mcp');
+  writeRuntimeLibraries(runtimeLibDir, target);
+  fs.rmSync(path.join(runtimeLibDir, 'ggml-cpu.dll'));
+  fs.writeFileSync(path.join(runtimeLibDir, 'ggml-cpu-x64.dll'), 'cpu-x64');
+  fs.writeFileSync(path.join(runtimeLibDir, 'ggml-cpu-haswell.dll'), 'cpu-haswell');
+  fs.writeFileSync(path.join(runtimeLibDir, 'ggml-vulkan.dll'), 'vulkan');
+  writeGeneratedBundleConfig(configPath, target, sidecarsDir, runtimeLibDir);
+  writeCanonicalAppBundle(root, target);
+
+  const canonicalRuntimeDir = path.join(root, 'target', target, 'release');
+  fs.rmSync(path.join(canonicalRuntimeDir, 'ggml-cpu.dll'));
+  fs.writeFileSync(path.join(canonicalRuntimeDir, 'ggml-cpu-x64.dll'), 'cpu-x64');
+  fs.writeFileSync(path.join(canonicalRuntimeDir, 'ggml-cpu-haswell.dll'), 'cpu-haswell');
+  fs.writeFileSync(path.join(canonicalRuntimeDir, 'ggml-vulkan.dll'), 'vulkan');
+
+  const result = spawnSync(
+    node,
+    [
+      path.join(repoRoot, 'platforms', 'desktop', 'scripts', 'verify-tauri-bundle.js'),
+      '--repo-root',
+      root,
+      '--target',
+      target,
+      '--config',
+      configPath,
+    ],
+    { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, LLAMA_ENABLE_VULKAN: '1' } },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+});

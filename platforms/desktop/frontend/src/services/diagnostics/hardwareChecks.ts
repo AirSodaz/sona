@@ -1,5 +1,6 @@
 import type { GpuBackendCapabilities } from '../../bindings';
 import type { DiagnosticCheck, DiagnosticsCoreFactsSnapshot } from '../../types/diagnostics';
+import { formatVulkanUnavailableReason } from '../../utils/gpuCapabilities';
 import { check, openModelSettingsAction, tr } from './helpers';
 import type { BuiltChecks, Translate } from './types';
 
@@ -137,7 +138,24 @@ export function buildHardwareChecks(
     if (modeSupported === false) {
       const explicitGpuRequested =
         gpuMode === 'cuda' || gpuMode === 'vulkan' || gpuMode === 'metal';
+      const vulkanReason = hardware?.gpuBackends?.vulkanUnavailableReason ?? null;
+      const vulkanDetail =
+        vulkanReason && vulkanReason !== 'not_compiled'
+          ? formatVulkanUnavailableReason(t, vulkanReason)
+          : null;
+      const unavailableMeta = vulkanDetail ? `${gpuMeta} · Vulkan: ${vulkanDetail}` : gpuMeta;
+
       if (explicitGpuRequested) {
+        if (gpuMode === 'vulkan' && vulkanDetail) {
+          return check(
+            'gpu-acceleration',
+            tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
+            'warning',
+            vulkanDetail,
+            openModelSettingsAction(t),
+            gpuMeta
+          );
+        }
         const defaultMsg =
           gpuMode === 'cuda'
             ? 'CUDA acceleration was requested, but no compatible CUDA runtime was detected; Sona will fall back to CPU.'
@@ -148,7 +166,7 @@ export function buildHardwareChecks(
           'warning',
           tr(t, 'settings.diagnostics.gpu_explicit_unavailable', defaultMsg, { mode: modeLabel }),
           openModelSettingsAction(t),
-          gpuMeta
+          unavailableMeta
         );
       }
 
@@ -156,13 +174,19 @@ export function buildHardwareChecks(
         'gpu-acceleration',
         tr(t, 'settings.diagnostics.gpu_title', 'GPU Acceleration'),
         'info',
-        tr(
-          t,
-          'settings.diagnostics.gpu_unavailable_auto',
-          'No compatible GPU backend detected; Sona will run inference on CPU.'
-        ),
+        vulkanDetail
+          ? `${tr(
+              t,
+              'settings.diagnostics.gpu_unavailable_auto',
+              'No compatible GPU backend detected; Sona will run inference on CPU.'
+            )} (${vulkanDetail})`
+          : tr(
+              t,
+              'settings.diagnostics.gpu_unavailable_auto',
+              'No compatible GPU backend detected; Sona will run inference on CPU.'
+            ),
         undefined,
-        gpuMeta
+        unavailableMeta
       );
     }
 

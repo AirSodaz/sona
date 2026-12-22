@@ -268,9 +268,17 @@ async fn inspect_hardware() -> DoctorHardwareStatus {
 
     #[cfg(not(target_os = "macos"))]
     {
-        let llama_caps = tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities)
-            .await
-            .unwrap_or_default();
+        let (llama_caps, vulkan_reason) = tokio::task::spawn_blocking(|| {
+            let caps = sona_llama_cpp::gpu_backend_capabilities();
+            let reason = if caps.vulkan {
+                None
+            } else {
+                sona_llama_cpp::vulkan_unavailable_reason()
+            };
+            (caps, reason)
+        })
+        .await
+        .unwrap_or_default();
         let sherpa_cuda = sona_sherpa_onnx::gpu::check_gpu_availability()
             .await
             .unwrap_or(false);
@@ -290,7 +298,12 @@ async fn inspect_hardware() -> DoctorHardwareStatus {
                     .to_string(),
             );
         }
-        if check_vulkan_availability(llama_caps.vulkan).await {
+        if llama_caps.vulkan {
+            available_modes.push("vulkan".to_string());
+            details.push("Vulkan GPU acceleration detected and available".to_string());
+        } else if let Some(reason) = vulkan_reason {
+            details.push(format!("Vulkan unavailable ({})", reason.summary()));
+        } else if check_vulkan_availability(false).await {
             available_modes.push("vulkan".to_string());
             details.push("Vulkan GPU acceleration detected and available".to_string());
         }

@@ -1,6 +1,6 @@
 use sona_core::runtime::gpu::{
     DEFAULT_GPU_ACCELERATION, GPU_ACCELERATION_VALUES, GpuBackendCapabilities,
-    resolve_gpu_acceleration,
+    VulkanUnavailableReason, resolve_gpu_acceleration,
 };
 
 #[test]
@@ -28,6 +28,22 @@ fn gpu_backend_capabilities_default_nvidia_detection_for_older_payloads() {
     .unwrap();
 
     assert!(!capabilities.nvidia_gpu_detected);
+    assert_eq!(capabilities.vulkan_unavailable_reason, None);
+}
+
+#[test]
+fn vulkan_unavailable_reason_serializes_in_snake_case() {
+    let capabilities = GpuBackendCapabilities {
+        vulkan_unavailable_reason: Some(VulkanUnavailableReason::LoaderTooOld),
+        ..Default::default()
+    };
+    let json = serde_json::to_value(&capabilities).unwrap();
+    assert_eq!(json["vulkanUnavailableReason"], "loader_too_old");
+    let roundtrip: GpuBackendCapabilities = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        roundtrip.vulkan_unavailable_reason,
+        Some(VulkanUnavailableReason::LoaderTooOld)
+    );
 }
 
 #[test]

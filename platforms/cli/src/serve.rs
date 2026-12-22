@@ -29,19 +29,28 @@ impl sona_core::ports::runtime::GpuAvailabilityPort for CliGpuAvailabilityProvid
     }
 
     async fn gpu_backend_capabilities(&self) -> sona_core::runtime::gpu::GpuBackendCapabilities {
-        let (sherpa_cuda, llama_caps, nvidia_gpu_detected) = tokio::join!(
+        let (sherpa_cuda, llama_res, nvidia_gpu_detected) = tokio::join!(
             sona_sherpa_onnx::gpu::check_gpu_availability(),
-            tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities),
+            tokio::task::spawn_blocking(|| {
+                let caps = sona_llama_cpp::gpu_backend_capabilities();
+                let vulkan_reason = if caps.vulkan {
+                    None
+                } else {
+                    sona_llama_cpp::vulkan_unavailable_reason()
+                };
+                (caps, vulkan_reason)
+            }),
             tokio::task::spawn_blocking(sona_core::runtime::gpu::has_nvidia_gpu),
         );
         let sherpa_cuda = sherpa_cuda.unwrap_or(false);
-        let llama_caps = llama_caps.unwrap_or_default();
+        let (llama_caps, vulkan_unavailable_reason) = llama_res.unwrap_or_default();
         let nvidia_gpu_detected = nvidia_gpu_detected.unwrap_or(false);
         sona_core::runtime::gpu::GpuBackendCapabilities {
             cuda: sherpa_cuda || llama_caps.cuda,
             vulkan: llama_caps.vulkan,
             metal: llama_caps.metal,
             nvidia_gpu_detected: nvidia_gpu_detected || sherpa_cuda || llama_caps.cuda,
+            vulkan_unavailable_reason,
             llama_cpp: llama_caps,
             onnx: sona_core::runtime::gpu::EngineGpuBackends {
                 cuda: sherpa_cuda,

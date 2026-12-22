@@ -288,9 +288,11 @@ function requiredRuntimeLibraries(target) {
 
 function llamaCppRuntimeLibraries(target) {
   if (process.env.LLAMA_BUILD_SHARED_LIBS === '0') return [];
+  const dynamicVulkan = process.env.LLAMA_ENABLE_VULKAN === '1';
   if (target.includes('windows')) {
-    const libraries = ['ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'llama.dll', 'llama-common.dll', 'mtmd.dll'];
-    if (process.env.LLAMA_ENABLE_VULKAN === '1') {
+    const cpuLib = dynamicVulkan ? /^ggml-cpu(?:-[a-z0-9._-]+)?\.dll$/iu : 'ggml-cpu.dll';
+    const libraries = ['ggml.dll', 'ggml-base.dll', cpuLib, 'llama.dll', 'llama-common.dll', 'mtmd.dll'];
+    if (dynamicVulkan) {
       libraries.push('ggml-vulkan.dll');
     }
     return libraries;
@@ -309,15 +311,18 @@ function llamaCppRuntimeLibraries(target) {
     }
     return libraries;
   }
+  const cpuLib = dynamicVulkan
+    ? /^libggml-cpu(?:-[a-z0-9._-]+)?\.so(?:\.\d+)*$/u
+    : /^libggml-cpu\.so(?:\.\d+)*$/u;
   const libraries = [
     /^libggml\.so(?:\.\d+)*$/u,
     /^libggml-base\.so(?:\.\d+)*$/u,
-    /^libggml-cpu\.so(?:\.\d+)*$/u,
+    cpuLib,
     /^libllama\.so(?:\.\d+)*$/u,
     /^libllama-common\.so(?:\.\d+)*$/u,
     /^libmtmd\.so(?:\.\d+)*$/u,
   ];
-  if (process.env.LLAMA_ENABLE_VULKAN === '1') {
+  if (dynamicVulkan) {
     libraries.push(/^libggml-vulkan\.so(?:\.\d+)*$/u);
   }
   return libraries;

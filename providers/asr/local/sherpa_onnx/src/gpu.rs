@@ -413,6 +413,7 @@ impl sona_core::ports::runtime::GpuAvailabilityPort for LocalGpuAvailabilityProv
             vulkan: false,
             metal: false,
             nvidia_gpu_detected: has_nvidia_gpu().await || cuda,
+            vulkan_unavailable_reason: None,
             llama_cpp: Default::default(),
             onnx: sona_core::runtime::gpu::EngineGpuBackends {
                 cuda,

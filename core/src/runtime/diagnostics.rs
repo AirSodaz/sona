@@ -3,7 +3,7 @@ use crate::runtime::cuda_addon::CudaAddonInspection;
 pub use crate::runtime::environment::{
     RuntimeEnvironmentStatus, RuntimePathKind, RuntimePathStatus,
 };
-pub use crate::runtime::gpu::{EngineGpuBackends, GpuBackendCapabilities};
+pub use crate::runtime::gpu::{EngineGpuBackends, GpuBackendCapabilities, VulkanUnavailableReason};
 use crate::runtime::model_memory::ModelMemorySnapshot;
 use crate::transcription::asr_metrics::AsrRuntimeMetricsSnapshot;
 use serde::{Deserialize, Serialize};

@@ -1630,9 +1630,23 @@ pub(crate) fn get_llama_backend() -> Result<&'static LlamaBackend, String> {
     crate::ensure_windows_runtime_dlls();
     let result = BACKEND.get_or_init(|| {
         llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
+        // With `dynamic-backends`, register the best CPU variant *before*
+        // `LlamaBackend::init()` so `llama_backend_init()` does not invoke
+        // `ggml_backend_load_all()` and bypass our Vulkan pre-flight/probe.
+        crate::vulkan_probe::load_dynamic_cpu_backend_if_needed();
         let backend = LlamaBackend::init().map_err(|error| error.to_string())?;
         if let Err(error) = try_load_active_cuda_backend() {
             log::warn!("[llama-cpp] failed to load active CUDA ggml backend: {error}");
+        }
+        match crate::vulkan_probe::try_load_vulkan_backend() {
+            Ok(()) => crate::vulkan_probe::record_vulkan_unavailable_reason(None),
+            Err(reason) => {
+                log::info!(
+                    "[llama-cpp] Vulkan backend unavailable: {}",
+                    reason.summary()
+                );
+                crate::vulkan_probe::record_vulkan_unavailable_reason(Some(reason));
+            }
         }
         log_registered_ggml_devices(&backend);
         Ok(backend)

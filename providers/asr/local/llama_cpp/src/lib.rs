@@ -3,6 +3,7 @@ pub mod batch;
 pub mod llm;
 pub mod streaming;
 pub mod translation;
+pub mod vulkan_probe;
 
 /// Decodes one token into `output`, replacing its previous contents.
 ///
@@ -42,6 +43,9 @@ pub use llm::{
 };
 pub use streaming::{LlamaCppStreamingFactory, Qwen3PseudoStreamDecoder};
 pub use translation::LlamaCppTranslationAdapter;
+pub use vulkan_probe::{
+    enable_subprocess_vulkan_probe, maybe_run_vulkan_probe_child, vulkan_unavailable_reason,
+};
 
 /// Preloads llama.cpp / ggml / mtmd shared libraries on Windows before any
 /// delay-loaded FFI call when they are not located next to the executable
@@ -50,6 +54,15 @@ pub use translation::LlamaCppTranslationAdapter;
 pub(crate) fn ensure_windows_runtime_dlls() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
+        #[cfg(feature = "vulkan")]
+        const CORE_DLLS: &[&str] = &[
+            "ggml-base.dll",
+            "ggml.dll",
+            "llama.dll",
+            "llama-common.dll",
+            "mtmd.dll",
+        ];
+        #[cfg(not(feature = "vulkan"))]
         const CORE_DLLS: &[&str] = &[
             "ggml-base.dll",
             "ggml-cpu.dll",
@@ -58,10 +71,18 @@ pub(crate) fn ensure_windows_runtime_dlls() {
             "llama-common.dll",
             "mtmd.dll",
         ];
+        #[cfg(feature = "vulkan")]
+        const LOAD_ORDER_DLLS: &[&str] = &[
+            "ggml-base.dll",
+            "ggml.dll",
+            "llama.dll",
+            "llama-common.dll",
+            "mtmd.dll",
+        ];
+        #[cfg(not(feature = "vulkan"))]
         const LOAD_ORDER_DLLS: &[&str] = &[
             "ggml-base.dll",
             "ggml-cpu.dll",
-            "ggml-vulkan.dll",
             "ggml.dll",
             "llama.dll",
             "llama-common.dll",
@@ -98,6 +119,8 @@ pub(crate) fn ensure_windows_runtime_dlls() {
             ) -> *mut std::ffi::c_void;
             fn LoadLibraryW(lpLibFileName: *const u16) -> *mut std::ffi::c_void;
         }
+
+        let _dialog_guard = vulkan_probe::WindowsErrorDialogGuard::suppress_critical_errors();
 
         for dll_name in LOAD_ORDER_DLLS {
             let dll_path = dll_dir.join(dll_name);
@@ -147,7 +170,9 @@ fn find_cargo_build_profile_dir(exe_path: &std::path::Path) -> Option<std::path:
 }
 
 #[cfg(target_os = "windows")]
-fn collect_windows_runtime_candidate_dirs(exe_path: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn collect_windows_runtime_candidate_dirs(
+    exe_path: &std::path::Path,
+) -> Vec<std::path::PathBuf> {
     let mut candidate_dirs = Vec::new();
     let parent = exe_path.parent();
     if parent.and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("deps") {

@@ -20,5 +20,5 @@ tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 uuid = { workspace = true }
 
 [features]
-vulkan = ["llama-cpp-2/vulkan"]
+vulkan = ["llama-cpp-2/vulkan", "llama-cpp-2/dynamic-backends"]
 metal = ["llama-cpp-2/metal"]
