@@ -26,7 +26,7 @@ pub use downloads::{
 pub use failover::{
     FailoverPolicy, MirrorHealthCache, download_bytes_from_candidates,
     download_file_from_candidates, fetch_parsed_from_candidates, global_mirror_health,
-    record_candidate_outcome, reorder_candidates_for_preferences,
+    reorder_candidates_for_preferences,
 };
 pub use mirror::{
     DownloadMirror, DownloadSource, GitHubMirrorStrategy, HuggingFaceMirrorStrategy,

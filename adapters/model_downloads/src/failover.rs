@@ -18,7 +18,7 @@ use futures_util::stream::FuturesUnordered;
 use reqwest::header::RANGE;
 use sona_core::network::{
     DownloadSource, GitHubMirrorStrategy, HuggingFaceMirrorStrategy, MirrorPreferences,
-    network_proxy_generation, sanitize_proxy_error_text,
+    global_network_proxy_config, network_proxy_generation, sanitize_proxy_error_text,
 };
 use sona_core::runtime::logging::{redacted_endpoint, sanitize_log_text};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
@@ -42,6 +42,9 @@ pub struct FailoverPolicy {
     pub max_stream_recoveries_with_fallback: usize,
     pub max_zero_progress_retries_final: usize,
     pub max_total_stream_resumes_final: usize,
+    pub max_final_header_retries: usize,
+    pub max_final_byte_stream_retries: usize,
+    pub final_retry_base_backoff: Duration,
     pub health_ttl: Duration,
     pub monitor_tick: Duration,
     pub stream_recovery_backoff_with_fallback: Duration,
@@ -62,6 +65,9 @@ impl Default for FailoverPolicy {
             max_stream_recoveries_with_fallback: 1,
             max_zero_progress_retries_final: 3,
             max_total_stream_resumes_final: 20,
+            max_final_header_retries: 2,
+            max_final_byte_stream_retries: 2,
+            final_retry_base_backoff: Duration::from_secs(1),
             health_ttl: Duration::from_secs(10 * 60),
             monitor_tick: Duration::from_secs(1),
             stream_recovery_backoff_with_fallback: Duration::from_millis(500),
@@ -319,35 +325,6 @@ pub fn reorder_candidates_for_preferences(
     )
 }
 
-/// Records an external candidate success/failure into the process-wide health cache.
-pub fn record_candidate_outcome(
-    source: DownloadSource,
-    prefs: &MirrorPreferences,
-    winner_url: Option<&str>,
-    failed_or_slower_urls: &[String],
-) {
-    if !should_apply_health_memory(source, prefs) {
-        return;
-    }
-    let now = Instant::now();
-    let proxy_gen = network_proxy_generation();
-    let ttl = FailoverPolicy::default().health_ttl;
-    if let Some(winner) = winner_url {
-        global_mirror_health().record_success(
-            source,
-            winner,
-            failed_or_slower_urls,
-            now,
-            proxy_gen,
-            ttl,
-        );
-    } else {
-        for failed in failed_or_slower_urls {
-            global_mirror_health().record_failure(source, failed, now, proxy_gen, ttl);
-        }
-    }
-}
-
 pub(crate) fn download_source_sidecar_path(temp_path: &Path) -> PathBuf {
     let mut s = temp_path.as_os_str().to_os_string();
     s.push(".source");
@@ -380,7 +357,14 @@ impl StreamMonitor {
     fn record_bytes(&mut self, now: Instant, bytes: u64, window: Duration) {
         if bytes > 0 {
             self.last_byte_at = now;
-            self.samples.push_back((now, bytes));
+            let bucket_width = (window / 16).clamp(Duration::from_millis(10), Duration::from_millis(250));
+            if let Some((last_ts, last_bytes)) = self.samples.back_mut()
+                && now.saturating_duration_since(*last_ts) < bucket_width
+            {
+                *last_bytes = last_bytes.saturating_add(bytes);
+            } else {
+                self.samples.push_back((now, bytes));
+            }
             self.window_bytes = self.window_bytes.saturating_add(bytes);
         }
         self.prune(now, window);
@@ -437,10 +421,41 @@ impl StreamMonitor {
     }
 }
 
+fn format_stream_abort_reason(reason: StreamAbortReason, policy: &FailoverPolicy) -> String {
+    match reason {
+        StreamAbortReason::Stalled => format!(
+            "Stream stalled (no data for {}s)",
+            policy.stall_timeout_with_fallback.as_secs()
+        ),
+        StreamAbortReason::LowSpeed { bytes_per_sec } => format!(
+            "Stream too slow ({} KB/s < {} KB/s)",
+            bytes_per_sec / 1024,
+            policy.low_speed_min_bytes_per_sec / 1024
+        ),
+    }
+}
+
+fn is_retryable_header_error(error: &DownloadError) -> bool {
+    match error {
+        DownloadError::Network(_) => true,
+        DownloadError::HttpStatus(status) => {
+            status.is_server_error() || *status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        }
+        _ => false,
+    }
+}
+
+fn final_retry_backoff(policy: &FailoverPolicy, attempt_index: usize) -> Duration {
+    let shift = attempt_index.saturating_sub(1).min(2) as u32;
+    policy.final_retry_base_backoff.saturating_mul(1_u32 << shift)
+}
+
 struct HeaderWinner {
     url: String,
     response: reqwest::Response,
+    sent_range: bool,
     hedged_losers: Vec<String>,
+    slower_hedged_losers: Vec<String>,
     failed_before_win: Vec<String>,
 }
 
@@ -448,6 +463,7 @@ enum HeaderAttemptOutcome {
     Ready {
         url: String,
         response: reqwest::Response,
+        sent_range: bool,
     },
     Failed {
         url: String,
@@ -469,6 +485,7 @@ async fn send_header_request(
     let mut use_range = range_start;
     for attempt in 0..2 {
         let mut req = client.http_client().get(&url);
+        let sent_range = use_range.is_some_and(|s| s > 0);
         if let Some(start) = use_range
             && start > 0
         {
@@ -481,7 +498,7 @@ async fn send_header_request(
         match tokio::time::timeout(header_timeout, req.send()).await {
             Ok(Ok(resp)) => {
                 if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
-                    && use_range.is_some_and(|s| s > 0)
+                    && sent_range
                     && attempt == 0
                 {
                     use_range = None;
@@ -496,6 +513,7 @@ async fn send_header_request(
                 return HeaderAttemptOutcome::Ready {
                     url,
                     response: resp,
+                    sent_range,
                 };
             }
             Ok(Err(err)) => {
@@ -529,7 +547,8 @@ async fn send_header_request(
 ///
 /// Any candidate still in-flight when another candidate wins is NOT marked failed; it is returned
 /// in `HeaderWinner::hedged_losers` so the caller can re-queue it if the winner later fails
-/// mid-stream or fails integrity verification.
+/// mid-stream or fails integrity verification. Only candidates launched *earlier* than the winner
+/// are placed in `HeaderWinner::slower_hedged_losers` for health-cache demotion.
 #[allow(clippy::too_many_arguments)]
 async fn acquire_next_response(
     client: &DownloadClient,
@@ -537,6 +556,8 @@ async fn acquire_next_response(
     resume_source: Option<&str>,
     existing_size: u64,
     allow_hedging: bool,
+    has_soft_fallbacks: bool,
+    allow_final_header_retries: bool,
     policy: &FailoverPolicy,
     cancel: &Notify,
     accept_header: Option<&str>,
@@ -545,9 +566,11 @@ async fn acquire_next_response(
     let mut in_flight: FuturesUnordered<
         Pin<Box<dyn Future<Output = HeaderAttemptOutcome> + Send>>,
     > = FuturesUnordered::new();
-    let mut in_flight_urls: Vec<String> = Vec::new();
+    let mut in_flight_meta: Vec<(usize, String)> = Vec::new();
+    let mut next_launch_seq: usize = 0;
     let mut failed_urls: Vec<String> = Vec::new();
     let mut last_error: Option<DownloadError> = None;
+    let mut final_retry_count: usize = 0;
 
     let max_concurrent = if allow_hedging {
         policy.max_inflight_hedges.max(1)
@@ -560,7 +583,8 @@ async fn acquire_next_response(
                       in_flight: &mut FuturesUnordered<
         Pin<Box<dyn Future<Output = HeaderAttemptOutcome> + Send>>,
     >,
-                      in_flight_urls: &mut Vec<String>| {
+                      in_flight_meta: &mut Vec<(usize, String)>,
+                      next_launch_seq: &mut usize| {
         let range_start = if existing_size > 0 && resume_source == Some(url.as_str()) {
             Some(existing_size)
         } else {
@@ -581,7 +605,9 @@ async fn acquire_next_response(
             header_timeout.as_millis(),
             range_start
         );
-        in_flight_urls.push(url.clone());
+        let seq = *next_launch_seq;
+        *next_launch_seq += 1;
+        in_flight_meta.push((seq, url.clone()));
         let accept = accept_header.map(ToString::to_string);
         in_flight.push(Box::pin(send_header_request(
             client.clone(),
@@ -593,8 +619,14 @@ async fn acquire_next_response(
     };
 
     if let Some(first_url) = remaining.pop_front() {
-        let has_more = !remaining.is_empty();
-        launch_one(first_url, has_more, &mut in_flight, &mut in_flight_urls);
+        let has_more = !remaining.is_empty() || has_soft_fallbacks;
+        launch_one(
+            first_url,
+            has_more,
+            &mut in_flight,
+            &mut in_flight_meta,
+            &mut next_launch_seq,
+        );
     }
 
     let mut next_hedge_at =
@@ -629,8 +661,14 @@ async fn acquire_next_response(
                             policy.hedge_delay.as_millis(),
                             redacted_endpoint(&next_url)
                         );
-                        let has_more = !remaining.is_empty() || !in_flight.is_empty();
-                        launch_one(next_url, has_more, &mut in_flight, &mut in_flight_urls);
+                        let has_more = !remaining.is_empty() || has_soft_fallbacks;
+                        launch_one(
+                            next_url,
+                            has_more,
+                            &mut in_flight,
+                            &mut in_flight_meta,
+                            &mut next_launch_seq,
+                        );
                     }
                     next_hedge_at = if allow_hedging
                         && !remaining.is_empty()
@@ -665,17 +703,34 @@ async fn acquire_next_response(
         };
 
         match outcome {
-            HeaderAttemptOutcome::Ready { url, response } => {
-                let hedged_losers: Vec<String> = in_flight_urls
-                    .into_iter()
-                    .filter(|candidate| candidate != &url)
-                    .collect();
+            HeaderAttemptOutcome::Ready {
+                url,
+                response,
+                sent_range,
+            } => {
+                let winner_seq = in_flight_meta
+                    .iter()
+                    .find(|(_, candidate)| candidate == &url)
+                    .map_or(usize::MAX, |(seq, _)| *seq);
+                let mut hedged_losers = Vec::new();
+                let mut slower_hedged_losers = Vec::new();
+                for (seq, candidate) in in_flight_meta {
+                    if candidate == url {
+                        continue;
+                    }
+                    if seq < winner_seq {
+                        slower_hedged_losers.push(candidate.clone());
+                    }
+                    hedged_losers.push(candidate);
+                }
                 // Dropping `in_flight` cancels all losing requests immediately.
                 drop(in_flight);
                 return Ok(HeaderWinner {
                     url,
                     response,
+                    sent_range,
                     hedged_losers,
+                    slower_hedged_losers,
                     failed_before_win: failed_urls,
                 });
             }
@@ -685,7 +740,57 @@ async fn acquire_next_response(
                     redacted_endpoint(&url),
                     sanitize_log_text(&error.to_string())
                 );
-                in_flight_urls.retain(|candidate| candidate != &url);
+                in_flight_meta.retain(|(_, candidate)| candidate != &url);
+
+                let is_sole_final = remaining.is_empty()
+                    && in_flight.is_empty()
+                    && !has_soft_fallbacks;
+                let deadline_ok = overall_deadline.is_none_or(|d| Instant::now() < d);
+                if is_sole_final
+                    && allow_final_header_retries
+                    && deadline_ok
+                    && is_retryable_header_error(&error)
+                    && final_retry_count < policy.max_final_header_retries
+                {
+                    final_retry_count += 1;
+                    let mut backoff = final_retry_backoff(policy, final_retry_count);
+                    if let Some(deadline) = overall_deadline {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            failed_urls.push(url);
+                            last_error = Some(error);
+                            break;
+                        }
+                        backoff = backoff.min(left);
+                    }
+                    log::warn!(
+                        "[ModelDownload] Retrying final candidate {} header (attempt #{}, backoff={}ms)",
+                        redacted_endpoint(&url),
+                        final_retry_count + 1,
+                        backoff.as_millis()
+                    );
+                    tokio::select! {
+                        biased;
+                        _ = cancel.notified() => {
+                            return Err((DownloadError::Cancelled, failed_urls));
+                        }
+                        () = tokio::time::sleep(backoff) => {}
+                    }
+                    if overall_deadline.is_some_and(|d| Instant::now() >= d) {
+                        last_error = Some(error);
+                        break;
+                    }
+                    launch_one(
+                        url,
+                        false,
+                        &mut in_flight,
+                        &mut in_flight_meta,
+                        &mut next_launch_seq,
+                    );
+                    next_hedge_at = None;
+                    continue;
+                }
+
                 failed_urls.push(url);
                 last_error = Some(error);
 
@@ -693,8 +798,14 @@ async fn acquire_next_response(
                 if in_flight.len() < max_concurrent
                     && let Some(next_url) = remaining.pop_front()
                 {
-                    let has_more = !remaining.is_empty() || !in_flight.is_empty();
-                    launch_one(next_url, has_more, &mut in_flight, &mut in_flight_urls);
+                    let has_more = !remaining.is_empty() || has_soft_fallbacks;
+                    launch_one(
+                        next_url,
+                        has_more,
+                        &mut in_flight,
+                        &mut in_flight_meta,
+                        &mut next_launch_seq,
+                    );
                 }
                 next_hedge_at =
                     if allow_hedging && !remaining.is_empty() && in_flight.len() < max_concurrent {
@@ -732,6 +843,7 @@ async fn stream_response_to_file(
     client: &DownloadClient,
     url: &str,
     response: reqwest::Response,
+    sent_range: bool,
     file: &mut tokio::fs::File,
     existing_size: u64,
     has_fallback: bool,
@@ -739,13 +851,14 @@ async fn stream_response_to_file(
     cancel: &Notify,
     progress_cb: &ProgressCallback,
 ) -> StreamOutcome {
-    let is_partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    let content_length = response.content_length().unwrap_or(0);
-    let total_size = if is_partial {
-        existing_size.saturating_add(content_length)
-    } else {
-        content_length
-    };
+    let is_partial = sent_range && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    let total_size = response.content_length().map_or(0, |len| {
+        if is_partial {
+            existing_size.saturating_add(len)
+        } else {
+            len
+        }
+    });
 
     if is_partial {
         if let Err(err) = file.seek(SeekFrom::End(0)).await {
@@ -782,17 +895,7 @@ async fn stream_response_to_file(
                 }
                 _ = tick_interval.tick() => {
                     if let Some(reason) = monitor.check(Instant::now(), downloaded, total_size, policy) {
-                        let msg = match reason {
-                            StreamAbortReason::Stalled => format!(
-                                "Stream stalled (no data for {}s)",
-                                policy.stall_timeout_with_fallback.as_secs()
-                            ),
-                            StreamAbortReason::LowSpeed { bytes_per_sec } => format!(
-                                "Stream too slow ({} KB/s < {} KB/s)",
-                                bytes_per_sec / 1024,
-                                policy.low_speed_min_bytes_per_sec / 1024
-                            ),
-                        };
+                        let msg = format_stream_abort_reason(reason, policy);
                         log::warn!(
                             "[ModelDownload] Aborting {} to fail over: {}",
                             redacted_endpoint(url),
@@ -811,30 +914,9 @@ async fn stream_response_to_file(
                             }
                             let len = chunk.len() as u64;
                             downloaded = downloaded.saturating_add(len);
-                            let now = Instant::now();
-                            monitor.record_bytes(now, len, policy.low_speed_window);
+                            monitor.record_bytes(Instant::now(), len, policy.low_speed_window);
                             if let Ok(mut cb) = progress_cb.lock() {
                                 cb(downloaded, total_size);
-                            }
-                            if let Some(reason) = monitor.check(now, downloaded, total_size, policy) {
-                                let msg = match reason {
-                                    StreamAbortReason::Stalled => format!(
-                                        "Stream stalled (no data for {}s)",
-                                        policy.stall_timeout_with_fallback.as_secs()
-                                    ),
-                                    StreamAbortReason::LowSpeed { bytes_per_sec } => format!(
-                                        "Stream too slow ({} KB/s < {} KB/s)",
-                                        bytes_per_sec / 1024,
-                                        policy.low_speed_min_bytes_per_sec / 1024
-                                    ),
-                                };
-                                log::warn!(
-                                    "[ModelDownload] Aborting {} to fail over: {}",
-                                    redacted_endpoint(url),
-                                    msg
-                                );
-                                outcome = StreamOutcome::SwitchCandidate(sanitize_network_error(client, &msg));
-                                break;
                             }
                         }
                         Some(Err(err)) => {
@@ -921,6 +1003,13 @@ where
     V: FnMut(&Path) -> VFut,
     VFut: Future<Output = Result<(), DownloadError>>,
 {
+    let ephemeral_health;
+    let health = if *client.proxy_config() == global_network_proxy_config() {
+        global_mirror_health()
+    } else {
+        ephemeral_health = MirrorHealthCache::new();
+        &ephemeral_health
+    };
     download_file_from_candidates_with_policy(
         client,
         source,
@@ -929,7 +1018,7 @@ where
         temp_path,
         cancel,
         FailoverPolicy::default(),
-        global_mirror_health(),
+        health,
         network_proxy_generation(),
         on_bytes,
         on_verifying,
@@ -992,11 +1081,27 @@ where
 
     let allow_hedging = should_hedge(source, prefs, ordered.len());
     let mut remaining: VecDeque<String> = ordered.into_iter().collect();
-    let mut exhausted: HashSet<String> = HashSet::new();
+    let mut soft_fallbacks: VecDeque<String> = VecDeque::new();
+    let mut soft_aborted_for_health: Vec<String> = Vec::new();
+    let mut hard_exhausted: HashSet<String> = HashSet::new();
     let progress_cb: ProgressCallback = Arc::new(Mutex::new(Box::new(on_bytes)));
     let mut last_error: Option<DownloadError> = None;
 
-    while !remaining.is_empty() {
+    while !remaining.is_empty() || !soft_fallbacks.is_empty() {
+        let mut patient_mode = false;
+        if remaining.is_empty() {
+            while let Some(soft_url) = soft_fallbacks.pop_front() {
+                if !hard_exhausted.contains(&soft_url) {
+                    remaining.push_back(soft_url);
+                    patient_mode = true;
+                    break;
+                }
+            }
+            if remaining.is_empty() {
+                break;
+            }
+        }
+
         let existing_size = match locked_file.as_ref() {
             Some(file) => file.metadata().await.map(|m| m.len()).unwrap_or(0),
             None => {
@@ -1016,7 +1121,9 @@ where
             &mut remaining,
             resume_source.as_deref(),
             existing_size,
-            allow_hedging,
+            allow_hedging && !patient_mode,
+            !soft_fallbacks.is_empty(),
+            true,
             &policy,
             &cancel,
             None,
@@ -1027,36 +1134,40 @@ where
             Ok(winner) => winner,
             Err((DownloadError::Cancelled, _)) => return Err(DownloadError::Cancelled),
             Err((err, failed)) => {
-                if apply_health {
-                    let now = Instant::now();
-                    for url in &failed {
+                let now = Instant::now();
+                for url in &failed {
+                    hard_exhausted.insert(url.clone());
+                    if apply_health {
                         health.record_failure(source, url, now, proxy_gen, policy.health_ttl);
                     }
                 }
                 last_error = Some(err);
-                break;
+                continue;
             }
         };
 
-        if apply_health {
+        if !winner.failed_before_win.is_empty() {
             let now = Instant::now();
             for url in &winner.failed_before_win {
-                health.record_failure(source, url, now, proxy_gen, policy.health_ttl);
+                hard_exhausted.insert(url.clone());
+                if apply_health {
+                    health.record_failure(source, url, now, proxy_gen, policy.health_ttl);
+                }
             }
         }
 
         let winner_url = winner.url.clone();
-        exhausted.insert(winner_url.clone());
 
         // Re-queue any hedged candidates that were cancelled in-flight so they remain
         // available as fallbacks if `winner_url` fails mid-stream or fails verification.
         let mut fallback_candidates_after_winner = Vec::new();
         for loser in &winner.hedged_losers {
-            if !exhausted.contains(loser) && !remaining.iter().any(|u| u == loser) {
+            if !hard_exhausted.contains(loser) && !remaining.iter().any(|u| u == loser) {
                 fallback_candidates_after_winner.push(loser.clone());
             }
         }
-        let has_fallback = !remaining.is_empty() || !fallback_candidates_after_winner.is_empty();
+        let has_fallback =
+            !patient_mode && (!remaining.is_empty() || !fallback_candidates_after_winner.is_empty());
 
         if let Some(parent) = sidecar_path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
@@ -1065,20 +1176,22 @@ where
         resume_source = Some(winner_url.clone());
 
         log::info!(
-            "[ModelDownload] Streaming from {} (has_fallback={})",
+            "[ModelDownload] Streaming from {} (has_fallback={}, patient_mode={})",
             redacted_endpoint(&winner_url),
-            has_fallback
+            has_fallback,
+            patient_mode
         );
 
-        let mut current_response = Some(winner.response);
+        let mut current_response = Some((winner.response, winner.sent_range));
         let mut zero_progress_retries = 0usize;
         let mut total_resumes = 0usize;
         let mut candidate_succeeded = false;
+        let mut soft_aborted = false;
 
         loop {
             let file = locked_file.as_mut().expect("locked file present");
             let current_size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
-            let response = match current_response.take() {
+            let (response, sent_range) = match current_response.take() {
                 Some(resp) => resp,
                 None => {
                     let timeout = if has_fallback {
@@ -1098,8 +1211,34 @@ where
                         ) => res,
                     };
                     match outcome {
-                        HeaderAttemptOutcome::Ready { response, .. } => response,
+                        HeaderAttemptOutcome::Ready {
+                            response,
+                            sent_range,
+                            ..
+                        } => (response, sent_range),
                         HeaderAttemptOutcome::Failed { error, .. } => {
+                            let can_retry_resume_header = !has_fallback
+                                && is_retryable_header_error(&error)
+                                && zero_progress_retries < policy.max_zero_progress_retries_final
+                                && total_resumes < policy.max_total_stream_resumes_final;
+                            if can_retry_resume_header {
+                                zero_progress_retries += 1;
+                                total_resumes += 1;
+                                let backoff = final_retry_backoff(&policy, zero_progress_retries);
+                                log::warn!(
+                                    "[ModelDownload] Resume header error from {} (resume #{}, backoff={}ms): {}",
+                                    redacted_endpoint(&winner_url),
+                                    total_resumes,
+                                    backoff.as_millis(),
+                                    sanitize_log_text(&error.to_string())
+                                );
+                                tokio::select! {
+                                    biased;
+                                    _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                                    _ = tokio::time::sleep(backoff) => {}
+                                }
+                                continue;
+                            }
                             last_error = Some(error);
                             break;
                         }
@@ -1111,6 +1250,7 @@ where
                 client,
                 &winner_url,
                 response,
+                sent_range,
                 file,
                 current_size,
                 has_fallback,
@@ -1127,6 +1267,7 @@ where
                 StreamOutcome::Cancelled => return Err(DownloadError::Cancelled),
                 StreamOutcome::Fatal(err) => return Err(err),
                 StreamOutcome::SwitchCandidate(err) => {
+                    soft_aborted = true;
                     last_error = Some(err);
                     break;
                 }
@@ -1151,6 +1292,9 @@ where
                             total_resumes,
                             sanitize_log_text(&error.to_string())
                         );
+                        if has_fallback {
+                            soft_aborted = true;
+                        }
                         last_error = Some(error);
                         break;
                     }
@@ -1160,7 +1304,7 @@ where
                     let backoff = if has_fallback {
                         policy.stream_recovery_backoff_with_fallback
                     } else {
-                        Duration::from_secs(1 << (zero_progress_retries.saturating_sub(1).min(2)))
+                        final_retry_backoff(&policy, zero_progress_retries)
                     };
                     log::warn!(
                         "[ModelDownload] Stream error from {} (resume #{}, backoff={}ms): {}",
@@ -1187,7 +1331,8 @@ where
                     let _ = tokio::fs::remove_file(&sidecar_path).await;
                     if apply_health {
                         let mut losers = winner.failed_before_win;
-                        losers.extend(winner.hedged_losers);
+                        losers.extend(winner.slower_hedged_losers);
+                        losers.extend(soft_aborted_for_health);
                         health.record_success(
                             source,
                             &winner_url,
@@ -1222,22 +1367,37 @@ where
             }
         }
 
-        // Candidate failed or mismatched integrity; demote it and continue with fallbacks.
-        if apply_health {
-            health.record_failure(
-                source,
-                &winner_url,
-                Instant::now(),
-                proxy_gen,
-                policy.health_ttl,
-            );
+        if soft_aborted && !patient_mode {
+            // Keep reachable soft-aborted mirrors as last-resort patient fallbacks if all
+            // untried candidates fail to connect or fail verification.
+            if !hard_exhausted.contains(&winner_url)
+                && !soft_fallbacks.iter().any(|u| u == &winner_url)
+            {
+                soft_fallbacks.push_back(winner_url.clone());
+            }
+            if !soft_aborted_for_health.iter().any(|u| u == &winner_url) {
+                soft_aborted_for_health.push(winner_url.clone());
+            }
+        } else {
+            // Hard failure (or failed even in patient mode): exhaust and demote candidate.
+            hard_exhausted.insert(winner_url.clone());
+            if apply_health {
+                health.record_failure(
+                    source,
+                    &winner_url,
+                    Instant::now(),
+                    proxy_gen,
+                    policy.health_ttl,
+                );
+            }
         }
+
         for loser in fallback_candidates_after_winner {
-            if !exhausted.contains(&loser) && !remaining.iter().any(|u| u == &loser) {
+            if !hard_exhausted.contains(&loser) && !remaining.iter().any(|u| u == &loser) {
                 remaining.push_back(loser);
             }
         }
-        if !remaining.is_empty() {
+        if !remaining.is_empty() || !soft_fallbacks.is_empty() {
             // Drop and clear partial bytes before switching to a different candidate source.
             drop(locked_file.take());
             remove_download_file(temp_path).await;
@@ -1267,6 +1427,13 @@ pub async fn download_bytes_from_candidates<V>(
 where
     V: FnMut(&[u8]) -> Result<(), DownloadError>,
 {
+    let ephemeral_health;
+    let health = if *client.proxy_config() == global_network_proxy_config() {
+        global_mirror_health()
+    } else {
+        ephemeral_health = MirrorHealthCache::new();
+        &ephemeral_health
+    };
     download_bytes_from_candidates_with_policy(
         client,
         source,
@@ -1276,7 +1443,7 @@ where
         prealloc_cap,
         cancel,
         FailoverPolicy::default(),
-        global_mirror_health(),
+        health,
         network_proxy_generation(),
         on_started,
         on_chunk,
@@ -1325,16 +1492,34 @@ where
 
     let allow_hedging = should_hedge(source, prefs, ordered.len());
     let mut remaining: VecDeque<String> = ordered.into_iter().collect();
-    let mut exhausted: HashSet<String> = HashSet::new();
+    let mut soft_fallbacks: VecDeque<String> = VecDeque::new();
+    let mut soft_aborted_for_health: Vec<String> = Vec::new();
+    let mut hard_exhausted: HashSet<String> = HashSet::new();
     let mut last_error: Option<DownloadError> = None;
 
-    while !remaining.is_empty() {
+    while !remaining.is_empty() || !soft_fallbacks.is_empty() {
+        let mut patient_mode = false;
+        if remaining.is_empty() {
+            while let Some(soft_url) = soft_fallbacks.pop_front() {
+                if !hard_exhausted.contains(&soft_url) {
+                    remaining.push_back(soft_url);
+                    patient_mode = true;
+                    break;
+                }
+            }
+            if remaining.is_empty() {
+                break;
+            }
+        }
+
         let winner = match acquire_next_response(
             client,
             &mut remaining,
             None,
             0,
-            allow_hedging,
+            allow_hedging && !patient_mode,
+            !soft_fallbacks.is_empty(),
+            true,
             &policy,
             &cancel,
             None,
@@ -1345,175 +1530,257 @@ where
             Ok(winner) => winner,
             Err((DownloadError::Cancelled, _)) => return Err(DownloadError::Cancelled),
             Err((err, failed)) => {
-                if apply_health {
-                    let now = Instant::now();
-                    for url in &failed {
+                let now = Instant::now();
+                for url in &failed {
+                    hard_exhausted.insert(url.clone());
+                    if apply_health {
                         health.record_failure(source, url, now, proxy_gen, policy.health_ttl);
                     }
                 }
                 last_error = Some(err);
-                break;
+                continue;
             }
         };
 
-        if apply_health {
+        if !winner.failed_before_win.is_empty() {
             let now = Instant::now();
             for url in &winner.failed_before_win {
-                health.record_failure(source, url, now, proxy_gen, policy.health_ttl);
+                hard_exhausted.insert(url.clone());
+                if apply_health {
+                    health.record_failure(source, url, now, proxy_gen, policy.health_ttl);
+                }
             }
         }
 
         let winner_url = winner.url.clone();
-        exhausted.insert(winner_url.clone());
 
         let mut fallback_candidates_after_winner = Vec::new();
         for loser in &winner.hedged_losers {
-            if !exhausted.contains(loser) && !remaining.iter().any(|u| u == loser) {
+            if !hard_exhausted.contains(loser) && !remaining.iter().any(|u| u == loser) {
                 fallback_candidates_after_winner.push(loser.clone());
             }
         }
-        let has_fallback = !remaining.is_empty() || !fallback_candidates_after_winner.is_empty();
+        let has_fallback =
+            !patient_mode && (!remaining.is_empty() || !fallback_candidates_after_winner.is_empty());
 
-        let response = winner.response;
-        let content_length = response.content_length();
-        if let Some(len) = content_length
-            && len > max_bytes as u64
-        {
-            last_error = Some(DownloadError::Validation(format!(
-                "Package from {} exceeds maximum size ({len} bytes)",
-                redacted_endpoint(&winner_url)
-            )));
-            if apply_health {
-                health.record_failure(
-                    source,
-                    &winner_url,
-                    Instant::now(),
-                    proxy_gen,
-                    policy.health_ttl,
-                );
-            }
-            for loser in fallback_candidates_after_winner {
-                remaining.push_back(loser);
-            }
-            continue;
-        }
+        let mut current_response = Some(winner.response);
+        let mut byte_retries = 0usize;
+        let mut soft_aborted = false;
+        let mut downloaded_buffer: Option<Vec<u8>> = None;
 
-        on_started(content_length);
-        let prealloc = content_length
-            .and_then(|len| usize::try_from(len).ok())
-            .map_or(0, |len| len.min(prealloc_cap));
-        let mut buffer = Vec::with_capacity(prealloc);
-        let total_size = content_length.unwrap_or(0);
-        let mut stream = response.bytes_stream();
-        let mut monitor = StreamMonitor::new(Instant::now());
-        let mut tick_interval = tokio::time::interval(policy.monitor_tick);
-        tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        tick_interval.tick().await;
-
-        let mut stream_err: Option<DownloadError> = None;
         loop {
-            if has_fallback {
-                tokio::select! {
-                    biased;
-                    _ = cancel.notified() => return Err(DownloadError::Cancelled),
-                    _ = tick_interval.tick() => {
-                        if let Some(reason) = monitor.check(Instant::now(), buffer.len() as u64, total_size, &policy) {
-                            let msg = match reason {
-                                StreamAbortReason::Stalled => format!(
-                                    "Stream stalled (no data for {}s)",
-                                    policy.stall_timeout_with_fallback.as_secs()
-                                ),
-                                StreamAbortReason::LowSpeed { bytes_per_sec } => format!(
-                                    "Stream too slow ({} KB/s < {} KB/s)",
-                                    bytes_per_sec / 1024,
-                                    policy.low_speed_min_bytes_per_sec / 1024
-                                ),
-                            };
-                            stream_err = Some(sanitize_network_error(client, &msg));
+            let response = match current_response.take() {
+                Some(resp) => resp,
+                None => {
+                    let outcome = tokio::select! {
+                        biased;
+                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        res = send_header_request(
+                            client.clone(),
+                            winner_url.clone(),
+                            None,
+                            policy.header_timeout_final,
+                            None,
+                        ) => res,
+                    };
+                    match outcome {
+                        HeaderAttemptOutcome::Ready { response, .. } => response,
+                        HeaderAttemptOutcome::Failed { error, .. } => {
+                            if !has_fallback
+                                && is_retryable_header_error(&error)
+                                && byte_retries < policy.max_final_byte_stream_retries
+                            {
+                                byte_retries += 1;
+                                let backoff = final_retry_backoff(&policy, byte_retries);
+                                tokio::select! {
+                                    biased;
+                                    _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                                    _ = tokio::time::sleep(backoff) => {}
+                                }
+                                continue;
+                            }
+                            last_error = Some(error);
                             break;
                         }
                     }
-                    maybe_item = stream.next() => {
-                        match maybe_item {
-                            Some(Ok(bytes)) => {
-                                let len = bytes.len();
-                                if buffer.len().saturating_add(len) > max_bytes {
-                                    stream_err = Some(DownloadError::Validation(format!(
-                                        "Package from {} exceeded maximum allowed size",
-                                        redacted_endpoint(&winner_url)
-                                    )));
-                                    break;
-                                }
-                                buffer.extend_from_slice(&bytes);
-                                on_chunk(len);
-                                let now = Instant::now();
-                                monitor.record_bytes(now, len as u64, policy.low_speed_window);
-                                if let Some(reason) = monitor.check(now, buffer.len() as u64, total_size, &policy) {
-                                    let msg = match reason {
-                                        StreamAbortReason::Stalled => format!(
-                                            "Stream stalled (no data for {}s)",
-                                            policy.stall_timeout_with_fallback.as_secs()
-                                        ),
-                                        StreamAbortReason::LowSpeed { bytes_per_sec } => format!(
-                                            "Stream too slow ({} KB/s < {} KB/s)",
-                                            bytes_per_sec / 1024,
-                                            policy.low_speed_min_bytes_per_sec / 1024
-                                        ),
-                                    };
-                                    stream_err = Some(sanitize_network_error(client, &msg));
-                                    break;
-                                }
-                            }
-                            Some(Err(err)) => {
-                                stream_err = Some(DownloadError::from_reqwest_with_proxy(
-                                    err,
-                                    client.proxy_config(),
-                                ));
+                }
+            };
+
+            let content_length = response.content_length();
+            if let Some(len) = content_length
+                && len > max_bytes as u64
+            {
+                last_error = Some(DownloadError::Validation(format!(
+                    "Package from {} exceeds maximum size ({len} bytes)",
+                    redacted_endpoint(&winner_url)
+                )));
+                break;
+            }
+
+            on_started(content_length);
+            let prealloc = content_length
+                .and_then(|len| usize::try_from(len).ok())
+                .map_or(0, |len| len.min(prealloc_cap));
+            let mut buffer = Vec::with_capacity(prealloc);
+            let total_size = content_length.unwrap_or(0);
+            let mut stream = response.bytes_stream();
+            let mut monitor = StreamMonitor::new(Instant::now());
+            let mut tick_interval = tokio::time::interval(policy.monitor_tick);
+            tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            tick_interval.tick().await;
+
+            let mut stream_err: Option<DownloadError> = None;
+            loop {
+                if has_fallback {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        _ = tick_interval.tick() => {
+                            if let Some(reason) = monitor.check(Instant::now(), buffer.len() as u64, total_size, &policy) {
+                                let msg = format_stream_abort_reason(reason, &policy);
+                                soft_aborted = true;
+                                stream_err = Some(sanitize_network_error(client, &msg));
                                 break;
                             }
-                            None => break,
+                        }
+                        maybe_item = stream.next() => {
+                            match maybe_item {
+                                Some(Ok(bytes)) => {
+                                    let len = bytes.len();
+                                    if buffer.len().saturating_add(len) > max_bytes {
+                                        stream_err = Some(DownloadError::Validation(format!(
+                                            "Package from {} exceeded maximum allowed size",
+                                            redacted_endpoint(&winner_url)
+                                        )));
+                                        break;
+                                    }
+                                    buffer.extend_from_slice(&bytes);
+                                    on_chunk(len);
+                                    monitor.record_bytes(Instant::now(), len as u64, policy.low_speed_window);
+                                }
+                                Some(Err(err)) => {
+                                    stream_err = Some(DownloadError::from_reqwest_with_proxy(
+                                        err,
+                                        client.proxy_config(),
+                                    ));
+                                    break;
+                                }
+                                None => break,
+                            }
                         }
                     }
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    _ = cancel.notified() => return Err(DownloadError::Cancelled),
-                    maybe_item = stream.next() => {
-                        match maybe_item {
-                            Some(Ok(bytes)) => {
-                                let len = bytes.len();
-                                if buffer.len().saturating_add(len) > max_bytes {
-                                    stream_err = Some(DownloadError::Validation(format!(
-                                        "Package from {} exceeded maximum allowed size",
-                                        redacted_endpoint(&winner_url)
-                                    )));
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        maybe_item = stream.next() => {
+                            match maybe_item {
+                                Some(Ok(bytes)) => {
+                                    let len = bytes.len();
+                                    if buffer.len().saturating_add(len) > max_bytes {
+                                        stream_err = Some(DownloadError::Validation(format!(
+                                            "Package from {} exceeded maximum allowed size",
+                                            redacted_endpoint(&winner_url)
+                                        )));
+                                        break;
+                                    }
+                                    buffer.extend_from_slice(&bytes);
+                                    on_chunk(len);
+                                }
+                                Some(Err(err)) => {
+                                    stream_err = Some(DownloadError::from_reqwest_with_proxy(
+                                        err,
+                                        client.proxy_config(),
+                                    ));
                                     break;
                                 }
-                                buffer.extend_from_slice(&bytes);
-                                on_chunk(len);
+                                None => break,
                             }
-                            Some(Err(err)) => {
-                                stream_err = Some(DownloadError::from_reqwest_with_proxy(
-                                    err,
-                                    client.proxy_config(),
-                                ));
-                                break;
-                            }
-                            None => break,
                         }
                     }
                 }
             }
+
+            if stream_err.is_none() && total_size > 0 && (buffer.len() as u64) < total_size {
+                stream_err = Some(sanitize_network_error(
+                    client,
+                    &format!("Stream ended early ({}/{total_size} bytes)", buffer.len()),
+                ));
+            }
+
+            if let Some(err) = stream_err {
+                log::warn!(
+                    "[ModelDownload] Byte download failed from {}: {}",
+                    redacted_endpoint(&winner_url),
+                    sanitize_log_text(&err.to_string())
+                );
+                if !has_fallback
+                    && matches!(err, DownloadError::Network(_))
+                    && byte_retries < policy.max_final_byte_stream_retries
+                {
+                    byte_retries += 1;
+                    let backoff = final_retry_backoff(&policy, byte_retries);
+                    log::warn!(
+                        "[ModelDownload] Retrying final byte download from {} (attempt #{}, backoff={}ms)",
+                        redacted_endpoint(&winner_url),
+                        byte_retries + 1,
+                        backoff.as_millis()
+                    );
+                    tokio::select! {
+                        biased;
+                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        _ = tokio::time::sleep(backoff) => {}
+                    }
+                    continue;
+                }
+                last_error = Some(err);
+                break;
+            }
+
+            downloaded_buffer = Some(buffer);
+            break;
         }
 
-        if let Some(err) = stream_err {
-            log::warn!(
-                "[ModelDownload] Byte download failed from {}: {}",
-                redacted_endpoint(&winner_url),
-                sanitize_log_text(&err.to_string())
-            );
-            last_error = Some(err);
+        if let Some(buffer) = downloaded_buffer {
+            match verify(&buffer) {
+                Ok(()) => {
+                    if apply_health {
+                        let mut losers = winner.failed_before_win;
+                        losers.extend(winner.slower_hedged_losers);
+                        losers.extend(soft_aborted_for_health);
+                        health.record_success(
+                            source,
+                            &winner_url,
+                            &losers,
+                            Instant::now(),
+                            proxy_gen,
+                            policy.health_ttl,
+                        );
+                    }
+                    return Ok(buffer);
+                }
+                Err(err) => {
+                    log::warn!(
+                        "[ModelDownload] Verification failed for {}: {}",
+                        redacted_endpoint(&winner_url),
+                        sanitize_log_text(&err.to_string())
+                    );
+                    last_error = Some(err);
+                }
+            }
+        }
+
+        if soft_aborted && !patient_mode {
+            if !hard_exhausted.contains(&winner_url)
+                && !soft_fallbacks.iter().any(|u| u == &winner_url)
+            {
+                soft_fallbacks.push_back(winner_url.clone());
+            }
+            if !soft_aborted_for_health.iter().any(|u| u == &winner_url) {
+                soft_aborted_for_health.push(winner_url.clone());
+            }
+        } else {
+            hard_exhausted.insert(winner_url.clone());
             if apply_health {
                 health.record_failure(
                     source,
@@ -1523,47 +1790,11 @@ where
                     policy.health_ttl,
                 );
             }
-            for loser in fallback_candidates_after_winner {
-                remaining.push_back(loser);
-            }
-            continue;
         }
 
-        match verify(&buffer) {
-            Ok(()) => {
-                if apply_health {
-                    let mut losers = winner.failed_before_win;
-                    losers.extend(winner.hedged_losers);
-                    health.record_success(
-                        source,
-                        &winner_url,
-                        &losers,
-                        Instant::now(),
-                        proxy_gen,
-                        policy.health_ttl,
-                    );
-                }
-                return Ok(buffer);
-            }
-            Err(err) => {
-                log::warn!(
-                    "[ModelDownload] Verification failed for {}: {}",
-                    redacted_endpoint(&winner_url),
-                    sanitize_log_text(&err.to_string())
-                );
-                last_error = Some(err);
-                if apply_health {
-                    health.record_failure(
-                        source,
-                        &winner_url,
-                        Instant::now(),
-                        proxy_gen,
-                        policy.health_ttl,
-                    );
-                }
-                for loser in fallback_candidates_after_winner {
-                    remaining.push_back(loser);
-                }
+        for loser in fallback_candidates_after_winner {
+            if !hard_exhausted.contains(&loser) && !remaining.iter().any(|u| u == &loser) {
+                remaining.push_back(loser);
             }
         }
     }
@@ -1588,6 +1819,13 @@ pub async fn fetch_parsed_from_candidates<T, P>(
 where
     P: FnMut(&str, &str) -> Result<T, DownloadError>,
 {
+    let ephemeral_health;
+    let health = if *client.proxy_config() == global_network_proxy_config() {
+        global_mirror_health()
+    } else {
+        ephemeral_health = MirrorHealthCache::new();
+        &ephemeral_health
+    };
     fetch_parsed_from_candidates_with_policy(
         client,
         source,
@@ -1596,7 +1834,7 @@ where
         accept_header,
         overall_deadline,
         FailoverPolicy::default(),
-        global_mirror_health(),
+        health,
         network_proxy_generation(),
         parse,
     )
@@ -1651,6 +1889,8 @@ where
             None,
             0,
             allow_hedging,
+            false,
+            false,
             &policy,
             &cancel,
             accept_header,
@@ -1660,7 +1900,8 @@ where
         {
             Ok(winner) => winner,
             Err((err, failed)) => {
-                if apply_health {
+                let deadline_expired = overall_deadline.is_some_and(|d| Instant::now() >= d);
+                if apply_health && !deadline_expired {
                     let now = Instant::now();
                     for url in &failed {
                         health.record_failure(source, url, now, proxy_gen, policy.health_ttl);
@@ -1671,7 +1912,8 @@ where
             }
         };
 
-        if apply_health {
+        let deadline_expired = overall_deadline.is_some_and(|d| Instant::now() >= d);
+        if apply_health && !deadline_expired {
             let now = Instant::now();
             for url in &winner.failed_before_win {
                 health.record_failure(source, url, now, proxy_gen, policy.health_ttl);
@@ -1697,7 +1939,7 @@ where
                 Ok(parsed) => {
                     if apply_health {
                         let mut losers = winner.failed_before_win;
-                        losers.extend(winner.hedged_losers);
+                        losers.extend(winner.slower_hedged_losers);
                         health.record_success(
                             source,
                             &winner_url,
@@ -1727,7 +1969,8 @@ where
             }
         }
 
-        if apply_health {
+        let deadline_expired = overall_deadline.is_some_and(|d| Instant::now() >= d);
+        if apply_health && !deadline_expired {
             health.record_failure(
                 source,
                 &winner_url,
@@ -1771,6 +2014,9 @@ mod tests {
             max_stream_recoveries_with_fallback: 1,
             max_zero_progress_retries_final: 2,
             max_total_stream_resumes_final: 6,
+            max_final_header_retries: 2,
+            max_final_byte_stream_retries: 2,
+            final_retry_base_backoff: Duration::from_millis(20),
             health_ttl: Duration::from_secs(60),
             monitor_tick: Duration::from_millis(30),
             stream_recovery_backoff_with_fallback: Duration::from_millis(20),
@@ -2403,5 +2649,470 @@ mod tests {
         assert_eq!(winner, candidates[1]);
         assert_eq!(range_headers.lock().unwrap().as_slice(), &[None]);
         assert_eq!(std::fs::read(&temp_path).unwrap(), full_payload);
+    }
+
+    #[tokio::test]
+    async fn slow_only_working_mirror_completes_in_patient_mode_when_primary_is_blocked() {
+        let payload = vec![b'm'; 500];
+        let expected_sha = sha256_hex(&payload);
+        let mirror_hits = Arc::new(AtomicUsize::new(0));
+
+        let blocked_primary = spawn_server(Router::new().route(
+            "/file",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                "unreachable"
+            }),
+        ))
+        .await;
+
+        let m_hits = Arc::clone(&mirror_hits);
+        let slow_mirror = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let hits = Arc::clone(&m_hits);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let stream = futures_util::stream::unfold(0usize, |step| async move {
+                        if step >= 10 {
+                            return None;
+                        }
+                        tokio::time::sleep(Duration::from_millis(35)).await;
+                        Some((
+                            Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'm'; 50])),
+                            step + 1,
+                        ))
+                    });
+                    (
+                        [(axum::http::header::CONTENT_LENGTH, "500")],
+                        Body::from_stream(stream),
+                    )
+                }
+            }),
+        ))
+        .await;
+
+        let mut policy = fast_policy();
+        policy.header_timeout_final = Duration::from_millis(220);
+        policy.low_speed_min_remaining_secs = 0;
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().join("model.onnx.download");
+        let client = DownloadClient::try_new().unwrap();
+        let health = MirrorHealthCache::new();
+        let candidates = vec![
+            format!("{blocked_primary}/file"),
+            format!("{slow_mirror}/file"),
+        ];
+
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::HuggingFace,
+            &MirrorPreferences::default(),
+            &candidates,
+            &temp_path,
+            Arc::new(Notify::new()),
+            policy,
+            &health,
+            1,
+            |_, _| {},
+            || {},
+            |path| {
+                let path = path.to_path_buf();
+                let sha = expected_sha.clone();
+                async move { verify_download_file(&path, Some(&sha)).await }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner, candidates[1]);
+        assert!(
+            mirror_hits.load(Ordering::SeqCst) >= 2,
+            "expected soft-aborted mirror to be rescued in patient mode"
+        );
+        assert_eq!(std::fs::read(&temp_path).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn primary_winning_after_hedge_launch_does_not_demote_speculative_mirror() {
+        let payload = b"primary-slightly-past-hedge-delay".to_vec();
+        let expected_sha = sha256_hex(&payload);
+        let mirror_hits = Arc::new(AtomicUsize::new(0));
+
+        let p_body = payload.clone();
+        let primary = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let body = p_body.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    body
+                }
+            }),
+        ))
+        .await;
+
+        let m_hits = Arc::clone(&mirror_hits);
+        let m_body = payload.clone();
+        let mirror = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let hits = Arc::clone(&m_hits);
+                let body = m_body.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    body
+                }
+            }),
+        ))
+        .await;
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().join("model.onnx.download");
+        let client = DownloadClient::try_new().unwrap();
+        let health = MirrorHealthCache::new();
+        let candidates = vec![format!("{primary}/file"), format!("{mirror}/file")];
+
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::HuggingFace,
+            &MirrorPreferences::default(),
+            &candidates,
+            &temp_path,
+            Arc::new(Notify::new()),
+            fast_policy(),
+            &health,
+            1,
+            |_, _| {},
+            || {},
+            |path| {
+                let path = path.to_path_buf();
+                let sha = expected_sha.clone();
+                async move { verify_download_file(&path, Some(&sha)).await }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner, candidates[0]);
+        assert_eq!(mirror_hits.load(Ordering::SeqCst), 1);
+
+        let untried = "http://127.0.0.1:9/untried".to_string();
+        let reordered = health.reorder_candidates(
+            DownloadSource::HuggingFace,
+            &[candidates[0].clone(), candidates[1].clone(), untried.clone()],
+            Instant::now(),
+            1,
+            Duration::from_secs(60),
+        );
+        // Speculative mirror was launched AFTER primary, so it must remain tier-1 (ahead of untried).
+        assert_eq!(reordered, vec![candidates[0].clone(), candidates[1].clone(), untried]);
+    }
+
+    #[tokio::test]
+    async fn final_candidate_hedged_while_primary_hangs_gets_final_header_timeout() {
+        let payload = b"high-latency-final-mirror".to_vec();
+        let expected_sha = sha256_hex(&payload);
+
+        let primary = spawn_server(Router::new().route(
+            "/file",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                "hung"
+            }),
+        ))
+        .await;
+
+        let m_body = payload.clone();
+        let mirror = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let body = m_body.clone();
+                async move {
+                    // Slower than header_timeout_with_fallback (180ms), faster than header_timeout_final (650ms).
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    body
+                }
+            }),
+        ))
+        .await;
+
+        let mut policy = fast_policy();
+        policy.hedge_delay = Duration::from_millis(60);
+        policy.header_timeout_with_fallback = Duration::from_millis(180);
+        policy.header_timeout_final = Duration::from_millis(650);
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().join("model.onnx.download");
+        let client = DownloadClient::try_new().unwrap();
+        let candidates = vec![format!("{primary}/file"), format!("{mirror}/file")];
+
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &candidates,
+            &temp_path,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |path| {
+                let path = path.to_path_buf();
+                let sha = expected_sha.clone();
+                async move { verify_download_file(&path, Some(&sha)).await }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner, candidates[1]);
+        assert_eq!(std::fs::read(&temp_path).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn final_candidate_retries_transient_header_and_resume_errors() {
+        let full_payload = b"0123456789abcdefghij".to_vec();
+        let expected_sha = sha256_hex(&full_payload);
+        let hits = Arc::new(AtomicUsize::new(0));
+
+        let hits_clone = Arc::clone(&hits);
+        let server = spawn_server(Router::new().route(
+            "/file",
+            get(move |headers: HeaderMap| {
+                let hits = Arc::clone(&hits_clone);
+                async move {
+                    let call = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    match call {
+                        1 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        2 => {
+                            let stream = futures_util::stream::unfold(0u8, |step| async move {
+                                if step == 0 {
+                                    Some((Ok(axum::body::Bytes::from_static(b"0123456789")), 1))
+                                } else if step == 1 {
+                                    tokio::time::sleep(Duration::from_millis(20)).await;
+                                    Some((
+                                        Err(std::io::Error::new(
+                                            std::io::ErrorKind::ConnectionReset,
+                                            "simulated mid-stream reset",
+                                        )),
+                                        2,
+                                    ))
+                                } else {
+                                    None
+                                }
+                            });
+                            (
+                                StatusCode::OK,
+                                [(axum::http::header::CONTENT_LENGTH, "20")],
+                                Body::from_stream(stream),
+                            )
+                                .into_response()
+                        }
+                        3 => {
+                            assert_eq!(
+                                headers.get(RANGE).and_then(|v| v.to_str().ok()),
+                                Some("bytes=10-")
+                            );
+                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        }
+                        _ => {
+                            assert_eq!(
+                                headers.get(RANGE).and_then(|v| v.to_str().ok()),
+                                Some("bytes=10-")
+                            );
+                            (
+                                StatusCode::PARTIAL_CONTENT,
+                                [(axum::http::header::CONTENT_LENGTH, "10")],
+                                axum::body::Bytes::from_static(b"abcdefghij"),
+                            )
+                                .into_response()
+                        }
+                    }
+                }
+            }),
+        ))
+        .await;
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().join("model.onnx.download");
+        let client = DownloadClient::try_new().unwrap();
+        let candidates = vec![format!("{server}/file")];
+
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &candidates,
+            &temp_path,
+            Arc::new(Notify::new()),
+            fast_policy(),
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |path| {
+                let path = path.to_path_buf();
+                let sha = expected_sha.clone();
+                async move { verify_download_file(&path, Some(&sha)).await }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(winner, candidates[0]);
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
+        assert_eq!(std::fs::read(&temp_path).unwrap(), full_payload);
+    }
+
+    #[tokio::test]
+    async fn download_bytes_detects_truncation_and_retries_final_candidate() {
+        let full_payload = b"complete-update-pkg!".to_vec();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let started_calls = Arc::new(AtomicUsize::new(0));
+
+        let hits_clone = Arc::clone(&hits);
+        let full_clone = full_payload.clone();
+        let server = spawn_server(Router::new().route(
+            "/update",
+            get(move || {
+                let hits = Arc::clone(&hits_clone);
+                let body = full_clone.clone();
+                async move {
+                    let call = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    if call == 1 {
+                        // Advertise 20 bytes, flush 8 bytes, then close stream early.
+                        let stream = futures_util::stream::unfold(0u8, |step| async move {
+                            if step == 0 {
+                                Some((
+                                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(
+                                        b"truncate",
+                                    )),
+                                    1,
+                                ))
+                            } else if step == 1 {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                                None
+                            } else {
+                                None
+                            }
+                        });
+                        (
+                            StatusCode::OK,
+                            [(axum::http::header::CONTENT_LENGTH, "20")],
+                            Body::from_stream(stream),
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            StatusCode::OK,
+                            [(axum::http::header::CONTENT_LENGTH, "20")],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        ))
+        .await;
+
+        let client = DownloadClient::try_new().unwrap();
+        let candidates = vec![format!("{server}/update")];
+        let started_cb = Arc::clone(&started_calls);
+        let expected_for_verify = full_payload.clone();
+
+        let bytes = download_bytes_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &candidates,
+            1024,
+            1024,
+            Arc::new(Notify::new()),
+            fast_policy(),
+            &MirrorHealthCache::new(),
+            1,
+            move |_| {
+                started_cb.fetch_add(1, Ordering::SeqCst);
+            },
+            |_| {},
+            move |buf| {
+                if buf == expected_for_verify.as_slice() {
+                    Ok(())
+                } else {
+                    Err(DownloadError::Validation("payload mismatch".to_string()))
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(bytes, full_payload);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(started_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn fetch_parsed_does_not_demote_mirror_when_overall_deadline_expires() {
+        let slow_server = spawn_server(Router::new().route(
+            "/manifest.json",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                r#"{"ok":true}"#
+            }),
+        ))
+        .await;
+
+        let client = DownloadClient::try_new().unwrap();
+        let health = MirrorHealthCache::new();
+        let url = format!("{slow_server}/manifest.json");
+        let other = "http://127.0.0.1:9/other.json".to_string();
+        let deadline = Instant::now() + Duration::from_millis(70);
+
+        let err = fetch_parsed_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            std::slice::from_ref(&url),
+            None,
+            Some(deadline),
+            fast_policy(),
+            &health,
+            1,
+            |_, body| Ok::<String, DownloadError>(body.to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, DownloadError::Network(_)));
+
+        let reordered = health.reorder_candidates(
+            DownloadSource::GitHub,
+            &[url.clone(), other.clone()],
+            Instant::now(),
+            1,
+            Duration::from_secs(60),
+        );
+        assert_eq!(reordered, vec![url, other]);
+    }
+
+    #[test]
+    fn stream_monitor_buckets_high_frequency_chunks() {
+        let base = Instant::now();
+        let window = Duration::from_secs(10);
+        let mut monitor = StreamMonitor::new(base);
+        for i in 0..5_000_u64 {
+            let ts = base + Duration::from_micros(i * 100);
+            monitor.record_bytes(ts, 1024, window);
+        }
+        assert_eq!(monitor.window_bytes, 5_000 * 1024);
+        assert!(
+            monitor.samples.len() <= 10,
+            "expected bucketed samples, got {}",
+            monitor.samples.len()
+        );
     }
 }

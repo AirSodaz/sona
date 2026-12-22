@@ -5,8 +5,8 @@ use tauri_plugin_updater::UpdaterExt;
 
 use sona_core::network::{
     GitHubMirrorStrategy, MirrorPreferences, NetworkProxyConfig, ResolvedProxyPlan,
-    detect_download_source, env_proxy_url_for_reqwest, resolve_download_candidates,
-    sanitize_proxy_error_text, should_bypass_url,
+    detect_download_source, env_proxy_url_for_reqwest, global_network_proxy_config,
+    resolve_download_candidates, sanitize_proxy_error_text, should_bypass_url,
 };
 use sona_core::runtime::app_update::{
     DEFAULT_UPDATER_PUBKEY, UpdateChannel, updater_endpoint_for_channel,
@@ -133,11 +133,15 @@ pub async fn check_app_update_with_network(
     let channel = current_update_channel()?;
     let base_endpoint = updater_endpoint_for_channel(channel);
     let raw_candidates = resolve_download_candidates(base_endpoint, &mirror_prefs, None);
-    let ordered_candidates = reorder_candidates_for_preferences(
-        detect_download_source(base_endpoint),
-        &mirror_prefs,
-        &raw_candidates,
-    );
+    let ordered_candidates = if proxy_cfg == global_network_proxy_config() {
+        reorder_candidates_for_preferences(
+            detect_download_source(base_endpoint),
+            &mirror_prefs,
+            &raw_candidates,
+        )
+    } else {
+        raw_candidates
+    };
     let candidate_urls: Vec<reqwest::Url> = ordered_candidates
         .into_iter()
         .filter_map(|raw| reqwest::Url::parse(&raw).ok())
