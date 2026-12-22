@@ -147,7 +147,6 @@ export function buildWorkspaceViewModel({
           });
   const headerIcon = renderScopeIcon(browseScope, browseProject, {
     size: 'lg',
-    showBackground: true,
   });
   const searchInputLabel = isAllItemsScope
     ? t('projects.search_placeholder_all_items', { defaultValue: 'Search All Items...' })

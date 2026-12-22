@@ -49,7 +49,7 @@ export function buildComparableProjectSettingsSnapshot(input: {
 export function renderScopeIcon(
   scope: ProjectBrowseScope,
   project?: ProjectRecord | null,
-  options?: { size?: 'xs' | 'sm' | 'md' | 'lg'; showBackground?: boolean }
+  options?: { size?: 'xs' | 'sm' | 'md' | 'lg' }
 ): React.ReactNode {
   if (scope === ALL_ITEMS_SCOPE) {
     return <SummaryIcon />;
@@ -63,14 +63,7 @@ export function renderScopeIcon(
     return <TrashIcon />;
   }
 
-  return (
-    <ProjectVisual
-      icon={project?.icon}
-      color={project?.color}
-      size={options?.size ?? 'sm'}
-      showBackground={options?.showBackground ?? true}
-    />
-  );
+  return <ProjectVisual icon={project?.icon} color={project?.color} size={options?.size ?? 'sm'} />;
 }
 
 interface RailItemContentProps {

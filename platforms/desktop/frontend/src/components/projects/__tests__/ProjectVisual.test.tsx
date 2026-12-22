@@ -29,12 +29,11 @@ describe('ProjectVisual', () => {
   });
 
   it('renders system icon with color', () => {
-    const { container } = render(
-      <ProjectVisual icon="system:mic" color="#8B5CF6" size="lg" showBackground />
-    );
+    const { container } = render(<ProjectVisual icon="system:mic" color="#8B5CF6" size="lg" />);
     const visual = container.querySelector('.project-visual');
     expect(visual?.classList.contains('project-visual--lg')).toBe(true);
-    expect(visual?.classList.contains('project-visual--with-bg')).toBe(true);
+    expect(visual?.classList.contains('project-visual--with-bg')).toBe(false);
+    expect(visual?.getAttribute('style')).toBeNull();
 
     const svgWrap = container.querySelector('.project-visual-svg');
     expect(svgWrap?.getAttribute('style')).toContain('color: rgb(139, 92, 246)');
