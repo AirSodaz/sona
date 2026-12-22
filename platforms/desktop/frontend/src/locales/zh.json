@@ -251,17 +251,17 @@
     }
   },
   "panel": {
-    "create": "创作",
+    "create": "新建",
     "live_record": "实时录音",
     "batch_import": "批量转录",
     "projects": "项目中心",
     "transcript": "转录",
     "mode_selection": "模式选择",
     "input_selection": "项目中心输入选择",
-    "tools": "工具"
+    "tools": "工具箱"
   },
   "tools": {
-    "title": "工具",
+    "title": "工具箱",
     "subtitles": "实时字幕",
     "subtitles_desc": "桌面悬浮双语字幕",
     "subtitles_preview_title": "实时字幕效果预览",
@@ -373,17 +373,17 @@
     "status_needs_config": "需配置",
     "status_not_connected": "未连接",
     "clients_unit": "客户端",
-    "migrated_notice": "该设置项已迁移至首页「工具」工作台，提供更高效的快速启停、参数调节与运行状态监控。",
+    "migrated_notice": "该设置项已迁移至首页「工具箱」工作台，提供更高效的快速启停、参数调节与运行状态监控。",
     "automation_migrated_note": "自动润色、自动翻译与自动摘要不再提供全局开关，请改为在项目设置中按项目配置。",
     "migrated_notice_desc": "独立扩展与服务类工具已收归至首页统一工作台。",
-    "migrated_badge": "已迁移至工具",
-    "go_to_tools": "前往工具",
+    "migrated_badge": "已迁移至工具箱",
+    "go_to_tools": "前往工具箱",
     "copy_api_url": "复制端点",
     "subtitles_preview_text_primary": "Sona 实时语音识别与双语字幕预览",
     "subtitles_preview_text_secondary": "Real-time speech recognition and bilingual live subtitle preview.",
     "clients_unit_singular": "客户端",
     "subtitles_missing_model_warning": "实时字幕需要流式语音识别模型，请在模型设置中配置流式模型。",
-    "sidebar_title": "工具侧边栏",
+    "sidebar_title": "工具箱侧边栏",
     "tabs_title": "工具列表"
   },
   "caption": {
