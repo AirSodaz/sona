@@ -123,7 +123,7 @@ test('desktop bundle preparer stages target inputs and generates a replacement T
   });
 
   assert.deepEqual(cargoCalls, [
-    ['cargo', ['build', '-p', 'sona-cli', '--release', '--target', target]],
+    ['cargo', ['build', '-p', 'sona-cli', '--release', '--target', target, '--message-format=json-render-diagnostics']],
     ['cargo', ['build', '-p', 'sona-mcp', '--release', '--target', target]],
     ['cargo', ['build', '-p', 'sona-bin-shim', '--release', '--target', target]],
   ]);
@@ -272,7 +272,6 @@ test('desktop bundle preparer rebases staged macOS dylibs before linking the CLI
   const stagedLlamaCppLibraries = [
     'libggml.dylib',
     'libggml-base.dylib',
-    'libggml-cpu.dylib',
     'libllama-common.dylib',
     'libllama.dylib',
     'libmtmd.dylib',
@@ -293,7 +292,7 @@ test('desktop bundle preparer rebases staged macOS dylibs before linking the CLI
     ].sort((left, right) => left.join('\0').localeCompare(right.join('\0'))),
   );
   const cargoCall = commandCalls.find((call) => call.executable === 'cargo');
-  assert.deepEqual(cargoCall.commandArgs, ['build', '-p', 'sona-cli', '--release', '--target', target]);
+  assert.deepEqual(cargoCall.commandArgs, ['build', '-p', 'sona-cli', '--release', '--target', target, '--message-format=json-render-diagnostics']);
   assert.equal(cargoCall.options.env.SHERPA_ONNX_LIB_DIR, prepared.runtimeLibDir);
 });
 
@@ -398,7 +397,17 @@ test('desktop bundle preparer fails when a llama.cpp shared library is missing',
   );
 });
 
-test('desktop bundle preparer stages and requires ggml-vulkan when the Vulkan build is enabled', async () => {
+function writeDynamicRuntime(core, target, payload = 'vulkan') {
+  writeLlamaCppRuntimeLibraries(core, target);
+  const modules = path.join(core, '..', 'backends');
+  fs.mkdirSync(modules, { recursive: true });
+  const lib = (name) => target.includes('windows') ? name + '.dll' : 'lib' + name + '.so';
+  fs.rmSync(path.join(core, lib('ggml-cpu')));
+  fs.writeFileSync(path.join(modules, lib('ggml-cpu-x64')), 'baseline');
+  fs.writeFileSync(path.join(modules, lib('ggml-vulkan')), payload);
+}
+
+test('desktop bundle preparer uses the exact CLI manifest despite competing Vulkan builds', async () => {
   const { prepareDesktopBundle } = await loadDesktopBundlePreparer();
   const root = makeTempRepo();
   const target = 'x86_64-pc-windows-msvc';
@@ -411,7 +420,14 @@ test('desktop bundle preparer stages and requires ggml-vulkan when the Vulkan bu
   fs.writeFileSync(path.join(releaseDir, 'sona-bin-shim.exe'), 'shim');
   writeSherpaRuntimeLibraries(sherpaLibDir, target);
   writeLlamaCppRuntimeLibraries(releaseDir, target);
-  fs.writeFileSync(path.join(releaseDir, 'ggml-vulkan.dll'), 'vulkan');
+  const out = path.join(releaseDir, 'build', 'llama-cpp-sys-2-current', 'out');
+  writeDynamicRuntime(path.join(out, 'bin'), target, 'current');
+  writeDynamicRuntime(path.join(releaseDir, 'build', 'llama-cpp-sys-2-stale', 'out', 'bin'), target, 'stale');
+  const outDir = path.join(releaseDir, 'build', 'sona-llama-cpp', 'out');
+  fs.mkdirSync(outDir, { recursive: true });
+  const manifest = path.join(outDir, 'llama-runtime.txt');
+  const paths = ['bin', 'backends'].flatMap((dir) => fs.readdirSync(path.join(out, dir)).map((name) => path.join(out, dir, name)));
+  fs.writeFileSync(manifest, paths.join('\n'));
   fs.writeFileSync(configPath, JSON.stringify({ bundle: {} }));
 
   process.env.LLAMA_ENABLE_VULKAN = '1';
@@ -422,9 +438,16 @@ test('desktop bundle preparer stages and requires ggml-vulkan when the Vulkan bu
       configPath,
       ffmpegLockPath: writeTestFfmpegLock(root, target),
       sherpaLibDir,
-      runCommand() {},
+      runCommand(command, args) {
+        if (!args.includes('sona-cli')) return;
+        assert.ok(args.includes('--message-format=json-render-diagnostics'));
+        return JSON.stringify({ reason: 'build-script-executed', package_id: 'path+file:///repo#sona-llama-cpp@0.1.0', out_dir: outDir });
+      },
     });
-    assert.equal(fs.existsSync(path.join(prepared.runtimeLibDir, 'ggml-vulkan.dll')), true);
+    assert.equal(fs.readFileSync(path.join(prepared.runtimeLibDir, 'ggml-vulkan.dll'), 'utf8'), 'current');
+    const { stageLlamaCppRuntimeLibraries } = await loadDesktopBundlePreparer();
+    fs.writeFileSync(manifest, paths.filter((file) => !file.endsWith('ggml-cpu-x64.dll')).join('\n'));
+    assert.throws(() => stageLlamaCppRuntimeLibraries(root, target, prepared.runtimeLibDir, { manifest }), /baseline/u);
   } finally {
     delete process.env.LLAMA_ENABLE_VULKAN;
   }
@@ -475,7 +498,7 @@ test('desktop bundle preparer stages and requires ggml-vulkan on Linux when the 
   fs.writeFileSync(path.join(releaseDir, 'sona-mcp'), 'mcp');
   writeSherpaRuntimeLibraries(sherpaLibDir, target);
   writeLlamaCppRuntimeLibraries(releaseDir, target);
-  fs.writeFileSync(path.join(releaseDir, 'libggml-vulkan.so'), 'vulkan');
+  writeDynamicRuntime(path.join(releaseDir, 'build', 'llama-cpp-sys-2-hash', 'out', target.includes('linux') ? 'lib' : 'bin'), target);
   fs.writeFileSync(configPath, JSON.stringify({ bundle: {} }));
 
   process.env.LLAMA_ENABLE_VULKAN = '1';
@@ -494,37 +517,53 @@ test('desktop bundle preparer stages and requires ggml-vulkan on Linux when the 
   }
 });
 
-test('desktop bundle preparer stages and requires ggml-metal on macOS when the Metal build is enabled', async () => {
-  const { prepareDesktopBundle } = await loadDesktopBundlePreparer();
-  const root = makeTempRepo();
-  const target = 'aarch64-apple-darwin';
-  const releaseDir = path.join(root, 'target', target, 'release');
-  const sherpaLibDir = path.join(root, 'native-libs');
-  const configPath = path.join(root, 'base-tauri.conf.json');
-  fs.mkdirSync(releaseDir, { recursive: true });
-  fs.writeFileSync(path.join(releaseDir, 'sona-cli'), 'cli');
-  fs.writeFileSync(path.join(releaseDir, 'sona-mcp'), 'mcp');
-  writeSherpaRuntimeLibraries(sherpaLibDir, target);
-  writeLlamaCppRuntimeLibraries(releaseDir, target);
-  fs.writeFileSync(path.join(releaseDir, 'libggml-metal.dylib'), 'metal');
-  fs.writeFileSync(configPath, JSON.stringify({ bundle: {} }));
+for (const target of ['aarch64-apple-darwin', 'x86_64-apple-darwin']) {
+  test('desktop bundle preparer stages lazy CPU and Metal modules on ' + target, async () => {
+    const { prepareDesktopBundle, stageLlamaCppRuntimeLibraries } = await loadDesktopBundlePreparer();
+    const root = makeTempRepo();
+    const releaseDir = path.join(root, 'target', target, 'release');
+    const sherpaLibDir = path.join(root, 'native-libs');
+    const configPath = path.join(root, 'base-tauri.conf.json');
+    fs.mkdirSync(releaseDir, { recursive: true });
+    fs.writeFileSync(path.join(releaseDir, 'sona-cli'), 'cli');
+    fs.writeFileSync(path.join(releaseDir, 'sona-mcp'), 'mcp');
+    writeSherpaRuntimeLibraries(sherpaLibDir, target);
+    const out = path.join(releaseDir, 'build', 'llama-cpp-sys-2-test', 'out');
+    const core = path.join(out, 'lib');
+    const modules = path.join(out, 'backends');
+    const cpu = target.startsWith('aarch64') ? 'libggml-cpu-apple_m1.so' : 'libggml-cpu-x64.so';
+    writeLlamaCppRuntimeLibraries(core, target);
+    fs.mkdirSync(modules, { recursive: true });
+    fs.renameSync(path.join(core, cpu), path.join(modules, cpu));
+    fs.writeFileSync(path.join(modules, 'libggml-metal.so'), 'metal');
+    const edits = [];
+    fs.writeFileSync(configPath, JSON.stringify({ bundle: {} }));
 
-  process.env.LLAMA_ENABLE_METAL = '1';
-  try {
-    const prepared = await prepareDesktopBundle({
-      repoRoot: root,
-      target,
-      configPath,
-      ffmpegLockPath: writeTestFfmpegLock(root, target),
-      sherpaLibDir,
-      runCommand() {},
-      readMacDylibDependencies: () => [],
-    });
-    assert.equal(fs.existsSync(path.join(prepared.runtimeLibDir, 'libggml-metal.dylib')), true);
-  } finally {
-    delete process.env.LLAMA_ENABLE_METAL;
-  }
-});
+    process.env.LLAMA_ENABLE_METAL = '1';
+    try {
+      const prepared = await prepareDesktopBundle({
+        repoRoot: root,
+        target,
+        configPath,
+        ffmpegLockPath: writeTestFfmpegLock(root, target),
+        sherpaLibDir,
+        runCommand(tool, args) {
+          if (tool === 'install_name_tool' && args.at(-1).endsWith('.so')) edits.push(args);
+        },
+        readMacDylibDependencies: (file) => file.endsWith('.so') ? ['@rpath/libggml-base.dylib'] : [],
+      });
+      assert.equal(fs.existsSync(path.join(prepared.runtimeLibDir, 'libggml-metal.so')), true);
+      assert.equal(edits.length, 2);
+      for (const args of edits) {
+        assert.deepEqual(args.slice(0, 3), ['-change', '@rpath/libggml-base.dylib', '@loader_path/libggml-base.dylib']);
+      }
+      fs.unlinkSync(path.join(modules, cpu));
+      assert.throws(() => stageLlamaCppRuntimeLibraries(root, target, prepared.runtimeLibDir), /Missing baseline/u);
+    } finally {
+      delete process.env.LLAMA_ENABLE_METAL;
+    }
+  });
+}
 
 test('desktop bundle preparer fails when the Metal build is enabled but ggml-metal is missing', async () => {
   const { prepareDesktopBundle } = await loadDesktopBundlePreparer();
@@ -689,7 +728,7 @@ test('desktop bundle preparer prefers self-compiled llama.cpp libraries over LLA
   );
   const prebuiltDir = path.join(root, 'prebuilt-llama');
   writeLlamaCppRuntimeLibraries(buildOutputDir, target);
-  fs.writeFileSync(path.join(buildOutputDir, 'ggml-vulkan.dll'), 'compiled-vulkan');
+  writeDynamicRuntime(buildOutputDir, target, 'compiled-vulkan');
   fs.writeFileSync(path.join(buildOutputDir, 'ggml.dll'), 'compiled-ggml');
 
   writeLlamaCppRuntimeLibraries(prebuiltDir, target);
@@ -712,7 +751,7 @@ test('desktop bundle preparer prefers self-compiled llama.cpp libraries over LLA
   assert.equal(fs.readFileSync(path.join(runtimeLibDir, 'ggml-vulkan.dll'), 'utf8'), 'compiled-vulkan');
 });
 
-test('desktop bundle preparer selects matching newer llama-cpp-sys-2 output when multiple build hashes exist', async () => {
+test('desktop bundle preparer rejects newer legacy Vulkan output when multiple build hashes exist', async () => {
   const { stageLlamaCppRuntimeLibraries } = await loadDesktopBundlePreparer();
   const root = makeTempRepo();
   const target = 'x86_64-pc-windows-msvc';
@@ -740,11 +779,13 @@ test('desktop bundle preparer selects matching newer llama-cpp-sys-2 output when
     'bin',
   );
   writeLlamaCppRuntimeLibraries(vulkanDir, target);
+  writeDynamicRuntime(vulkanDir, target, 'vulkan-backend');
   fs.writeFileSync(path.join(vulkanDir, 'ggml.dll'), 'vulkan-ggml');
-  fs.writeFileSync(path.join(vulkanDir, 'ggml-vulkan.dll'), 'vulkan-backend');
 
   writeLlamaCppRuntimeLibraries(cpuDir, target);
   fs.writeFileSync(path.join(cpuDir, 'ggml.dll'), 'cpu-ggml');
+  fs.writeFileSync(path.join(cpuDir, 'ggml-vulkan.dll'), 'legacy');
+  fs.writeFileSync(path.join(cpuDir, 'ggml-cpu-stale.dll'), 'stale');
   fs.mkdirSync(runtimeLibDir, { recursive: true });
 
   const previousVulkan = process.env.LLAMA_ENABLE_VULKAN;
@@ -759,6 +800,7 @@ test('desktop bundle preparer selects matching newer llama-cpp-sys-2 output when
     }
   }
 
+  assert.equal(fs.existsSync(path.join(runtimeLibDir, 'ggml-cpu-stale.dll')), false);
   assert.equal(fs.readFileSync(path.join(runtimeLibDir, 'ggml.dll'), 'utf8'), 'vulkan-ggml');
   assert.equal(fs.readFileSync(path.join(runtimeLibDir, 'ggml-vulkan.dll'), 'utf8'), 'vulkan-backend');
 });
@@ -862,7 +904,7 @@ test('desktop bundle preparer stages dynamic backends from out/backends (ggml-cp
   }
 });
 
-test('desktop bundle preparer preserves same-directory symlinks for Linux dynamic backends', { skip: process.platform === 'win32' }, async () => {
+test('desktop bundle preparer preserves same-directory symlinks for Linux dynamic backends', async () => {
   const { stageLlamaCppRuntimeLibraries } = await loadDesktopBundlePreparer();
   const target = 'x86_64-unknown-linux-gnu';
   const root = makeTempRepo();
@@ -885,12 +927,13 @@ test('desktop bundle preparer preserves same-directory symlinks for Linux dynami
   for (const name of ['libggml.so', 'libggml-base.so', 'libllama.so', 'libllama-common.so', 'libmtmd.so']) {
     fs.writeFileSync(path.join(coreDir, name), name);
   }
+  fs.writeFileSync(path.join(backendsDir, 'libggml-cpu-x64.so'), 'baseline');
   fs.writeFileSync(path.join(backendsDir, 'libggml-cpu-haswell.so.0.9.4'), 'haswell-real');
-  fs.symlinkSync('libggml-cpu-haswell.so.0.9.4', path.join(backendsDir, 'libggml-cpu-haswell.so.0'));
-  fs.symlinkSync('libggml-cpu-haswell.so.0', path.join(backendsDir, 'libggml-cpu-haswell.so'));
+  fs.symlinkSync('libggml-cpu-haswell.so.0.9.4', path.join(backendsDir, 'libggml-cpu-haswell.so.0'), 'file');
+  fs.symlinkSync('libggml-cpu-haswell.so.0', path.join(backendsDir, 'libggml-cpu-haswell.so'), 'file');
   fs.writeFileSync(path.join(backendsDir, 'libggml-vulkan.so.0.9.4'), 'vulkan-real');
-  fs.symlinkSync('libggml-vulkan.so.0.9.4', path.join(backendsDir, 'libggml-vulkan.so.0'));
-  fs.symlinkSync('libggml-vulkan.so.0', path.join(backendsDir, 'libggml-vulkan.so'));
+  fs.symlinkSync('libggml-vulkan.so.0.9.4', path.join(backendsDir, 'libggml-vulkan.so.0'), 'file');
+  fs.symlinkSync('libggml-vulkan.so.0', path.join(backendsDir, 'libggml-vulkan.so'), 'file');
 
   const previousVulkan = process.env.LLAMA_ENABLE_VULKAN;
   process.env.LLAMA_ENABLE_VULKAN = '1';
@@ -910,4 +953,40 @@ test('desktop bundle preparer preserves same-directory symlinks for Linux dynami
   assert.equal(fs.lstatSync(path.join(runtimeLibDir, 'libggml-cpu-haswell.so')).isSymbolicLink(), true);
   assert.equal(fs.readlinkSync(path.join(runtimeLibDir, 'libggml-cpu-haswell.so')), 'libggml-cpu-haswell.so.0');
   assert.equal(fs.lstatSync(path.join(runtimeLibDir, 'libggml-vulkan.so')).isSymbolicLink(), true);
+});
+
+test('Unix bundles preserve each runtime alias and patch each real file once', async () => {
+  const { prepareDesktopBundle } = await loadDesktopBundlePreparer();
+  for (const target of ['x86_64-unknown-linux-gnu', 'aarch64-apple-darwin']) {
+    const root = makeTempRepo();
+    const mac = target.includes('apple');
+    const release = path.join(root, 'target', target, 'release');
+    const configPath = path.join(root, 'tauri.conf.json');
+    const sherpaLibDir = path.join(root, 'native');
+    writeSherpaRuntimeLibraries(sherpaLibDir, target);
+    writeLlamaCppRuntimeLibraries(release, target);
+    fs.writeFileSync(configPath, '{"bundle":{}}');
+    for (const file of ['sona-cli', 'sona-mcp']) fs.writeFileSync(path.join(release, file), file);
+    const base = mac ? 'libllama.dylib' : 'libllama.so';
+    const alias = mac ? 'libllama.0.dylib' : 'libllama.so.0';
+    const real = mac ? 'libllama.0.1.dylib' : 'libllama.so.0.1';
+    fs.renameSync(path.join(release, base), path.join(release, real));
+    fs.symlinkSync(real, path.join(release, alias), 'file');
+    fs.symlinkSync(alias, path.join(release, base), 'file');
+    const patched = [];
+    const bundle = await prepareDesktopBundle({
+      repoRoot: root, target, configPath, sherpaLibDir, readMacDylibDependencies: () => [],
+      runCommand(command, args) {
+        if (command === 'patchelf' || command === 'install_name_tool') patched.push(path.basename(args.at(-1)));
+      },
+    });
+    const config = JSON.parse(fs.readFileSync(bundle.configPath, 'utf8')).bundle;
+    const maps = mac ? [config.macOS.files] : ['deb', 'rpm', 'appimage'].map((key) => config.linux[key].files);
+    for (const files of maps) {
+      for (const name of [base, alias, real]) {
+        assert.equal(files[(mac ? 'Frameworks/' : './usr/lib/sona/') + name], fs.realpathSync(path.join(bundle.runtimeLibDir, real)));
+      }
+    }
+    assert.deepEqual(patched.filter((name) => name.startsWith('libllama.')), [real]);
+  }
 });

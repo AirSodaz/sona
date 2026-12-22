@@ -19,13 +19,12 @@ use sona_core::ports::llm::{
 };
 use sona_core::runtime::model_memory::{
     LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
-    RegisteredModelSpec, path_size_mb,
+    RegisteredModelSpec, llama_gpu_offload_ratio, path_size_mb,
 };
 
 use crate::batch::{
-    LlamaGpuBackend, effective_llama_execution_provider_for_backend,
-    effective_llama_gpu_offload_ratio, get_llama_backend, model_params_for_backend,
-    register_active_cuda_model, resolve_gpu_offload_target_with_probe,
+    LlamaGpuBackend, effective_llama_execution_provider_for_backend, get_llama_backend,
+    load_llama_model, resolve_gpu_offload_target_with_probe,
 };
 
 pub const DEFAULT_LOCAL_LLM_MODEL: &str = "Qwen/Qwen3.5-4B";
@@ -246,14 +245,14 @@ impl LlamaCppLlmEngine {
     ) -> Result<(&'static LlamaBackend, LlamaModelHandle, u32), LlmPortError> {
         let gpu_provider = self.gpu_acceleration_provider.clone();
         let (backend, gpu_backend, n_gpu_layers) = tokio::task::spawn_blocking(move || {
+            let (gpu_backend, n_gpu_layers) =
+                Self::resolve_gpu_target_with_provider(gpu_provider.as_ref())?;
             let backend = get_llama_backend().map_err(|error| {
                 LlmPortError::new(
                     LlmPortErrorKind::Unavailable,
                     format!("Failed to initialize llama.cpp backend: {error}"),
                 )
             })?;
-            let (gpu_backend, n_gpu_layers) =
-                Self::resolve_gpu_target_with_provider(gpu_provider.as_ref())?;
             Ok::<_, LlmPortError>((backend, gpu_backend, n_gpu_layers))
         })
         .await
@@ -676,11 +675,9 @@ fn load_cached_model(
             ),
         )
     })?;
-    let (params, effective_backend, effective_n_gpu_layers) =
-        model_params_for_backend(n_gpu_layers, gpu_backend)
-            .map_err(|error| LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string()))?;
-
-    let cache_key = (canonical, effective_backend, effective_n_gpu_layers);
+    let _cuda_load_guard =
+        (gpu_backend == LlamaGpuBackend::Cuda).then(crate::batch::begin_cuda_model_load);
+    let cache_key = (canonical, gpu_backend, n_gpu_layers);
     let model_entry_id = format!(
         "llama_llm:{}:{}:{}",
         cache_key.0.display(),
@@ -702,33 +699,17 @@ fn load_cached_model(
     // Evict unused models
     cache.retain(|k, entry| k == &cache_key || Arc::strong_count(&entry.model) > 1);
 
-    let _cuda_load_guard =
-        (effective_backend == LlamaGpuBackend::Cuda).then(crate::batch::begin_cuda_model_load);
     let registry = ModelMemoryRegistry::global();
     let window = registry.begin_load_window();
-    let model = Arc::new(
-        LlamaModel::load_from_file(backend, &cache_key.0, &params).map_err(|error| {
-            LlmPortError::new(
-                LlmPortErrorKind::Unavailable,
-                format!(
-                    "Failed to load llama.cpp model from '{}': {error}",
-                    cache_key.0.display()
-                ),
-            )
-        })?,
-    );
-    if effective_backend == LlamaGpuBackend::Cuda {
-        register_active_cuda_model(&model);
-    }
+    let model = load_llama_model(backend, &cache_key.0, gpu_backend, n_gpu_layers)
+        .map_err(|error| LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string()))?;
     let file_size_mb = path_size_mb(&cache_key.0);
-    let gpu_offload_ratio =
-        effective_llama_gpu_offload_ratio(effective_n_gpu_layers, model.n_layer());
-    let exec_provider =
-        effective_llama_execution_provider_for_backend(effective_n_gpu_layers, effective_backend);
+    let gpu_offload_ratio = llama_gpu_offload_ratio(n_gpu_layers, model.n_layer());
+    let exec_provider = effective_llama_execution_provider_for_backend(n_gpu_layers, gpu_backend);
     log::info!(
         "[llama-cpp] loaded LLM model path={} requested_n_gpu_layers={} effective_provider={} gpu_offload_ratio={:.2}",
         cache_key.0.display(),
-        effective_n_gpu_layers,
+        n_gpu_layers,
         exec_provider,
         gpu_offload_ratio
     );
@@ -989,6 +970,7 @@ fn run_llama_generation(
         .with_n_threads(num_threads)
         .with_n_threads_batch(num_threads);
 
+    let registry = crate::runtime::registry_read();
     let mut context = model
         .new_context(backend, context_params)
         .map_err(|error| LlmGenerationFailure {
@@ -998,6 +980,7 @@ fn run_llama_generation(
             ),
             pre_generation: true,
         })?;
+    drop(registry);
 
     // Ingest prompt tokens in batches
     let mut batch = LlamaBatch::new(N_BATCH, 1);

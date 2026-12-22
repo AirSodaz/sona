@@ -604,7 +604,9 @@ fn preload_linux_cuda_addon_libraries(
             load_order.push(lib);
         }
     }
-    load_order.push("libggml-cuda.so".to_string());
+    // The llama provider loads libggml-cuda.so only in the probe child or
+    // when a model actually requests CUDA. Keep addon activation GPU-neutral
+    // with respect to ggml, as on Windows.
     load_order.push("libonnxruntime_providers_cuda.so".to_string());
 
     let mut newly_loaded = Vec::new();

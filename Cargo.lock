@@ -6571,6 +6571,7 @@ dependencies = [
  "async-trait",
  "encoding_rs",
  "llama-cpp-2",
+ "llama-cpp-sys-2",
  "log",
  "sona-core",
  "tokio",

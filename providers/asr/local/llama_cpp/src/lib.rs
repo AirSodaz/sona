@@ -1,6 +1,8 @@
 pub mod adapter;
+mod backend_loader;
 pub mod batch;
 pub mod llm;
+mod runtime;
 pub mod streaming;
 pub mod translation;
 pub mod vulkan_probe;
@@ -33,7 +35,7 @@ pub use batch::{
     LlamaGpuBackend, LlamaRuntimeError, begin_cuda_backend_mutation, begin_cuda_model_load,
     clear_all_llama_models, effective_llama_execution_provider,
     effective_llama_execution_provider_for_backend, effective_llama_gpu_offload_ratio,
-    gpu_backend_available, gpu_backend_capabilities, model_params_for_backend,
+    gpu_backend_available, gpu_backend_capabilities, load_llama_model, model_params_for_backend,
     prune_idle_llama_models, register_active_cuda_model, reload_cuda_backend, unload_cuda_backend,
 };
 pub use llama_cpp_2;
@@ -55,47 +57,31 @@ pub use vulkan_probe::{
 pub(crate) fn ensure_windows_runtime_dlls() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        #[cfg(feature = "vulkan")]
-        const CORE_DLLS: &[&str] = &[
-            "ggml-base.dll",
-            "ggml.dll",
-            "llama.dll",
-            "llama-common.dll",
-            "mtmd.dll",
-        ];
-        #[cfg(not(feature = "vulkan"))]
-        const CORE_DLLS: &[&str] = &[
-            "ggml-base.dll",
-            "ggml-cpu.dll",
-            "ggml.dll",
-            "llama.dll",
-            "llama-common.dll",
-            "mtmd.dll",
-        ];
-        #[cfg(feature = "vulkan")]
-        const LOAD_ORDER_DLLS: &[&str] = &[
-            "ggml-base.dll",
-            "ggml.dll",
-            "llama.dll",
-            "llama-common.dll",
-            "mtmd.dll",
-        ];
-        #[cfg(not(feature = "vulkan"))]
-        const LOAD_ORDER_DLLS: &[&str] = &[
-            "ggml-base.dll",
-            "ggml-cpu.dll",
-            "ggml.dll",
-            "llama.dll",
-            "llama-common.dll",
-            "mtmd.dll",
-        ];
+        let core_dlls: &[&str] = if option_env!("SONA_LLAMA_CPP_BACKENDS_DIR").is_some() {
+            &[
+                "ggml-base.dll",
+                "ggml.dll",
+                "llama.dll",
+                "llama-common.dll",
+                "mtmd.dll",
+            ]
+        } else {
+            &[
+                "ggml-base.dll",
+                "ggml-cpu.dll",
+                "ggml.dll",
+                "llama.dll",
+                "llama-common.dll",
+                "mtmd.dll",
+            ]
+        };
 
         let Ok(exe_path) = std::env::current_exe() else {
             return;
         };
         if exe_path
             .parent()
-            .is_some_and(|dir| dir_has_all_dlls(dir, CORE_DLLS))
+            .is_some_and(|dir| dir_has_all_dlls(dir, core_dlls))
         {
             return;
         }
@@ -103,7 +89,7 @@ pub(crate) fn ensure_windows_runtime_dlls() {
         let candidate_dirs = collect_windows_runtime_candidate_dirs(&exe_path);
         let Some(dll_dir) = candidate_dirs
             .into_iter()
-            .find(|dir| dir_has_all_dlls(dir, CORE_DLLS))
+            .find(|dir| dir_has_all_dlls(dir, core_dlls))
         else {
             return;
         };
@@ -121,9 +107,9 @@ pub(crate) fn ensure_windows_runtime_dlls() {
             fn LoadLibraryW(lpLibFileName: *const u16) -> *mut std::ffi::c_void;
         }
 
-        let _dialog_guard = vulkan_probe::WindowsErrorDialogGuard::suppress_critical_errors();
+        let _dialog_guard = backend_loader::WindowsErrorDialogGuard::suppress_critical_errors();
 
-        for dll_name in LOAD_ORDER_DLLS {
+        for dll_name in core_dlls {
             let dll_path = dll_dir.join(dll_name);
             if !dll_path.is_file() {
                 continue;
@@ -179,15 +165,12 @@ pub(crate) fn collect_windows_runtime_candidate_dirs(
     if parent.and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some("deps") {
         if let Some(profile_dir) = parent.and_then(|p| p.parent()) {
             candidate_dirs.push(profile_dir.to_path_buf());
-            collect_llama_sys_out_bin_dirs(&profile_dir.join("build"), &mut candidate_dirs);
         }
     } else if let Some(profile_dir) = find_cargo_build_profile_dir(exe_path) {
         candidate_dirs.push(profile_dir.join("deps"));
         candidate_dirs.push(profile_dir.to_path_buf());
-        collect_llama_sys_out_bin_dirs(&profile_dir.join("build"), &mut candidate_dirs);
     } else if let Some(parent) = parent {
         candidate_dirs.push(parent.join("deps"));
-        collect_llama_sys_out_bin_dirs(&parent.join("build"), &mut candidate_dirs);
     }
     if let Some(build_time_dir) = option_env!("SONA_LLAMA_CPP_LIB_DIR") {
         candidate_dirs.push(std::path::PathBuf::from(build_time_dir));
@@ -198,50 +181,6 @@ pub(crate) fn collect_windows_runtime_candidate_dirs(
         candidate_dirs.push(path);
     }
     candidate_dirs
-}
-
-#[cfg(target_os = "windows")]
-fn collect_llama_sys_out_bin_dirs(
-    build_dir: &std::path::Path,
-    candidate_dirs: &mut Vec<std::path::PathBuf>,
-) {
-    let mut found: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
-    let push_if_present =
-        |package_dir: std::path::PathBuf,
-         out: &mut Vec<(std::time::SystemTime, std::path::PathBuf)>| {
-            let bin_dir = package_dir.join("out").join("bin");
-            let anchor = bin_dir.join("llama.dll");
-            if anchor.is_file() {
-                let mtime = anchor
-                    .metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                out.push((mtime, bin_dir));
-            }
-        };
-
-    let nested_root = build_dir.join("llama-cpp-sys-2");
-    if nested_root.is_dir()
-        && let Ok(entries) = std::fs::read_dir(&nested_root)
-    {
-        for entry in entries.flatten() {
-            push_if_present(entry.path(), &mut found);
-        }
-    }
-    if let Ok(entries) = std::fs::read_dir(build_dir) {
-        for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.starts_with("llama-cpp-sys-2-"))
-            {
-                push_if_present(entry.path(), &mut found);
-            }
-        }
-    }
-    found.sort_by_key(|a| std::cmp::Reverse(a.0));
-    candidate_dirs.extend(found.into_iter().map(|(_, dir)| dir));
 }
 
 #[cfg(not(target_os = "windows"))]

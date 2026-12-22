@@ -705,20 +705,20 @@ pub fn try_auto_activate_cuda_addon_for_app<R: tauri::Runtime>(app: &tauri::AppH
     }
 }
 
-async fn hot_load_llama_cuda_backend() -> Result<bool, String> {
+async fn probe_llama_cuda_backend() -> Result<bool, String> {
     match tokio::task::spawn_blocking(sona_llama_cpp::reload_cuda_backend).await {
-        Ok(Ok(registered)) => {
-            log::info!("[cuda-addon] hot-loaded llama.cpp CUDA backend: registered={registered}");
-            Ok(registered)
+        Ok(Ok(available)) => {
+            log::info!("[cuda-addon] llama.cpp CUDA probe available={available}");
+            Ok(available)
         }
         Ok(Err(error)) => {
-            log::warn!("[cuda-addon] failed to hot-load llama.cpp CUDA backend: {error}");
-            Err(format!("Failed to load llama.cpp CUDA backend: {error}"))
+            log::warn!("[cuda-addon] failed to probe llama.cpp CUDA backend: {error}");
+            Err(format!("Failed to probe llama.cpp CUDA backend: {error}"))
         }
         Err(error) => {
-            log::warn!("[cuda-addon] join error while hot-loading llama.cpp CUDA backend: {error}");
+            log::warn!("[cuda-addon] join error while probing llama.cpp CUDA backend: {error}");
             Err(format!(
-                "Failed to load llama.cpp CUDA backend task: {error}"
+                "Failed to probe llama.cpp CUDA backend task: {error}"
             ))
         }
     }
@@ -741,9 +741,9 @@ pub async fn activate_cuda_addon(
             .map_err(|error| error.to_string())?;
     let cuda_dir = active_data_dir.join(CUDA_ADDON_SUBPATH);
     let inspection = activate_cuda_addon_directory(&cuda_dir).map_err(|error| error.to_string())?;
-    if !hot_load_llama_cuda_backend().await? {
+    if !probe_llama_cuda_backend().await? {
         log::warn!(
-            "[cuda-addon] CUDA addon activated at {}, but llama.cpp did not register a CUDA device.",
+            "[cuda-addon] CUDA addon activated at {}, but llama.cpp did not detect a CUDA device.",
             cuda_dir.display()
         );
     }
@@ -786,7 +786,7 @@ pub async fn uninstall_cuda_addon(
             if sona_core::runtime::cuda_addon::inspect_cuda_addon_directory(&cuda_dir).is_compatible
             {
                 let _ = sona_core::runtime::cuda_addon::activate_cuda_addon_directory(&cuda_dir);
-                let _ = hot_load_llama_cuda_backend().await;
+                let _ = probe_llama_cuda_backend().await;
             }
             Err(error.to_string())
         }
@@ -961,14 +961,14 @@ where
         Ok(inspection) => inspection,
         Err(error) => {
             if sona_core::runtime::cuda_addon::is_cuda_addon_active() {
-                let _ = hot_load_llama_cuda_backend().await;
+                let _ = probe_llama_cuda_backend().await;
             }
             return Err(sona_core::network::sanitize_global_proxy_error_text(
                 &error.to_string(),
             ));
         }
     };
-    hot_load_llama_cuda_backend().await?;
+    probe_llama_cuda_backend().await?;
     Ok(inspection)
 }
 

@@ -56,7 +56,6 @@ struct GuardedLlamaModel {
 }
 
 static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
-static LOADED_CUDA_BACKEND_REG: Mutex<Option<usize>> = Mutex::new(None);
 static CUDA_BACKEND_LIFECYCLE: std::sync::LazyLock<(
     Mutex<CudaBackendLifecycle>,
     std::sync::Condvar,
@@ -300,8 +299,8 @@ impl LlamaBatchTranscriptionJob {
         self,
         observer: Arc<dyn BatchTranscriptionObserver>,
     ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
-        let backend = backend()?;
         let gpu_backend = resolve_asr_gpu_offload(self.gpu_offload);
+        let backend = backend()?;
         let (mut model, mut mtmd, mut used_gpu) = init_inference_with_fallback(
             backend,
             &self.model_path,
@@ -573,6 +572,7 @@ fn transcribe_segment(
         .with_n_batch(N_BATCH as u32)
         .with_n_threads(num_threads)
         .with_n_threads_batch(num_threads);
+    let registry = crate::runtime::registry_read();
     let mut context = model
         .new_context(backend, context_params)
         .map_err(|error| {
@@ -581,6 +581,7 @@ fn transcribe_segment(
                 format!("Failed to create llama.cpp inference context: {error}"),
             )
         })?;
+    drop(registry);
 
     let chunks = mtmd
         .tokenize(
@@ -1126,7 +1127,7 @@ struct ValidatedOptions {
 pub struct LlamaRuntimeError(String);
 
 impl LlamaRuntimeError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }
@@ -1183,7 +1184,7 @@ pub(crate) enum GpuOffload {
     Auto,
 }
 
-fn select_preferred_gpu_device_indices(
+pub(crate) fn select_preferred_gpu_device_indices(
     devices: &[llama_cpp_2::LlamaBackendDevice],
     backend_kind: LlamaGpuBackend,
 ) -> Vec<usize> {
@@ -1211,38 +1212,7 @@ fn select_preferred_gpu_device_indices(
         .collect()
 }
 
-fn gpu_device_indices_for_backend(backend_kind: LlamaGpuBackend) -> Vec<usize> {
-    if !backend_kind.is_gpu() {
-        return Vec::new();
-    }
-    let devices = llama_cpp_2::list_llama_ggml_backend_devices();
-    select_preferred_gpu_device_indices(&devices, backend_kind)
-}
-
-fn log_registered_ggml_devices(backend: &LlamaBackend) {
-    let devices = llama_cpp_2::list_llama_ggml_backend_devices();
-    let summary: Vec<String> = devices
-        .iter()
-        .map(|dev| {
-            format!(
-                "#{} {} ({}, backend={}, {:?}, total_mb={})",
-                dev.index,
-                dev.name,
-                dev.description,
-                dev.backend,
-                dev.device_type,
-                dev.memory_total / (1024 * 1024)
-            )
-        })
-        .collect();
-    log::info!(
-        "[llama-cpp] backend initialized; supports_gpu_offload={} devices=[{}]",
-        backend.supports_gpu_offload(),
-        summary.join("; ")
-    );
-}
-
-fn cuda_ggml_backend_library_name() -> Option<&'static str> {
+pub(crate) fn cuda_ggml_backend_library_name() -> Option<&'static str> {
     match std::env::consts::OS {
         "windows" => Some("ggml-cuda.dll"),
         "linux" => Some("libggml-cuda.so"),
@@ -1250,51 +1220,9 @@ fn cuda_ggml_backend_library_name() -> Option<&'static str> {
     }
 }
 
-fn try_load_active_cuda_backend() -> Result<bool, LlamaRuntimeError> {
-    if !gpu_device_indices_for_backend(LlamaGpuBackend::Cuda).is_empty() {
-        return Ok(true);
-    }
-    let Some(lib_name) = cuda_ggml_backend_library_name() else {
-        return Ok(false);
-    };
-    let Some(addon_dir) = sona_core::runtime::cuda_addon::active_cuda_addon_dir() else {
-        return Ok(false);
-    };
-    let lib_path = addon_dir.join(lib_name);
-    if !lib_path.is_file() {
-        return Ok(false);
-    }
-    let c_path = std::ffi::CString::new(lib_path.to_string_lossy().as_bytes()).map_err(|e| {
-        LlamaRuntimeError::new(format!(
-            "Invalid ggml-cuda path {}: {e}",
-            lib_path.display()
-        ))
-    })?;
-
-    unsafe extern "C" {
-        fn ggml_backend_load(path: *const std::ffi::c_char) -> *mut std::ffi::c_void;
-    }
-
-    // SAFETY: `c_path` is NUL-terminated and points to an existing ggml backend shared library;
-    // `ggml.dll` is already loaded by `ensure_windows_runtime_dlls()` / `get_llama_backend()`.
-    let reg = unsafe { ggml_backend_load(c_path.as_ptr()) };
-    if reg.is_null() {
-        return Err(LlamaRuntimeError::new(format!(
-            "ggml_backend_load returned null for {}",
-            lib_path.display()
-        )));
-    }
-    if let Ok(mut guard) = LOADED_CUDA_BACKEND_REG.lock() {
-        *guard = Some(reg as usize);
-    }
-    Ok(!gpu_device_indices_for_backend(LlamaGpuBackend::Cuda).is_empty())
-}
-
-/// Ensures any active CUDA addon's `ggml-cuda` backend is registered into the live
-/// `llama.cpp` runtime without requiring a process restart.
+/// Refresh addon availability without registering CUDA until a model needs it.
 pub fn reload_cuda_backend() -> Result<bool, LlamaRuntimeError> {
-    let _backend = get_llama_backend().map_err(LlamaRuntimeError::new)?;
-    try_load_active_cuda_backend()
+    Ok(crate::runtime::refresh_cuda())
 }
 
 /// Unloads a dynamically loaded `ggml-cuda` backend registration when no cached
@@ -1317,55 +1245,24 @@ pub fn unload_cuda_backend() -> Result<bool, LlamaRuntimeError> {
         return Ok(false);
     }
 
-    let reg = LOADED_CUDA_BACKEND_REG
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.take());
-    if let Some(reg_addr) = reg {
-        unsafe extern "C" {
-            fn ggml_backend_unload(reg: *mut std::ffi::c_void);
-        }
-        unsafe {
-            ggml_backend_unload(reg_addr as *mut std::ffi::c_void);
-        }
-    }
+    crate::runtime::unload_cuda();
     Ok(true)
 }
 
-/// Returns per-backend GPU availability for the linked `llama.cpp` runtime.
+/// Returns the cached results of crash-isolated capability checks.
 pub fn gpu_backend_capabilities() -> EngineGpuBackends {
-    let Ok(backend) = get_llama_backend() else {
-        return EngineGpuBackends::default();
-    };
-    let devices = llama_cpp_2::list_llama_ggml_backend_devices();
-    let mut caps = EngineGpuBackends::default();
-    for device in &devices {
-        if !matches!(
-            device.device_type,
-            llama_cpp_2::LlamaBackendDeviceType::Gpu
-                | llama_cpp_2::LlamaBackendDeviceType::IntegratedGpu
-        ) {
-            continue;
-        }
-        if LlamaGpuBackend::Cuda.matches_ggml_backend_name(&device.backend) {
-            caps.cuda = true;
-        } else if LlamaGpuBackend::Vulkan.matches_ggml_backend_name(&device.backend) {
-            caps.vulkan = true;
-        } else if LlamaGpuBackend::Metal.matches_ggml_backend_name(&device.backend) {
-            caps.metal = true;
-        }
-    }
-    if cfg!(target_os = "macos") && backend.supports_gpu_offload() && !caps.metal {
-        caps.metal = true;
-    }
-    caps
+    crate::runtime::capabilities()
 }
 
-/// Whether the linked ggml runtime registered at least one usable GPU backend
-/// (CUDA, Metal, or Vulkan).
+/// Whether at least one GPU backend passed its capability check.
 pub fn gpu_backend_available() -> bool {
-    let caps = gpu_backend_capabilities();
-    caps.cuda || caps.vulkan || caps.metal
+    [
+        LlamaGpuBackend::Cuda,
+        LlamaGpuBackend::Metal,
+        LlamaGpuBackend::Vulkan,
+    ]
+    .into_iter()
+    .any(crate::runtime::available)
 }
 
 /// Full-offload layer count; every supported model fits comfortably in the
@@ -1397,15 +1294,6 @@ pub(crate) fn parse_gpu_offload(
     }
 }
 
-fn backend_supported_in_caps(backend: LlamaGpuBackend, caps: &EngineGpuBackends) -> bool {
-    match backend {
-        LlamaGpuBackend::Cpu => false,
-        LlamaGpuBackend::Cuda => caps.cuda,
-        LlamaGpuBackend::Metal => caps.metal,
-        LlamaGpuBackend::Vulkan => caps.vulkan,
-    }
-}
-
 fn select_auto_gpu_backend(caps: &EngineGpuBackends) -> LlamaGpuBackend {
     if caps.cuda {
         LlamaGpuBackend::Cuda
@@ -1422,24 +1310,27 @@ fn select_auto_gpu_backend(caps: &EngineGpuBackends) -> LlamaGpuBackend {
 /// Explicit requests never silently cross over to another GPU backend; if the
 /// requested backend is unavailable, they fall back to CPU (`n_gpu_layers = 0`).
 pub(crate) fn resolve_effective_gpu_target(offload: GpuOffload) -> (LlamaGpuBackend, u32, bool) {
-    let caps = gpu_backend_capabilities();
-    match offload {
-        GpuOffload::Disabled => (LlamaGpuBackend::Cpu, 0, false),
-        GpuOffload::Auto => {
-            let selected = select_auto_gpu_backend(&caps);
-            if selected.is_gpu() {
-                (selected, GPU_OFFLOAD_ALL_LAYERS, true)
-            } else {
-                (LlamaGpuBackend::Cpu, 0, false)
-            }
-        }
-        GpuOffload::Enabled(requested) => {
-            if backend_supported_in_caps(requested, &caps) {
-                (requested, GPU_OFFLOAD_ALL_LAYERS, true)
-            } else {
-                (LlamaGpuBackend::Cpu, 0, false)
-            }
-        }
+    resolve_target(offload, crate::runtime::available)
+}
+
+fn resolve_target(
+    offload: GpuOffload,
+    mut available: impl FnMut(LlamaGpuBackend) -> bool,
+) -> (LlamaGpuBackend, u32, bool) {
+    use LlamaGpuBackend::*;
+    let selected = match offload {
+        GpuOffload::Disabled => Cpu,
+        GpuOffload::Enabled(kind) if kind.is_gpu() && available(kind) => kind,
+        GpuOffload::Enabled(_) => Cpu,
+        GpuOffload::Auto => [Cuda, Metal, Vulkan]
+            .into_iter()
+            .find(|kind| available(*kind))
+            .unwrap_or(Cpu),
+    };
+    if selected.is_gpu() {
+        (selected, GPU_OFFLOAD_ALL_LAYERS, true)
+    } else {
+        (Cpu, 0, false)
     }
 }
 
@@ -1450,51 +1341,68 @@ pub fn model_params_for_backend(
     n_gpu_layers: u32,
     gpu_backend: LlamaGpuBackend,
 ) -> Result<(LlamaModelParams, LlamaGpuBackend, u32), LlamaRuntimeError> {
-    if n_gpu_layers == 0 || !gpu_backend.is_gpu() {
-        return Ok((
-            LlamaModelParams::default().with_n_gpu_layers(0),
-            LlamaGpuBackend::Cpu,
-            0,
-        ));
-    }
-
-    let indices = gpu_device_indices_for_backend(gpu_backend);
-    if indices.is_empty() {
-        // Metal on macOS may still report supports_gpu_offload without explicit device rows on older backends.
-        if gpu_backend == LlamaGpuBackend::Metal
-            && cfg!(target_os = "macos")
-            && gpu_backend_capabilities().metal
-        {
-            return Ok((
-                LlamaModelParams::default().with_n_gpu_layers(n_gpu_layers),
-                LlamaGpuBackend::Metal,
-                n_gpu_layers,
-            ));
+    if n_gpu_layers > 0 && gpu_backend.is_gpu() {
+        let params = crate::runtime::bind_devices(gpu_backend, |indices| {
+            // Reserve the final slot for the required null terminator.
+            let limit = llama_cpp_2::max_devices()
+                .min(llama_cpp_2::model::params::LLAMA_CPP_MAX_DEVICES - 1);
+            let indices = &indices[..indices.len().min(limit)];
+            LlamaModelParams::default()
+                .with_n_gpu_layers(n_gpu_layers)
+                .with_devices(indices)
+                .map_err(|error| {
+                    LlamaRuntimeError::new(format!(
+                        "Failed to bind {} devices {indices:?}: {error}",
+                        gpu_backend.as_str()
+                    ))
+                })
+        })?;
+        if let Some(params) = params {
+            return Ok((params, gpu_backend, n_gpu_layers));
         }
         log::warn!(
-            "[llama-cpp] requested backend '{}' has no registered ggml device; clamping model load to CPU",
+            "[llama-cpp] {} unavailable at model load, using CPU",
             gpu_backend.as_str()
         );
-        return Ok((
-            LlamaModelParams::default().with_n_gpu_layers(0),
-            LlamaGpuBackend::Cpu,
-            0,
-        ));
     }
-
-    let max_devs = llama_cpp_2::max_devices().clamp(1, 16);
-    let clamped = &indices[..indices.len().min(max_devs)];
+    // In the pinned wrapper an empty slice supplies a non-null, null-terminated
+    // list. A null devices pointer would ask llama.cpp to enumerate all GPUs.
     let params = LlamaModelParams::default()
-        .with_n_gpu_layers(n_gpu_layers)
-        .with_devices(clamped)
-        .map_err(|error| {
+        .with_n_gpu_layers(0)
+        .with_devices(&[])
+        .map_err(|error| LlamaRuntimeError::new(error.to_string()))?;
+    Ok((params, LlamaGpuBackend::Cpu, 0))
+}
+
+/// Load exactly the backend in the cache key. A failed GPU activation must
+/// return to the caller's CPU retry path, so the cache and inference agree.
+/// Hold a CUDA load lease before taking a model cache lock and through this call.
+pub fn load_llama_model(
+    backend: &LlamaBackend,
+    path: &Path,
+    kind: LlamaGpuBackend,
+    layers: u32,
+) -> Result<Arc<LlamaModel>, LlamaRuntimeError> {
+    let (params, actual, actual_layers) = model_params_for_backend(layers, kind)?;
+    if (actual, actual_layers) != (kind, layers) {
+        return Err(LlamaRuntimeError::new(format!(
+            "{} unavailable at model load",
+            kind.as_str()
+        )));
+    }
+    let _registry = crate::runtime::registry_read();
+    let model = Arc::new(
+        LlamaModel::load_from_file(backend, path, &params).map_err(|e| {
             LlamaRuntimeError::new(format!(
-                "Failed to bind llama.cpp model to {} device(s) {:?}: {error}",
-                gpu_backend.as_str(),
-                clamped
+                "Failed to load llama.cpp model {}: {e}",
+                path.display()
             ))
-        })?;
-    Ok((params, gpu_backend, n_gpu_layers))
+        })?,
+    );
+    if kind == LlamaGpuBackend::Cuda {
+        register_active_cuda_model(&model);
+    }
+    Ok(model)
 }
 
 /// Resolves which concrete backend ASR should use, logging a fallback warning
@@ -1505,7 +1413,7 @@ pub(crate) fn resolve_asr_gpu_offload(offload: GpuOffload) -> LlamaGpuBackend {
         && !gpu_active
     {
         log::warn!(
-            "[llama-cpp] GPU backend '{}' requested for ASR, but it is not registered; llama.cpp will fall back to CPU",
+            "[llama-cpp] GPU backend '{}' requested for ASR, but it is unavailable; llama.cpp will fall back to CPU",
             requested.as_str()
         );
     }
@@ -1556,14 +1464,18 @@ pub fn effective_llama_execution_provider(n_gpu_layers: u32) -> &'static str {
     if n_gpu_layers == 0 {
         return "cpu";
     }
-    let selected = select_auto_gpu_backend(&gpu_backend_capabilities());
+    let selected = select_auto_gpu_backend(&crate::runtime::registered_capabilities());
     effective_llama_execution_provider_for_backend(n_gpu_layers, selected)
 }
 
 /// Returns the effective GPU offload ratio, reporting `0.0` when ggml has no
 /// registered non-CPU GPU/iGPU backend.
 pub fn effective_llama_gpu_offload_ratio(n_gpu_layers: u32, model_n_layer: u32) -> f64 {
-    if n_gpu_layers > 0 && gpu_backend_available() {
+    if n_gpu_layers == 0 {
+        return 0.0;
+    }
+    let caps = crate::runtime::registered_capabilities();
+    if caps.cuda || caps.vulkan || caps.metal {
         llama_gpu_offload_ratio(n_gpu_layers, model_n_layer)
     } else {
         0.0
@@ -1632,29 +1544,10 @@ pub(crate) fn get_llama_backend() -> Result<&'static LlamaBackend, String> {
         llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
         // With `dynamic-backends`, register the best CPU variant *before*
         // `LlamaBackend::init()` so `llama_backend_init()` does not invoke
-        // `ggml_backend_load_all()` and bypass our Vulkan pre-flight/probe.
-        if let Err(error) = crate::vulkan_probe::load_dynamic_cpu_backend_if_needed() {
-            crate::vulkan_probe::record_vulkan_unavailable_reason(Some(
-                sona_core::runtime::gpu::VulkanUnavailableReason::LoadFailed,
-            ));
-            return Err(error);
-        }
-        let backend = LlamaBackend::init().map_err(|error| error.to_string())?;
-        if let Err(error) = try_load_active_cuda_backend() {
-            log::warn!("[llama-cpp] failed to load active CUDA ggml backend: {error}");
-        }
-        match crate::vulkan_probe::try_load_vulkan_backend() {
-            Ok(()) => crate::vulkan_probe::record_vulkan_unavailable_reason(None),
-            Err(reason) => {
-                log::info!(
-                    "[llama-cpp] Vulkan backend unavailable: {}",
-                    reason.summary()
-                );
-                crate::vulkan_probe::record_vulkan_unavailable_reason(Some(reason));
-            }
-        }
-        log_registered_ggml_devices(&backend);
-        Ok(backend)
+        // `ggml_backend_load_all()` and bypass isolated GPU discovery.
+        crate::backend_loader::load_dynamic_cpu_backend_if_needed()
+            .map_err(|e| format!("CPU backend initialization failed: {e}"))?;
+        LlamaBackend::init().map_err(|error| error.to_string())
     });
     result.as_ref().map_err(|error| error.clone())
 }
@@ -1695,9 +1588,7 @@ fn init_inference_with_backend(
     } else {
         0
     };
-    let (_, effective_backend, _) = model_params_for_backend(requested_layers, gpu_backend)
-        .map_err(|error| AsrPortError::new(AsrPortErrorKind::Model, error.to_string()))?;
-    let _cuda_load_guard = (effective_backend == LlamaGpuBackend::Cuda).then(begin_cuda_model_load);
+    let _cuda_load_guard = (gpu_backend == LlamaGpuBackend::Cuda).then(begin_cuda_model_load);
     let (model, effective_backend) =
         load_model(backend, model_path, gpu_backend, requested_layers)?;
     let use_gpu = effective_backend.is_gpu();
@@ -1707,6 +1598,7 @@ fn init_inference_with_backend(
         ..MtmdContextParams::default()
     };
     let mmproj = path_to_str(mmproj_path, "mmproj")?;
+    let _registry = crate::runtime::registry_read();
     let mtmd = MtmdContext::init_from_file(mmproj, &model, &mtmd_params).map_err(|error| {
         AsrPortError::new(
             AsrPortErrorKind::Model,
@@ -1762,12 +1654,7 @@ fn load_model(
             ),
         )
     })?;
-    let (params, effective_backend, effective_n_gpu_layers) =
-        model_params_for_backend(n_gpu_layers, gpu_backend)
-            .map_err(|error| AsrPortError::new(AsrPortErrorKind::Model, error.to_string()))?;
-    // Both the resolved backend and layer count participate in the key so switching
-    // between CPU, CUDA, and Vulkan never reuses a model loaded for another device.
-    let cache_key = (canonical_path, effective_backend, effective_n_gpu_layers);
+    let cache_key = (canonical_path, gpu_backend, n_gpu_layers);
     let model_entry_id = format!(
         "llama_asr:{}:{}:{}",
         cache_key.0.display(),
@@ -1783,7 +1670,7 @@ fn load_model(
     })?;
     if let Some(entry) = cache.get(&cache_key) {
         ModelMemoryRegistry::global().touch_model(&model_entry_id);
-        return Ok((Arc::clone(&entry.model), effective_backend));
+        return Ok((Arc::clone(&entry.model), gpu_backend));
     }
 
     // Evict idle models that do not match the requested cache_key before loading a new one.
@@ -1796,29 +1683,15 @@ fn load_model(
 
     let registry = ModelMemoryRegistry::global();
     let window = registry.begin_load_window();
-    let model = Arc::new(
-        LlamaModel::load_from_file(backend, &cache_key.0, &params).map_err(|error| {
-            AsrPortError::new(
-                AsrPortErrorKind::Model,
-                format!(
-                    "Failed to load llama.cpp model {}: {error}",
-                    cache_key.0.display()
-                ),
-            )
-        })?,
-    );
-    if effective_backend == LlamaGpuBackend::Cuda {
-        register_active_cuda_model(&model);
-    }
+    let model = load_llama_model(backend, &cache_key.0, gpu_backend, n_gpu_layers)
+        .map_err(|error| AsrPortError::new(AsrPortErrorKind::Model, error.to_string()))?;
     let file_size_mb = path_size_mb(&cache_key.0);
-    let gpu_offload_ratio =
-        effective_llama_gpu_offload_ratio(effective_n_gpu_layers, model.n_layer());
-    let exec_provider =
-        effective_llama_execution_provider_for_backend(effective_n_gpu_layers, effective_backend);
+    let gpu_offload_ratio = llama_gpu_offload_ratio(n_gpu_layers, model.n_layer());
+    let exec_provider = effective_llama_execution_provider_for_backend(n_gpu_layers, gpu_backend);
     log::info!(
         "[llama-cpp] loaded ASR model path={} requested_n_gpu_layers={} effective_provider={} gpu_offload_ratio={:.2}",
         cache_key.0.display(),
-        effective_n_gpu_layers,
+        n_gpu_layers,
         exec_provider,
         gpu_offload_ratio
     );
@@ -1861,7 +1734,7 @@ fn load_model(
             _memory_guard: guard,
         },
     );
-    Ok((model, effective_backend))
+    Ok((model, gpu_backend))
 }
 
 /// Prunes all idle models from the batch model cache whose strong reference count is 1.
@@ -2831,6 +2704,31 @@ mod tests {
         assert!(!sanitized.contains("admin:"));
         assert!(!sanitized.contains("secret-path"));
         assert!(!sanitized.contains("abcd1234"));
+    }
+
+    #[test]
+    fn offload_short_circuits_without_probing_unrequested_backends() {
+        use super::GpuOffload::*;
+        use super::LlamaGpuBackend::*;
+        for (request, supported, expected, calls) in [
+            (Disabled, Vulkan, Cpu, vec![]),
+            (Enabled(Vulkan), Cuda, Cpu, vec![Vulkan]),
+            (Enabled(Cuda), Cuda, Cuda, vec![Cuda]),
+            (Auto, Cuda, Cuda, vec![Cuda]),
+            (Auto, Metal, Metal, vec![Cuda, Metal]),
+            (Auto, Vulkan, Vulkan, vec![Cuda, Metal, Vulkan]),
+            (Auto, Cpu, Cpu, vec![Cuda, Metal, Vulkan]),
+        ] {
+            let mut actual = vec![];
+            let (kind, layers, enabled) = super::resolve_target(request, |k| {
+                actual.push(k);
+                k == supported
+            });
+            assert_eq!(actual, calls);
+            assert_eq!(kind, expected);
+            assert_eq!(enabled, expected.is_gpu());
+            assert_eq!(layers > 0, enabled);
+        }
     }
 
     #[test]

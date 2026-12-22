@@ -216,10 +216,14 @@ test('tauri bundle verification requires ggml-vulkan only for Vulkan-enabled Win
   const cpuResult = runVerifier({ ...process.env });
   assert.equal(cpuResult.status, 0, cpuResult.stderr || cpuResult.stdout);
 
-  // Vulkan-enabled build with the library staged: verification passes.
+  // A legacy Vulkan library without a baseline dynamic CPU backend must fail.
   const canonicalRuntimeDir = path.join(root, 'target', target, 'release');
   fs.writeFileSync(path.join(canonicalRuntimeDir, 'ggml-vulkan.dll'), 'vulkan');
   fs.writeFileSync(path.join(runtimeLibDir, 'ggml-vulkan.dll'), 'vulkan');
+  assert.notEqual(runVerifier({ ...process.env, LLAMA_ENABLE_VULKAN: '1' }).status, 0);
+  for (const dir of [canonicalRuntimeDir, runtimeLibDir]) {
+    fs.writeFileSync(path.join(dir, 'ggml-cpu-x64.dll'), 'baseline');
+  }
   const vulkanResult = runVerifier({ ...process.env, LLAMA_ENABLE_VULKAN: '1' });
   assert.equal(vulkanResult.status, 0, vulkanResult.stderr || vulkanResult.stdout);
 });
@@ -275,11 +279,15 @@ test('tauri bundle verification requires ggml-vulkan for Vulkan-enabled Linux bu
     'lib',
     'sona',
   );
+  for (const dir of [canonicalAppDir, runtimeLibDir]) {
+    fs.writeFileSync(path.join(dir, 'libggml-cpu-x64.so'), 'baseline');
+  }
   fs.writeFileSync(path.join(canonicalAppDir, 'libggml-vulkan.so'), 'vulkan');
   fs.writeFileSync(path.join(runtimeLibDir, 'libggml-vulkan.so'), 'vulkan');
   writeGeneratedBundleConfig(configPath, target, sidecarsDir, runtimeLibDir);
   const linuxConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   for (const format of ['deb', 'rpm', 'appimage']) {
+    linuxConfig.bundle.linux[format].files['./usr/lib/sona/libggml-cpu-x64.so'] = path.join(runtimeLibDir, 'libggml-cpu-x64.so');
     linuxConfig.bundle.linux[format].files['./usr/lib/sona/libggml-vulkan.so'] = path.join(
       runtimeLibDir,
       'libggml-vulkan.so',
@@ -288,6 +296,20 @@ test('tauri bundle verification requires ggml-vulkan for Vulkan-enabled Linux bu
   fs.writeFileSync(configPath, JSON.stringify(linuxConfig));
   const vulkanResult = runVerifier({ ...process.env, LLAMA_ENABLE_VULKAN: '1' });
   assert.equal(vulkanResult.status, 0, vulkanResult.stderr || vulkanResult.stdout);
+
+  const alias = 'libggml.so.0';
+  fs.writeFileSync(path.join(runtimeLibDir, alias), 'alias');
+  for (const format of ['deb', 'appimage']) {
+    linuxConfig.bundle.linux[format].files['./usr/lib/sona/' + alias] = path.join(runtimeLibDir, alias);
+  }
+  fs.writeFileSync(configPath, JSON.stringify(linuxConfig));
+  const env = { ...process.env, LLAMA_ENABLE_VULKAN: '1' };
+  assert.match(runVerifier(env).stderr, /mismatched runtime mapping/u);
+  linuxConfig.bundle.linux.rpm.files['./usr/lib/sona/' + alias] = path.join(runtimeLibDir, alias);
+  fs.writeFileSync(configPath, JSON.stringify(linuxConfig));
+  assert.match(runVerifier(env).stderr, /Missing packaged library/u);
+  fs.writeFileSync(path.join(canonicalAppDir, alias), 'alias');
+  assert.equal(runVerifier(env).status, 0);
 });
 
 test('tauri bundle verification requires ggml-metal for Metal-enabled macOS builds', () => {
@@ -324,11 +346,11 @@ test('tauri bundle verification requires ggml-metal for Metal-enabled macOS buil
   const cpuResult = runVerifier({ ...process.env });
   assert.equal(cpuResult.status, 0, cpuResult.stderr || cpuResult.stdout);
 
-  // Metal-enabled build without libggml-metal.dylib must fail verification
+  // Metal-enabled build without libggml-metal.so must fail verification
   const missingMetalResult = runVerifier({ ...process.env, LLAMA_ENABLE_METAL: '1' });
   assert.notEqual(missingMetalResult.status, 0);
 
-  // Metal-enabled build with libggml-metal.dylib staged
+  // Metal-enabled build with libggml-metal.so staged
   const frameworksDir = path.join(
     root,
     'target',
@@ -340,13 +362,13 @@ test('tauri bundle verification requires ggml-metal for Metal-enabled macOS buil
     'Contents',
     'Frameworks',
   );
-  fs.writeFileSync(path.join(frameworksDir, 'libggml-metal.dylib'), 'metal');
-  fs.writeFileSync(path.join(runtimeLibDir, 'libggml-metal.dylib'), 'metal');
+  fs.writeFileSync(path.join(frameworksDir, 'libggml-metal.so'), 'metal');
+  fs.writeFileSync(path.join(runtimeLibDir, 'libggml-metal.so'), 'metal');
   writeGeneratedBundleConfig(configPath, target, sidecarsDir, runtimeLibDir);
   const macConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  macConfig.bundle.macOS.files['Frameworks/libggml-metal.dylib'] = path.join(
+  macConfig.bundle.macOS.files['Frameworks/libggml-metal.so'] = path.join(
     runtimeLibDir,
-    'libggml-metal.dylib',
+    'libggml-metal.so',
   );
   fs.writeFileSync(configPath, JSON.stringify(macConfig));
   const metalResult = runVerifier({ ...process.env, LLAMA_ENABLE_METAL: '1' });
