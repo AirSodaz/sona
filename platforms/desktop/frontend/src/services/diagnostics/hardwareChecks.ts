@@ -144,7 +144,6 @@ export function buildHardwareChecks(
         vulkanRelevant && vulkanReason && vulkanReason !== 'not_compiled'
           ? formatVulkanUnavailableReason(t, vulkanReason)
           : null;
-      const unavailableMeta = vulkanDetail ? `${gpuMeta} · Vulkan: ${vulkanDetail}` : gpuMeta;
 
       if (explicitGpuRequested) {
         const defaultMsg =
@@ -161,7 +160,7 @@ export function buildHardwareChecks(
             'warning',
             `${baseDescription} (${vulkanDetail})`,
             openModelSettingsAction(t),
-            unavailableMeta
+            gpuMeta
           );
         }
         return check(
@@ -170,7 +169,7 @@ export function buildHardwareChecks(
           'warning',
           baseDescription,
           openModelSettingsAction(t),
-          unavailableMeta
+          gpuMeta
         );
       }
 
@@ -190,7 +189,7 @@ export function buildHardwareChecks(
               'No compatible GPU backend detected; Sona will run inference on CPU.'
             ),
         undefined,
-        unavailableMeta
+        gpuMeta
       );
     }
 

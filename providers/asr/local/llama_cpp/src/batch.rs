@@ -1633,7 +1633,12 @@ pub(crate) fn get_llama_backend() -> Result<&'static LlamaBackend, String> {
         // With `dynamic-backends`, register the best CPU variant *before*
         // `LlamaBackend::init()` so `llama_backend_init()` does not invoke
         // `ggml_backend_load_all()` and bypass our Vulkan pre-flight/probe.
-        crate::vulkan_probe::load_dynamic_cpu_backend_if_needed()?;
+        if let Err(error) = crate::vulkan_probe::load_dynamic_cpu_backend_if_needed() {
+            crate::vulkan_probe::record_vulkan_unavailable_reason(Some(
+                sona_core::runtime::gpu::VulkanUnavailableReason::LoadFailed,
+            ));
+            return Err(error);
+        }
         let backend = LlamaBackend::init().map_err(|error| error.to_string())?;
         if let Err(error) = try_load_active_cuda_backend() {
             log::warn!("[llama-cpp] failed to load active CUDA ggml backend: {error}");

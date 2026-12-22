@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+#[cfg(not(target_os = "windows"))]
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,8 @@ const VULKAN_PROBE_CHILD_ENV: &str = "SONA_INTERNAL_PROBE_VULKAN_LIB";
 const VULKAN_PROBE_OK_MARKER: &str = "SONA_VULKAN_PROBE_OK";
 const PROBE_EXIT_LOAD_FAILED: u8 = 20;
 const PROBE_EXIT_NO_DEVICE: u8 = 21;
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const PROBE_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(15);
 const MAX_PROBE_STDERR_BYTES: usize = 64 * 1024;
 /// Matches `GGML_BACKEND_API_VERSION` in pinned `llama-cpp-sys-2 = "=0.1.161"`.
@@ -27,6 +29,7 @@ static SUBPROCESS_PROBE_ENABLED: AtomicBool = AtomicBool::new(false);
 static VULKAN_UNAVAILABLE_REASON: OnceLock<Option<VulkanUnavailableReason>> = OnceLock::new();
 
 unsafe extern "C" {
+    #[cfg(not(target_os = "windows"))]
     fn ggml_backend_load(path: *const std::ffi::c_char) -> *mut std::ffi::c_void;
     #[cfg(target_os = "windows")]
     fn ggml_backend_register(reg: *mut std::ffi::c_void);
@@ -286,18 +289,12 @@ fn has_registered_vulkan_gpu_device() -> bool {
 
 fn load_ggml_backend_file(path: &Path) -> Option<*mut std::ffi::c_void> {
     #[cfg(target_os = "windows")]
-    let _guard = WindowsErrorDialogGuard::suppress_critical_errors();
-
-    #[cfg(target_os = "windows")]
     {
-        if let Some(ascii_path) = resolve_windows_ascii_path_for_ggml(path)
-            && let Ok(c_path) = CString::new(ascii_path.as_bytes())
-        {
-            let reg = unsafe { ggml_backend_load(c_path.as_ptr()) };
-            if !reg.is_null() {
-                return Some(reg);
-            }
-        }
+        let _guard = WindowsErrorDialogGuard::suppress_critical_errors();
+        // Always load via UTF-16 `LoadLibraryExW` + `ggml_backend_register` directly
+        // on Windows: it avoids `ggml_backend_load(const char*)`'s ANSI code-page
+        // path decoding, searches the backend's own directory for sibling DLLs, and
+        // ensures `ggml_backend_init()` is never executed twice on failure.
         load_ggml_backend_via_wide_api(path)
     }
 
@@ -309,51 +306,9 @@ fn load_ggml_backend_file(path: &Path) -> Option<*mut std::ffi::c_void> {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn resolve_windows_ascii_path_for_ggml(path: &Path) -> Option<String> {
-    if let Some(s) = path.to_str()
-        && s.is_ascii()
-    {
-        return Some(s.to_owned());
-    }
-    windows_short_path_ascii(path)
-}
-
-#[cfg(target_os = "windows")]
-fn windows_short_path_ascii(path: &Path) -> Option<String> {
-    use std::os::windows::ffi::OsStrExt;
-
-    unsafe extern "system" {
-        fn GetShortPathNameW(
-            lpszLongPath: *const u16,
-            lpszShortPath: *mut u16,
-            cchBuffer: u32,
-        ) -> u32;
-    }
-
-    let wide: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let required = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
-    if required == 0 {
-        return None;
-    }
-    let mut buffer = vec![0u16; required as usize];
-    let written = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), required) };
-    if written == 0 || written >= required {
-        return None;
-    }
-    buffer.truncate(written as usize);
-    let short = String::from_utf16(&buffer).ok()?;
-    short.is_ascii().then_some(short)
-}
-
 /// Loads a ggml backend DLL via UTF-16 `LoadLibraryExW` and registers it with
 /// `ggml_backend_register`, bypassing `ggml_backend_load(const char*)`'s ANSI
-/// code-page path decoding on Windows when the install path contains non-ASCII
-/// characters and 8.3 short paths are unavailable.
+/// code-page path decoding on Windows.
 #[cfg(target_os = "windows")]
 fn load_ggml_backend_via_wide_api(path: &Path) -> Option<*mut std::ffi::c_void> {
     use std::os::windows::ffi::OsStrExt;
@@ -505,7 +460,11 @@ fn probe_vulkan_in_subprocess(vulkan_lib_path: &Path) -> Result<(), VulkanUnavai
     wait_for_probe_child(child, PROBE_TIMEOUT)
 }
 
-fn read_stdout_for_marker(reader: impl Read, marker: &str) -> bool {
+fn read_stdout_for_marker_notify(
+    reader: impl Read,
+    marker: &str,
+    on_found: &std::sync::mpsc::Sender<bool>,
+) -> bool {
     let mut buf_reader = BufReader::new(reader);
     let mut line_buf = Vec::new();
     let mut found = false;
@@ -516,12 +475,22 @@ fn read_stdout_for_marker(reader: impl Read, marker: &str) -> bool {
             Ok(_) => {
                 if !found && String::from_utf8_lossy(&line_buf).trim() == marker {
                     found = true;
+                    let _ = on_found.send(true);
                 }
             }
             Err(_) => break,
         }
     }
+    if !found {
+        let _ = on_found.send(false);
+    }
     found
+}
+
+#[cfg(test)]
+fn read_stdout_for_marker(reader: impl Read, marker: &str) -> bool {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    read_stdout_for_marker_notify(reader, marker, &tx)
 }
 
 fn read_stderr_bounded(mut reader: impl Read, max_bytes: usize) -> String {
@@ -542,32 +511,57 @@ fn read_stderr_bounded(mut reader: impl Read, max_bytes: usize) -> String {
     String::from_utf8_lossy(&captured).into_owned()
 }
 
+fn wait_for_probe_pipes(
+    stdout_rx: Option<std::sync::mpsc::Receiver<bool>>,
+    stderr_rx: Option<std::sync::mpsc::Receiver<String>>,
+    drain_timeout: Duration,
+) -> (bool, String) {
+    let deadline = Instant::now() + drain_timeout;
+    let marker_seen = stdout_rx
+        .and_then(|rx| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            rx.recv_timeout(remaining).ok()
+        })
+        .unwrap_or(false);
+    let stderr = stderr_rx
+        .and_then(|rx| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            rx.recv_timeout(remaining).ok()
+        })
+        .unwrap_or_default();
+    (marker_seen, stderr)
+}
+
 fn wait_for_probe_child(
     mut child: Child,
     timeout: Duration,
 ) -> Result<(), VulkanUnavailableReason> {
     // Drain stdout and stderr concurrently while waiting so verbose ggml or
     // Vulkan driver output cannot fill the OS pipe buffer and deadlock the probe.
-    let stdout_handle = child.stdout.take().map(|stdout| {
-        std::thread::spawn(move || read_stdout_for_marker(stdout, VULKAN_PROBE_OK_MARKER))
+    // Deliver results over bounded-wait channels instead of unconditional `join()`
+    // so a grandchild/driver helper inheriting pipe handles cannot hang startup.
+    let stdout_rx = child.stdout.take().map(|stdout| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = read_stdout_for_marker_notify(stdout, VULKAN_PROBE_OK_MARKER, &tx);
+        });
+        rx
     });
-    let stderr_handle = child.stderr.take().map(|stderr| {
-        std::thread::spawn(move || read_stderr_bounded(stderr, MAX_PROBE_STDERR_BYTES))
+    let stderr_rx = child.stderr.take().map(|stderr| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let captured = read_stderr_bounded(stderr, MAX_PROBE_STDERR_BYTES);
+            let _ = tx.send(captured);
+        });
+        rx
     });
-
-    let join_readers = || {
-        let marker_seen = stdout_handle.and_then(|h| h.join().ok()).unwrap_or(false);
-        let stderr = stderr_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-        (marker_seen, stderr)
-    };
 
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let (marker_seen, stderr) = join_readers();
+                let (marker_seen, stderr) =
+                    wait_for_probe_pipes(stdout_rx, stderr_rx, PROBE_PIPE_DRAIN_TIMEOUT);
                 let outcome = interpret_probe_child_result(status.code(), marker_seen);
                 if let Err(reason) = outcome {
                     log::warn!(
@@ -582,7 +576,7 @@ fn wait_for_probe_child(
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = join_readers();
+                    let _ = wait_for_probe_pipes(stdout_rx, stderr_rx, PROBE_PIPE_DRAIN_TIMEOUT);
                     log::warn!(
                         "[llama-cpp] Vulkan subprocess probe timed out after {}ms",
                         timeout.as_millis()
@@ -594,7 +588,7 @@ fn wait_for_probe_child(
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = join_readers();
+                let _ = wait_for_probe_pipes(stdout_rx, stderr_rx, PROBE_PIPE_DRAIN_TIMEOUT);
                 log::warn!("[llama-cpp] error waiting on Vulkan probe subprocess: {error}");
                 return Err(VulkanUnavailableReason::ProbeCrashed);
             }
@@ -1167,6 +1161,18 @@ mod tests {
         let noisy = vec![b'e'; MAX_PROBE_STDERR_BYTES + 16_384];
         let captured = read_stderr_bounded(noisy.as_slice(), MAX_PROBE_STDERR_BYTES);
         assert_eq!(captured.len(), MAX_PROBE_STDERR_BYTES);
+    }
+
+    #[test]
+    fn probe_pipe_wait_times_out_when_pipe_stays_open() {
+        let (_stdout_tx, stdout_rx) = std::sync::mpsc::channel::<bool>();
+        let (_stderr_tx, stderr_rx) = std::sync::mpsc::channel::<String>();
+        let start = Instant::now();
+        let (marker_seen, stderr) =
+            wait_for_probe_pipes(Some(stdout_rx), Some(stderr_rx), Duration::from_millis(50));
+        assert!(!marker_seen);
+        assert!(stderr.is_empty());
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

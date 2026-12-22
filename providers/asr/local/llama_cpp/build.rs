@@ -277,8 +277,13 @@ fn is_cpu_variant_lib(file_name: &str, target_os: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     match target_os {
         "windows" => lower.starts_with("ggml-cpu-") && lower.ends_with(".dll"),
-        "macos" => lower.starts_with("libggml-cpu-") && lower.contains(".dylib"),
-        _ => lower.starts_with("libggml-cpu-") && lower.contains(".so"),
+        "macos" => {
+            lower.starts_with("libggml-cpu-")
+                && (lower.ends_with(".dylib") || lower.contains(".dylib."))
+        }
+        _ => {
+            lower.starts_with("libggml-cpu-") && (lower.ends_with(".so") || lower.contains(".so."))
+        }
     }
 }
 
@@ -311,13 +316,13 @@ fn copy_llama_runtime_libs(
                 continue;
             };
             let stale_vulkan =
-                !src_has_vulkan && is_gpu_backend_lib(file_name, target_os, "ggml-vulkan");
+                !src_has_vulkan && is_base_backend_lib(file_name, target_os, "ggml-vulkan");
             let stale_metal =
-                !src_has_metal && is_gpu_backend_lib(file_name, target_os, "ggml-metal");
+                !src_has_metal && is_base_backend_lib(file_name, target_os, "ggml-metal");
             let stale_cpu_variant =
                 !src_has_cpu_variants && is_cpu_variant_lib(file_name, target_os);
             let stale_single_cpu =
-                src_has_cpu_variants && is_gpu_backend_lib(file_name, target_os, "ggml-cpu");
+                src_has_cpu_variants && is_base_backend_lib(file_name, target_os, "ggml-cpu");
             if stale_vulkan || stale_metal || stale_cpu_variant || stale_single_cpu {
                 let _ = fs::remove_file(&path);
             }
@@ -335,6 +340,7 @@ fn copy_llama_runtime_libs(
         dirs_to_copy.push(backends);
     }
 
+    let mut candidate_files: Vec<(PathBuf, String)> = Vec::new();
     for dir in dirs_to_copy {
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
@@ -350,24 +356,83 @@ fn copy_llama_runtime_libs(
             if !is_llama_runtime_lib(file_name, target_os) {
                 continue;
             }
-            let dst = dst_dir.join(file_name);
-            if backend_switched || should_copy(&path, &dst) {
-                // Unlink before copying so hard links created by llama-cpp-sys-2 are
-                // never truncated and overwritten in place.
+            let file_name = file_name.to_owned();
+            candidate_files.push((path, file_name));
+        }
+    }
+
+    #[cfg(unix)]
+    let staged_names: std::collections::HashSet<&str> = candidate_files
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect();
+
+    for (path, file_name) in &candidate_files {
+        let dst = dst_dir.join(file_name);
+        #[cfg(unix)]
+        if let Some(link_target) = same_dir_symlink_target(path, file_name, &staged_names) {
+            let already_linked = fs::symlink_metadata(&dst)
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+                && fs::read_link(&dst).is_ok_and(|existing| existing == link_target);
+            if backend_switched || !already_linked {
                 let _ = fs::remove_file(&dst);
-                let _ = fs::copy(&path, &dst);
+                let _ = std::os::unix::fs::symlink(&link_target, &dst);
             }
+            continue;
+        }
+        if backend_switched || should_copy(path, &dst) {
+            // Unlink before copying so hard links created by llama-cpp-sys-2 are
+            // never truncated and overwritten in place.
+            let _ = fs::remove_file(&dst);
+            let _ = fs::copy(path, &dst);
         }
     }
 }
 
-fn is_gpu_backend_lib(file_name: &str, target_os: &str, prefix: &str) -> bool {
+#[cfg(unix)]
+fn same_dir_symlink_target(
+    path: &Path,
+    file_name: &str,
+    staged_names: &std::collections::HashSet<&str>,
+) -> Option<PathBuf> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let link_target = fs::read_link(path).ok()?;
+    let target_name = link_target.to_str()?;
+    if Path::new(target_name).file_name().and_then(|n| n.to_str()) == Some(target_name)
+        && target_name != file_name
+        && staged_names.contains(target_name)
+    {
+        Some(link_target)
+    } else {
+        None
+    }
+}
+
+fn is_version_suffix(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+fn is_base_backend_lib(file_name: &str, target_os: &str, prefix: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     let lib_prefix = format!("lib{prefix}");
     match target_os {
         "windows" => lower == format!("{prefix}.dll") || lower == format!("{lib_prefix}.dll"),
-        "macos" => lower.starts_with(&lib_prefix) && lower.contains(".dylib"),
-        _ => lower.starts_with(&lib_prefix) && lower.contains(".so"),
+        "macos" => {
+            lower == format!("{lib_prefix}.dylib")
+                || lower
+                    .strip_prefix(&format!("{lib_prefix}."))
+                    .and_then(|rest| rest.strip_suffix(".dylib"))
+                    .is_some_and(is_version_suffix)
+        }
+        _ => {
+            lower == format!("{lib_prefix}.so")
+                || lower
+                    .strip_prefix(&format!("{lib_prefix}.so."))
+                    .is_some_and(is_version_suffix)
+        }
     }
 }
 

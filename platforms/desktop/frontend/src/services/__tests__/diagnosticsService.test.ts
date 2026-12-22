@@ -885,6 +885,7 @@ describe('diagnosticsService', () => {
     expect(explicitGpuCheck?.status).toBe('warning');
     expect(explicitGpuCheck?.description).toContain('Vulkan 1.2+');
     expect(explicitGpuCheck?.description).toContain('fall back to CPU');
+    expect(explicitGpuCheck?.meta).not.toContain('Vulkan:');
 
     mocks.invoke.mockResolvedValueOnce({
       ...base,
@@ -941,6 +942,6 @@ describe('diagnosticsService', () => {
       ?.checks.find((item) => item.id === 'gpu-acceleration');
     expect(autoGpuCheck?.status).toBe('info');
     expect(autoGpuCheck?.description).toContain('crashed');
-    expect(autoGpuCheck?.meta).toContain('Vulkan:');
+    expect(autoGpuCheck?.meta).not.toContain('Vulkan:');
   });
 });
