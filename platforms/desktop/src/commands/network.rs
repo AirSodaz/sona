@@ -1,19 +1,20 @@
-use futures_util::StreamExt;
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::State;
 use tauri_plugin_updater::UpdaterExt;
 
 use sona_core::network::{
     GitHubMirrorStrategy, MirrorPreferences, NetworkProxyConfig, ResolvedProxyPlan,
-    env_proxy_url_for_reqwest, resolve_download_candidates, sanitize_proxy_error_text,
-    should_bypass_url,
+    detect_download_source, env_proxy_url_for_reqwest, resolve_download_candidates,
+    sanitize_proxy_error_text, should_bypass_url,
 };
 use sona_core::runtime::app_update::{
     DEFAULT_UPDATER_PUBKEY, UpdateChannel, updater_endpoint_for_channel,
 };
-use sona_core::runtime::logging::redacted_endpoint;
-use sona_model_downloads::{DownloadClient, verify_update_signature};
+use sona_model_downloads::{
+    DownloadClient, download_bytes_from_candidates, reorder_candidates_for_preferences,
+    verify_update_signature,
+};
 
 use crate::platform::network::{
     NetworkStatusSnapshot, ProxyTestResult, detect_metered_network,
@@ -131,15 +132,20 @@ pub async fn check_app_update_with_network(
 
     let channel = current_update_channel()?;
     let base_endpoint = updater_endpoint_for_channel(channel);
-    let candidate_urls: Vec<reqwest::Url> =
-        resolve_download_candidates(base_endpoint, &mirror_prefs, None)
-            .into_iter()
-            .filter_map(|raw| reqwest::Url::parse(&raw).ok())
-            .collect();
+    let raw_candidates = resolve_download_candidates(base_endpoint, &mirror_prefs, None);
+    let ordered_candidates = reorder_candidates_for_preferences(
+        detect_download_source(base_endpoint),
+        &mirror_prefs,
+        &raw_candidates,
+    );
+    let candidate_urls: Vec<reqwest::Url> = ordered_candidates
+        .into_iter()
+        .filter_map(|raw| reqwest::Url::parse(&raw).ok())
+        .collect();
 
     let mut builder = app
         .updater_builder()
-        .timeout(std::time::Duration::from_secs(30));
+        .timeout(std::time::Duration::from_secs(12));
     if !candidate_urls.is_empty() {
         builder = builder
             .endpoints(candidate_urls.clone())
@@ -237,108 +243,28 @@ pub async fn download_and_install_app_update(
         resolve_updater_network_options(&services, github_mirror, github_custom_mirror_url, proxy);
 
     let candidates = resolve_download_candidates(update.download_url.as_str(), &mirror_prefs, None);
+    let source = detect_download_source(update.download_url.as_str());
     let client = DownloadClient::from_proxy_config(&proxy_cfg)
         .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
 
-    let mut last_error: Option<String> = None;
-    let mut verified_bytes: Option<Vec<u8>> = None;
-    const MAX_ATTEMPTS_PER_CANDIDATE: usize = 3;
-
-    'candidates: for candidate in &candidates {
-        let safe_candidate = redacted_endpoint(candidate);
-        for attempt in 1..=MAX_ATTEMPTS_PER_CANDIDATE {
-            let response = match client.http_client().get(candidate).send().await {
-                Ok(resp) => resp,
-                Err(err) => {
-                    last_error = Some(sanitize_proxy_error_text(
-                        &err.without_url().to_string(),
-                        &proxy_cfg,
-                    ));
-                    if attempt < MAX_ATTEMPTS_PER_CANDIDATE {
-                        tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                            .await;
-                    }
-                    continue;
-                }
-            };
-
-            if !response.status().is_success() {
-                last_error = Some(format!("HTTP {} from {safe_candidate}", response.status()));
-                if (response.status().is_server_error()
-                    || response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS)
-                    && attempt < MAX_ATTEMPTS_PER_CANDIDATE
-                {
-                    tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                        .await;
-                    continue;
-                }
-                continue 'candidates;
-            }
-
-            let content_length = response.content_length();
-            if let Some(len) = content_length
-                && len > MAX_UPDATE_PACKAGE_BYTES as u64
-            {
-                last_error = Some(format!(
-                    "Update package from {safe_candidate} exceeds maximum size ({len} bytes)"
-                ));
-                continue 'candidates;
-            }
+    let bytes = download_bytes_from_candidates(
+        &client,
+        source,
+        &mirror_prefs,
+        &candidates,
+        MAX_UPDATE_PACKAGE_BYTES,
+        MAX_UPDATE_PREALLOC_BYTES,
+        Arc::new(tokio::sync::Notify::new()),
+        |content_length| {
             let _ = on_event.send(AppUpdateDownloadEvent::Started { content_length });
-
-            let prealloc = content_length
-                .and_then(|len| usize::try_from(len).ok())
-                .map_or(0, |len| len.min(MAX_UPDATE_PREALLOC_BYTES));
-            let mut buffer = Vec::with_capacity(prealloc);
-            let mut stream = response.bytes_stream();
-            let mut stream_err = None;
-            while let Some(chunk) = stream.next().await {
-                match chunk {
-                    Ok(bytes) => {
-                        let len = bytes.len();
-                        if buffer.len().saturating_add(len) > MAX_UPDATE_PACKAGE_BYTES {
-                            stream_err = Some(format!(
-                                "Update package from {safe_candidate} exceeded maximum allowed size"
-                            ));
-                            break;
-                        }
-                        buffer.extend_from_slice(&bytes);
-                        let _ =
-                            on_event.send(AppUpdateDownloadEvent::Progress { chunk_length: len });
-                    }
-                    Err(err) => {
-                        stream_err = Some(sanitize_proxy_error_text(
-                            &err.without_url().to_string(),
-                            &proxy_cfg,
-                        ));
-                        break;
-                    }
-                }
-            }
-            if let Some(err) = stream_err {
-                last_error = Some(err);
-                if attempt < MAX_ATTEMPTS_PER_CANDIDATE {
-                    tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64))
-                        .await;
-                }
-                continue;
-            }
-
-            if let Err(err) =
-                verify_update_signature(&buffer, &update.signature, DEFAULT_UPDATER_PUBKEY)
-            {
-                last_error = Some(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
-                continue 'candidates;
-            }
-
-            verified_bytes = Some(buffer);
-            break 'candidates;
-        }
-    }
-
-    let bytes = verified_bytes.ok_or_else(|| {
-        last_error.unwrap_or_else(|| "Failed to download update package".to_string())
-    })?;
+        },
+        |chunk_length| {
+            let _ = on_event.send(AppUpdateDownloadEvent::Progress { chunk_length });
+        },
+        |buffer| verify_update_signature(buffer, &update.signature, DEFAULT_UPDATER_PUBKEY),
+    )
+    .await
+    .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
 
     let _ = on_event.send(AppUpdateDownloadEvent::Finished);
     update.install(&bytes).map_err(|e| e.to_string())

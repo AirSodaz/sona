@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 const MAX_REDIRECTS: usize = 5;
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_TOTAL_STREAM_RESUMES: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DownloadFileOperation {
@@ -233,6 +234,10 @@ impl DownloadClient {
     pub fn http_client(&self) -> &reqwest::Client {
         &self.client
     }
+
+    pub(crate) fn proxy_config(&self) -> &NetworkProxyConfig {
+        &self.proxy
+    }
 }
 
 /// Applies Sona's unified [`NetworkProxyConfig`] to a `reqwest::ClientBuilder`.
@@ -388,6 +393,7 @@ pub async fn download_file(
 
     let max_retries = 3;
     let mut attempt = 0;
+    let mut total_stream_resumes = 0usize;
 
     loop {
         // Read the current on-disk size from the already-open handle so we
@@ -514,8 +520,12 @@ pub async fn download_file(
             if downloaded > current_size {
                 attempt = 0;
             }
-            if attempt < max_retries && matches!(e, DownloadError::Network(_)) {
+            if attempt < max_retries
+                && total_stream_resumes < MAX_TOTAL_STREAM_RESUMES
+                && matches!(e, DownloadError::Network(_))
+            {
                 attempt += 1;
+                total_stream_resumes += 1;
                 tokio::select! {
                     biased;
                     _ = notify.notified() => {
@@ -537,7 +547,9 @@ pub async fn download_file(
 ///
 /// Failing early here — before any network activity — means a competing
 /// download (e.g. the GUI) is detected without wasting a TCP connection.
-async fn open_and_lock_download_file(temp_path: &Path) -> Result<tokio::fs::File, DownloadError> {
+pub(crate) async fn open_and_lock_download_file(
+    temp_path: &Path,
+) -> Result<tokio::fs::File, DownloadError> {
     if let Some(parent) = temp_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }

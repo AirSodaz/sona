@@ -3,10 +3,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::downloads::{
-    DownloadClient, DownloadError, DownloadFileOperation, publish_download_file,
-    remove_download_file, sha256_file, temporary_download_path, verify_download_file,
+    DownloadClient, DownloadError, DownloadFileOperation, publish_download_file, sha256_file,
+    temporary_download_path, verify_download_file,
 };
-use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
+use crate::failover::download_file_from_candidates;
+use crate::mirror::{
+    DownloadMirror, DownloadSource, MirrorPreferences, detect_download_source,
+    download_candidates_for_preferences,
+};
 use sona_core::models::downloads::{ResolvedModelDownload, resolve_model_download};
 use sona_core::models::mirrors::modelscope_mirror_url;
 use sona_core::network::NetworkProxyConfig;
@@ -319,6 +323,7 @@ where
         ));
     };
     let primary_url = primary_artifact.url.clone();
+    let source = detect_download_source(&primary_url);
     let expected_sha = primary_artifact.sha256.clone();
     let temp_download_path = temporary_download_path(&resolved.download_path);
     let alternate_url = modelscope_mirror_url(&resolved.model.id, &primary_artifact.filename);
@@ -329,6 +334,8 @@ where
     let verifying_progress = progress.clone();
     download_from_candidates_with_guard(
         &client,
+        source,
+        mirror_prefs,
         &candidates,
         &temp_download_path,
         expected_sha.as_deref(),
@@ -383,85 +390,36 @@ where
     Ok(resolved.install_path.clone())
 }
 
-fn download_source_sidecar_path(temp_path: &Path) -> PathBuf {
-    let mut s = temp_path.as_os_str().to_os_string();
-    s.push(".source");
-    PathBuf::from(s)
-}
-
-async fn prepare_temp_download_for_candidate(temp_path: &Path, candidate_url: &str) {
-    let sidecar = download_source_sidecar_path(temp_path);
-    let previous = tokio::fs::read_to_string(&sidecar).await.ok();
-    let matches_previous = previous
-        .as_deref()
-        .is_some_and(|stored| stored.trim() == candidate_url);
-    if !matches_previous && tokio::fs::try_exists(temp_path).await.unwrap_or(false) {
-        // Never resume a partial file across different mirror/origin sources.
-        let _ = tokio::fs::remove_file(temp_path).await;
-    }
-    if let Some(parent) = sidecar.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
-    }
-    let _ = tokio::fs::write(&sidecar, candidate_url).await;
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn download_from_candidates_with_guard(
     client: &DownloadClient,
+    source: DownloadSource,
+    mirror_prefs: &MirrorPreferences,
     candidates: &[String],
     temp_path: &Path,
     expected_sha256: Option<&str>,
     cancel: Arc<tokio::sync::Notify>,
     on_bytes: impl FnMut(u64, u64) + Send + 'static,
-    mut on_verifying: impl FnMut() + Send,
+    on_verifying: impl FnMut() + Send,
 ) -> Result<(), DownloadError> {
-    let mut download_error = None;
-    let progress_cb = Arc::new(Mutex::new(on_bytes));
-    for candidate_url in candidates {
-        prepare_temp_download_for_candidate(temp_path, candidate_url).await;
-        let cb_clone = Arc::clone(&progress_cb);
-        let result = client
-            .download_file(
-                candidate_url,
-                temp_path,
-                cancel.clone(),
-                Some(Box::new(move |downloaded_bytes, total_bytes| {
-                    if let Ok(mut guard) = cb_clone.lock() {
-                        guard(downloaded_bytes, total_bytes);
-                    }
-                })),
-            )
-            .await;
-        match result {
-            Ok(()) => {
-                on_verifying();
-                match verify_download_file(temp_path, expected_sha256).await {
-                    Ok(()) => {
-                        download_error = None;
-                        break;
-                    }
-                    Err(error @ DownloadError::HashMismatch { .. }) => {
-                        log::warn!(
-                            "[ModelDownload] Hash mismatch from {}, trying next candidate",
-                            sona_core::runtime::logging::redacted_endpoint(candidate_url)
-                        );
-                        remove_download_file(temp_path).await;
-                        download_error = Some(error);
-                    }
-                    Err(error) => {
-                        remove_download_file(temp_path).await;
-                        return Err(error);
-                    }
-                }
-            }
-            Err(DownloadError::Cancelled) => return Err(DownloadError::Cancelled),
-            Err(error) => download_error = Some(error),
-        }
-    }
-    if let Some(error) = download_error {
-        return Err(error);
-    }
-    let _ = tokio::fs::remove_file(download_source_sidecar_path(temp_path)).await;
-    Ok(())
+    let expected_sha_owned = expected_sha256.map(ToString::to_string);
+    download_file_from_candidates(
+        client,
+        source,
+        mirror_prefs,
+        candidates,
+        temp_path,
+        cancel,
+        on_bytes,
+        on_verifying,
+        |path| {
+            let path = path.to_path_buf();
+            let sha = expected_sha_owned.clone();
+            async move { verify_download_file(&path, sha.as_deref()).await }
+        },
+    )
+    .await
+    .map(|_| ())
 }
 
 async fn download_multi_file_model<F>(
@@ -518,12 +476,15 @@ where
         let temp_path = temporary_download_path(&staged_path);
         let completed_before_artifact = completed_bytes;
         let alternate_url = modelscope_mirror_url(&resolved.model.id, &artifact.filename);
+        let source = detect_download_source(&artifact.url);
         let candidates =
             download_candidates_for_preferences(&artifact.url, mirror_prefs, alternate_url);
         let artifact_progress = progress.clone();
         let verifying_progress = progress.clone();
         download_from_candidates_with_guard(
             &client,
+            source,
+            mirror_prefs,
             &candidates,
             &temp_path,
             artifact.sha256.as_deref(),
@@ -1034,6 +995,8 @@ mod tests {
         let verifying_calls_cb = Arc::clone(&verifying_calls);
         download_from_candidates_with_guard(
             &client,
+            DownloadSource::Other,
+            &MirrorPreferences::default(),
             &candidates,
             &temp_path,
             Some(&expected_sha),
@@ -1050,7 +1013,7 @@ mod tests {
         assert_eq!(good_hits.load(Ordering::SeqCst), 1);
         assert_eq!(verifying_calls.load(Ordering::SeqCst), 2);
         assert_eq!(std::fs::read(&temp_path).unwrap(), expected_body);
-        assert!(!download_source_sidecar_path(&temp_path).exists());
+        assert!(!crate::failover::download_source_sidecar_path(&temp_path).exists());
     }
 
     #[tokio::test]
@@ -1077,6 +1040,8 @@ mod tests {
 
         let err = download_from_candidates_with_guard(
             &client,
+            DownloadSource::Other,
+            &MirrorPreferences::default(),
             &candidates,
             &temp_path,
             Some(&"0".repeat(64)),
@@ -1089,6 +1054,6 @@ mod tests {
 
         assert!(matches!(err, DownloadError::HashMismatch { .. }));
         assert!(!temp_path.exists());
-        assert!(!download_source_sidecar_path(&temp_path).exists());
+        assert!(!crate::failover::download_source_sidecar_path(&temp_path).exists());
     }
 }

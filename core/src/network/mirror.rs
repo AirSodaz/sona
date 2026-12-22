@@ -8,7 +8,7 @@ pub const HF_MIRROR_ORIGIN: &str = "https://hf-mirror.com";
 pub const HUGGINGFACE_ORIGIN: &str = "https://huggingface.co";
 
 /// Host family a download URL belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DownloadSource {
     GitHub,
     HuggingFace,
