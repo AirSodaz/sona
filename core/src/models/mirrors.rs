@@ -7,8 +7,9 @@ const MODEL_MIRRORS_JSON: &str = include_str!("model-mirrors.json");
 
 /// Alternate distribution URLs for preset artifacts, keyed by model id and
 /// artifact filename. Populated for models whose primary host (GitHub,
-/// HuggingFace) is unreachable for some users; ModelScope serves as the
-/// last-resort candidate during downloads.
+/// HuggingFace) is unreachable for some users; these URLs are appended to the
+/// download candidate chain, with priority varying by mirror strategy (e.g.
+/// before `hf-mirror.com` for Hugging Face `Auto`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelMirrorsFile {
