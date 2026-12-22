@@ -183,7 +183,7 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
           aria-expanded={open}
         >
           {active ? (
-            <ProjectVisual icon={active.icon} color={active.color} size="xs" showBackground />
+            <ProjectVisual icon={active.icon} color={active.color} size="xs" />
           ) : (
             <InboxIcon width={14} height={14} />
           )}
@@ -254,7 +254,7 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
                 className={`project-selector-option ${activeProjectId === project.id ? 'active' : ''}`}
                 onClick={() => choose(project.id)}
               >
-                <ProjectVisual icon={project.icon} color={project.color} size="xs" showBackground />
+                <ProjectVisual icon={project.icon} color={project.color} size="xs" />
                 <span>{project.name}</span>
                 {project.pipeline?.enabled && <ZapIcon />}
                 {activeProjectId === project.id && <CheckIcon width={14} height={14} />}

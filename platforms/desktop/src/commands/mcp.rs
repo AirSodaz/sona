@@ -116,7 +116,7 @@ pub async fn mcp_get_status(
     controller: State<'_, AgentControlServerController>,
 ) -> Result<McpStatus, String> {
     let config = facade.load_app_config();
-    let enabled = config.mcp_enabled.unwrap_or(true);
+    let enabled = config.mcp_enabled.unwrap_or(false);
     let permission_mode = config
         .mcp_permission_mode
         .unwrap_or_else(|| "full".to_string());

@@ -260,7 +260,7 @@ fn migration_populates_and_validates_mcp_config_defaults() {
 
     let result = migrate_app_config(Some(legacy_config), "Default Rules".to_string());
     assert!(result.migrated);
-    assert_eq!(result.config["mcpEnabled"], true);
+    assert_eq!(result.config["mcpEnabled"], false);
     assert_eq!(result.config["mcpPermissionMode"], "full");
     assert_eq!(result.config["mcpAllowRecording"], true);
     assert_eq!(result.config["mcpAllowTranscriptEdit"], true);
@@ -272,7 +272,7 @@ fn migration_populates_and_validates_mcp_config_defaults() {
 
     let typed: AppConfig = serde_json::from_value(result.config.clone())
         .expect("migrated config should deserialize into AppConfig");
-    assert_eq!(typed.mcp_enabled, Some(true));
+    assert_eq!(typed.mcp_enabled, Some(false));
     assert_eq!(typed.mcp_permission_mode.as_deref(), Some("full"));
     assert_eq!(typed.mcp_allow_destructive, Some(false));
 }

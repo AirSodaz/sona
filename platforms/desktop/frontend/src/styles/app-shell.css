@@ -80,12 +80,8 @@
   flex: 0 0 auto;
   border-radius: 6px;
   line-height: 1;
-  transition:
-    background 0.15s ease,
-    color 0.15s ease;
-}
-.project-visual--with-bg {
-  background: color-mix(in srgb, var(--project-visual-color, #78716c) 14%, transparent);
+  background: transparent;
+  transition: color 0.15s ease;
 }
 .project-visual--xs {
   width: 16px;

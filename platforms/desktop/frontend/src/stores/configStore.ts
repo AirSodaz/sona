@@ -214,7 +214,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   historyAudioRetentionDays: null,
 
   // MCP Agent Control
-  mcpEnabled: true,
+  mcpEnabled: false,
   mcpPermissionMode: 'full',
   mcpAllowRecording: true,
   mcpAllowTranscriptEdit: true,

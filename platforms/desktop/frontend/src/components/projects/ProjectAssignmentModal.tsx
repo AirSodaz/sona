@@ -66,7 +66,7 @@ function OpenProjectAssignmentModal({
         value: project.id,
         label: (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-            <ProjectVisual icon={project.icon} color={project.color} size="xs" showBackground />
+            <ProjectVisual icon={project.icon} color={project.color} size="xs" />
             <span>{project.name}</span>
           </span>
         ),

@@ -203,7 +203,7 @@ export function SettingsMcpTab(): React.JSX.Element {
   );
 
   const currentMode = config.mcpPermissionMode ?? status?.permissionMode ?? 'full';
-  const isEnabled = Boolean(config.mcpEnabled ?? status?.enabled ?? true);
+  const isEnabled = Boolean(config.mcpEnabled ?? status?.enabled ?? false);
   const isRunning = Boolean(status?.running);
   const activeConnections = status?.activeConnections ?? 0;
 

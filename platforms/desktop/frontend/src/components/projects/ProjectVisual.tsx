@@ -9,7 +9,6 @@ export interface ProjectVisualProps {
   icon?: string | null;
   color?: string | null;
   size?: 'xs' | 'sm' | 'md' | 'lg';
-  showBackground?: boolean;
   className?: string;
   style?: React.CSSProperties;
   defaultIcon?: React.ReactNode;
@@ -19,7 +18,6 @@ export function ProjectVisual({
   icon,
   color,
   size = 'sm',
-  showBackground = false,
   className = '',
   style,
   defaultIcon,
@@ -28,23 +26,13 @@ export function ProjectVisual({
   const isSystemIcon = Boolean(icon?.startsWith('system:'));
   const isEmoji = Boolean(icon && !isSystemIcon);
 
-  const containerStyle: React.CSSProperties = {
-    ...style,
-    '--project-visual-color': resolvedColor,
-  } as React.CSSProperties;
-
-  const resolvedClassName = [
-    'project-visual',
-    `project-visual--${size}`,
-    showBackground ? 'project-visual--with-bg' : '',
-    className,
-  ]
+  const resolvedClassName = ['project-visual', `project-visual--${size}`, className]
     .filter(Boolean)
     .join(' ');
 
   if (isEmoji) {
     return (
-      <span className={resolvedClassName} style={containerStyle} aria-hidden="true">
+      <span className={resolvedClassName} style={style} aria-hidden="true">
         <span className="project-visual-emoji">{icon}</span>
       </span>
     );
@@ -53,7 +41,7 @@ export function ProjectVisual({
   if (isSystemIcon) {
     const sysIcon = SYSTEM_ICONS.find((si) => si.id === icon);
     return (
-      <span className={resolvedClassName} style={containerStyle} aria-hidden="true">
+      <span className={resolvedClassName} style={style} aria-hidden="true">
         <span className="project-visual-svg" style={{ color: resolvedColor }}>
           {sysIcon ? sysIcon.icon : defaultIcon || <FolderIcon />}
         </span>
@@ -62,7 +50,7 @@ export function ProjectVisual({
   }
 
   return (
-    <span className={resolvedClassName} style={containerStyle} aria-hidden="true">
+    <span className={resolvedClassName} style={style} aria-hidden="true">
       <span className="project-visual-svg" style={{ color: resolvedColor }}>
         {defaultIcon || <FolderIcon />}
       </span>
@@ -94,7 +82,7 @@ export function ProjectBadge({
 
   return (
     <span className={`history-item-project-badge ${className}`.trim()} style={badgeStyle}>
-      <ProjectVisual icon={icon} color={resolvedColor} size="xs" showBackground={false} />
+      <ProjectVisual icon={icon} color={resolvedColor} size="xs" />
       <span className="history-item-project-badge-text">{name}</span>
     </span>
   );
