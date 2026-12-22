@@ -33,8 +33,7 @@ impl LocalAsrAdapter for LlamaCppAdapter {
 
     fn capabilities(&self) -> EngineCapabilities {
         // Qwen3-ASR consumes hotwords through its trained system-message
-        // context. The GPU bit reflects the backends the linked ggml
-        // runtime actually registered at runtime.
+        // context. The GPU bit reflects the backends that passed isolated discovery.
         let mut capabilities = EngineCapabilities::BATCH
             | EngineCapabilities::STREAMING
             | EngineCapabilities::HOTWORDS;

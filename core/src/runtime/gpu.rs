@@ -7,6 +7,53 @@ use super::error::RuntimeValidationError;
 pub const DEFAULT_GPU_ACCELERATION: &str = "auto";
 pub const GPU_ACCELERATION_VALUES: &[&str] = &["auto", "cpu", "vulkan", "metal", "cuda"];
 
+/// Structured reason why Vulkan GPU acceleration is unavailable on this runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "snake_case")]
+pub enum VulkanUnavailableReason {
+    /// This build does not include the llama.cpp Vulkan backend.
+    NotCompiled,
+    /// Vulkan was disabled via `GGML_DISABLE_VULKAN`.
+    DisabledByEnv,
+    /// System Vulkan loader (`vulkan-1.dll` / `libvulkan.so.1`) could not be loaded.
+    LoaderMissing,
+    /// System Vulkan loader lacks Vulkan 1.2 support or required entry points (e.g. `vkGetPhysicalDeviceFeatures2`).
+    LoaderTooOld,
+    /// Bundled `ggml-vulkan` backend module is missing from the runtime directory.
+    BackendLibraryMissing,
+    /// Out-of-process Vulkan probe crashed (likely an incompatible or unstable GPU driver).
+    ProbeCrashed,
+    /// Out-of-process Vulkan probe exceeded its startup timeout.
+    ProbeTimedOut,
+    /// Vulkan loader initialized cleanly, but no compatible Vulkan GPU device was found.
+    NoCompatibleDevice,
+    /// `ggml-vulkan` failed to load or register after pre-flight checks passed.
+    LoadFailed,
+}
+
+impl VulkanUnavailableReason {
+    pub const fn summary(&self) -> &'static str {
+        match self {
+            Self::NotCompiled => "Vulkan backend is not included in this build",
+            Self::DisabledByEnv => "Vulkan backend is disabled by GGML_DISABLE_VULKAN",
+            Self::LoaderMissing => {
+                "Vulkan system loader (vulkan-1.dll / libvulkan.so.1) was not found"
+            }
+            Self::LoaderTooOld => {
+                "Installed GPU driver / Vulkan loader is older than Vulkan 1.2 (missing vkGetPhysicalDeviceFeatures2 or Vulkan 1.2 API)"
+            }
+            Self::BackendLibraryMissing => "Bundled ggml-vulkan runtime library was not found",
+            Self::ProbeCrashed => {
+                "Vulkan probe exited abnormally (incompatible or unstable GPU driver)"
+            }
+            Self::ProbeTimedOut => "Vulkan probe timed out while querying the GPU driver",
+            Self::NoCompatibleDevice => "No compatible Vulkan 1.2 GPU device was detected",
+            Self::LoadFailed => "Failed to load the ggml-vulkan backend",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "specta", derive(Type))]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +73,9 @@ pub struct GpuBackendCapabilities {
     /// Whether an NVIDIA GPU is present, even when the optional CUDA runtime addon is absent.
     #[serde(default)]
     pub nvidia_gpu_detected: bool,
+    /// Why Vulkan is unavailable when `vulkan` is `false`, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vulkan_unavailable_reason: Option<VulkanUnavailableReason>,
     pub llama_cpp: EngineGpuBackends,
     pub onnx: EngineGpuBackends,
 }

@@ -60,13 +60,20 @@ export async function prepareDesktopBundle({
   cleanupDanglingRuntimeSymlinks(repoRoot, target);
 
   stageRuntimeLibraries(sherpaLibDir, target, runtimeLibDir);
-  buildStandaloneCli(repoRoot, target, runtimeLibDir, runCommand);
+  const manifest = buildStandaloneCli(repoRoot, target, runtimeLibDir, runCommand);
   buildStandaloneMcp(repoRoot, target, runCommand);
   buildStandaloneBinShim(repoRoot, target, runCommand);
-  stageLlamaCppRuntimeLibraries(repoRoot, target, runtimeLibDir, { llamaLibDir });
+  stageLlamaCppRuntimeLibraries(repoRoot, target, runtimeLibDir, { llamaLibDir, manifest });
   cleanupDanglingRuntimeSymlinks(repoRoot, target);
   if (target.includes('apple')) {
     rebaseMacDylibs(runtimeLibDir, runCommand, readMacDylibDependencies);
+  } else if (target.includes('linux')) {
+    // The executable's RUNPATH does not cover dependencies of its libraries.
+    for (const entry of runtimeEntries(runtimeLibDir)) {
+      if (entry.isFile() && isPlatformDynamicLibrary(entry.name, target)) {
+        runCommand('patchelf', ['--set-rpath', '$ORIGIN', path.join(runtimeLibDir, entry.name)]);
+      }
+    }
   }
   stageCliSidecar(repoRoot, target, sidecarsDir);
   stageMcpSidecar(repoRoot, target, sidecarsDir);
@@ -108,7 +115,21 @@ function buildStandaloneCli(repoRoot, target, runtimeLibDir, runCommand) {
   } else if (metalEnabled() && target.includes('apple')) {
     cargoArgs.push('--features', 'sona-cli/llama-metal');
   }
-  runCommand('cargo', cargoArgs, options);
+  cargoArgs.push('--message-format=json-render-diagnostics');
+  const output = runCommand('cargo', cargoArgs, {
+    ...options, stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  });
+  if (output == null || process.env.LLAMA_BUILD_SHARED_LIBS === '0') return;
+  // Cargo replays build-script-executed even for fresh dependencies.
+  for (const line of output.split(/\r?\n/u)) {
+    if (!line) continue;
+    const message = JSON.parse(line);
+    if (message.reason !== 'build-script-executed' || !message.out_dir
+      || !message.package_id?.includes('sona-llama-cpp')) continue;
+    const manifest = path.join(message.out_dir, 'llama-runtime.txt');
+    if (fs.existsSync(manifest)) return manifest;
+  }
+  throw new Error('Missing llama.cpp runtime manifest in CLI build output');
 }
 
 function stageCliSidecar(repoRoot, target, sidecarsDir) {
@@ -338,7 +359,8 @@ function stageRuntimeLibraries(sherpaLibDir, target, runtimeLibDir) {
   }
 
   const runtimeLibraries = fs.readdirSync(sherpaLibDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && isPlatformDynamicLibrary(entry.name, target));
+    .filter((entry) => entry.isFile() && isPlatformDynamicLibrary(entry.name, target)
+      && !/^(?:lib)?(?:ggml|llama|mtmd)[.-]/iu.test(entry.name));
   for (const library of runtimeLibraries) {
     fs.copyFileSync(path.join(sherpaLibDir, library.name), path.join(runtimeLibDir, library.name));
   }
@@ -358,6 +380,7 @@ export function stageLlamaCppRuntimeLibraries(
   target,
   runtimeLibDir,
   {
+    manifest,
     buildSharedLibs = process.env.LLAMA_BUILD_SHARED_LIBS,
     llamaLibDir = process.env.LLAMA_CPP_LIB_DIR,
   } = {},
@@ -366,7 +389,7 @@ export function stageLlamaCppRuntimeLibraries(
 
   const releaseDir = path.join(repoRoot, 'target', target, 'release');
   const buildDir = path.join(releaseDir, 'build');
-  const buildOutputs = fs.existsSync(buildDir)
+  const buildOutputs = !manifest && fs.existsSync(buildDir)
     ? fs.readdirSync(buildDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && entry.name.startsWith('llama-cpp-sys'))
       .flatMap((entry) => {
@@ -379,48 +402,41 @@ export function stageLlamaCppRuntimeLibraries(
           .filter((directoryPath) => fs.existsSync(directoryPath));
       })
     : [];
-  const releaseFiles = fs.existsSync(releaseDir)
-    ? fs.readdirSync(releaseDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() || entry.isSymbolicLink())
-      .map((entry) => path.join(releaseDir, entry.name))
-    : [];
-  const prebuiltFiles = llamaLibDir && fs.existsSync(llamaLibDir)
-    ? walkFiles(llamaLibDir)
-    : [];
-  const preferredBuildDir = selectPreferredLlamaBuildDir(buildOutputs, target);
-  const compiledBuildFiles = preferredBuildDir
-    ? walkFiles(preferredBuildDir)
-    : buildOutputs.flatMap((directoryPath) => walkFiles(directoryPath));
-  // Prefer libraries freshly built by llama-cpp-sys-2 over LLAMA_CPP_LIB_DIR
-  // fallback binaries so self-compiled GPU backends (e.g. ggml-vulkan) and
-  // matching ggml/llama/mtmd ABIs are never overwritten by prebuilt archives.
-  const sourceFiles = [
-    ...prebuiltFiles,
-    ...releaseFiles,
-    ...compiledBuildFiles,
-  ].filter((filePath) => (
-    isLlamaCppDynamicLibrary(path.basename(filePath), target)
-    && fs.existsSync(filePath)
-  ));
+  const mac = target.includes('apple');
+  const dynamic = mac ? metalEnabled() : vulkanEnabled();
+  const build = manifest ? null : selectPreferredLlamaBuildDir(buildOutputs, target);
+  const candidates = manifest
+    ? fs.readFileSync(manifest, 'utf8').split(/\r?\n/u).filter(Boolean)
+    : build ? [...walkFiles(build.dirPath), ...(build.backendsDir ? walkFiles(build.backendsDir) : [])]
+      : dynamic ? [] : llamaLibDir ? walkFiles(llamaLibDir)
+        : fs.existsSync(releaseDir) ? fs.readdirSync(releaseDir).map((name) => path.join(releaseDir, name)) : [];
+  const sourceFiles = candidates.filter((file) => isLlamaCppDynamicLibrary(path.basename(file), target));
+  if (dynamic) {
+    const isBackend = mac ? isMetalBackendLibrary : isVulkanBackendLibrary;
+    const backend = sourceFiles.find((file) => isBackend(path.basename(file), target));
+    if (!backend || path.basename(path.dirname(backend)) !== 'backends') {
+      throw new Error('llama.cpp dynamic build is missing runtime library anchors for dynamic ggml-' + (mac ? 'metal' : 'vulkan'));
+    }
+    const modules = path.dirname(backend);
+    if (sourceFiles.some((file) => {
+      const isModule = /^(?:lib)?ggml-(?:cpu-|vulkan|metal)/iu.test(path.basename(file));
+      return isModule ? path.dirname(file) !== modules : path.dirname(path.dirname(file)) !== path.dirname(modules);
+    })) throw new Error('Mixed llama.cpp runtime directories');
+  }
 
+  if ((dynamic || mac) && target.startsWith('x86_64') && !sourceFiles.some((file) =>
+    /^(?:lib)?ggml-cpu-x64\.(?:dll|so(?:\.\d+)*)$/iu.test(path.basename(file)))) {
+    throw new Error('Missing baseline ggml-cpu-x64 backend');
+  }
+  if (mac && target.startsWith('aarch64') && !sourceFiles.some((file) =>
+    path.basename(file) === 'libggml-cpu-apple_m1.so')) {
+    throw new Error('Missing baseline ggml-cpu-apple_m1 backend');
+  }
+  const stagedFileNames = new Set(sourceFiles.map((filePath) => path.basename(filePath)));
+  if (stagedFileNames.size !== sourceFiles.length) throw new Error('Ambiguous llama.cpp library sources');
   for (const sourcePath of sourceFiles) {
     const fileName = path.basename(sourcePath);
-    fs.copyFileSync(sourcePath, path.join(runtimeLibDir, fileName));
-    if (fs.existsSync(releaseDir)) {
-      try {
-        const releaseDest = path.join(releaseDir, fileName);
-        fs.rmSync(releaseDest, { force: true });
-        fs.copyFileSync(sourcePath, releaseDest);
-      } catch {}
-    }
-    const releaseDepsDir = path.join(releaseDir, 'deps');
-    if (fs.existsSync(releaseDepsDir)) {
-      try {
-        const depsDest = path.join(releaseDepsDir, fileName);
-        fs.rmSync(depsDest, { force: true });
-        fs.copyFileSync(sourcePath, depsDest);
-      } catch {}
-    }
+    copyRuntimeLibraryEntry(sourcePath, path.join(runtimeLibDir, fileName), target, stagedFileNames);
   }
 
   const stagedNames = fs.readdirSync(runtimeLibDir);
@@ -484,37 +500,28 @@ function selectPreferredLlamaBuildDir(buildOutputs, target) {
   let best = null;
 
   for (const outDir of buildOutputs) {
+    const backendsCandidate = path.join(outDir, 'backends');
+    const backendsDir = fs.existsSync(backendsCandidate) ? backendsCandidate : null;
+    const backendsEntries = backendsDir
+      ? fs.readdirSync(backendsDir, { withFileTypes: true })
+      : [];
     const candidateDirs = target.includes('windows')
       ? [path.join(outDir, 'bin'), path.join(outDir, 'lib'), outDir]
       : [path.join(outDir, 'lib'), path.join(outDir, 'lib64'), outDir];
     for (const dirPath of candidateDirs) {
       if (!fs.existsSync(dirPath)) continue;
       const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-      const anchorMtimeMs = entries
-        .filter((entry) => anchorRegex.test(entry.name) && fs.existsSync(path.join(dirPath, entry.name)))
-        .reduce((latest, entry) => {
-          const mtimeMs = fs.statSync(path.join(dirPath, entry.name)).mtimeMs;
-          return Math.max(latest, mtimeMs);
-        }, -1);
-      if (anchorMtimeMs < 0) continue;
-
-      const hasVulkan = entries.some((entry) => isVulkanBackendLibrary(entry.name, target) && fs.existsSync(path.join(dirPath, entry.name)));
-      const hasMetal = entries.some((entry) => isMetalBackendLibrary(entry.name, target) && fs.existsSync(path.join(dirPath, entry.name)));
-      const backendMatches = wantVulkan
-        ? hasVulkan
-        : wantMetal
-          ? hasMetal
-          : (!hasVulkan && !hasMetal);
-      const replace = !best
-        || (backendMatches && !best.backendMatches)
-        || (backendMatches === best.backendMatches && anchorMtimeMs > best.anchorMtimeMs);
-      if (replace) {
-        best = { dirPath, backendMatches, anchorMtimeMs };
-      }
+      if (!entries.some((entry) => anchorRegex.test(entry.name))) continue;
+      if (entries.some((entry) => isVulkanBackendLibrary(entry.name, target))) continue;
+      if (backendsEntries.some((entry) => isVulkanBackendLibrary(entry.name, target)) !== wantVulkan) continue;
+      if (wantMetal && !backendsEntries.some((entry) => isMetalBackendLibrary(entry.name, target))) continue;
+      if (best) throw new Error('Ambiguous llama.cpp builds, provide the Cargo runtime manifest');
+      best = { dirPath, backendsDir };
+      break;
     }
   }
 
-  return best?.dirPath ?? null;
+  return best;
 }
 
 function llamaAnchorLibraryRegex(target) {
@@ -530,7 +537,28 @@ function isVulkanBackendLibrary(name, target) {
 }
 
 function isMetalBackendLibrary(name, target) {
-  return target.includes('apple') && /^libggml-metal(?:\.\d+)*\.dylib$/u.test(name);
+  return target.includes('apple') && name === 'libggml-metal.so';
+}
+
+function copyRuntimeLibraryEntry(sourcePath, destPath, target, stagedFileNames) {
+  if (path.resolve(sourcePath) === path.resolve(destPath)) return;
+  fs.rmSync(destPath, { force: true });
+  if (!target.includes('windows')) {
+    try {
+      if (fs.lstatSync(sourcePath).isSymbolicLink()) {
+        const linkTarget = fs.readlinkSync(sourcePath);
+        if (
+          path.basename(linkTarget) === linkTarget
+          && linkTarget !== path.basename(destPath)
+          && stagedFileNames.has(linkTarget)
+        ) {
+          fs.symlinkSync(linkTarget, destPath);
+          return;
+        }
+      }
+    } catch {}
+  }
+  fs.copyFileSync(sourcePath, destPath);
 }
 
 function walkFiles(directoryPath) {
@@ -546,21 +574,27 @@ function isLlamaCppDynamicLibrary(name, target) {
 }
 
 function requiredLlamaCppRuntimeLibraryAnchors(target) {
-  const names = ['ggml', 'ggml-base', 'ggml-cpu', 'llama', 'llama-common', 'mtmd'];
-  if (vulkanEnabled() && (target.includes('windows') || target.includes('linux'))) {
+  const dynamicVulkan = vulkanEnabled() && (target.includes('windows') || target.includes('linux'));
+  const names = ['ggml', 'ggml-base', 'llama', 'llama-common', 'mtmd'];
+  if (dynamicVulkan) {
     names.push('ggml-vulkan');
   }
-  if (metalEnabled() && target.includes('apple')) {
-    names.push('ggml-metal');
-  }
   if (target.includes('windows')) {
-    return names.map((name) => new RegExp(`^${name}\\.dll$`, 'iu'));
+    const cpuAnchor = dynamicVulkan
+      ? /^ggml-cpu-[a-z0-9._-]+\.dll$/iu
+      : /^ggml-cpu\.dll$/iu;
+    return [cpuAnchor, ...names.map((name) => new RegExp(`^${name}\\.dll$`, 'iu'))];
   }
   if (target.includes('apple')) {
-    return names.map((name) => new RegExp(`^lib${name}(?:\\.\\d+)*\\.dylib$`, 'u'));
+    const modules = [/^libggml-cpu-[a-z0-9._-]+\.so$/u];
+    if (metalEnabled()) modules.push(/^libggml-metal\.so$/u);
+    return [...modules, ...names.map((name) => new RegExp(`^lib${name}(?:\\.\\d+)*\\.dylib$`, 'u'))];
   }
   if (target.includes('linux')) {
-    return names.map((name) => new RegExp(`^lib${name}\\.so(?:\\.\\d+)*$`, 'u'));
+    const cpuAnchor = dynamicVulkan
+      ? /^libggml-cpu-[a-z0-9._-]+\.so(?:\.\d+)*$/u
+      : /^libggml-cpu\.so(?:\.\d+)*$/u;
+    return [cpuAnchor, ...names.map((name) => new RegExp(`^lib${name}\\.so(?:\\.\\d+)*$`, 'u'))];
   }
   throw new Error(`Unsupported desktop bundle target: ${target}`);
 }
@@ -589,14 +623,15 @@ function requiredRuntimeLibraryAnchors(target) {
 }
 
 function rebaseMacDylibs(runtimeLibDir, runCommand, readMacDylibDependencies) {
-  const libraryNames = fs.readdirSync(runtimeLibDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().includes('.dylib'))
-    .map((entry) => entry.name);
-  const bundledLibraries = new Set(libraryNames);
+  const entries = runtimeEntries(runtimeLibDir).filter((entry) => entry.name.endsWith('.dylib') || entry.name.endsWith('.so'));
+  const libraryNames = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+  const bundledLibraries = new Set(entries.map((entry) => entry.name));
 
   for (const libraryName of libraryNames) {
     const libraryPath = path.join(runtimeLibDir, libraryName);
-    runCommand('install_name_tool', ['-id', `@rpath/${libraryName}`, libraryPath]);
+    if (libraryName.endsWith('.dylib')) {
+      runCommand('install_name_tool', ['-id', `@rpath/${libraryName}`, libraryPath]);
+    }
 
     // Framework-local dependencies must not retain paths from Sherpa's archive.
     for (const dependency of readMacDylibDependencies(libraryPath)) {
@@ -684,13 +719,23 @@ function clearGeneratedRuntimeMappings(bundle) {
   }
 }
 
+function runtimeEntries(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).filter((entry) => {
+    if (!entry.isSymbolicLink()) return entry.isFile();
+    const file = path.join(dir, entry.name);
+    if (path.dirname(fs.realpathSync(file)) !== fs.realpathSync(dir) || !fs.statSync(file).isFile()) {
+      throw new Error('Invalid runtime alias ' + file);
+    }
+    return true;
+  });
+}
+
 function runtimeLibraryFileMap(runtimeLibDir, destinationDir) {
   return Object.fromEntries(
-    fs.readdirSync(runtimeLibDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile())
+    runtimeEntries(runtimeLibDir)
       .map((entry) => [
         `${destinationDir}/${entry.name}`,
-        path.join(runtimeLibDir, entry.name),
+        fs.realpathSync(path.join(runtimeLibDir, entry.name)),
       ]),
   );
 }
@@ -717,6 +762,7 @@ function runRequired(executable, commandArgs, options = {}) {
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${executable} exited with code ${result.status ?? 1}`);
+  return result.stdout;
 }
 
 function readFlagValue(commandArgs, flagName) {

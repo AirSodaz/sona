@@ -107,7 +107,7 @@ jobs:
           NO_STRIP: "true"
         run: node platforms/desktop/scripts/tauri.js build ${{ matrix.args }} --verbose
       - name: Verify Tauri bundle and shared libraries
-        run: node platforms/desktop/scripts/verify-tauri-bundle.js ${{ matrix.args }}
+        run: node platforms/desktop/scripts/verify-tauri-bundle.js --check-native ${{ matrix.args }}
 
       - name: Rename macOS assets for architecture
         if: matrix.platform == 'macos-latest'

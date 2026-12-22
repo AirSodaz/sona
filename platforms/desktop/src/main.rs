@@ -51,8 +51,20 @@ fn setup_panic_hook() {
     }));
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    if let Some(exit_code) = sona_llama_cpp::maybe_run_vulkan_probe_child() {
+        return exit_code;
+    }
+    sona_llama_cpp::enable_subprocess_vulkan_probe();
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed building the Tokio runtime")
+        .block_on(async_main())
+}
+
+async fn async_main() -> ExitCode {
     if tauri_appsona_lib::platform::startup_env::should_exit_before_app() {
         println!("desktop-entry");
         return ExitCode::SUCCESS;

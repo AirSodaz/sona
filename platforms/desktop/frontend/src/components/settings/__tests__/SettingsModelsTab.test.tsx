@@ -1641,6 +1641,39 @@ describe('SettingsModelsTab speaker model selections', () => {
     });
   });
 
+  it('displays the specific Vulkan unavailability reason when the driver loader is too old', async () => {
+    vi.mocked(cudaAddonService.getGpuCapabilities).mockResolvedValueOnce({
+      os: 'windows',
+      arch: 'x86_64',
+      backends: {
+        cuda: false,
+        vulkan: false,
+        metal: false,
+        nvidiaGpuDetected: false,
+        vulkanUnavailableReason: 'loader_too_old',
+        llamaCpp: { cuda: false, vulkan: false, metal: false },
+        onnx: { cuda: false, vulkan: false, metal: false },
+      },
+    });
+    setTestConfig({ gpuAcceleration: 'auto' });
+    renderTab(new Set());
+    await activateBatchScenarioAndExpandAdvanced();
+
+    await waitFor(() => {
+      expect(cudaAddonService.getGpuCapabilities).toHaveBeenCalled();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Auto' }));
+
+    await waitFor(() => {
+      const vulkanOption = screen.getByRole('option', { name: /Vulkan/i });
+      expect(
+        (vulkanOption as HTMLButtonElement).disabled ||
+          vulkanOption.getAttribute('aria-disabled') === 'true'
+      ).toBe(true);
+      expect(vulkanOption.textContent).toContain('Vulkan 1.2+');
+    });
+  });
+
   it('still allows removing an installed CUDA addon when no NVIDIA GPU is detected', async () => {
     const installedStatus = cudaAddonInspection({
       isInstalled: true,

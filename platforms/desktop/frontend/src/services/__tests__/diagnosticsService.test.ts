@@ -854,4 +854,94 @@ describe('diagnosticsService', () => {
     expect(gpuCheck?.status).toBe('ready');
     expect(gpuCheck?.description).toContain('GGUF/llama.cpp');
   });
+
+  it('surfaces the structured Vulkan unavailability reason in diagnostics for explicit and auto modes', async () => {
+    const base = makeCoreSnapshot();
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      config: {
+        ...base.config,
+        gpuAcceleration: 'vulkan',
+      },
+      hardware: {
+        ...base.hardware,
+        gpuAvailable: false,
+        gpuBackends: {
+          cuda: false,
+          vulkan: false,
+          metal: false,
+          nvidiaGpuDetected: false,
+          vulkanUnavailableReason: 'loader_too_old',
+          llamaCpp: { cuda: false, vulkan: false, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+      },
+    });
+
+    const explicitSnapshot = await diagnosticsService.collectSnapshot(t);
+    const explicitGpuCheck = explicitSnapshot.sections
+      .find((section) => section.id === 'hardware')
+      ?.checks.find((item) => item.id === 'gpu-acceleration');
+    expect(explicitGpuCheck?.status).toBe('warning');
+    expect(explicitGpuCheck?.description).toContain('Vulkan 1.2+');
+    expect(explicitGpuCheck?.description).toContain('fall back to CPU');
+    expect(explicitGpuCheck?.meta).not.toContain('Vulkan:');
+
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      config: {
+        ...base.config,
+        gpuAcceleration: 'cuda',
+      },
+      hardware: {
+        ...base.hardware,
+        gpuAvailable: false,
+        gpuBackends: {
+          cuda: false,
+          vulkan: false,
+          metal: false,
+          nvidiaGpuDetected: false,
+          vulkanUnavailableReason: 'loader_too_old',
+          llamaCpp: { cuda: false, vulkan: false, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+      },
+    });
+
+    const cudaSnapshot = await diagnosticsService.collectSnapshot(t);
+    const cudaGpuCheck = cudaSnapshot.sections
+      .find((section) => section.id === 'hardware')
+      ?.checks.find((item) => item.id === 'gpu-acceleration');
+    expect(cudaGpuCheck?.status).toBe('warning');
+    expect(cudaGpuCheck?.meta).not.toContain('Vulkan:');
+
+    mocks.invoke.mockResolvedValueOnce({
+      ...base,
+      config: {
+        ...base.config,
+        gpuAcceleration: 'auto',
+      },
+      hardware: {
+        ...base.hardware,
+        gpuAvailable: false,
+        gpuBackends: {
+          cuda: false,
+          vulkan: false,
+          metal: false,
+          nvidiaGpuDetected: false,
+          vulkanUnavailableReason: 'probe_crashed',
+          llamaCpp: { cuda: false, vulkan: false, metal: false },
+          onnx: { cuda: false, vulkan: false, metal: false },
+        },
+      },
+    });
+
+    const autoSnapshot = await diagnosticsService.collectSnapshot(t);
+    const autoGpuCheck = autoSnapshot.sections
+      .find((section) => section.id === 'hardware')
+      ?.checks.find((item) => item.id === 'gpu-acceleration');
+    expect(autoGpuCheck?.status).toBe('info');
+    expect(autoGpuCheck?.description).toContain('crashed');
+    expect(autoGpuCheck?.meta).not.toContain('Vulkan:');
+  });
 });

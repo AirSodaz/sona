@@ -13,6 +13,8 @@ For task-specific source entry points, ownership, generators, and focused valida
 - The stable Rust toolchain
 - CMake and a C/C++ compiler for the llama.cpp local ASR adapter (the Clang toolchain is recommended, e.g. `clang`/`clang++` on Linux and `clang-cl` + Ninja on Windows). Desktop and CLI builds dynamically link its generated ggml and llama libraries; release bundles stage those libraries beside the host runtime.
 - Optional (GPU builds): for Windows/Linux Vulkan builds, the LunarG Vulkan SDK (providing `glslc` and `SPIRV-Headers`); for macOS, the built-in Metal framework from Xcode Command Line Tools is used automatically. Local development builds stay CPU-only by default; bundled release builds enable `llama-vulkan` on Windows x64 and Linux (env `LLAMA_ENABLE_VULKAN=1`) and `llama-metal` on macOS (env `LLAMA_ENABLE_METAL=1`).
+- Desktop and CLI check llama.cpp GPU support in a child process. Each backend gets a 10-second timeout. Success and failure are cached in memory until restart, and changing the CUDA addon invalidates its result. Model loading and inference still run in the host process. Explicit CPU selection skips GPU discovery.
+- Vulkan and macOS builds load a CPU module before llama.cpp initialization. Keep the baseline CPU module and the selected GPU module alongside the matching core libraries. The bundle preparer reads the CLI build's `llama-runtime.txt` manifest. Use `node platforms/desktop/scripts/verify-tauri-bundle.js --check-native --target <triple>` with the same build environment to check native imports and CPU startup.
 - The platform dependencies required by Tauri
 
 On Ubuntu or Debian, install the desktop system dependencies with:

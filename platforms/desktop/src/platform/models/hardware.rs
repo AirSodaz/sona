@@ -3,18 +3,19 @@ pub(crate) use sona_sherpa_onnx::gpu::GpuAccelerationPlan;
 
 /// Probes per-engine GPU backend availability across sherpa-onnx/ONNX and llama.cpp.
 pub async fn check_gpu_backend_capabilities() -> GpuBackendCapabilities {
-    let (sherpa_res, llama_caps, nvidia_gpu_detected) = tokio::join!(
+    let (sherpa_res, llama_res, nvidia_gpu_detected) = tokio::join!(
         sona_sherpa_onnx::gpu::check_gpu_availability(),
-        tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities),
+        tokio::task::spawn_blocking(sona_llama_cpp::gpu_backend_capabilities_with_vulkan_reason),
         tokio::task::spawn_blocking(sona_core::runtime::gpu::has_nvidia_gpu),
     );
     let sherpa_cuda = sherpa_res.unwrap_or(false);
-    let llama_caps = llama_caps.unwrap_or_default();
+    let (llama_caps, vulkan_unavailable_reason) = llama_res.unwrap_or_default();
     GpuBackendCapabilities {
         cuda: sherpa_cuda || llama_caps.cuda,
         vulkan: llama_caps.vulkan,
         metal: llama_caps.metal,
         nvidia_gpu_detected: nvidia_gpu_detected.unwrap_or(false) || sherpa_cuda || llama_caps.cuda,
+        vulkan_unavailable_reason,
         llama_cpp: llama_caps,
         onnx: EngineGpuBackends {
             cuda: sherpa_cuda,

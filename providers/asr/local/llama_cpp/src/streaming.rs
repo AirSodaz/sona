@@ -229,6 +229,7 @@ impl Qwen3PseudoStreamDecoder {
             .with_n_batch(N_BATCH as u32)
             .with_n_threads(num_threads)
             .with_n_threads_batch(num_threads);
+        let registry = crate::runtime::registry_read();
         let mut context = model
             .new_context(backend, context_params)
             .map_err(|error| {
@@ -240,6 +241,7 @@ impl Qwen3PseudoStreamDecoder {
                     true,
                 )
             })?;
+        drop(registry);
 
         let chunks = mtmd
             .tokenize(
@@ -450,8 +452,8 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
         let validated = validate_streaming_request(&request)?;
 
         tokio::task::spawn_blocking(move || {
-            let backend = backend()?;
             let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
+            let backend = backend()?;
             let _ = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
@@ -482,8 +484,8 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
         let pipeline_id = pipeline_id.to_string();
 
         tokio::task::spawn_blocking(move || {
-            let backend = backend()?;
             let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
+            let backend = backend()?;
             let (model, mtmd, using_gpu) = init_inference_with_fallback(
                 backend,
                 &validated.model_file,

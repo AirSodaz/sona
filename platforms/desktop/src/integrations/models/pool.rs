@@ -13,14 +13,14 @@ use sona_core::ports::translation::{
 };
 use sona_core::runtime::model_memory::{
     EvictedModelSummary, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint,
-    ModelMemoryPurgeResult, ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
+    ModelMemoryPurgeResult, ModelMemoryRegistry, RegisteredModelSpec, llama_gpu_offload_ratio,
+    path_size_mb,
 };
 use sona_llama_cpp::llama_cpp_2::llama_backend::LlamaBackend;
 use sona_llama_cpp::llama_cpp_2::model::LlamaModel;
 use sona_llama_cpp::{
     LlamaGpuBackend, LlamaModelHandle, LlamaModelProvider,
-    effective_llama_execution_provider_for_backend, effective_llama_gpu_offload_ratio,
-    model_params_for_backend, register_active_cuda_model,
+    effective_llama_execution_provider_for_backend, load_llama_model,
 };
 use sona_translation_onnx::OnnxNmtAdapter;
 use sona_translation_onnx::model::{OnnxCacheMode, resolve_onnx_cache_mode};
@@ -301,11 +301,7 @@ impl LocalModelPool {
             )
         })?;
 
-        let (_, effective_backend, effective_n_gpu_layers) =
-            model_params_for_backend(n_gpu_layers, gpu_backend).map_err(|error| {
-                LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string())
-            })?;
-        let cache_key = (canonical, effective_backend, effective_n_gpu_layers);
+        let cache_key = (canonical, gpu_backend, n_gpu_layers);
         let model_entry_id = format!(
             "pool_llm:{}:{}:{}",
             cache_key.0.display(),
@@ -384,27 +380,12 @@ impl LocalModelPool {
         let window = registry.begin_load_window();
         let path_to_load = cache_key.0.clone();
         let model_arc = tokio::task::spawn_blocking(move || {
-            let _cuda_load_guard = (effective_backend == LlamaGpuBackend::Cuda)
-                .then(sona_llama_cpp::begin_cuda_model_load);
-            let (params, _, _) =
-                model_params_for_backend(effective_n_gpu_layers, effective_backend).map_err(
-                    |error| LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string()),
-                )?;
-            let model =
-                LlamaModel::load_from_file(backend, &path_to_load, &params).map_err(|error| {
-                    LlmPortError::new(
-                        LlmPortErrorKind::Unavailable,
-                        format!(
-                            "Failed to load llama.cpp model from '{}': {error}",
-                            path_to_load.display()
-                        ),
-                    )
-                })?;
-            let model_arc = Arc::new(model);
-            if effective_backend == LlamaGpuBackend::Cuda {
-                register_active_cuda_model(&model_arc);
-            }
-            Ok::<_, LlmPortError>(model_arc)
+            // Cancellation must not release the lease while native code is running.
+            let _guard =
+                (gpu_backend == LlamaGpuBackend::Cuda).then(sona_llama_cpp::begin_cuda_model_load);
+            load_llama_model(backend, &path_to_load, gpu_backend, n_gpu_layers).map_err(|error| {
+                LlmPortError::new(LlmPortErrorKind::Unavailable, error.to_string())
+            })
         })
         .await
         .map_err(|e| LlmPortError::new(LlmPortErrorKind::Unavailable, e.to_string()))??;
@@ -413,12 +394,9 @@ impl LocalModelPool {
         let last_used_at = Arc::new(Mutex::new(Instant::now()));
         let is_switched_out = Arc::new(AtomicBool::new(false));
         let file_size_mb = path_size_mb(&cache_key.0);
-        let gpu_offload_ratio =
-            effective_llama_gpu_offload_ratio(effective_n_gpu_layers, model_arc.n_layer());
-        let exec_provider = effective_llama_execution_provider_for_backend(
-            effective_n_gpu_layers,
-            effective_backend,
-        );
+        let gpu_offload_ratio = llama_gpu_offload_ratio(n_gpu_layers, model_arc.n_layer());
+        let exec_provider =
+            effective_llama_execution_provider_for_backend(n_gpu_layers, gpu_backend);
         let measured = registry.finish_load_window(
             window,
             &ModelMemoryEstimationHint {

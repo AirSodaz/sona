@@ -35,6 +35,7 @@ import {
   resolveActiveAsrModelId,
   toDropdownOptions,
 } from '../../utils/asrModelOptions';
+import { formatVulkanUnavailableReason } from '../../utils/gpuCapabilities';
 import { findSelectedModelByMode } from '../../utils/modelSelection';
 import {
   getScenarioVadBufferSize,
@@ -1434,6 +1435,15 @@ export function SettingsModelsTab({
                   : t('settings.gpu_acceleration_requires_nvidia', {
                       defaultValue: 'No NVIDIA GPU detected',
                     });
+            const vulkanUnavailableReason = isMac
+              ? t('settings.gpu_acceleration_not_supported_on_macos', {
+                  defaultValue: 'Not supported on macOS',
+                })
+              : formatVulkanUnavailableReason(
+                  t,
+                  backends?.vulkanUnavailableReason,
+                  runtimeBackendUnavailable
+                );
             return (
               <div style={{ width: '140px' }}>
                 <Dropdown
@@ -1454,7 +1464,7 @@ export function SettingsModelsTab({
                       value: 'vulkan',
                       label: 'Vulkan',
                       description: !vulkanRuntimeSupported
-                        ? runtimeBackendUnavailable
+                        ? vulkanUnavailableReason
                         : t('settings.gpu_acceleration_vulkan_desc', {
                             defaultValue: 'Cross-vendor GPU acceleration',
                           }),

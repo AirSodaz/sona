@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,8 +29,12 @@ function main() {
   }
   verifyStagedSidecar(config, configPath, target, 'sona-cli');
   verifyStagedSidecar(config, configPath, target, 'sona-mcp');
-  verifyStagedRuntimeLibraries(config, configPath, target);
-  verifyCanonicalAppBundle(bundleRoots, target, hasFfmpeg);
+  const staged = verifyStagedRuntimeLibraries(config, configPath, target);
+  const layout = verifyCanonicalAppBundle(bundleRoots, target, hasFfmpeg);
+  for (const name of staged) {
+    if (!fs.existsSync(path.join(layout.runtimeDir, name))) throw new Error('Missing packaged library ' + name);
+  }
+  if (args.includes('--check-native')) verifyNativeRuntime(layout, target);
 
   console.log(`[bundle] Verified packaged artifacts for ${target}`);
 }
@@ -166,8 +171,25 @@ function verifyStagedSidecar(config, configPath, target, name) {
 }
 
 function verifyStagedRuntimeLibraries(config, configPath, target) {
-  const runtimeFiles = configuredRuntimeFiles(config, configPath, target);
-  const names = runtimeFiles.filter((filePath) => fs.existsSync(filePath)).map((filePath) => path.basename(filePath));
+  const windows = target.includes('windows');
+  const mac = target.includes('apple');
+  const maps = windows ? [] : mac ? [config.bundle.macOS.files]
+    : ['deb', 'rpm', 'appimage'].map((format) => config.bundle.linux[format].files);
+  const reference = windows
+    ? Object.keys(config.bundle.resources).find((source) => normalizeConfigPath(source).endsWith('/runtime-libs/*'))
+    : Object.values(maps[0]).find((source) => normalizeConfigPath(source).includes('/runtime-libs/'));
+  const runtimeDir = path.dirname(resolveConfigPath(configPath, reference));
+  const names = fs.readdirSync(runtimeDir).filter((name) => fs.existsSync(path.join(runtimeDir, name)));
+  const llamaFiles = names.filter((name) => /^(?:lib)?(?:ggml|llama|mtmd)[.-]/iu.test(name));
+  for (const files of maps) {
+    for (const name of names) {
+      const destination = (mac ? 'Frameworks/' : './usr/lib/sona/') + name;
+      const source = files[destination];
+      if (!source || fs.realpathSync(resolveConfigPath(configPath, source)) !== fs.realpathSync(path.join(runtimeDir, name))) {
+        throw new Error('Missing or mismatched runtime mapping for ' + destination);
+      }
+    }
+  }
   const missingLibraries = requiredRuntimeLibraries(target).filter((library) => {
     return typeof library === 'string' ? !names.includes(library) : !names.some((name) => library.test(name));
   });
@@ -175,17 +197,7 @@ function verifyStagedRuntimeLibraries(config, configPath, target) {
     throw new Error(`Missing staged runtime libraries for ${target}: ${missingLibraries.map(String).join(', ')}. Found: ${names.join(', ')}`);
   }
   console.log(`[bundle] Verified staged runtime libraries: ${names.join(', ')}`);
-}
-
-function configuredRuntimeFiles(config, configPath, target) {
-  if (target.includes('windows')) {
-    const source = Object.keys(config.bundle.resources)
-      .find((entry) => normalizeConfigPath(entry).endsWith('/runtime-libs/*'));
-    const runtimeLibDir = resolveConfigPath(configPath, source.slice(0, -2));
-    return fs.readdirSync(runtimeLibDir).map((name) => path.join(runtimeLibDir, name));
-  }
-  if (target.includes('apple')) return Object.values(config.bundle.macOS.files).map((source) => resolveConfigPath(configPath, source));
-  return Object.values(config.bundle.linux.deb.files).map((source) => resolveConfigPath(configPath, source));
+  return llamaFiles;
 }
 
 function verifyCanonicalAppBundle(bundleRoots, target, hasFfmpeg = false) {
@@ -201,7 +213,8 @@ function verifyCanonicalAppBundle(bundleRoots, target, hasFfmpeg = false) {
   if (missingSidecars.length > 0) {
     throw new Error(`Canonical application bundle is missing sidecars for ${target}: ${missingSidecars.join(', ')}`);
   }
-  const runtimeNames = fs.existsSync(layout.runtimeDir) ? fs.readdirSync(layout.runtimeDir) : [];
+  const runtimeNames = fs.existsSync(layout.runtimeDir)
+    ? fs.readdirSync(layout.runtimeDir).filter((name) => fs.existsSync(path.join(layout.runtimeDir, name))) : [];
   const missingLibraries = requiredRuntimeLibraries(target).filter((library) => {
     return typeof library === 'string' ? !runtimeNames.includes(library) : !runtimeNames.some((name) => library.test(name));
   });
@@ -209,6 +222,54 @@ function verifyCanonicalAppBundle(bundleRoots, target, hasFfmpeg = false) {
     throw new Error(`Canonical application bundle is missing runtime libraries for ${target}: ${missingLibraries.map(String).join(', ')}`);
   }
   console.log(`[bundle] Verified canonical app bundle: ${appRoot}`);
+  return layout;
+}
+
+function verifyNativeRuntime({ runtimeDir, sidecars }, target) {
+  const windows = target.includes('windows');
+  const mac = target.includes('apple');
+  const native = /^(?:lib)?(?:ggml|llama|mtmd)(?:[.-]|$)/iu;
+  const cli = sidecars[0];
+  const app = path.join(path.dirname(cli), windows ? 'sona.exe' : 'sona');
+  const inputs = fs.readdirSync(runtimeDir)
+    .filter((name) => native.test(name) && /\.(?:dll|dylib|so(?:\.\d+)*)$/iu.test(name))
+    .map((name) => fs.realpathSync(path.join(runtimeDir, name)));
+  for (const file of new Set([app, cli, ...inputs])) {
+    const [tool, flag, imports] = windows
+      ? ['llvm-readobj', '--coff-imports', /^\s*Name:\s+(\S+\.dll)\s*$/gimu]
+      : mac ? ['otool', '-L', /^[ \t]+(.+?)\s+\(compatibility version/gmu]
+        : ['readelf', '-d', /\(NEEDED\).*?\[([^\]]+)\]/gu];
+    const result = spawnSync(tool, [flag, file], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    if (result.status !== 0) throw new Error('Cannot inspect ' + file + ': ' + (result.error ?? result.stderr));
+    const dependencies = Array.from(result.stdout.matchAll(imports), (match) => match[1]);
+    if (!dependencies.length) throw new Error('No native imports parsed for ' + file);
+    for (const dependency of dependencies) {
+      const name = path.basename(dependency);
+      if (/^(?:libvulkan\.so(?:\.\d+)*|vulkan-1\.dll)$/iu.test(name)
+        && !/^(?:lib)?ggml-vulkan\./iu.test(path.basename(file))) {
+        throw new Error(file + ' directly imports ' + name);
+      }
+      if (!native.test(name)) continue;
+      if (/^(?:lib)?ggml-(?:vulkan|cuda|metal)\./iu.test(name)) {
+        throw new Error(file + ' directly imports ' + name);
+      }
+      if (!fs.existsSync(path.join(runtimeDir, name))) throw new Error(file + ' missing dependency ' + name);
+      if (mac && path.isAbsolute(dependency)) throw new Error(file + ' uses build path ' + dependency);
+    }
+  }
+  const env = { ...process.env, SONA_INTERNAL_GPU_PROBE: 'cpu-smoke', GGML_DISABLE_VULKAN: '1' };
+  delete env.LLAMA_CPP_LIB_DIR;
+  delete env.LD_LIBRARY_PATH;
+  delete env.DYLD_LIBRARY_PATH;
+  // Cross-compiled executables cannot be launched on this runner.
+  if (windows && target.startsWith('aarch64') && process.arch !== 'arm64') {
+    console.log('[bundle] Skipping execution of Windows ARM64 sidecar on ' + process.arch);
+    return;
+  }
+  const smoke = spawnSync(cli, [], { cwd: path.dirname(cli), env, encoding: 'utf8', timeout: 30000 });
+  if (smoke.status !== 0 || !smoke.stdout?.includes('SONA_CPU_READY')) {
+    throw new Error('Packaged CPU startup failed: ' + (smoke.error ?? smoke.stderr));
+  }
 }
 
 function findCanonicalAppRoot(bundleRoots, target) {
@@ -288,9 +349,11 @@ function requiredRuntimeLibraries(target) {
 
 function llamaCppRuntimeLibraries(target) {
   if (process.env.LLAMA_BUILD_SHARED_LIBS === '0') return [];
+  const dynamicVulkan = process.env.LLAMA_ENABLE_VULKAN === '1';
   if (target.includes('windows')) {
-    const libraries = ['ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'llama.dll', 'llama-common.dll', 'mtmd.dll'];
-    if (process.env.LLAMA_ENABLE_VULKAN === '1') {
+    const cpuLib = dynamicVulkan ? (target.startsWith('x86_64') ? 'ggml-cpu-x64.dll' : /^ggml-cpu-.+\.dll$/iu) : 'ggml-cpu.dll';
+    const libraries = ['ggml.dll', 'ggml-base.dll', cpuLib, 'llama.dll', 'llama-common.dll', 'mtmd.dll'];
+    if (dynamicVulkan) {
       libraries.push('ggml-vulkan.dll');
     }
     return libraries;
@@ -299,25 +362,28 @@ function llamaCppRuntimeLibraries(target) {
     const libraries = [
       /^libggml(?:\.\d+)*\.dylib$/u,
       /^libggml-base(?:\.\d+)*\.dylib$/u,
-      /^libggml-cpu(?:\.\d+)*\.dylib$/u,
+      target.startsWith('aarch64') ? 'libggml-cpu-apple_m1.so' : 'libggml-cpu-x64.so',
       /^libllama(?:\.\d+)*\.dylib$/u,
       /^libllama-common(?:\.\d+)*\.dylib$/u,
       /^libmtmd(?:\.\d+)*\.dylib$/u,
     ];
     if (process.env.LLAMA_ENABLE_METAL === '1') {
-      libraries.push(/^libggml-metal(?:\.\d+)*\.dylib$/u);
+      libraries.push('libggml-metal.so');
     }
     return libraries;
   }
+  const cpuLib = dynamicVulkan
+    ? (target.startsWith('x86_64') ? /^libggml-cpu-x64\.so(?:\.\d+)*$/u : /^libggml-cpu-.+\.so(?:\.\d+)*$/u)
+    : /^libggml-cpu\.so(?:\.\d+)*$/u;
   const libraries = [
     /^libggml\.so(?:\.\d+)*$/u,
     /^libggml-base\.so(?:\.\d+)*$/u,
-    /^libggml-cpu\.so(?:\.\d+)*$/u,
+    cpuLib,
     /^libllama\.so(?:\.\d+)*$/u,
     /^libllama-common\.so(?:\.\d+)*$/u,
     /^libmtmd\.so(?:\.\d+)*$/u,
   ];
-  if (process.env.LLAMA_ENABLE_VULKAN === '1') {
+  if (dynamicVulkan) {
     libraries.push(/^libggml-vulkan\.so(?:\.\d+)*$/u);
   }
   return libraries;

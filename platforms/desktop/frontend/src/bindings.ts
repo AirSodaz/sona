@@ -2031,6 +2031,8 @@ export type GpuBackendCapabilities_Deserialize = {
 	metal: boolean,
 	/**  Whether an NVIDIA GPU is present, even when the optional CUDA runtime addon is absent. */
 	nvidiaGpuDetected?: boolean,
+	/**  Why Vulkan is unavailable when `vulkan` is `false`, if known. */
+	vulkanUnavailableReason?: VulkanUnavailableReason | null,
 	llamaCpp: EngineGpuBackends,
 	onnx: EngineGpuBackends,
 };
@@ -2041,6 +2043,8 @@ export type GpuBackendCapabilities_Serialize = {
 	metal: boolean,
 	/**  Whether an NVIDIA GPU is present, even when the optional CUDA runtime addon is absent. */
 	nvidiaGpuDetected: boolean,
+	/**  Why Vulkan is unavailable when `vulkan` is `false`, if known. */
+	vulkanUnavailableReason?: VulkanUnavailableReason,
 	llamaCpp: EngineGpuBackends,
 	onnx: EngineGpuBackends,
 };
@@ -5522,6 +5526,27 @@ export type VolcengineDoubaoAsrConfig_Serialize = {
 	batchEndpoint: string,
 	batchResourceId: string,
 };
+
+/**  Structured reason why Vulkan GPU acceleration is unavailable on this runtime. */
+export type VulkanUnavailableReason =
+/**  This build does not include the llama.cpp Vulkan backend. */
+"not_compiled" |
+/**  Vulkan was disabled via `GGML_DISABLE_VULKAN`. */
+"disabled_by_env" |
+/**  System Vulkan loader (`vulkan-1.dll` / `libvulkan.so.1`) could not be loaded. */
+"loader_missing" |
+/**  System Vulkan loader lacks Vulkan 1.2 support or required entry points (e.g. `vkGetPhysicalDeviceFeatures2`). */
+"loader_too_old" |
+/**  Bundled `ggml-vulkan` backend module is missing from the runtime directory. */
+"backend_library_missing" |
+/**  Out-of-process Vulkan probe crashed (likely an incompatible or unstable GPU driver). */
+"probe_crashed" |
+/**  Out-of-process Vulkan probe exceeded its startup timeout. */
+"probe_timed_out" |
+/**  Vulkan loader initialized cleanly, but no compatible Vulkan GPU device was found. */
+"no_compatible_device" |
+/**  `ggml-vulkan` failed to load or register after pre-flight checks passed. */
+"load_failed";
 
 export type WebviewBrowsingDataClearResult = WebviewBrowsingDataClearResult_Serialize | WebviewBrowsingDataClearResult_Deserialize;
 

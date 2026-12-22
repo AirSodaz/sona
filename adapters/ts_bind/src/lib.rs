@@ -128,7 +128,7 @@ pub use sona_core::runtime::diagnostics::{
     DiagnosticsCoreSnapshot, EngineGpuBackends, GpuBackendCapabilities,
     HardwareDiagnosticsSnapshot, LiveTranscriptionDiagnosticsSnapshot, ModelRuleInput,
     ModelRulesInput, ModelSummaryInput, PathStatusesInput, PermissionState, SelectedModelsInput,
-    VoiceTypingReadinessInput, VoiceTypingState,
+    VoiceTypingReadinessInput, VoiceTypingState, VulkanUnavailableReason,
 };
 pub use sona_core::runtime::environment::{
     RuntimeEnvironmentStatus, RuntimePathKind, RuntimePathStatus,
@@ -657,6 +657,7 @@ pub fn desktop_types() -> specta::Types {
         .register::<CudaAddonInspection>()
         .register::<CudaAddonUninstallResult>()
         .register::<EngineGpuBackends>()
+        .register::<VulkanUnavailableReason>()
         .register::<GpuBackendCapabilities>()
         .register::<RuntimeGpuCapabilities>()
         .register::<AppAsrModelSelection>()
@@ -976,6 +977,7 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "CudaAddonInspection",
     "CudaAddonUninstallResult",
     "EngineGpuBackends",
+    "VulkanUnavailableReason",
     "GpuBackendCapabilities",
     "RuntimeGpuCapabilities",
     "AppAsrModelSelection",
@@ -1958,6 +1960,7 @@ mod tests {
         assert_specta_type::<sona_core::runtime::diagnostics::DiagnosticsCoreSnapshot>();
         assert_specta_type::<HardwareDiagnosticsSnapshot>();
         assert_specta_type::<EngineGpuBackends>();
+        assert_specta_type::<VulkanUnavailableReason>();
         assert_specta_type::<GpuBackendCapabilities>();
         assert_specta_type::<RuntimeGpuCapabilities>();
         assert_specta_type::<sona_core::transcription::asr_metrics::AsrRuntimeMetricsSnapshot>();

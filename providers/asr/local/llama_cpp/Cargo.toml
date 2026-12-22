@@ -14,11 +14,16 @@ role = "provider"
 async-trait = { workspace = true }
 encoding_rs = { workspace = true }
 llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["dynamic-link", "mtmd"] }
+llama-cpp-sys-2 = { version = "=0.1.161", default-features = false }
 log = { workspace = true }
 sona-core = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 uuid = { workspace = true }
 
+# Upstream CMake enables Metal by default on Apple, even without the Rust feature.
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["dynamic-backends"] }
+
 [features]
-vulkan = ["llama-cpp-2/vulkan"]
+vulkan = ["llama-cpp-2/vulkan", "llama-cpp-2/dynamic-backends"]
 metal = ["llama-cpp-2/metal"]
