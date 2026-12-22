@@ -401,10 +401,10 @@ Use `Export` when you are ready to write files out of Sona, and use `Settings` t
 - Section `9. Export Transcript` above lists the formats and modes Sona currently supports.
 
 ### Settings Areas To Review
-Sona provides 10 structured settings areas organized into four groups (`General`, `Audio`, `Intelligence`, and `Infrastructure`), and features a client-side search bar at the top of the modal for instant cross-tab filtering and navigation (standalone services such as `Live Subtitles`, `Voice Typing`, `Automation`, `API Server`, and `MCP Agents` now live in the `Tools` workbench, with legacy settings links redirecting there):
+Sona provides 11 structured settings areas organized into four groups (`General`, `Audio & Recognition`, `AI Services`, and `Data & Integration`), and features a client-side search bar at the top of the modal for instant cross-tab filtering and navigation (standalone services such as `Live Subtitles`, `Voice Typing`, `Automation`, `API Server`, and `MCP Agents` now live in the `Tools` workbench, with legacy settings links showing a migration notice that links there):
 
 - `Settings > General`
-  theme, app language, font, tray behavior, update checks, plus `Diagnostics` and `Backup & Restore`
+  theme, app language, modern system font stacks (`System Default`, `Sans Serif`, `Rounded Sans`, `Serif`, `Monospace`), tray behavior, update checks, plus `Diagnostics` and `Backup & Restore`
 - `Settings > Dashboard`
   global content overview, speaker coverage, and LLM usage trends
 - `Settings > Shortcuts`
@@ -414,15 +414,17 @@ Sona provides 10 structured settings areas organized into four groups (`General`
 - `Settings > Input Device`
   microphone selection, system audio selection, microphone boost, `Keep Microphone Active`, mute during recording, and FFmpeg decoder toggle / custom FFmpeg executable path
 - `Settings > Model Settings`
-  `Live Record Model`, `Batch Import Model`, CTC forced alignment, diarization sensitivity, `Batch VAD Segmentation`, model download notification center with resumable downloads and live transfer speeds, and cache cleanup
+  `Live Record Model`, `Batch Import Model`, CTC forced alignment, diarization sensitivity, `Batch VAD Segmentation`, `VAD Buffer Size`, and the shared model download manager with resumable downloads and live transfer speeds (active downloads also appear in the header `Message Center`)
 - `Settings > Vocabulary`
-  organized into three dedicated sub-tabs: `Unified Dictionary` (`Recognition` text replacement and hotword sets), `Prompts` (polish context presets and summary templates), and `Speakers` (speaker profile voiceprints and sample enrollment)
+  organized into three sub-tabs: `Recognition & Correction` (Unified Dictionary with visual and YAML modes, hotwords, and text replacement), `AI Prompts & Templates` (polish, translation, and summary prompt presets/templates), and `Speaker Profiles` (voiceprint profiles and audio samples)
 - `Settings > LLM Service`
-  feature model bindings, reasoning options, and provider credentials
-- `Settings > Storage Management`
+  feature model bindings (`Polish Model`, `Translation Model`, `Summary Model`), local offline GGUF models via llama.cpp, local ONNX NMT, cloud LLM providers, reasoning options, and provider credentials
+- `Settings > Data & Storage`
   storage paths, disk usage analysis, audio retention cleanup policies, and WebView cache cleanup
 - `Settings > Cloud Sync`
-  End-to-End Encrypted (E2EE) cross-device vault supporting WebDAV and S3-compatible object storage (AWS S3, Cloudflare R2, MinIO, etc.), Vault ID pairing, master password, emergency recovery keys, sync scopes, and conflict center
+  End-to-End Encrypted (E2EE) cross-device vault supporting WebDAV and S3-compatible object storage (AWS S3, Cloudflare R2, MinIO, etc.), Vault ID pairing, master password, emergency recovery keys, sync scopes, and the conflict center
+- `Settings > Network`
+  client-wide network proxy (follow system, direct, custom HTTP/HTTPS/SOCKS5, or environment-based), separate GitHub and Hugging Face download mirrors (the GitHub mirror also covers update checks and package downloads), metered-network download policy, and a connection test
 
 ### `Voice Typing`
 
@@ -446,14 +448,14 @@ Sona features a dedicated multi-device sync architecture designed around privacy
    - `Content`: Transcripts, summaries, and project groupings.
    - `Standard`: Content + speaker profiles + hotwords + prompt/summary templates + app settings.
    - `Full`: Entire project state + automation rules and execution logs.
-5. **Conflict Center**: When multiple devices edit concurrently offline, Sona detects revision divergence and provides side-by-side comparison in `Settings > Sync > Conflict Center`, letting you keep current, adopt conflicting, or keep both copies.
+5. **Conflict Center**: When multiple devices edit concurrently offline, Sona detects revision divergence and provides side-by-side comparison in `Settings > Cloud Sync > Conflict Center`, letting you keep current, adopt conflicting, or keep both copies.
 6. **Sync Header Pill**: Indicates real-time sync state (Ready, Syncing, Locked, Error) in the top bar with one-click access to sync settings.
 7. **Audio Stays Local**: Audio recordings remain strictly on the recording machine and are never uploaded to the cloud, guaranteeing voiceprint privacy and saving bandwidth.
 8. **Legacy WebDAV Backup Archive**: A compatibility entry point at the bottom of the page allows one-time imports of legacy full backups; Sona no longer creates new remote full-package backups.
 
-### Storage Management
+### Data & Storage
 
-Manage disk consumption in `Settings > Storage Management`:
+Manage disk consumption in `Settings > Data & Storage`:
 
 - **Directory Overview**: View and inspect paths for application data, offline models, and temporary caches with quick links to system file explorers.
 - **Audio Retention Policy**: Configure automatic retention periods for recorded audio files (`Keep Forever`, `Delete Immediately`, `7 days`, `30 days`, `90 days`, `180 days`, `365 days`). When expired, raw audio is purged while text transcripts and summaries are preserved.
@@ -584,7 +586,7 @@ The header `Message Center` acts as the operational hub for global background ta
 ### Why does Cloud Sync show a conflict?
 
 - A conflict occurs when two devices edit the same transcript, project, or vocabulary set while offline or before sync completes.
-- Open `Settings > Sync > Conflict Center` to view the differences side by side. You can keep the current local version, adopt the remote version, or keep both copies.
+- Open `Settings > Cloud Sync > Conflict Center` to view the differences side by side. You can keep the current local version, adopt the remote version, or keep both copies.
 
 ### How do I recover an accidentally deleted transcript?
 

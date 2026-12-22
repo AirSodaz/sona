@@ -72,6 +72,8 @@ Retrieve server platform information, hardware status, installed models, and ava
 }
 ```
 
+The response also includes `gpuBackends` (CUDA/Vulkan/Metal availability and per-engine capabilities) and `availableModels` (installed local models plus configured batch-capable cloud ASR models).
+
 ---
 
 ### 2. Server Health & Stats
@@ -215,23 +217,33 @@ The job is active and transcription is currently underway.
 ```
 
 ##### C. Completed
-The transcription was successful. Returns segment-level text with millisecond timestamps:
+The transcription was successful. Returns segment-level text with timestamps in seconds:
 ```json
 {
   "Completed": [
     {
-      "id": 0,
-      "start": 120,
-      "end": 2840,
+      "id": "seg-0",
       "text": "Hello, welcome to Sona.",
-      "speaker": "Speaker 0"
+      "start": 0.12,
+      "end": 2.84,
+      "isFinal": true,
+      "speaker": {
+        "id": "anonymous-1",
+        "label": "Speaker 0",
+        "kind": "anonymous"
+      }
     },
     {
-      "id": 1,
-      "start": 3100,
-      "end": 5600,
+      "id": "seg-1",
       "text": "We are processing speech locally on your machine.",
-      "speaker": "Speaker 1"
+      "start": 3.1,
+      "end": 5.6,
+      "isFinal": true,
+      "speaker": {
+        "id": "anonymous-2",
+        "label": "Speaker 1",
+        "kind": "anonymous"
+      }
     }
   ]
 }
