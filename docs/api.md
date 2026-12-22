@@ -9,7 +9,7 @@ Sona exposes a privacy-first, local HTTP API server designed for external headle
 The API Server can be started in two ways:
 
 ### 1. GUI Client Workbench
-Navigate to **Tools -> API Server** (or **工具 -> API 服务** in Chinese; opening **Settings -> API Server** redirects here) and configure:
+Navigate to **Tools -> API Server** (or **工具箱 -> API 服务** in Chinese; opening **Settings -> API Server** redirects here) and configure:
 - **Enable API Server**: Toggle activation.
 - **Host**: Bind IP address (e.g., `127.0.0.1` restricts access to the local machine; `0.0.0.0` binds to all network interfaces for LAN/WAN access).
 - **Port**: TCP port for the server (default: `14200`).

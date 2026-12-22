@@ -106,9 +106,9 @@ Desktop 前端的导入方向是：view 与 hook 指向 feature service 和 stor
 所有静态或动态 `@tauri-apps/*` 导入必须位于 `src/services/tauri/platform/`，唯一例外是集中调用命令的 `src/services/tauri/invoke.ts` 可以导入 `@tauri-apps/api/core`。Tauri command contract 只能依赖生成 bindings、command name 和由 `src/types/` 拥有的 DTO，不得反向依赖业务 service。`scripts/frontend-architecture.test.js` 在 `test:scripts` 与 PR CI 中强制执行这些规则。
 
 桌面前端将应用交互划分为三大核心工作区模式：
-- `create`（创作工作区）：整合实时麦克风/桌面音频录制与批量音视频/网络流导入，支持双层手风琴联动与焦点双向同步。
+- `create`（新建）：整合实时麦克风/桌面音频录制与批量音视频/网络流导入，支持双层手风琴联动与焦点双向同步。
 - `projects`（项目中心）：多项目工作区管理、Notion 风格自动化流水线、收件箱与回收站。
-- `tools`（工具工作台）：统一的工具工作台，集中承载实时字幕、语音输入法、HTTP API 服务、自动化、MCP 服务、Sona CLI 以及媒体服务器字幕助手（Emby & Jellyfin）子面板。
+- `tools`（工具箱）：统一的工具箱工作台，集中承载实时字幕、语音输入法、HTTP API 服务、自动化、MCP 服务、Sona CLI 以及媒体服务器字幕助手（Emby & Jellyfin）子面板。
 
 桌面原生集成模块位于 `platforms/desktop/src/integrations/`，封装外部协议与系统级驱动：
 - `asr`：共享的流式与批量转录执行状态、取消守卫与滑动 VAD 切分调度。
