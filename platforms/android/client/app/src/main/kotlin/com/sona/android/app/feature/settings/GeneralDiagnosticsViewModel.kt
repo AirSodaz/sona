@@ -21,6 +21,7 @@ import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,6 +76,7 @@ class GeneralDiagnosticsViewModel(
     val state: StateFlow<GeneralDiagnosticsUiState> = mutableState.asStateFlow()
     private var hasLoadedInitial = false
     private var autoCleanupInFlight = false
+    private var autoCleanupJob: Job? = null
     private var lastAutoCleanupDayKey: String? = null
 
     init {
@@ -194,11 +196,11 @@ class GeneralDiagnosticsViewModel(
 
     fun setHistoryAudioRetentionDays(days: Int?) {
         if (days != null && days < 0) return
-        lastAutoCleanupDayKey = localDayKeyProvider()
         mutableState.update { it.copy(audioPreview = null, audioCleanupResult = null) }
         viewModelScope.launch {
             try {
                 generalSettings.setHistoryAudioRetentionDays(days)
+                lastAutoCleanupDayKey = localDayKeyProvider()
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -211,14 +213,21 @@ class GeneralDiagnosticsViewModel(
         val dayKey = localDayKeyProvider()
         if (autoCleanupInFlight || state.value.checkingAudio || lastAutoCleanupDayKey == dayKey) return
         autoCleanupInFlight = true
-        viewModelScope.launch {
+        autoCleanupJob = viewModelScope.launch {
             var attemptedCleanup = false
             try {
                 val retentionDays = generalSettings.load().historyAudioRetentionDays
-                if (retentionDays == null || retentionDays < 0) return@launch
+                if (retentionDays == null || retentionDays < 0 || lastAutoCleanupDayKey == dayKey) {
+                    return@launch
+                }
+                val excluded = protectedHistoryIds()
+                // Re-check retention in case the user changed it (e.g. to Keep forever) while suspended.
+                val latestRetentionDays = generalSettings.load().historyAudioRetentionDays
+                if (latestRetentionDays != retentionDays || lastAutoCleanupDayKey == dayKey) {
+                    return@launch
+                }
                 attemptedCleanup = true
                 lastAutoCleanupDayKey = dayKey
-                val excluded = protectedHistoryIds()
                 val report = storageUsage.cleanupAudio(retentionDays, excluded)
                 if (report.removedCount > 0L || report.missingMarkedCount > 0L) {
                     onAudioCleaned()
@@ -232,9 +241,13 @@ class GeneralDiagnosticsViewModel(
                 }
                 throw error
             } catch (_: Exception) {
+                if (attemptedCleanup) {
+                    lastAutoCleanupDayKey = null
+                }
                 // Background auto-cleanup stays silent; manual cleanup reports errors.
             } finally {
                 autoCleanupInFlight = false
+                autoCleanupJob = null
             }
         }
     }
@@ -270,9 +283,11 @@ class GeneralDiagnosticsViewModel(
     }
 
     private fun runAudioOperation(operation: suspend () -> Unit) {
+        val pendingAutoCleanup = autoCleanupJob
         mutableState.update { it.copy(checkingAudio = true, audioPreview = null, audioCleanupResult = null, notice = null) }
         viewModelScope.launch {
             try {
+                pendingAutoCleanup?.join()
                 operation()
             } catch (error: CancellationException) {
                 throw error

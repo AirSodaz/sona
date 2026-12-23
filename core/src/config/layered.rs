@@ -1406,6 +1406,20 @@ impl DeviceConfig {
         {
             self.desktop.microphone_boost = None;
         }
+        if self
+            .desktop
+            .history_audio_retention_days
+            .is_some_and(|v| v < 0)
+        {
+            self.desktop.history_audio_retention_days = None;
+        }
+        if self
+            .android
+            .history_audio_retention_days
+            .is_some_and(|v| v < 0)
+        {
+            self.android.history_audio_retention_days = None;
+        }
         if !self.desktop.caption_window_width.is_finite() {
             self.desktop.caption_window_width = 800.0;
         }
@@ -3261,6 +3275,8 @@ mod tests {
         device.desktop.http_server_port = 70_000;
         device.desktop.caption_font_size = f64::NAN;
         device.desktop.caption_window_x = Some(f64::INFINITY);
+        device.desktop.history_audio_retention_days = Some(-7);
+        device.android.history_audio_retention_days = Some(-1);
         device.transcription.llm_request_timeout_seconds = Some(f64::NAN);
         device.normalize_and_validate().unwrap();
 
@@ -3270,6 +3286,8 @@ mod tests {
         );
         assert_eq!(device.desktop.caption_font_size, 22.0);
         assert_eq!(device.desktop.caption_window_x, None);
+        assert_eq!(device.desktop.history_audio_retention_days, None);
+        assert_eq!(device.android.history_audio_retention_days, None);
         assert_eq!(device.transcription.llm_request_timeout_seconds, None);
 
         let flat = compose_flat_app_config(&portable, &device);

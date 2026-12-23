@@ -20,6 +20,7 @@ import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
 import java.time.ZoneOffset
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
@@ -191,6 +192,109 @@ class GeneralDiagnosticsViewModelTest {
     }
 
     @Test
+    fun `auto audio cleanup retries after failure and failed retention save does not suppress it`() = runTest {
+        val repo = InMemoryGeneralSettingsPort().apply {
+            setHistoryAudioRetentionDays(7)
+        }
+        val storage = InMemoryStoragePort().apply {
+            failNextCleanup = true
+        }
+        val vm = GeneralDiagnosticsViewModel(
+            generalSettings = repo,
+            storageUsage = storage,
+            diagnostics = DiagnosticsPort { _, _ -> error("unexpected diagnostics") },
+            appLogs = InMemoryAppLogPort(),
+            fileTransfers = InMemoryFileTransferPort(),
+            permissionChecker = { false to false },
+            localDayKeyProvider = { "2026-12-23" },
+            deferInitialLoad = true,
+        )
+
+        // Failed retention update leaves auto-cleanup eligible for today.
+        repo.failNextRetentionWrite = true
+        vm.setHistoryAudioRetentionDays(30)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(GeneralDiagnosticsNotice.OPERATION_FAILED, vm.state.value.notice)
+        assertEquals(7, repo.load().historyAudioRetentionDays)
+
+        // First auto-cleanup fails and resets the day key so the next trigger retries.
+        vm.runAutoAudioCleanupIfDue()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(0, storage.removals.size)
+
+        vm.runAutoAudioCleanupIfDue()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(listOf(7 to emptySet<String>()), storage.removals)
+    }
+
+    @Test
+    fun `manual preview waits for in-flight auto cleanup and auto cleanup respects retention changes while suspended`() = runTest {
+        val repo = InMemoryGeneralSettingsPort().apply {
+            setHistoryAudioRetentionDays(7)
+        }
+        val gate = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        val storage = InMemoryStoragePort().apply {
+            onCleanup = {
+                events += "auto-start"
+                gate.await()
+                events += "auto-end"
+            }
+            onPreview = {
+                events += "preview"
+            }
+        }
+        val vm = GeneralDiagnosticsViewModel(
+            generalSettings = repo,
+            storageUsage = storage,
+            diagnostics = DiagnosticsPort { _, _ -> error("unexpected diagnostics") },
+            appLogs = InMemoryAppLogPort(),
+            fileTransfers = InMemoryFileTransferPort(),
+            permissionChecker = { false to false },
+            localDayKeyProvider = { "2026-12-23" },
+            deferInitialLoad = true,
+        )
+
+        vm.runAutoAudioCleanupIfDue()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        vm.previewAudioCleanup(7)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(listOf("auto-start"), events)
+
+        gate.complete(Unit)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(listOf("auto-start", "auto-end", "preview"), events)
+
+        // Verify changing retention to forever while protectedHistoryIds suspends aborts cleanup.
+        val protectGate = CompletableDeferred<Unit>()
+        val repo2 = InMemoryGeneralSettingsPort().apply {
+            setHistoryAudioRetentionDays(7)
+        }
+        val storage2 = InMemoryStoragePort()
+        val vm2 = GeneralDiagnosticsViewModel(
+            generalSettings = repo2,
+            storageUsage = storage2,
+            diagnostics = DiagnosticsPort { _, _ -> error("unexpected diagnostics") },
+            appLogs = InMemoryAppLogPort(),
+            fileTransfers = InMemoryFileTransferPort(),
+            permissionChecker = { false to false },
+            protectedHistoryIds = {
+                protectGate.await()
+                emptySet()
+            },
+            localDayKeyProvider = { "2026-12-23" },
+            deferInitialLoad = true,
+        )
+        vm2.runAutoAudioCleanupIfDue()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        vm2.setHistoryAudioRetentionDays(null)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        protectGate.complete(Unit)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertTrue(storage2.removals.isEmpty())
+    }
+
+    @Test
     fun `loads redacted recent logs preview and clears it when logs are cleared`() = runTest {
         val logger = InMemoryAppLogPort(sampleLogs = "Authorization: Bearer super-secret-token\nline 2")
         val vm = GeneralDiagnosticsViewModel(
@@ -259,6 +363,7 @@ class GeneralDiagnosticsViewModelTest {
 
     private class InMemoryGeneralSettingsPort : GeneralSettingsPort {
         private val flow = MutableStateFlow(GeneralSettings())
+        var failNextRetentionWrite = false
         override val settings: Flow<GeneralSettings> = flow
         override suspend fun load(): GeneralSettings = flow.value
         override suspend fun setAutoCheckUpdates(enabled: Boolean) {
@@ -286,20 +391,33 @@ class GeneralDiagnosticsViewModelTest {
             flow.value = flow.value.copy(logLevel = level)
         }
         override suspend fun setHistoryAudioRetentionDays(days: Int?) {
+            if (failNextRetentionWrite) {
+                failNextRetentionWrite = false
+                error("save failed")
+            }
             flow.value = flow.value.copy(historyAudioRetentionDays = days)
         }
     }
 
     private class InMemoryStoragePort : StorageUsagePort {
         var previews = 0
+        var failNextCleanup = false
+        var onCleanup: (suspend () -> Unit)? = null
+        var onPreview: (suspend () -> Unit)? = null
         val removals = mutableListOf<Pair<Int, Set<String>>>()
         override suspend fun previewAudioCleanup(days: Int, excluded: Set<String>): AudioCleanupReport {
+            onPreview?.invoke()
             previews++
             return AudioCleanupReport(3, 3L - excluded.size, 100, 0, 0, excluded.size.toLong())
         }
         override suspend fun cleanupAudio(days: Int, excluded: Set<String>): AudioCleanupReport {
+            onCleanup?.invoke()
+            if (failNextCleanup) {
+                failNextCleanup = false
+                error("transient cleanup error")
+            }
             removals += days to excluded
-            return previewAudioCleanup(days, excluded)
+            return AudioCleanupReport(3, 3L - excluded.size, 100, 0, 0, excluded.size.toLong())
         }
         private var cacheBytes = 4096L
         override suspend fun loadSummary(): StorageUsageSummary = StorageUsageSummary(

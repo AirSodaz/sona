@@ -152,4 +152,19 @@ describe('historyAudioCleanupService', () => {
     await expect(first).resolves.toEqual(expect.objectContaining({ removedCount: 1 }));
     await expect(second).resolves.toEqual(expect.objectContaining({ removedCount: 1 }));
   });
+
+  it('allows retry on the same day after a failed cleanup run', async () => {
+    mocks.config.historyAudioRetentionDays = 7;
+    mocks.cleanupAudio
+      .mockRejectedValueOnce(new Error('transient error'))
+      .mockResolvedValueOnce(cleanupReport({ removedCount: 1 }));
+
+    await expect(
+      runHistoryAudioCleanupForCurrentConfig(new Date(2026, 6, 4, 9))
+    ).resolves.toBeNull();
+    await expect(runHistoryAudioCleanupForCurrentConfig(new Date(2026, 6, 4, 10))).resolves.toEqual(
+      expect.objectContaining({ removedCount: 1 })
+    );
+    expect(mocks.cleanupAudio).toHaveBeenCalledTimes(2);
+  });
 });

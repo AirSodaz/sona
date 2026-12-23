@@ -397,11 +397,20 @@ private fun AudioCleanupResultBanner(
     modifier: Modifier = Modifier,
 ) {
     val summary = formatCleanupReportSummary(report)
+    val hasFailures = report.failedCount > 0L
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        color = if (hasFailures) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+        },
+        contentColor = if (hasFailures) {
+            MaterialTheme.colorScheme.onErrorContainer
+        } else {
+            MaterialTheme.colorScheme.onSecondaryContainer
+        },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -409,7 +418,7 @@ private fun AudioCleanupResultBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = Lucide.CircleCheck,
+                imageVector = if (hasFailures) Lucide.TriangleAlert else Lucide.CircleCheck,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
             )
@@ -599,7 +608,7 @@ private fun formatCleanupReportSummary(report: AudioCleanupReport): String {
             add(
                 pluralStringResource(
                     R.plurals.audio_cleanup_result_removed,
-                    report.removedCount.toInt(),
+                    report.removedCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                     report.removedCount,
                 ),
             )
@@ -616,7 +625,7 @@ private fun formatCleanupReportSummary(report: AudioCleanupReport): String {
             add(
                 pluralStringResource(
                     R.plurals.audio_cleanup_result_missing,
-                    report.missingMarkedCount.toInt(),
+                    report.missingMarkedCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                     report.missingMarkedCount,
                 ),
             )
@@ -625,7 +634,7 @@ private fun formatCleanupReportSummary(report: AudioCleanupReport): String {
             add(
                 pluralStringResource(
                     R.plurals.audio_cleanup_result_failed,
-                    report.failedCount.toInt(),
+                    report.failedCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                     report.failedCount,
                 ),
             )
@@ -634,7 +643,7 @@ private fun formatCleanupReportSummary(report: AudioCleanupReport): String {
             add(
                 pluralStringResource(
                     R.plurals.audio_cleanup_result_skipped,
-                    report.skippedActiveCount.toInt(),
+                    report.skippedActiveCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                     report.skippedActiveCount,
                 ),
             )
