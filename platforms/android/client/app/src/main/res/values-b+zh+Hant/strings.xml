@@ -136,13 +136,6 @@
     <string name="action_save">儲存</string>
     <string name="action_close">關閉</string>
     <string name="action_transcribe_current_engine">以目前引擎重試</string>
-    <string name="cloud_transcription_running">轉寫中</string>
-    <string name="cloud_transcription_completed">轉寫結果已更新</string>
-    <string name="cloud_transcription_missing_credential">請先在設定中填寫雲端服務供應商 API Key</string>
-    <string name="cloud_transcription_missing_audio">此錄音沒有音訊檔案</string>
-    <string name="cloud_transcription_failed">雲端轉寫失敗</string>
-    <string name="cloud_transcription_empty">雲端服務供應商未回傳任何語音內容</string>
-    <string name="cloud_transcription_persist_failed">新的轉寫結果儲存失敗</string>
     <string name="credential_configured">憑據已設定</string>
     <string name="credential_not_configured">尚未設定憑據</string>
     <string name="credential_api_key">API Key</string>
@@ -1015,7 +1008,9 @@
     <plurals name="retranscribe_target_summary_no_skip">
         <item quantity="other">將 %1$d 筆錄音加入佇列。</item>
     </plurals>
-    <string name="retranscribe_show_all_languages">展開全部 %1$d 種語言</string>
+    <plurals name="retranscribe_show_all_languages">
+        <item quantity="other">展開全部 %1$d 種語言</item>
+    </plurals>
     <string name="retranscribe_show_fewer_languages">收合語言清單</string>
     <string name="llm_summary_write">手寫摘要</string>
     <string name="llm_summary_conflict">已儲存的摘要有變更，本次未寫入。請核對最新內容後再儲存。</string>

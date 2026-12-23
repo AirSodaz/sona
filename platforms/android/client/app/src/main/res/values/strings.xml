@@ -144,13 +144,6 @@
     <string name="action_save">Save</string>
     <string name="action_close">Close</string>
     <string name="action_transcribe_current_engine">Transcribe again</string>
-    <string name="cloud_transcription_running">Transcribing</string>
-    <string name="cloud_transcription_completed">Transcript updated</string>
-    <string name="cloud_transcription_missing_credential">Add a cloud provider API key in settings first</string>
-    <string name="cloud_transcription_missing_audio">This recording has no audio file</string>
-    <string name="cloud_transcription_failed">Cloud transcription failed</string>
-    <string name="cloud_transcription_empty">The cloud provider returned no speech</string>
-    <string name="cloud_transcription_persist_failed">The new transcript could not be saved</string>
     <string name="batch_provider_volcengine_doubao" translatable="false">Volcengine Doubao</string>
     <string name="batch_provider_groq_whisper" translatable="false">Groq Whisper</string>
     <string name="batch_provider_mistral_voxtral" translatable="false">Mistral Voxtral</string>
@@ -1037,7 +1030,10 @@
         <item quantity="one">Queue %1$d recording.</item>
         <item quantity="other">Queue %1$d recordings.</item>
     </plurals>
-    <string name="retranscribe_show_all_languages">Show all %1$d languages</string>
+    <plurals name="retranscribe_show_all_languages">
+        <item quantity="one">Show %1$d language</item>
+        <item quantity="other">Show all %1$d languages</item>
+    </plurals>
     <string name="retranscribe_show_fewer_languages">Show fewer languages</string>
     <string name="llm_summary_write">Write a summary</string>
     <string name="llm_summary_conflict">The saved summary changed. Your changes were not applied. Review the latest version before saving again.</string>

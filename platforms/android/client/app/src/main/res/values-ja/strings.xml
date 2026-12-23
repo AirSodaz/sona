@@ -136,13 +136,6 @@
     <string name="action_save">保存</string>
     <string name="action_close">閉じる</string>
     <string name="action_transcribe_current_engine">現在のエンジンで再実行</string>
-    <string name="cloud_transcription_running">文字起こし中</string>
-    <string name="cloud_transcription_completed">文字起こしを更新しました</string>
-    <string name="cloud_transcription_missing_credential">先に設定でクラウドプロバイダーの API キーを登録してください</string>
-    <string name="cloud_transcription_missing_audio">この録音には音声ファイルがありません</string>
-    <string name="cloud_transcription_failed">クラウド文字起こしに失敗しました</string>
-    <string name="cloud_transcription_empty">クラウドプロバイダーから音声が返されませんでした</string>
-    <string name="cloud_transcription_persist_failed">新しい文字起こしを保存できませんでした</string>
     <string name="credential_configured">認証情報を設定済み</string>
     <string name="credential_not_configured">認証情報が未設定です</string>
     <string name="credential_api_key">API Key</string>
@@ -1015,7 +1008,9 @@
     <plurals name="retranscribe_target_summary_no_skip">
         <item quantity="other">%1$d 件をキューに追加します。</item>
     </plurals>
-    <string name="retranscribe_show_all_languages">全 %1$d 言語を表示</string>
+    <plurals name="retranscribe_show_all_languages">
+        <item quantity="other">全 %1$d 言語を表示</item>
+    </plurals>
     <string name="retranscribe_show_fewer_languages">言語を折りたたむ</string>
     <string name="llm_summary_write">要約を書く</string>
     <string name="llm_summary_conflict">保存された要約が変更されたため、書き込みませんでした。最新版を確認してから再度保存してください。</string>

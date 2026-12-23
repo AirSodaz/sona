@@ -136,13 +136,6 @@
     <string name="action_save">保存</string>
     <string name="action_close">关闭</string>
     <string name="action_transcribe_current_engine">按当前引擎重试</string>
-    <string name="cloud_transcription_running">转写中</string>
-    <string name="cloud_transcription_completed">转写结果已更新</string>
-    <string name="cloud_transcription_missing_credential">请先在设置中填写云服务商 API Key</string>
-    <string name="cloud_transcription_missing_audio">该录音没有音频文件</string>
-    <string name="cloud_transcription_failed">云端转写失败</string>
-    <string name="cloud_transcription_empty">云服务商未返回任何语音内容</string>
-    <string name="cloud_transcription_persist_failed">新的转写结果保存失败</string>
     <string name="credential_configured">凭据已配置</string>
     <string name="credential_not_configured">尚未配置凭据</string>
     <string name="credential_api_key">API Key</string>
@@ -1015,7 +1008,9 @@
     <plurals name="retranscribe_target_summary_no_skip">
         <item quantity="other">将 %1$d 条录音加入队列。</item>
     </plurals>
-    <string name="retranscribe_show_all_languages">展开全部 %1$d 种语言</string>
+    <plurals name="retranscribe_show_all_languages">
+        <item quantity="other">展开全部 %1$d 种语言</item>
+    </plurals>
     <string name="retranscribe_show_fewer_languages">收起语言列表</string>
     <string name="llm_summary_write">手写摘要</string>
     <string name="llm_summary_conflict">已保存的摘要发生变化，本次未写入。请核对最新内容后再保存。</string>

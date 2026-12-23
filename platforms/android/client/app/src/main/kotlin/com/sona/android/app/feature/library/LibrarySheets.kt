@@ -278,8 +278,9 @@ internal fun RetranscriptionSheet(
                                         text = if (languagesExpanded) {
                                             stringResource(R.string.retranscribe_show_fewer_languages)
                                         } else {
-                                            stringResource(
-                                                R.string.retranscribe_show_all_languages,
+                                            pluralStringResource(
+                                                R.plurals.retranscribe_show_all_languages,
+                                                languageChoices.size,
                                                 languageChoices.size,
                                             )
                                         },
