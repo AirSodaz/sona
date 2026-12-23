@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDialogStore } from '../../stores/dialogStore';
 import { GlobalDialog } from '../GlobalDialog';
 import { Modal } from '../Modal';
@@ -169,5 +169,64 @@ describe('Modal', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('Modal ResizeObserver scheduling', () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalRaf = globalThis.requestAnimationFrame;
+  const originalCancelRaf = globalThis.cancelAnimationFrame;
+
+  afterEach(() => {
+    globalThis.ResizeObserver = originalResizeObserver;
+    globalThis.requestAnimationFrame = originalRaf;
+    globalThis.cancelAnimationFrame = originalCancelRaf;
+  });
+
+  it('defers ResizeObserver height updates to requestAnimationFrame instead of mutating height synchronously', () => {
+    const observerRef: { callback: ResizeObserverCallback | null } = { callback: null };
+    const rafQueue: FrameRequestCallback[] = [];
+
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        observerRef.callback = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as typeof ResizeObserver;
+
+    globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    globalThis.cancelAnimationFrame = vi.fn();
+
+    render(
+      <Modal
+        isOpen
+        onClose={() => {}}
+        title="Re-transcribe"
+        footer={<button type="button">OK</button>}
+      >
+        <div>Body</div>
+      </Modal>
+    );
+
+    const shell = document.body.querySelector('.shared-modal-shell') as HTMLElement;
+    const initialHeight = shell.style.height;
+    expect(initialHeight).toBe('2px');
+
+    const bodyWrapper = shell.querySelector('.shared-modal-body > div') as HTMLElement;
+    Object.defineProperty(bodyWrapper, 'offsetHeight', { configurable: true, value: 120 });
+
+    // ResizeObserver callback must not mutate height synchronously.
+    observerRef.callback?.([], {} as ResizeObserver);
+    expect(shell.style.height).toBe(initialHeight);
+    expect(rafQueue).toHaveLength(1);
+
+    // Height updates once the scheduled animation frame runs.
+    rafQueue.shift()?.(16);
+    expect(shell.style.height).toBe('122px');
   });
 });
