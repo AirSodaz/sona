@@ -19,6 +19,7 @@ import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.NetworkStatusPort
 import com.sona.android.application.settings.StorageUsagePort
 import com.sona.android.application.settings.StorageUsageSummary
+import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,11 +68,14 @@ class GeneralDiagnosticsViewModel(
     private val networkStatus: NetworkStatusPort? = null,
     private val protectedHistoryIds: suspend () -> Set<String> = { emptySet() },
     private val onAudioCleaned: () -> Unit = {},
+    private val localDayKeyProvider: () -> String = { LocalDate.now().toString() },
     deferInitialLoad: Boolean = false,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(GeneralDiagnosticsUiState())
     val state: StateFlow<GeneralDiagnosticsUiState> = mutableState.asStateFlow()
     private var hasLoadedInitial = false
+    private var autoCleanupInFlight = false
+    private var lastAutoCleanupDayKey: String? = null
 
     init {
         viewModelScope.launch {
@@ -188,8 +192,55 @@ class GeneralDiagnosticsViewModel(
         viewModelScope.launch { generalSettings.setIgnoredUpdateVersionCode(null) }
     }
 
-    fun previewAudioCleanup(days: Int) {
-        if (days !in AUDIO_RETENTION_DAYS || state.value.checkingAudio) return
+    fun setHistoryAudioRetentionDays(days: Int?) {
+        if (days != null && days < 0) return
+        lastAutoCleanupDayKey = localDayKeyProvider()
+        mutableState.update { it.copy(audioPreview = null, audioCleanupResult = null) }
+        viewModelScope.launch {
+            try {
+                generalSettings.setHistoryAudioRetentionDays(days)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                mutableState.update { it.copy(notice = GeneralDiagnosticsNotice.OPERATION_FAILED) }
+            }
+        }
+    }
+
+    fun runAutoAudioCleanupIfDue() {
+        val dayKey = localDayKeyProvider()
+        if (autoCleanupInFlight || state.value.checkingAudio || lastAutoCleanupDayKey == dayKey) return
+        autoCleanupInFlight = true
+        viewModelScope.launch {
+            var attemptedCleanup = false
+            try {
+                val retentionDays = generalSettings.load().historyAudioRetentionDays
+                if (retentionDays == null || retentionDays < 0) return@launch
+                attemptedCleanup = true
+                lastAutoCleanupDayKey = dayKey
+                val excluded = protectedHistoryIds()
+                val report = storageUsage.cleanupAudio(retentionDays, excluded)
+                if (report.removedCount > 0L || report.missingMarkedCount > 0L) {
+                    onAudioCleaned()
+                    if (hasLoadedInitial) {
+                        refreshStorage()
+                    }
+                }
+            } catch (error: CancellationException) {
+                if (attemptedCleanup) {
+                    lastAutoCleanupDayKey = null
+                }
+                throw error
+            } catch (_: Exception) {
+                // Background auto-cleanup stays silent; manual cleanup reports errors.
+            } finally {
+                autoCleanupInFlight = false
+            }
+        }
+    }
+
+    fun previewAudioCleanup(days: Int? = state.value.settings.historyAudioRetentionDays) {
+        if (days == null || days < 0 || state.value.checkingAudio) return
         runAudioOperation {
             val excluded = protectedHistoryIds()
             val report = storageUsage.previewAudioCleanup(days, excluded)
@@ -201,7 +252,8 @@ class GeneralDiagnosticsViewModel(
 
     fun confirmAudioCleanup() {
         val preview = state.value.audioPreview ?: return
-        if (state.value.checkingAudio || preview.report.removedCount == 0L) return
+        val hasWork = preview.report.removedCount > 0L || preview.report.missingMarkedCount > 0L
+        if (state.value.checkingAudio || !hasWork) return
         runAudioOperation {
             // Keep all preview exclusions and additionally protect tasks started while the dialog was open.
             val excluded = preview.excluded + protectedHistoryIds()
@@ -385,7 +437,7 @@ class GeneralDiagnosticsViewModel(
     }
 
     companion object {
-        val AUDIO_RETENTION_DAYS = listOf(7, 30, 90, 180, 365)
+        val AUDIO_RETENTION_OPTIONS: List<Int?> = listOf(null, 0, 7, 30, 90, 180, 365)
         private const val RECENT_LOG_PREVIEW_MAX_BYTES = 64 * 1024
 
         fun factory(
@@ -401,6 +453,7 @@ class GeneralDiagnosticsViewModel(
             networkStatus: NetworkStatusPort? = null,
             protectedHistoryIds: suspend () -> Set<String>,
             onAudioCleaned: () -> Unit,
+            localDayKeyProvider: () -> String = { LocalDate.now().toString() },
             deferInitialLoad: Boolean = false,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -419,6 +472,7 @@ class GeneralDiagnosticsViewModel(
                     networkStatus = networkStatus,
                     protectedHistoryIds = protectedHistoryIds,
                     onAudioCleaned = onAudioCleaned,
+                    localDayKeyProvider = localDayKeyProvider,
                     deferInitialLoad = deferInitialLoad,
                 ) as T
             }

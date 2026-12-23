@@ -68,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingOpenHistoryId by mutableStateOf<String?>(null)
     private var pendingOpenRecordingSheet by mutableStateOf(false)
     private var onHostResumedInstallCheck: (() -> Unit)? = null
+    private var onHostResumedAudioCleanupCheck: (() -> Unit)? = null
+    private var startupCleanupStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -154,6 +156,9 @@ class MainActivity : AppCompatActivity() {
                     deferInitialLoad = true,
                 ),
             )
+            SideEffect {
+                onHostResumedAudioCleanupCheck = generalDiagnosticsViewModel::runAutoAudioCleanupIfDue
+            }
             val onlineModelsViewModel: OnlineModelsViewModel = viewModel(
                 factory = OnlineModelsViewModel.factory(
                     credentialSettings = container.batchCredentialSettings,
@@ -254,12 +259,14 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            // Defer non-critical startup sync and update checks until after first frame settles.
-            LaunchedEffect(syncSettingsViewModel, aboutSettingsViewModel) {
+            // Defer non-critical startup sync, update checks, and history audio cleanup until after first frame settles.
+            LaunchedEffect(syncSettingsViewModel, aboutSettingsViewModel, generalDiagnosticsViewModel) {
                 withFrameNanos { }
                 delay(COLD_START_DEFER_MS)
                 syncSettingsViewModel.refresh()
                 aboutSettingsViewModel.checkOnStartupIfEnabled()
+                startupCleanupStarted = true
+                generalDiagnosticsViewModel.runAutoAudioCleanupIfDue()
             }
 
             LaunchedEffect(container.syncDataChangedEvents) {
@@ -329,6 +336,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         onHostResumedInstallCheck?.invoke()
+        if (startupCleanupStarted) {
+            onHostResumedAudioCleanupCheck?.invoke()
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             val status = runCatching { container.syncOperations.status() }.getOrNull() ?: return@launch
             val policy = runCatching { container.syncPolicy.load() }.getOrNull() ?: return@launch

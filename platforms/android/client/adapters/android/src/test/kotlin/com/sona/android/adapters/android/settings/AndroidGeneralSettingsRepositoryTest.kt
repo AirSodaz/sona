@@ -47,6 +47,7 @@ class AndroidGeneralSettingsRepositoryTest {
             repo.setGitHubCustomMirrorUrl("https://gh.example.com")
             repo.setHuggingFaceMirror(HuggingFaceMirrorStrategy.HF_MIRROR)
             repo.setLogLevel(AppLogLevel.DEBUG)
+            repo.setHistoryAudioRetentionDays(30)
 
             assertEquals(
                 GeneralSettings(
@@ -57,12 +58,15 @@ class AndroidGeneralSettingsRepositoryTest {
                     huggingfaceMirror = HuggingFaceMirrorStrategy.HF_MIRROR,
                     meteredDownloadPolicy = MeteredDownloadPolicy.BLOCK,
                     logLevel = AppLogLevel.DEBUG,
+                    historyAudioRetentionDays = 30,
                 ),
                 repo.settings.first(),
             )
 
             repo.setIgnoredUpdateVersionCode(null)
+            repo.setHistoryAudioRetentionDays(null)
             assertNull(repo.load().ignoredUpdateVersionCode)
+            assertNull(repo.load().historyAudioRetentionDays)
         } finally {
             scope.cancel()
         }

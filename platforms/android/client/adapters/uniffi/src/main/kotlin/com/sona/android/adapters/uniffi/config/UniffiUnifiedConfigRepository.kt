@@ -377,6 +377,7 @@ data class AndroidDeviceDto(
     val contrastLevel: String = "standard",
     val readingPreferences: AndroidReadingPreferencesDto = AndroidReadingPreferencesDto(),
     val ignoredUpdateVersionCode: Int? = null,
+    val historyAudioRetentionDays: Int? = null,
     val localModelRevision: Int = 0,
     val datastoreMigrationVersion: Int = 0,
 ) {
@@ -389,6 +390,7 @@ data class AndroidDeviceDto(
         put("contrastLevel", contrastLevel)
         put("readingPreferences", readingPreferences.toJsonObject())
         ignoredUpdateVersionCode?.let { put("ignoredUpdateVersionCode", it) }
+        put("historyAudioRetentionDays", historyAudioRetentionDays?.let(::JsonPrimitive) ?: JsonNull)
         put("localModelRevision", localModelRevision)
         put("datastoreMigrationVersion", datastoreMigrationVersion)
     }
@@ -407,6 +409,9 @@ data class AndroidDeviceDto(
                     obj["readingPreferences"] as? JsonObject,
                 ),
                 ignoredUpdateVersionCode = obj["ignoredUpdateVersionCode"]?.let {
+                    if (it is JsonNull) null else it.jsonPrimitive.intOrNull
+                },
+                historyAudioRetentionDays = obj["historyAudioRetentionDays"]?.let {
                     if (it is JsonNull) null else it.jsonPrimitive.intOrNull
                 },
                 localModelRevision = obj["localModelRevision"]?.jsonPrimitive?.intOrNull ?: 0,

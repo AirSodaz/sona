@@ -946,18 +946,39 @@
     <string name="history_export_summary">요약 내보내기(Markdown)</string>
     <string name="history_export_progress">내보내는 중 %1$d / %2$d</string>
     <string name="history_export_result">내보냄: %1$d개, 건너뜀: %2$d개.</string>
-    <string name="audio_cleanup_heading">오래된 오디오 정리</string>
-    <string name="audio_cleanup_hint">기간을 선택해 미리 확인하세요. 휴지통을 포함해 완료된 항목의 오디오만 삭제되며 전사, 요약, 버전은 유지됩니다.</string>
+    <string name="audio_cleanup_heading">기록 오디오 정리</string>
+    <string name="audio_cleanup_hint">자동 정리는 시작 후 실행되며, 앱이 열린 동안 하루에 최대 한 번 실행됩니다. 휴지통을 포함해 완료된 항목의 오디오만 제거되며 전사, 요약, 버전은 유지됩니다.</string>
+    <string name="audio_cleanup_retention_label">오디오 보관 기간</string>
+    <string name="audio_cleanup_retention_forever">계속 보관</string>
+    <string name="audio_cleanup_retention_forever_desc">자동 정리 없이 모든 기록 오디오를 보관합니다.</string>
+    <string name="audio_cleanup_retention_immediate">즉시 제거</string>
+    <string name="audio_cleanup_retention_immediate_desc">완료된 모든 기록의 오디오를 정리합니다.</string>
     <plurals name="audio_cleanup_days">
         <item quantity="other">%1$d일</item>
     </plurals>
-    <string name="audio_cleanup_review">정리 미리보기</string>
-    <plurals name="audio_cleanup_preview">
-        <item quantity="other">%1$s 이상 지난 오디오: %2$d개(%3$s). 사용 중으로 제외: %4$d개.</item>
+    <string name="audio_cleanup_manual_title">수동 정리</string>
+    <string name="audio_cleanup_manual_hint">대상 오디오를 먼저 미리 본 뒤 확인 후 제거합니다.</string>
+    <string name="audio_cleanup_manual_disabled_hint">유한한 보관 기간을 선택하면 지금 오디오를 정리할 수 있습니다.</string>
+    <string name="audio_cleanup_clean_now">지금 정리</string>
+    <string name="audio_cleanup_checking">확인 중…</string>
+    <string name="audio_cleanup_noop">정리할 오디오 파일이 없습니다.</string>
+    <string name="audio_cleanup_preview_files">제거할 파일</string>
+    <string name="audio_cleanup_preview_space">확보 예정 용량</string>
+    <string name="audio_cleanup_preview_missing">누락 표시 대상</string>
+    <string name="audio_cleanup_preview_skipped">사용 중 건너뜀</string>
+    <string name="audio_cleanup_confirm">관리되는 기록 오디오 파일을 영구 삭제할까요? 전사, 요약, 버전은 유지되며 되돌릴 수 없습니다.</string>
+    <plurals name="audio_cleanup_result_removed">
+        <item quantity="other">%1$d개 파일 제거됨</item>
     </plurals>
-    <string name="audio_cleanup_confirm">이 오디오 파일을 영구 삭제할까요? 되돌릴 수 없습니다.</string>
-    <plurals name="audio_cleanup_result">
-        <item quantity="other">오디오 %1$d개 삭제, %2$s 확보. 실패: %3$d개.</item>
+    <string name="audio_cleanup_result_bytes">%1$s 확보</string>
+    <plurals name="audio_cleanup_result_missing">
+        <item quantity="other">%1$d개 누락 표시</item>
+    </plurals>
+    <plurals name="audio_cleanup_result_failed">
+        <item quantity="other">%1$d개 실패</item>
+    </plurals>
+    <plurals name="audio_cleanup_result_skipped">
+        <item quantity="other">사용 중 %1$d개 건너뜀</item>
     </plurals>
     <string name="history_project_description">프로젝트 설명</string>
     <string name="history_create_and_assign">만들고 이동</string>

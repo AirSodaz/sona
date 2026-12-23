@@ -851,6 +851,9 @@ pub struct AndroidDeviceConfig {
     pub reading_preferences: AndroidReadingPreferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignored_update_version_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub history_audio_retention_days: Option<i64>,
     pub local_model_revision: i32,
     pub datastore_migration_version: i32,
 }
@@ -866,6 +869,7 @@ impl Default for AndroidDeviceConfig {
             contrast_level: "standard".to_string(),
             reading_preferences: AndroidReadingPreferences::default(),
             ignored_update_version_code: None,
+            history_audio_retention_days: None,
             local_model_revision: 0,
             datastore_migration_version: 0,
         }
@@ -1236,6 +1240,9 @@ pub struct AndroidDevicePatch {
     pub reading_preferences: Option<AndroidReadingPreferencesPatch>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub ignored_update_version_code: PatchField<i32>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub history_audio_retention_days: PatchField<i64>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub local_model_revision: PatchField<i32>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -1908,6 +1915,9 @@ fn apply_android_patch(target: &mut AndroidDeviceConfig, patch: &AndroidDevicePa
     patch
         .ignored_update_version_code
         .apply_option(&mut target.ignored_update_version_code);
+    patch
+        .history_audio_retention_days
+        .apply_option(&mut target.history_audio_retention_days);
     patch
         .local_model_revision
         .apply_with_default(&mut target.local_model_revision, || {

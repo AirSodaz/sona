@@ -946,18 +946,39 @@
     <string name="history_export_summary">要約を出力（Markdown）</string>
     <string name="history_export_progress">出力中 %1$d / %2$d</string>
     <string name="history_export_result">出力：%1$d 件、スキップ：%2$d 件。</string>
-    <string name="audio_cleanup_heading">古い音声を整理</string>
-    <string name="audio_cleanup_hint">日数を選択して確認します。ゴミ箱を含む完了済みの音声のみが対象です。文字起こし、要約、履歴は残ります。</string>
+    <string name="audio_cleanup_heading">履歴音声をクリーンアップ</string>
+    <string name="audio_cleanup_hint">自動クリーンアップは起動後に実行され、アプリを開いたままの場合は 1 日 1 回まで実行されます。ゴミ箱を含む完了済みの音声のみが削除され、文字起こし、要約、履歴バージョンは残ります。</string>
+    <string name="audio_cleanup_retention_label">音声の保持期間</string>
+    <string name="audio_cleanup_retention_forever">永久に保持</string>
+    <string name="audio_cleanup_retention_forever_desc">自動クリーンアップせず、すべての履歴音声を保持します。</string>
+    <string name="audio_cleanup_retention_immediate">すぐに削除</string>
+    <string name="audio_cleanup_retention_immediate_desc">完了済み記録の音声をすべて整理します。</string>
     <plurals name="audio_cleanup_days">
         <item quantity="other">%1$d 日</item>
     </plurals>
-    <string name="audio_cleanup_review">対象を確認</string>
-    <plurals name="audio_cleanup_preview">
-        <item quantity="other">%1$s以上前の音声：%2$d 件（%3$s）。使用中のため除外：%4$d 件。</item>
+    <string name="audio_cleanup_manual_title">手動クリーンアップ</string>
+    <string name="audio_cleanup_manual_hint">対象の音声を先にプレビューし、確認してから削除します。</string>
+    <string name="audio_cleanup_manual_disabled_hint">有限の保持期間を選択すると、今すぐ音声をクリーンアップできます。</string>
+    <string name="audio_cleanup_clean_now">今すぐクリーンアップ</string>
+    <string name="audio_cleanup_checking">確認中…</string>
+    <string name="audio_cleanup_noop">クリーンアップが必要な音声ファイルはありません。</string>
+    <string name="audio_cleanup_preview_files">削除対象ファイル</string>
+    <string name="audio_cleanup_preview_space">解放予定容量</string>
+    <string name="audio_cleanup_preview_missing">欠落として記録</string>
+    <string name="audio_cleanup_preview_skipped">使用中のため除外</string>
+    <string name="audio_cleanup_confirm">管理対象の履歴音声ファイルを完全に削除しますか？文字起こし、要約、履歴バージョンは残ります。元には戻せません。</string>
+    <plurals name="audio_cleanup_result_removed">
+        <item quantity="other">%1$d 個のファイルを削除</item>
     </plurals>
-    <string name="audio_cleanup_confirm">これらの音声を完全に削除しますか？元には戻せません。</string>
-    <plurals name="audio_cleanup_result">
-        <item quantity="other">音声 %1$d 件を削除し、%2$s を解放しました。失敗：%3$d 件。</item>
+    <string name="audio_cleanup_result_bytes">%1$s 解放</string>
+    <plurals name="audio_cleanup_result_missing">
+        <item quantity="other">%1$d 件を欠落として記録</item>
+    </plurals>
+    <plurals name="audio_cleanup_result_failed">
+        <item quantity="other">%1$d 件失敗</item>
+    </plurals>
+    <plurals name="audio_cleanup_result_skipped">
+        <item quantity="other">使用中 %1$d 件を除外</item>
     </plurals>
     <string name="history_project_description">プロジェクトの説明</string>
     <string name="history_create_and_assign">作成して移動</string>

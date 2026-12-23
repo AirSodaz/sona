@@ -17,12 +17,12 @@ class UniffiStorageUsageAdapter(
     private val cacheDir: File,
 ) : StorageUsagePort {
     override suspend fun previewAudioCleanup(days: Int, excluded: Set<String>): AudioCleanupReport {
-        require(days > 0)
+        require(days >= 0)
         return previewHistoryAudioCleanupV1(appDataDir, days.toULong(), excluded.toList()).toReport()
     }
 
     override suspend fun cleanupAudio(days: Int, excluded: Set<String>): AudioCleanupReport {
-        require(days > 0)
+        require(days >= 0)
         return cleanupHistoryAudioV1(appDataDir, days.toULong(), excluded.toList()).toReport()
     }
 

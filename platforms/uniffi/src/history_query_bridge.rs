@@ -407,10 +407,15 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(
-            crate::cleanup_history_audio_v1(app.clone(), 0, vec![])
-                .await
-                .is_err()
+        let immediate_preview = crate::preview_history_audio_cleanup_v1(app.clone(), 0, vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                immediate_preview.removed_count,
+                immediate_preview.removed_bytes
+            ),
+            (1, 3)
         );
         let preview = crate::preview_history_audio_cleanup_v1(app.clone(), 30, vec![])
             .await

@@ -996,6 +996,7 @@ private fun SettingsDetailPane(
                     StorageSettingsPane(
                         state = diagnosticsState,
                         onShown = diagVm::refresh,
+                        onRetentionChanged = diagVm::setHistoryAudioRetentionDays,
                         onPreviewAudio = diagVm::previewAudioCleanup,
                         onConfirmAudio = diagVm::confirmAudioCleanup,
                         onDismissAudio = diagVm::dismissAudioPreview,

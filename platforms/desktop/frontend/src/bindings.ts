@@ -10,6 +10,7 @@ export type AndroidDeviceConfig_Deserialize = {
 	contrastLevel?: string,
 	readingPreferences?: AndroidReadingPreferences_Deserialize,
 	ignoredUpdateVersionCode?: number | null,
+	historyAudioRetentionDays?: number | null,
 	localModelRevision?: number,
 	datastoreMigrationVersion?: number,
 };
@@ -23,6 +24,7 @@ export type AndroidDeviceConfig_Serialize = {
 	contrastLevel: string,
 	readingPreferences: AndroidReadingPreferences_Serialize,
 	ignoredUpdateVersionCode?: number,
+	historyAudioRetentionDays?: number,
 	localModelRevision: number,
 	datastoreMigrationVersion: number,
 };
@@ -38,6 +40,7 @@ export type AndroidDevicePatch_Deserialize = {
 	contrastLevel?: string | null,
 	readingPreferences?: AndroidReadingPreferencesPatch_Deserialize | null,
 	ignoredUpdateVersionCode?: number | null,
+	historyAudioRetentionDays?: number | null,
 	localModelRevision?: number | null,
 	datastoreMigrationVersion?: number | null,
 };
@@ -51,6 +54,7 @@ export type AndroidDevicePatch_Serialize = {
 	contrastLevel?: string | null,
 	readingPreferences?: AndroidReadingPreferencesPatch_Serialize,
 	ignoredUpdateVersionCode?: number | null,
+	historyAudioRetentionDays?: number | null,
 	localModelRevision?: number | null,
 	datastoreMigrationVersion?: number | null,
 };

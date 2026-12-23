@@ -282,9 +282,6 @@ pub(crate) async fn history_audio_cleanup_v1(
     exclude_history_ids: Vec<String>,
     apply: bool,
 ) -> SonaCoreBindingResult<crate::FfiHistoryAudioCleanupReportV1> {
-    if retention_days == 0 {
-        return Err(history_input_error("Retention must be at least one day"));
-    }
     let request = sona_core::history::HistoryAudioCleanupRequest {
         retention_days: Some(retention_days),
         exclude_history_id: None,

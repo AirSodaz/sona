@@ -492,6 +492,9 @@ class AboutSettingsViewModelTest {
         override suspend fun setLogLevel(level: AppLogLevel) {
             state.value = state.value.copy(logLevel = level)
         }
+        override suspend fun setHistoryAudioRetentionDays(days: Int?) {
+            state.value = state.value.copy(historyAudioRetentionDays = days)
+        }
     }
 
     companion object {

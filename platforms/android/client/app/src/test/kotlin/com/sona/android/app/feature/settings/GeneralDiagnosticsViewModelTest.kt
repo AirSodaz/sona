@@ -123,10 +123,11 @@ class GeneralDiagnosticsViewModelTest {
             permissionChecker = { false to false }, deferInitialLoad = true,
             protectedHistoryIds = { protected }, onAudioCleaned = { refreshes++ },
         )
-        vm.previewAudioCleanup(0)
+        vm.previewAudioCleanup(null)
+        vm.previewAudioCleanup(-1)
         vm.confirmAudioCleanup()
         assertEquals(0, storage.previews)
-        vm.previewAudioCleanup(30)
+        vm.previewAudioCleanup(0)
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         assertEquals(2L, vm.state.value.audioPreview?.report?.removedCount)
         vm.dismissAudioPreview()
@@ -146,6 +147,47 @@ class GeneralDiagnosticsViewModelTest {
         assertEquals(1, refreshes)
         assertEquals(null, vm.state.value.audioPreview)
         assertEquals(1L, vm.state.value.audioCleanupResult?.removedCount)
+    }
+
+    @Test
+    fun `auto audio cleanup runs once per day when retention is finite and skips when forever`() = runTest {
+        val repo = InMemoryGeneralSettingsPort()
+        val storage = InMemoryStoragePort()
+        var currentDay = "2026-12-23"
+        var refreshes = 0
+        val vm = GeneralDiagnosticsViewModel(
+            generalSettings = repo,
+            storageUsage = storage,
+            diagnostics = DiagnosticsPort { _, _ -> error("unexpected diagnostics") },
+            appLogs = InMemoryAppLogPort(),
+            fileTransfers = InMemoryFileTransferPort(),
+            permissionChecker = { false to false },
+            protectedHistoryIds = { setOf("active") },
+            onAudioCleaned = { refreshes++ },
+            localDayKeyProvider = { currentDay },
+            deferInitialLoad = true,
+        )
+
+        // Default keep forever (null) performs no cleanup.
+        vm.runAutoAudioCleanupIfDue()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertTrue(storage.removals.isEmpty())
+
+        // Changing retention clears stale preview/result and defers auto-cleanup until next run/day.
+        vm.setHistoryAudioRetentionDays(7)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(7, vm.state.value.settings.historyAudioRetentionDays)
+        vm.runAutoAudioCleanupIfDue()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertTrue(storage.removals.isEmpty())
+
+        // Next day triggers automatic cleanup once.
+        currentDay = "2026-12-24"
+        vm.runAutoAudioCleanupIfDue()
+        vm.runAutoAudioCleanupIfDue()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(listOf(7 to setOf("active")), storage.removals)
+        assertEquals(1, refreshes)
     }
 
     @Test
@@ -242,6 +284,9 @@ class GeneralDiagnosticsViewModelTest {
         }
         override suspend fun setLogLevel(level: AppLogLevel) {
             flow.value = flow.value.copy(logLevel = level)
+        }
+        override suspend fun setHistoryAudioRetentionDays(days: Int?) {
+            flow.value = flow.value.copy(historyAudioRetentionDays = days)
         }
     }
 
