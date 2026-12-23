@@ -25,7 +25,8 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Notify;
 
 use crate::downloads::{
-    DownloadClient, DownloadError, open_and_lock_download_file, remove_download_file,
+    DownloadCancellation, DownloadClient, DownloadError, bridge_notify_to_cancellation,
+    open_and_lock_download_file, remove_download_file,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -612,7 +613,7 @@ async fn acquire_next_response(
     has_soft_fallbacks: bool,
     allow_final_header_retries: bool,
     policy: &FailoverPolicy,
-    cancel: &Notify,
+    cancel: &DownloadCancellation,
     accept_header: Option<&str>,
     overall_deadline: Option<Instant>,
 ) -> Result<HeaderWinner, (DownloadError, Vec<String>)> {
@@ -627,6 +628,10 @@ async fn acquire_next_response(
     let mut header_retries_per_url: HashMap<String, usize> = HashMap::new();
     let mut last_error: Option<DownloadError> = None;
     let mut final_retry_count: usize = 0;
+
+    if cancel.is_cancelled() {
+        return Err((DownloadError::Cancelled, failed_urls));
+    }
 
     let push_unique_vec = |list: &mut Vec<String>, candidate: String| {
         if !list.iter().any(|u| u == &candidate) {
@@ -725,7 +730,7 @@ async fn acquire_next_response(
         let outcome = if let Some(hedge_deadline) = next_hedge_at {
             tokio::select! {
                 biased;
-                _ = cancel.notified() => {
+                _ = cancel.cancelled() => {
                     return Err((DownloadError::Cancelled, failed_urls));
                 }
                 () = tokio::time::sleep_until(hedge_deadline) => {
@@ -766,7 +771,7 @@ async fn acquire_next_response(
         } else {
             tokio::select! {
                 biased;
-                _ = cancel.notified() => {
+                _ = cancel.cancelled() => {
                     return Err((DownloadError::Cancelled, failed_urls));
                 }
                 maybe_outcome = in_flight.next() => {
@@ -920,7 +925,7 @@ async fn acquire_next_response(
                         );
                         tokio::select! {
                             biased;
-                            _ = cancel.notified() => {
+                            _ = cancel.cancelled() => {
                                 return Err((DownloadError::Cancelled, failed_urls));
                             }
                             () = tokio::time::sleep(backoff) => {}
@@ -989,9 +994,13 @@ async fn stream_response_to_file(
     enable_stall_check: bool,
     enable_low_speed_check: bool,
     policy: &FailoverPolicy,
-    cancel: &Notify,
+    cancel: &DownloadCancellation,
     progress_cb: &ProgressCallback,
 ) -> StreamOutcome {
+    if cancel.is_cancelled() {
+        return StreamOutcome::Cancelled;
+    }
+
     let is_partial = sent_range && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
     let total_size = response.content_length().map_or(0, |len| {
         if is_partial {
@@ -1016,7 +1025,7 @@ async fn stream_response_to_file(
 
     let starting_bytes: u64 = if is_partial { existing_size } else { 0 };
     let mut downloaded = starting_bytes;
-    let mut writer = tokio::io::BufWriter::new(&mut *file);
+    let mut writer = tokio::io::BufWriter::with_capacity(256 * 1024, &mut *file);
     let mut stream = response.bytes_stream();
     let mut monitor = StreamMonitor::new(Instant::now());
 
@@ -1027,10 +1036,14 @@ async fn stream_response_to_file(
 
     let mut outcome = StreamOutcome::Completed;
     loop {
+        if cancel.is_cancelled() {
+            outcome = StreamOutcome::Cancelled;
+            break;
+        }
         if enable_stall_check {
             tokio::select! {
                 biased;
-                _ = cancel.notified() => {
+                _ = cancel.cancelled() => {
                     outcome = StreamOutcome::Cancelled;
                     break;
                 }
@@ -1062,7 +1075,9 @@ async fn stream_response_to_file(
                             let len = chunk.len() as u64;
                             downloaded = downloaded.saturating_add(len);
                             monitor.record_bytes(Instant::now(), len, policy.low_speed_window);
-                            if let Ok(mut cb) = progress_cb.lock() {
+                            if !cancel.is_cancelled()
+                                && let Ok(mut cb) = progress_cb.lock()
+                            {
                                 cb(downloaded, total_size);
                             }
                         }
@@ -1080,7 +1095,7 @@ async fn stream_response_to_file(
         } else {
             tokio::select! {
                 biased;
-                _ = cancel.notified() => {
+                _ = cancel.cancelled() => {
                     outcome = StreamOutcome::Cancelled;
                     break;
                 }
@@ -1092,7 +1107,9 @@ async fn stream_response_to_file(
                                 break;
                             }
                             downloaded = downloaded.saturating_add(chunk.len() as u64);
-                            if let Ok(mut cb) = progress_cb.lock() {
+                            if !cancel.is_cancelled()
+                                && let Ok(mut cb) = progress_cb.lock()
+                            {
                                 cb(downloaded, total_size);
                             }
                         }
@@ -1124,7 +1141,9 @@ async fn stream_response_to_file(
         return StreamOutcome::Fatal(DownloadError::Io(err));
     }
     drop(writer);
-    if let Err(err) = file.sync_all().await {
+    if !matches!(outcome, StreamOutcome::Cancelled)
+        && let Err(err) = file.sync_all().await
+    {
         return StreamOutcome::Fatal(DownloadError::Io(err));
     }
 
@@ -1150,6 +1169,38 @@ where
     V: FnMut(&Path) -> VFut,
     VFut: Future<Output = Result<(), DownloadError>>,
 {
+    let (cancellation, _bridge_guard) = bridge_notify_to_cancellation(cancel);
+    download_file_from_candidates_with_cancellation(
+        client,
+        source,
+        prefs,
+        candidates,
+        temp_path,
+        cancellation,
+        on_bytes,
+        on_verifying,
+        verify,
+    )
+    .await
+}
+
+/// Variant of [`download_file_from_candidates`] accepting a sticky [`DownloadCancellation`].
+#[allow(clippy::too_many_arguments)]
+pub async fn download_file_from_candidates_with_cancellation<V, VFut>(
+    client: &DownloadClient,
+    source: DownloadSource,
+    prefs: &MirrorPreferences,
+    candidates: &[String],
+    temp_path: &Path,
+    cancel: DownloadCancellation,
+    on_bytes: impl FnMut(u64, u64) + Send + 'static,
+    on_verifying: impl FnMut() + Send,
+    verify: V,
+) -> Result<String, DownloadError>
+where
+    V: FnMut(&Path) -> VFut,
+    VFut: Future<Output = Result<(), DownloadError>>,
+{
     let ephemeral_health;
     let health = if *client.proxy_config() == global_network_proxy_config() {
         global_mirror_health()
@@ -1157,7 +1208,7 @@ where
         ephemeral_health = MirrorHealthCache::new();
         &ephemeral_health
     };
-    download_file_from_candidates_with_policy(
+    download_file_from_candidates_with_policy_and_cancellation(
         client,
         source,
         prefs,
@@ -1186,6 +1237,43 @@ pub async fn download_file_from_candidates_with_policy<V, VFut>(
     health: &MirrorHealthCache,
     proxy_gen: u64,
     on_bytes: impl FnMut(u64, u64) + Send + 'static,
+    on_verifying: impl FnMut() + Send,
+    verify: V,
+) -> Result<String, DownloadError>
+where
+    V: FnMut(&Path) -> VFut,
+    VFut: Future<Output = Result<(), DownloadError>>,
+{
+    let (cancellation, _bridge_guard) = bridge_notify_to_cancellation(cancel);
+    download_file_from_candidates_with_policy_and_cancellation(
+        client,
+        source,
+        prefs,
+        candidates,
+        temp_path,
+        cancellation,
+        policy,
+        health,
+        proxy_gen,
+        on_bytes,
+        on_verifying,
+        verify,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_file_from_candidates_with_policy_and_cancellation<V, VFut>(
+    client: &DownloadClient,
+    source: DownloadSource,
+    prefs: &MirrorPreferences,
+    candidates: &[String],
+    temp_path: &Path,
+    cancel: DownloadCancellation,
+    policy: FailoverPolicy,
+    health: &MirrorHealthCache,
+    proxy_gen: u64,
+    on_bytes: impl FnMut(u64, u64) + Send + 'static,
     mut on_verifying: impl FnMut() + Send,
     mut verify: V,
 ) -> Result<String, DownloadError>
@@ -1197,6 +1285,9 @@ where
         return Err(DownloadError::Validation(
             "No download candidates available".to_string(),
         ));
+    }
+    if cancel.is_cancelled() {
+        return Err(DownloadError::Cancelled);
     }
 
     let apply_health = should_apply_health_memory(source, prefs);
@@ -1215,7 +1306,7 @@ where
     // Acquire exclusive lock BEFORE establishing any network connection.
     let mut locked_file = Some(tokio::select! {
         biased;
-        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+        _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
         res = open_and_lock_download_file(temp_path) => res?,
     });
 
@@ -1235,6 +1326,9 @@ where
     let mut last_error: Option<DownloadError> = None;
 
     while !remaining.is_empty() || !soft_fallbacks.is_empty() {
+        if cancel.is_cancelled() {
+            return Err(DownloadError::Cancelled);
+        }
         let mut patient_mode = false;
         if remaining.is_empty() {
             while let Some(soft_url) = soft_fallbacks.pop_front() {
@@ -1254,7 +1348,7 @@ where
             None => {
                 let file = tokio::select! {
                     biased;
-                    _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                    _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                     res = open_and_lock_download_file(temp_path) => res?,
                 };
                 let size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
@@ -1350,7 +1444,7 @@ where
                     };
                     let outcome = tokio::select! {
                         biased;
-                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                         res = send_header_request(
                             client.clone(),
                             winner_url.clone(),
@@ -1383,7 +1477,7 @@ where
                                 );
                                 tokio::select! {
                                     biased;
-                                    _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                                    _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                                     _ = tokio::time::sleep(backoff) => {}
                                 }
                                 continue;
@@ -1468,7 +1562,7 @@ where
                     );
                     tokio::select! {
                         biased;
-                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                         _ = tokio::time::sleep(backoff) => {}
                     }
                 }
@@ -1478,9 +1572,20 @@ where
         if candidate_succeeded {
             // Release file handle before verification/publishing on Windows.
             drop(locked_file.take());
+            if cancel.is_cancelled() {
+                return Err(DownloadError::Cancelled);
+            }
             on_verifying();
-            match verify(temp_path).await {
+            let verify_result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(DownloadError::Cancelled),
+                res = verify(temp_path) => res,
+            };
+            match verify_result {
                 Ok(()) => {
+                    if cancel.is_cancelled() {
+                        return Err(DownloadError::Cancelled);
+                    }
                     let _ = tokio::fs::remove_file(&sidecar_path).await;
                     if apply_health {
                         let mut losers = winner.failed_before_win;
@@ -1500,6 +1605,10 @@ where
                         redacted_endpoint(&winner_url)
                     );
                     return Ok(winner_url);
+                }
+                Err(DownloadError::Cancelled) => {
+                    // Preserve downloaded file for future resume when cancelled during verification.
+                    return Err(DownloadError::Cancelled);
                 }
                 Err(
                     error @ (DownloadError::HashMismatch { .. } | DownloadError::Validation(_)),
@@ -1630,6 +1739,11 @@ where
         ));
     }
 
+    let (cancel, _bridge_guard) = bridge_notify_to_cancellation(cancel);
+    if cancel.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
+
     let apply_health = should_apply_health_memory(source, prefs);
     let ordered = if apply_health {
         health.reorder_candidates(
@@ -1651,6 +1765,9 @@ where
     let mut last_error: Option<DownloadError> = None;
 
     while !remaining.is_empty() || !soft_fallbacks.is_empty() {
+        if cancel.is_cancelled() {
+            return Err(DownloadError::Cancelled);
+        }
         let mut patient_mode = false;
         if remaining.is_empty() {
             while let Some(soft_url) = soft_fallbacks.pop_front() {
@@ -1734,7 +1851,7 @@ where
                     };
                     let outcome = tokio::select! {
                         biased;
-                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                         res = send_header_request(
                             client.clone(),
                             winner_url.clone(),
@@ -1754,7 +1871,7 @@ where
                                 let backoff = final_retry_backoff(&policy, byte_retries);
                                 tokio::select! {
                                     biased;
-                                    _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                                    _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                                     _ = tokio::time::sleep(backoff) => {}
                                 }
                                 continue;
@@ -1797,7 +1914,7 @@ where
                 if has_any_fallback {
                     tokio::select! {
                         biased;
-                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                         _ = tick_interval.tick() => {
                             if let Some(reason) = monitor.check(
                                 Instant::now(),
@@ -1841,7 +1958,7 @@ where
                 } else {
                     tokio::select! {
                         biased;
-                        _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                        _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                         maybe_item = stream.next() => {
                             match maybe_item {
                                 Some(Ok(bytes)) => {
@@ -1905,7 +2022,7 @@ where
                         );
                         tokio::select! {
                             biased;
-                            _ = cancel.notified() => return Err(DownloadError::Cancelled),
+                            _ = cancel.cancelled() => return Err(DownloadError::Cancelled),
                             _ = tokio::time::sleep(backoff) => {}
                         }
                         continue;
@@ -2060,7 +2177,7 @@ where
     let allow_hedging = should_hedge(source, prefs, ordered.len());
     let mut remaining: VecDeque<String> = ordered.into_iter().collect();
     let mut exhausted: HashSet<String> = HashSet::new();
-    let cancel = Notify::new();
+    let cancel = DownloadCancellation::new();
     let mut last_error: Option<DownloadError> = None;
 
     while !remaining.is_empty() {

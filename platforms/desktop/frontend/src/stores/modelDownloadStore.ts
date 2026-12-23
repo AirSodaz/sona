@@ -14,8 +14,12 @@ import {
 import { logger } from '../utils/logger';
 
 export type ModelDownloadType = 'asr' | 'llm' | 'companion' | 'other';
-export type ModelDownloadStatus = 'downloading' | 'completed' | 'failed' | 'cancelled';
+export type ModelDownloadStatus = 'queued' | 'downloading' | 'completed' | 'failed' | 'cancelled';
 export type ModelDownloadSource = 'frontend' | 'backend';
+
+export function isActiveModelDownloadStatus(status?: ModelDownloadStatus): boolean {
+  return status === 'queued' || status === 'downloading';
+}
 
 export interface ModelDownloadItem {
   id: string; // downloadId or modelId
@@ -81,6 +85,19 @@ interface ProgressSample {
   lastDownloadedBytes: number;
 }
 const progressSamples = new Map<string, ProgressSample>();
+const settledDownloadIds = new Set<string>();
+const MAX_SETTLED_DOWNLOAD_IDS = 200;
+
+function markDownloadSettled(downloadId?: string): void {
+  if (!downloadId) return;
+  if (settledDownloadIds.size >= MAX_SETTLED_DOWNLOAD_IDS) {
+    const oldest = settledDownloadIds.values().next().value;
+    if (oldest !== undefined) {
+      settledDownloadIds.delete(oldest);
+    }
+  }
+  settledDownloadIds.add(downloadId);
+}
 
 export function resolveModelDownloadMeta(modelId: string): {
   modelName: string;
@@ -113,7 +130,14 @@ function parseDownloadStatusPayload(payload: unknown): DownloadStatusEventPayloa
   const downloadId = typeof value.downloadId === 'string' ? value.downloadId : '';
   const modelId = typeof value.modelId === 'string' ? value.modelId : '';
   const status = value.status;
-  if (!modelId || (status !== 'completed' && status !== 'failed' && status !== 'cancelled')) {
+  if (
+    !modelId ||
+    (status !== 'queued' &&
+      status !== 'downloading' &&
+      status !== 'completed' &&
+      status !== 'failed' &&
+      status !== 'cancelled')
+  ) {
     return null;
   }
   return {
@@ -145,6 +169,10 @@ export async function ensureModelDownloadListener(): Promise<void> {
           } = parseDownloadProgressPayload(event.payload);
           const lookupId = id || payloadModelId || '';
           if (!lookupId || total <= 0) return;
+          if (id && settledDownloadIds.has(id)) {
+            progressSamples.delete(id);
+            return;
+          }
 
           const store = useModelDownloadStore.getState();
           let currentDownloads = store.downloads;
@@ -153,16 +181,26 @@ export async function ensureModelDownloadListener(): Promise<void> {
               (item.downloadId === id ||
                 item.modelId === id ||
                 (payloadModelId !== undefined && item.modelId === payloadModelId)) &&
-              item.status === 'downloading'
+              isActiveModelDownloadStatus(item.status)
           );
 
           if (!matchedItem) {
             if (payloadModelId) {
+              const existingByModel = currentDownloads[payloadModelId];
+              if (
+                existingByModel &&
+                !isActiveModelDownloadStatus(existingByModel.status) &&
+                (!id || existingByModel.downloadId === id)
+              ) {
+                progressSamples.delete(lookupId);
+                return;
+              }
               store.hydrateBackendDownload({
                 downloadId: id || payloadModelId,
                 modelId: payloadModelId,
                 downloadedBytes: downloaded,
                 totalBytes: total,
+                status: 'downloading',
               });
               currentDownloads = useModelDownloadStore.getState().downloads;
             } else {
@@ -244,6 +282,7 @@ export function cleanupModelDownloadListener(): void {
   }
   listenerPromise = null;
   progressSamples.clear();
+  settledDownloadIds.clear();
 }
 
 // Auto-initialize listener if running in browser/tauri
@@ -265,6 +304,7 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
     onCancel,
   }) => {
     void ensureModelDownloadListener();
+    settledDownloadIds.delete(downloadId);
     progressSamples.delete(downloadId);
     progressSamples.delete(modelId);
     set((state) => ({
@@ -289,23 +329,49 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
 
   hydrateBackendDownload: (snapshot) => {
     if (!snapshot.modelId) return;
+    if (snapshot.downloadId && settledDownloadIds.has(snapshot.downloadId)) {
+      return;
+    }
     const modelId = snapshot.modelId;
     const { modelName, modelType } = resolveModelDownloadMeta(modelId);
+    const incomingStatus: 'queued' | 'downloading' =
+      snapshot.status === 'queued' ? 'queued' : 'downloading';
     const progress =
       snapshot.totalBytes > 0
         ? Math.min(100, Math.round((snapshot.downloadedBytes / snapshot.totalBytes) * 100))
         : 0;
     set((state) => {
       const existing = state.downloads[modelId];
-      if (existing?.status === 'downloading') {
+      if (
+        existing &&
+        !isActiveModelDownloadStatus(existing.status) &&
+        (!snapshot.downloadId || existing.downloadId === snapshot.downloadId)
+      ) {
+        return state;
+      }
+      if (existing && isActiveModelDownloadStatus(existing.status)) {
         if (existing.source !== 'backend') {
-          return state;
+          if (existing.status === incomingStatus) {
+            return state;
+          }
+          return {
+            downloads: {
+              ...state.downloads,
+              [modelId]: {
+                ...existing,
+                status: incomingStatus,
+                speed: incomingStatus === 'queued' ? undefined : existing.speed,
+                statusText: incomingStatus === 'queued' ? undefined : existing.statusText,
+              },
+            },
+          };
         }
         return {
           downloads: {
             ...state.downloads,
             [modelId]: {
               ...existing,
+              status: incomingStatus,
               downloadId: snapshot.downloadId || existing.downloadId,
               progress: snapshot.totalBytes > 0 ? progress : existing.progress,
               downloadedBytes: snapshot.downloadedBytes || existing.downloadedBytes,
@@ -322,7 +388,7 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
             modelId,
             modelName,
             modelType,
-            status: 'downloading',
+            status: incomingStatus,
             progress,
             downloadedBytes: snapshot.downloadedBytes > 0 ? snapshot.downloadedBytes : undefined,
             totalBytes: snapshot.totalBytes > 0 ? snapshot.totalBytes : undefined,
@@ -337,17 +403,72 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
 
   applyBackendStatus: (payload) => {
     const { modelId, downloadId, status, error } = payload;
+    if (status === 'queued' || status === 'downloading') {
+      if (downloadId && settledDownloadIds.has(downloadId)) {
+        return;
+      }
+      set((state) => {
+        const current = state.downloads[modelId];
+        if (!current) {
+          const { modelName, modelType } = resolveModelDownloadMeta(modelId);
+          return {
+            downloads: {
+              ...state.downloads,
+              [modelId]: {
+                id: downloadId || modelId,
+                modelId,
+                modelName,
+                modelType,
+                status,
+                progress: 0,
+                timestamp: Date.now(),
+                downloadId: downloadId || modelId,
+                source: 'backend',
+              },
+            },
+          };
+        }
+        const matchesId =
+          !downloadId || current.downloadId === downloadId || current.source === 'backend';
+        if (!matchesId || !isActiveModelDownloadStatus(current.status)) {
+          return state;
+        }
+        if (current.status === status) {
+          return state;
+        }
+        return {
+          downloads: {
+            ...state.downloads,
+            [modelId]: {
+              ...current,
+              status,
+              speed: status === 'queued' ? undefined : current.speed,
+              statusText: status === 'queued' ? undefined : current.statusText,
+            },
+          },
+        };
+      });
+      return;
+    }
+
     set((state) => {
       const current = state.downloads[modelId];
       if (!current) {
+        if (downloadId) {
+          markDownloadSettled(downloadId);
+        }
         return { catalogRevision: state.catalogRevision + 1 };
       }
       const matchesId =
         !downloadId || current.downloadId === downloadId || current.source === 'backend';
-      if (!matchesId || current.status !== 'downloading') {
+      if (!matchesId || !isActiveModelDownloadStatus(current.status)) {
         return state;
       }
 
+      markDownloadSettled(current.downloadId);
+      if (downloadId) {
+        markDownloadSettled(downloadId);
+      }
       progressSamples.delete(current.downloadId);
       progressSamples.delete(modelId);
 
@@ -422,7 +543,7 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
       const next = { ...state.downloads };
       for (const [modelId, item] of Object.entries(state.downloads)) {
         if (
-          item.status === 'downloading' &&
+          isActiveModelDownloadStatus(item.status) &&
           item.source === 'backend' &&
           !activeModelIds.has(modelId)
         ) {
@@ -458,18 +579,39 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
       if (!targetModelId) return state;
 
       const current = state.downloads[targetModelId];
-      if (current?.status !== 'downloading') return state;
+      if (!isActiveModelDownloadStatus(current?.status)) return state;
+
+      const nextStatus: ModelDownloadStatus =
+        current.status === 'queued' && ((downloadedBytes ?? 0) > 0 || progress > 0)
+          ? 'downloading'
+          : current.status;
+      const nextDownloadedBytes = downloadedBytes ?? current.downloadedBytes;
+      const nextTotalBytes = totalBytes ?? current.totalBytes;
+      const nextSpeed = speed ?? current.speed;
+      const nextStatusText = statusText ?? current.statusText;
+
+      if (
+        current.status === nextStatus &&
+        current.progress === progress &&
+        current.downloadedBytes === nextDownloadedBytes &&
+        current.totalBytes === nextTotalBytes &&
+        current.speed === nextSpeed &&
+        current.statusText === nextStatusText
+      ) {
+        return state;
+      }
 
       return {
         downloads: {
           ...state.downloads,
           [targetModelId]: {
             ...current,
+            status: nextStatus,
             progress,
-            downloadedBytes: downloadedBytes ?? current.downloadedBytes,
-            totalBytes: totalBytes ?? current.totalBytes,
-            speed: speed ?? current.speed,
-            statusText: statusText ?? current.statusText,
+            downloadedBytes: nextDownloadedBytes,
+            totalBytes: nextTotalBytes,
+            speed: nextSpeed,
+            statusText: nextStatusText,
           },
         },
       };
@@ -482,10 +624,11 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
       if (
         !current ||
         (downloadId && current.downloadId !== downloadId) ||
-        current.status !== 'downloading'
+        !isActiveModelDownloadStatus(current.status)
       ) {
         return state;
       }
+      markDownloadSettled(current.downloadId);
       progressSamples.delete(current.downloadId);
       progressSamples.delete(modelId);
       return {
@@ -513,10 +656,11 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
       if (
         !current ||
         (downloadId && current.downloadId !== downloadId) ||
-        current.status !== 'downloading'
+        !isActiveModelDownloadStatus(current.status)
       ) {
         return state;
       }
+      markDownloadSettled(current.downloadId);
       progressSamples.delete(current.downloadId);
       progressSamples.delete(modelId);
       return {
@@ -543,8 +687,9 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
       return false;
     }
     const targetDownloadId = downloadId ?? item.downloadId;
-    if (item.status === 'downloading') {
+    if (isActiveModelDownloadStatus(item.status)) {
       const onCancelCallback = item.onCancel;
+      markDownloadSettled(targetDownloadId);
       progressSamples.delete(targetDownloadId);
       progressSamples.delete(modelId);
       set((state) => {
@@ -552,7 +697,7 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
         if (
           !current ||
           current.downloadId !== targetDownloadId ||
-          current.status !== 'downloading'
+          !isActiveModelDownloadStatus(current.status)
         ) {
           return state;
         }
@@ -596,6 +741,9 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
   dismissDownload: (modelId) => {
     const item = get().downloads[modelId];
     if (item) {
+      if (!isActiveModelDownloadStatus(item.status)) {
+        markDownloadSettled(item.downloadId);
+      }
       progressSamples.delete(item.downloadId);
     }
     progressSamples.delete(modelId);
@@ -622,7 +770,7 @@ export const useModelDownloadStore = create<ModelDownloadState>((set, get) => ({
     set((state) => {
       const next: Record<string, ModelDownloadItem> = {};
       for (const [mid, item] of Object.entries(state.downloads)) {
-        if (item.status === 'downloading') {
+        if (isActiveModelDownloadStatus(item.status)) {
           next[mid] = item;
         }
       }

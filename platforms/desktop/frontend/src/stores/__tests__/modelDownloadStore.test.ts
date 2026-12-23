@@ -467,4 +467,86 @@ describe('modelDownloadStore', () => {
     expect(item.downloadId).toBe('mcp-dl-2');
     expect(item.progress).toBe(40);
   });
+
+  it('does not resurrect cancelled or dismissed download when stale 4-tuple progress arrives', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    await ensureModelDownloadListener();
+
+    useModelDownloadStore.getState().startDownload({
+      modelId: 'silero-v5-vad',
+      modelName: 'Silero VAD',
+      downloadId: 'dl-cancel-race',
+    });
+
+    const cancelled = await useModelDownloadStore
+      .getState()
+      .cancelDownload('silero-v5-vad', 'dl-cancel-race');
+    expect(cancelled).toBe(true);
+    expect(useModelDownloadStore.getState().downloads['silero-v5-vad'].status).toBe('cancelled');
+
+    // In-flight 4-tuple progress event WITH modelId arrives after cancel
+    progressListener!({
+      payload: [500, 1000, 'dl-cancel-race', 'silero-v5-vad'],
+    });
+    expect(useModelDownloadStore.getState().downloads['silero-v5-vad'].status).toBe('cancelled');
+
+    // Dismissing the cancelled entry and receiving another stale event still does not resurrect it
+    useModelDownloadStore.getState().dismissDownload('silero-v5-vad');
+    expect(useModelDownloadStore.getState().downloads['silero-v5-vad']).toBeUndefined();
+
+    progressListener!({
+      payload: [600, 1000, 'dl-cancel-race', 'silero-v5-vad'],
+    });
+    expect(useModelDownloadStore.getState().downloads['silero-v5-vad']).toBeUndefined();
+  });
+
+  it('handles queued to downloading transitions and cancelling while queued', async () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    await ensureModelDownloadListener();
+
+    useModelDownloadStore.getState().startDownload({
+      modelId: 'sensevoice',
+      modelName: 'SenseVoice',
+      downloadId: 'dl-q-1',
+    });
+
+    const revBefore = useModelDownloadStore.getState().catalogRevision;
+    statusListener!({
+      payload: {
+        downloadId: 'dl-q-1',
+        modelId: 'sensevoice',
+        status: 'queued',
+      },
+    });
+    expect(useModelDownloadStore.getState().downloads.sensevoice.status).toBe('queued');
+    expect(useModelDownloadStore.getState().catalogRevision).toBe(revBefore);
+
+    statusListener!({
+      payload: {
+        downloadId: 'dl-q-1',
+        modelId: 'sensevoice',
+        status: 'downloading',
+      },
+    });
+    expect(useModelDownloadStore.getState().downloads.sensevoice.status).toBe('downloading');
+
+    // Queue another download and cancel it while still queued
+    useModelDownloadStore.getState().startDownload({
+      modelId: 'paraformer',
+      modelName: 'Paraformer',
+      downloadId: 'dl-q-2',
+    });
+    statusListener!({
+      payload: {
+        downloadId: 'dl-q-2',
+        modelId: 'paraformer',
+        status: 'queued',
+      },
+    });
+    expect(useModelDownloadStore.getState().downloads.paraformer.status).toBe('queued');
+
+    const cancelled = await useModelDownloadStore.getState().cancelDownload('paraformer', 'dl-q-2');
+    expect(cancelled).toBe(true);
+    expect(useModelDownloadStore.getState().downloads.paraformer.status).toBe('cancelled');
+  });
 });

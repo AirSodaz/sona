@@ -2277,6 +2277,7 @@
     "installed_count": "{{count}} installed",
     "not_installed": "Not installed",
     "downloading_progress": "Downloading ({{progress}}%)",
+    "downloading_queued": "대기 중",
     "asr": {
       "api_key": "API Key",
       "api_key_hint": "로그에 기록되지 않습니다.",
@@ -2779,6 +2780,7 @@
       "downloading": "{{label}}... {{downloadedMB}}MB / {{totalMB}}MB ({{speed}})",
       "downloading_from_mirror": "{{label}} from mirror...",
       "downloading_only": "{{label}}...",
+      "queued": "대기열에서 기다리는 중…",
       "done": "Done",
       "extracting": "Extracting (this may take a while)...",
       "extracting_file": "Extracting: {{filename}}"
@@ -3693,6 +3695,8 @@
   "notifications": {
     "model_download": {
       "downloading_title": "{{name}} 다운로드 중…",
+      "queued_title": "{{name}} 대기 중",
+      "queued_body": "사용 가능한 다운로드 슬롯을 기다리는 중…",
       "completed_title": "{{name}} 다운로드 완료",
       "completed_body": "모델이 설치되어 사용할 준비가 되었습니다.",
       "failed_title": "{{name}} 다운로드 실패",

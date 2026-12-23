@@ -16,6 +16,7 @@ const ENGINE_LABEL: Record<ModelInfo['engine'], string> = {
 
 type ModelStatus =
   | { kind: 'not-installed' }
+  | { kind: 'queued' }
   | { kind: 'downloading'; progress: number }
   | { kind: 'installed' }
   | { kind: 'partial'; installed: number; total: number }
@@ -24,7 +25,7 @@ type ModelStatus =
 interface ModelCardProps {
   models: ModelInfo[];
   installedModels: Set<string>;
-  downloads: Record<string, { progress: number; status: string }>;
+  downloads: Record<string, { progress: number; status: string; queued?: boolean }>;
   onDelete: (model: ModelInfo) => void;
   onDownload: (model: ModelInfo) => void;
   onCancelDownload: (modelId: string) => void;
@@ -83,6 +84,14 @@ function RatingMeters({ model }: { model: ModelInfo }) {
 function ModelStatusChip({ status }: { status: ModelStatus }) {
   const { t } = useTranslation();
   switch (status.kind) {
+    case 'queued':
+      return (
+        <span className="model-status-chip model-status-downloading">
+          {t('settings.downloading_queued', {
+            defaultValue: 'Queued',
+          })}
+        </span>
+      );
     case 'downloading':
       return (
         <span className="model-status-chip model-status-downloading">
@@ -183,28 +192,37 @@ function ModelDownloadProgress({
   model,
   progress,
   status,
+  queued = false,
 }: {
   model: ModelInfo;
   progress: number;
   status: string;
+  queued?: boolean;
 }) {
   const { t } = useTranslation();
   return (
     <div className="progress-container-mini">
       <div className="progress-info-mini" aria-live="polite">
-        <span className="progress-status-mini">{status || t('common.loading')}</span>
-        <span>{Math.round(progress)}%</span>
+        <span className="progress-status-mini">
+          {status ||
+            (queued
+              ? t('settings.model_download_status.queued', { defaultValue: 'Waiting in queue…' })
+              : t('common.loading'))}
+        </span>
+        {!queued && <span>{Math.round(progress)}%</span>}
       </div>
-      <div
-        className="progress-bar-mini"
-        role="progressbar"
-        aria-valuenow={Math.round(progress)}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label={`${t('common.download')} ${model.name}`}
-      >
-        <div className="progress-fill" style={{ width: `${progress}%` }} />
-      </div>
+      {!queued && (
+        <div
+          className="progress-bar-mini"
+          role="progressbar"
+          aria-valuenow={Math.round(progress)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={`${t('common.download')} ${model.name}`}
+        >
+          <div className="progress-fill" style={{ width: `${progress}%` }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -335,7 +353,11 @@ export function ModelCard({
 
   const headerStatus: ModelStatus = (() => {
     if (!isMultiVersion) {
-      if (baseDownload) return { kind: 'downloading', progress: baseDownload.progress };
+      if (baseDownload) {
+        return baseDownload.queued
+          ? { kind: 'queued' }
+          : { kind: 'downloading', progress: baseDownload.progress };
+      }
       if (installedModels.has(baseModel.id)) return { kind: 'installed' };
       if (baseModel.interruptedDownload) {
         return {
@@ -345,9 +367,15 @@ export function ModelCard({
       }
       return { kind: 'not-installed' };
     }
-    const downloadingModel = models.find((model) => downloads[model.id]);
-    if (downloadingModel) {
-      return { kind: 'downloading', progress: downloads[downloadingModel.id].progress };
+    const activelyDownloadingModel = models.find(
+      (model) => downloads[model.id] && !downloads[model.id].queued
+    );
+    if (activelyDownloadingModel) {
+      return { kind: 'downloading', progress: downloads[activelyDownloadingModel.id].progress };
+    }
+    const queuedModel = models.find((model) => downloads[model.id]?.queued);
+    if (queuedModel) {
+      return { kind: 'queued' };
     }
     const installedCount = models.filter((model) => installedModels.has(model.id)).length;
     if (installedCount === models.length) return { kind: 'installed' };
@@ -402,6 +430,7 @@ export function ModelCard({
               model={baseModel}
               progress={baseDownload.progress}
               status={baseDownload.status}
+              queued={baseDownload.queued}
             />
           )}
           <div className="model-card-footer">
@@ -472,6 +501,7 @@ export function ModelCard({
                     model={model}
                     progress={downloadState.progress}
                     status={downloadState.status}
+                    queued={downloadState.queued}
                   />
                 )}
               </div>

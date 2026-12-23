@@ -55,7 +55,7 @@ pub async fn download_preset_model(
     {
         crate::platform::model_downloads::ModelDownloadSlot::Owner {
             download_id,
-            notify,
+            cancel,
             guard,
         } => {
             let models_dir_clone = models_dir.clone();
@@ -67,7 +67,7 @@ pub async fn download_preset_model(
                     &downloads_service,
                     model_id,
                     dl_id_clone,
-                    notify,
+                    cancel,
                     guard,
                     mirror_prefs,
                 )

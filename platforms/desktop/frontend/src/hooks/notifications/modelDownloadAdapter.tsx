@@ -43,7 +43,9 @@ export function adaptModelDownloadsEntries(
   const now = options?.now ?? Date.now();
 
   for (const item of Object.values(downloads)) {
-    const isActive = item.status === 'downloading';
+    const isQueued = item.status === 'queued';
+    const isDownloading = item.status === 'downloading';
+    const isActive = isQueued || isDownloading;
     const isSuccess = item.status === 'completed';
     const isFailed = item.status === 'failed';
     const isCancelled = item.status === 'cancelled';
@@ -65,28 +67,37 @@ export function adaptModelDownloadsEntries(
       tone = 'info';
     }
 
-    const title = isActive
-      ? t('notifications.model_download.downloading_title', {
+    const title = isQueued
+      ? t('notifications.model_download.queued_title', {
           name: item.modelName,
-          defaultValue: `Downloading ${item.modelName}…`,
+          defaultValue: `Queued ${item.modelName}`,
         })
-      : isSuccess
-        ? t('notifications.model_download.completed_title', {
+      : isDownloading
+        ? t('notifications.model_download.downloading_title', {
             name: item.modelName,
-            defaultValue: `${item.modelName} ready`,
+            defaultValue: `Downloading ${item.modelName}…`,
           })
-        : isFailed
-          ? t('notifications.model_download.failed_title', {
+        : isSuccess
+          ? t('notifications.model_download.completed_title', {
               name: item.modelName,
-              defaultValue: `${item.modelName} download failed`,
+              defaultValue: `${item.modelName} ready`,
             })
-          : t('notifications.model_download.cancelled_title', {
-              name: item.modelName,
-              defaultValue: `${item.modelName} download cancelled`,
-            });
+          : isFailed
+            ? t('notifications.model_download.failed_title', {
+                name: item.modelName,
+                defaultValue: `${item.modelName} download failed`,
+              })
+            : t('notifications.model_download.cancelled_title', {
+                name: item.modelName,
+                defaultValue: `${item.modelName} download cancelled`,
+              });
 
     let body: string | null = null;
-    if (isActive) {
+    if (isQueued) {
+      body = t('notifications.model_download.queued_body', {
+        defaultValue: 'Waiting for an available download slot…',
+      });
+    } else if (isDownloading) {
       const parts: string[] = [];
       const formattedDownloaded = formatBytes(item.downloadedBytes);
       const formattedTotal = formatBytes(item.totalBytes);
@@ -152,7 +163,7 @@ export function adaptModelDownloadsEntries(
       timestamp: item.timestamp,
       timestampLabel: formatNotificationTimestamp(item.timestamp, now, t),
       progress:
-        isActive && typeof item.progress === 'number' && Number.isFinite(item.progress)
+        isDownloading && typeof item.progress === 'number' && Number.isFinite(item.progress)
           ? Math.max(0, Math.min(100, Math.round(item.progress)))
           : undefined,
       actions,

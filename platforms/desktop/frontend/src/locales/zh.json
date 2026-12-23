@@ -2277,6 +2277,7 @@
     "installed_count": "已安装 {{count}} 个",
     "not_installed": "未安装",
     "downloading_progress": "正在下载 ({{progress}}%)",
+    "downloading_queued": "排队中",
     "asr": {
       "api_key": "API 密钥",
       "api_key_hint": "不会写入日志。",
@@ -2688,6 +2689,7 @@
       "downloading": "{{label}}... {{downloadedMB}}MB / {{totalMB}}MB ({{speed}})",
       "downloading_from_mirror": "从镜像站{{label}}...",
       "downloading_only": "{{label}}...",
+      "queued": "排队等待中…",
       "done": "完成",
       "extracting": "正在解压（可能需要一些时间）...",
       "extracting_file": "正在解压：{{filename}}"
@@ -3693,6 +3695,8 @@
   "notifications": {
     "model_download": {
       "downloading_title": "正在下载 {{name}}…",
+      "queued_title": "等待下载 {{name}}",
+      "queued_body": "正在等待空闲下载槽位…",
       "completed_title": "{{name}} 下载完成",
       "completed_body": "模型已安装就绪。",
       "failed_title": "{{name}} 下载失败",

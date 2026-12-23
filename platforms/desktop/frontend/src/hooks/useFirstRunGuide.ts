@@ -14,7 +14,11 @@ import {
   getRecommendedOnboardingModels,
 } from '../services/onboardingService';
 import { useConfigStore } from '../stores/configStore';
-import { type ModelDownloadItem, useModelDownloadStore } from '../stores/modelDownloadStore';
+import {
+  isActiveModelDownloadStatus,
+  type ModelDownloadItem,
+  useModelDownloadStore,
+} from '../stores/modelDownloadStore';
 import { useOnboardingStore } from '../stores/onboardingStore';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
 import type { OnboardingStep } from '../types/onboarding';
@@ -235,10 +239,13 @@ export function useFirstRunGuide() {
       const storeItem = storeDownloads[model.id];
       const isInstalled = installedRecommendedIds.has(model.id);
 
-      if (storeItem?.status === 'downloading') {
+      if (isActiveModelDownloadStatus(storeItem?.status)) {
         projected[model.id] = {
-          percentage: storeItem.progress ?? 0,
-          status: formatStoreDownloadStatus(storeItem, t),
+          percentage: storeItem.status === 'queued' ? 0 : (storeItem.progress ?? 0),
+          status:
+            storeItem.status === 'queued'
+              ? t('settings.model_download_status.queued', { defaultValue: 'Waiting in queue…' })
+              : formatStoreDownloadStatus(storeItem, t),
           isDownloading: true,
         };
       } else if (isInstalled || storeItem?.status === 'completed') {
@@ -280,7 +287,9 @@ export function useFirstRunGuide() {
 
   const hasAnyDownloading = useMemo(
     () =>
-      recommendedModels.some((model) => storeDownloads[model.id]?.status === 'downloading') ||
+      recommendedModels.some((model) =>
+        isActiveModelDownloadStatus(storeDownloads[model.id]?.status)
+      ) ||
       (isInitiatingDownload &&
         !recommendedModels.some((model) => {
           const status = storeDownloads[model.id]?.status;

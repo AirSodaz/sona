@@ -73,6 +73,38 @@ describe('adaptModelDownloadsEntries', () => {
     expect(callbacks.cancelDownload).toHaveBeenCalledWith('sensevoice', 'dl1');
   });
 
+  it('adapts queued download entry with queued copy, no progress bar, and cancel action', () => {
+    const entries = adaptModelDownloadsEntries(
+      {
+        dlQueued: {
+          id: 'dlQueued',
+          modelId: 'whisper-large',
+          modelName: 'Whisper Large',
+          modelType: 'asr',
+          status: 'queued',
+          progress: 0,
+          timestamp: 1500,
+          downloadId: 'dlQueued',
+        },
+      },
+      mockT,
+      callbacks
+    );
+
+    expect(entries).toHaveLength(1);
+    const entry = entries[0];
+    expect(entry.priority).toBe('active');
+    expect(entry.title).toContain('Queued Whisper Large');
+    expect(entry.body).toContain('Waiting for an available download slot');
+    expect(entry.progress).toBeUndefined();
+    expect(entry.actions).toHaveLength(1);
+    expect(entry.actions[0].id).toBe('cancel-whisper-large');
+    expect(entry.closeAction).toBeUndefined();
+
+    entry.actions[0].run();
+    expect(callbacks.cancelDownload).toHaveBeenCalledWith('whisper-large', 'dlQueued');
+  });
+
   it('never produces dangling slash when totalBytes is 0, missing, or invalid', () => {
     const entries = adaptModelDownloadsEntries(
       {

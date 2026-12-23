@@ -6,13 +6,79 @@ use sona_core::network::{
     global_network_proxy_config, sanitize_proxy_error_text,
 };
 use sona_core::runtime::logging::{redacted_endpoint, sanitize_log_text};
-use std::io::SeekFrom;
+use std::io::{Read, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
 use tokio::fs::OpenOptions;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Notify;
+
+/// Sticky, multi-waiter cancellation handle shared across streaming,
+/// integrity verification, and archive extraction phases.
+#[derive(Clone, Default, Debug)]
+pub struct DownloadCancellation {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl DownloadCancellation {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        if !self.cancelled.swap(true, Ordering::SeqCst) {
+            self.notify.notify_waiters();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+            if self.is_cancelled() {
+                return;
+            }
+        }
+    }
+}
+
+pub(crate) struct NotifyBridgeGuard {
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for NotifyBridgeGuard {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+pub(crate) fn bridge_notify_to_cancellation(
+    notify: Arc<Notify>,
+) -> (DownloadCancellation, NotifyBridgeGuard) {
+    let cancel = DownloadCancellation::new();
+    let cancel_for_task = cancel.clone();
+    let handle = tokio::spawn(async move {
+        notify.notified().await;
+        cancel_for_task.cancel();
+    });
+    (cancel, NotifyBridgeGuard { handle })
+}
 
 const MAX_REDIRECTS: usize = 5;
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -294,8 +360,19 @@ pub async fn verify_download_file(
     temp_path: &Path,
     expected_sha256: Option<&str>,
 ) -> Result<(), DownloadError> {
+    verify_download_file_with_cancel(temp_path, expected_sha256, &DownloadCancellation::new()).await
+}
+
+pub async fn verify_download_file_with_cancel(
+    temp_path: &Path,
+    expected_sha256: Option<&str>,
+    cancel: &DownloadCancellation,
+) -> Result<(), DownloadError> {
+    if cancel.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
     if let Some(expected_hash) = expected_sha256 {
-        let actual_hash = sha256_file(temp_path).await?;
+        let actual_hash = sha256_file_with_cancel(temp_path, cancel).await?;
         if !actual_hash.eq_ignore_ascii_case(expected_hash) {
             log::error!(
                 "[ModelDownload] Hash mismatch for {}: expected {}, got {}",
@@ -314,23 +391,61 @@ pub async fn verify_download_file(
 }
 
 pub async fn sha256_file(path: &Path) -> Result<String, DownloadError> {
-    let mut file = tokio::fs::File::open(path).await.map_err(|error| {
-        DownloadError::file_system(DownloadFileOperation::HashFile, path, error.to_string())
-    })?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 16 * 1024];
+    sha256_file_with_cancel(path, &DownloadCancellation::new()).await
+}
 
-    loop {
-        let read = file.read(&mut buffer).await.map_err(|error| {
-            DownloadError::file_system(DownloadFileOperation::HashFile, path, error.to_string())
-        })?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
+pub async fn sha256_file_with_cancel(
+    path: &Path,
+    cancel: &DownloadCancellation,
+) -> Result<String, DownloadError> {
+    if cancel.is_cancelled() {
+        return Err(DownloadError::Cancelled);
     }
+    let path_owned = path.to_path_buf();
+    let join_path = path_owned.clone();
+    let cancel_clone = cancel.clone();
 
-    Ok(hex::encode(hasher.finalize()))
+    tokio::task::spawn_blocking(move || {
+        let mut file = std::fs::File::open(&path_owned).map_err(|error| {
+            DownloadError::file_system(
+                DownloadFileOperation::HashFile,
+                &path_owned,
+                error.to_string(),
+            )
+        })?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0_u8; 256 * 1024];
+
+        loop {
+            if cancel_clone.is_cancelled() {
+                return Err(DownloadError::Cancelled);
+            }
+            let read = file.read(&mut buffer).map_err(|error| {
+                DownloadError::file_system(
+                    DownloadFileOperation::HashFile,
+                    &path_owned,
+                    error.to_string(),
+                )
+            })?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+
+        if cancel_clone.is_cancelled() {
+            return Err(DownloadError::Cancelled);
+        }
+        Ok(hex::encode(hasher.finalize()))
+    })
+    .await
+    .map_err(|error| {
+        DownloadError::file_system(
+            DownloadFileOperation::HashFile,
+            join_path,
+            format!("Failed to join hash task: {error}"),
+        )
+    })?
 }
 
 pub async fn publish_download_file(
@@ -1070,5 +1185,47 @@ mod tests {
             .unwrap_err();
         let msg = err.to_string();
         assert!(!msg.contains("super_s3cr3t_pw"), "leaked password: {msg}");
+    }
+
+    #[tokio::test]
+    async fn download_cancellation_is_sticky_and_wakes_multiple_waiters() {
+        let cancel = DownloadCancellation::new();
+        let c1 = cancel.clone();
+        let c2 = cancel.clone();
+
+        let waiter1 = tokio::spawn(async move {
+            c1.cancelled().await;
+            c1.is_cancelled()
+        });
+        let waiter2 = tokio::spawn(async move {
+            c2.cancelled().await;
+            c2.is_cancelled()
+        });
+        tokio::task::yield_now().await;
+
+        cancel.cancel();
+        cancel.cancel(); // idempotent
+
+        assert!(waiter1.await.unwrap());
+        assert!(waiter2.await.unwrap());
+        // Already cancelled: subsequent `.cancelled().await` resolves immediately.
+        tokio::time::timeout(std::time::Duration::from_millis(50), cancel.cancelled())
+            .await
+            .expect("sticky cancellation should resolve immediately");
+    }
+
+    #[tokio::test]
+    async fn sha256_file_with_cancel_aborts_when_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("payload.bin");
+        tokio::fs::write(&path, vec![0xAB; 512 * 1024])
+            .await
+            .unwrap();
+
+        let cancel = DownloadCancellation::new();
+        cancel.cancel();
+
+        let err = sha256_file_with_cancel(&path, &cancel).await.unwrap_err();
+        assert!(matches!(err, DownloadError::Cancelled));
     }
 }

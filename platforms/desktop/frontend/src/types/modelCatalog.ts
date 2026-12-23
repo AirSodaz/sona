@@ -179,12 +179,13 @@ export interface ActiveDownloadSnapshot {
   modelId: string | null;
   downloadedBytes: number;
   totalBytes: number;
+  status?: 'queued' | 'downloading';
 }
 
 export interface DownloadStatusEventPayload {
   downloadId: string;
   modelId: string;
-  status: 'completed' | 'failed' | 'cancelled';
+  status: 'queued' | 'downloading' | 'completed' | 'failed' | 'cancelled';
   path?: string | null;
   error?: string | null;
 }

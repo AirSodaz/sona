@@ -6,7 +6,7 @@ import { useAutomationStore } from '../stores/automationStore';
 import { useBatchQueueStore } from '../stores/batchQueueStore';
 import { useConfigStore } from '../stores/configStore';
 import { useDialogStore } from '../stores/dialogStore';
-import { useModelDownloadStore } from '../stores/modelDownloadStore';
+import { isActiveModelDownloadStatus, useModelDownloadStore } from '../stores/modelDownloadStore';
 import { useOnboardingStore } from '../stores/onboardingStore';
 import { useRecoveryStore } from '../stores/recoveryStore';
 import { useSpeakerNotificationStore } from '../stores/speakerNotificationStore';
@@ -188,7 +188,7 @@ export function useNotificationEntries({
   const totalClearableCount = useMemo(() => {
     const taskClearable = tasks.filter((task) => !isTaskLedgerActiveStatus(task.status)).length;
     const modelClearable = Object.values(modelDownloads).filter(
-      (item) => item.status !== 'downloading'
+      (item) => !isActiveModelDownloadStatus(item.status)
     ).length;
     return taskClearable + modelClearable;
   }, [tasks, modelDownloads]);
