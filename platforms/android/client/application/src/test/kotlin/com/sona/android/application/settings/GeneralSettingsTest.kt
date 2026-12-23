@@ -13,8 +13,8 @@ class GeneralSettingsTest {
         assertEquals(
             listOf(
                 url,
+                "https://gh-proxy.org/$url",
                 "https://ghproxy.net/$url",
-                "https://mirror.ghproxy.com/$url",
             ),
             DownloadUrlResolver.candidatesForGitHubUrl(url, DownloadMirror.AUTO),
         )
@@ -24,7 +24,7 @@ class GeneralSettingsTest {
         )
         assertEquals(
             listOf(
-                "https://mirror.ghproxy.com/$url",
+                "https://gh-proxy.org/$url",
                 url,
                 "https://ghproxy.net/$url",
             ),
@@ -34,7 +34,7 @@ class GeneralSettingsTest {
             listOf(
                 "https://ghproxy.net/$url",
                 url,
-                "https://mirror.ghproxy.com/$url",
+                "https://gh-proxy.org/$url",
             ),
             DownloadUrlResolver.candidatesForGitHubUrl(url, DownloadMirror.GH_NET),
         )
@@ -56,6 +56,7 @@ class GeneralSettingsTest {
             listOf(
                 "https://gh.example.com/$ghUrl",
                 ghUrl,
+                "https://gh-proxy.org/$ghUrl",
                 "https://ghproxy.net/$ghUrl",
             ),
             DownloadUrlResolver.candidatesForUrl(ghUrl, prefs),

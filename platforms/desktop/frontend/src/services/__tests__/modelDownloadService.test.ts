@@ -377,13 +377,13 @@ describe('modelDownloadService', () => {
       })
     ).resolves.toBe('/models/github-model');
 
-    // Three direct attempts exhaust the inner retry loop, then the ghnet
-    // mirror candidate succeeds.
+    // Three direct attempts exhaust the inner retry loop, then the ghproxy
+    // (gh-proxy.org) mirror candidate succeeds.
     expect(downloadFile).toHaveBeenCalledTimes(4);
     expect(downloadFile).toHaveBeenNthCalledWith(
       4,
       expect.objectContaining({
-        url: 'https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/github-model.tar.bz2',
+        url: 'https://gh-proxy.org/https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/github-model.tar.bz2',
       })
     );
     // The partial file from the failed candidate must not be resumed.

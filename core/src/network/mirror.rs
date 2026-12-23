@@ -2,13 +2,13 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "specta")]
 use specta::Type;
 
-pub const GHPROXY_PREFIX: &str = "https://mirror.ghproxy.com/";
+pub const GHPROXY_PREFIX: &str = "https://gh-proxy.org/";
 pub const GHNET_PREFIX: &str = "https://ghproxy.net/";
 pub const HF_MIRROR_ORIGIN: &str = "https://hf-mirror.com";
 pub const HUGGINGFACE_ORIGIN: &str = "https://huggingface.co";
 
 /// Host family a download URL belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DownloadSource {
     GitHub,
     HuggingFace,
@@ -201,7 +201,7 @@ fn has_valid_http_scheme_and_host(raw: &str) -> Option<String> {
     Some(format!("{lower_scheme}://{rest}"))
 }
 
-/// Normalizes a custom GitHub proxy prefix URL (e.g. `https://ghproxy.net` -> `https://ghproxy.net/`).
+/// Normalizes a custom GitHub proxy prefix URL (e.g. `https://gh-proxy.org` -> `https://gh-proxy.org/`).
 #[must_use]
 pub fn normalize_custom_github_mirror_prefix(raw: &str) -> Option<String> {
     let trimmed = has_valid_http_scheme_and_host(raw)?;
@@ -262,7 +262,9 @@ fn push_unique(candidates: &mut Vec<String>, candidate: String) {
 ///
 /// Ordering policy:
 /// - `Direct`: official URL only (plus optional alternate URL).
-/// - `Auto`: official URL first, then default mirror(s), then alternate URL.
+/// - `Auto`:
+///   - GitHub: official URL first, then `gh-proxy.org`, then `ghproxy.net`, then alternate URL.
+///   - Hugging Face: official URL first, then curated ModelScope alternate URL (if any), then `hf-mirror.com`.
 /// - Explicit preset/custom mirror: configured mirror first, then official URL
 ///   and secondary backup mirrors, then alternate URL.
 #[must_use]
@@ -284,8 +286,8 @@ pub fn resolve_download_candidates(
                 }
                 GitHubMirrorStrategy::Auto => {
                     push_unique(&mut candidates, url.to_string());
-                    push_unique(&mut candidates, gh_net);
                     push_unique(&mut candidates, gh_proxy);
+                    push_unique(&mut candidates, gh_net);
                 }
                 GitHubMirrorStrategy::Ghnet => {
                     push_unique(&mut candidates, gh_net);
@@ -306,6 +308,7 @@ pub fn resolve_download_candidates(
                         push_unique(&mut candidates, format!("{prefix}{url}"));
                     }
                     push_unique(&mut candidates, url.to_string());
+                    push_unique(&mut candidates, gh_proxy);
                     push_unique(&mut candidates, gh_net);
                 }
             }
@@ -318,6 +321,9 @@ pub fn resolve_download_candidates(
                 }
                 HuggingFaceMirrorStrategy::Auto => {
                     push_unique(&mut candidates, url.to_string());
+                    if let Some(alternate) = alternate_url {
+                        push_unique(&mut candidates, alternate.to_string());
+                    }
                     if let Some(mirrored) = hf_mirror {
                         push_unique(&mut candidates, mirrored);
                     }

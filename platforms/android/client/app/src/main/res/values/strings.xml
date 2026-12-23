@@ -682,12 +682,12 @@
     <string name="general_storage_clear_cache">Clear Cache</string>
     <string name="mirror_auto">Auto</string>
     <string name="mirror_direct">Direct (Official)</string>
-    <string name="mirror_ghproxy">mirror.ghproxy.com</string>
+    <string name="mirror_ghproxy">gh-proxy.org</string>
     <string name="mirror_ghnet">ghproxy.net</string>
     <string name="mirror_hfmirror">hf-mirror.com</string>
     <string name="mirror_auto_desc">Try official source first, then fall back to mirrors automatically</string>
     <string name="mirror_direct_desc">Use GitHub or Hugging Face directly without mirrors</string>
-    <string name="mirror_ghproxy_desc">Prefer mirror.ghproxy.com for GitHub releases and models</string>
+    <string name="mirror_ghproxy_desc">Prefer gh-proxy.org for GitHub releases and models</string>
     <string name="mirror_ghnet_desc">Prefer ghproxy.net for GitHub releases and models</string>
     <string name="mirror_hfmirror_desc">Prefer hf-mirror.com for Hugging Face model files</string>
     <string name="log_level_trace">Trace</string>
@@ -734,7 +734,7 @@
     <string name="network_hf_mirror">Hugging Face download mirror</string>
     <string name="network_hf_custom_url">Custom Hugging Face mirror URL</string>
     <string name="network_hf_custom_url_hint">Enter an http:// or https:// mirror origin replacing https://huggingface.co.</string>
-    <string name="network_hf_mirror_auto_desc">Connect directly first and fall back to hf-mirror.com if needed</string>
+    <string name="network_hf_mirror_auto_desc">Connect directly first, then fall back to ModelScope or hf-mirror.com if needed</string>
     <string name="network_hf_mirror_custom_desc">Use a custom Hugging Face mirror URL first</string>
     <string name="network_mirror_custom">Custom mirror URL</string>
     <string name="network_current_connection">Current network</string>

@@ -1,5 +1,4 @@
 use base64::Engine;
-use futures_util::FutureExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -10,9 +9,13 @@ use sona_core::runtime::app_update::{
 };
 
 use crate::downloads::{
-    DownloadClient, DownloadError, publish_download_file, temporary_download_path,
+    DownloadClient, DownloadError, publish_download_file, remove_download_file,
+    temporary_download_path,
 };
-use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
+use crate::failover::{download_file_from_candidates, fetch_parsed_from_candidates};
+use crate::mirror::{
+    DownloadMirror, MirrorPreferences, detect_download_source, download_candidates_for_preferences,
+};
 
 pub fn decode_pubkey(key_str: &str) -> Result<minisign_verify::PublicKey, DownloadError> {
     let trimmed = key_str.trim();
@@ -77,50 +80,24 @@ pub async fn fetch_updater_manifest_with_preferences(
     mirror_prefs: &MirrorPreferences,
 ) -> Result<AppUpdateManifest, DownloadError> {
     let candidates = download_candidates_for_preferences(endpoint_url, mirror_prefs, None);
-    let mut last_err = None;
-
-    for candidate in &candidates {
-        let resp = match client.http_client().get(candidate).send().await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = Some(DownloadError::from(e));
-                continue;
-            }
-        };
-
-        if !resp.status().is_success() {
-            last_err = Some(DownloadError::HttpStatus(resp.status()));
-            continue;
-        }
-
-        let body = match resp.text().await {
-            Ok(t) => t,
-            Err(e) => {
-                last_err = Some(DownloadError::from(e));
-                continue;
-            }
-        };
-
-        let manifest: AppUpdateManifest = match serde_json::from_str(&body) {
-            Ok(m) => m,
-            Err(e) => {
+    let source = detect_download_source(endpoint_url);
+    fetch_parsed_from_candidates(
+        client,
+        source,
+        mirror_prefs,
+        &candidates,
+        None,
+        None,
+        |candidate, body| {
+            serde_json::from_str::<AppUpdateManifest>(body).map_err(|e| {
                 let endpoint = sona_core::runtime::logging::redacted_endpoint(candidate);
-                last_err = Some(DownloadError::Validation(format!(
+                DownloadError::Validation(format!(
                     "Failed to parse updater manifest from {endpoint}: {e}"
-                )));
-                continue;
-            }
-        };
-
-        return Ok(manifest);
-    }
-
-    Err(last_err.unwrap_or_else(|| {
-        let endpoint = sona_core::runtime::logging::redacted_endpoint(endpoint_url);
-        DownloadError::Validation(format!(
-            "Failed to fetch updater manifest from {endpoint} (no candidates succeeded)"
-        ))
-    }))
+                ))
+            })
+        },
+    )
+    .await
 }
 
 pub async fn check_app_update(
@@ -234,66 +211,41 @@ pub async fn download_update_package_with_preferences(
     }
 
     let candidates = download_candidates_for_preferences(asset_url, mirror_prefs, None);
-    let mut last_err = None;
-    let mut downloaded = false;
-
+    let source = detect_download_source(asset_url);
     let progress_holder = on_progress.map(|cb| Arc::new(std::sync::Mutex::new(cb)));
+    let expected_sig = expected_signature.to_string();
+    let pubkey = updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY).to_string();
 
-    for candidate in &candidates {
-        if cancel_notify.notified().now_or_never().is_some() {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return Err(DownloadError::Cancelled);
-        }
-
-        let cb_opt = progress_holder.as_ref().map(|holder| {
-            let holder = Arc::clone(holder);
-            let cb: Box<dyn FnMut(u64, u64) + Send> = Box::new(move |current, total| {
-                if let Ok(mut lock) = holder.lock() {
-                    lock(current, total);
-                }
-            });
-            cb
-        });
-
-        match client
-            .download_file(candidate, &temp_path, cancel_notify.clone(), cb_opt)
-            .await
-        {
-            Ok(()) => {
-                downloaded = true;
-                break;
+    let result = download_file_from_candidates(
+        client,
+        source,
+        mirror_prefs,
+        &candidates,
+        &temp_path,
+        cancel_notify,
+        move |current, total| {
+            if let Some(holder) = progress_holder.as_ref()
+                && let Ok(mut lock) = holder.lock()
+            {
+                lock(current, total);
             }
-            Err(DownloadError::Cancelled) => {
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                return Err(DownloadError::Cancelled);
+        },
+        || {},
+        |path| {
+            let path = path.to_path_buf();
+            let sig = expected_sig.clone();
+            let key = pubkey.clone();
+            async move {
+                let data = tokio::fs::read(&path).await.map_err(DownloadError::Io)?;
+                verify_update_signature(&data, &sig, &key)
             }
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&temp_path).await;
-                last_err = Some(e);
-            }
-        }
-    }
+        },
+    )
+    .await;
 
-    if !downloaded {
-        return Err(last_err.unwrap_or_else(|| {
-            let endpoint = sona_core::runtime::logging::redacted_endpoint(asset_url);
-            DownloadError::Validation(format!("Failed to download update package from {endpoint}"))
-        }));
-    }
-
-    // Read bytes and verify signature
-    let data = match tokio::fs::read(&temp_path).await {
-        Ok(d) => d,
-        Err(e) => {
-            let _ = tokio::fs::remove_file(&temp_path).await;
-            return Err(DownloadError::Io(e));
-        }
-    };
-
-    let pubkey = updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY);
-    if let Err(e) = verify_update_signature(&data, expected_signature, pubkey) {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err(e);
+    if let Err(err) = result {
+        remove_download_file(&temp_path).await;
+        return Err(err);
     }
 
     publish_download_file(&temp_path, target_file).await?;

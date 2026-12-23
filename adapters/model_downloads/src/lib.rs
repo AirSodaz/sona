@@ -1,6 +1,7 @@
 pub mod app_update;
 pub mod cuda_addon;
 pub mod downloads;
+pub mod failover;
 pub mod mirror;
 mod models;
 
@@ -21,6 +22,11 @@ pub use downloads::{
     complete_download_file, detect_metered_network, download_file, enforce_metered_download_policy,
     probe_proxy_connection, probe_proxy_connection_with_options, publish_download_file,
     remove_download_file, sha256_file, temporary_download_path, verify_download_file,
+};
+pub use failover::{
+    FailoverPolicy, MirrorHealthCache, download_bytes_from_candidates,
+    download_file_from_candidates, fetch_parsed_from_candidates, global_mirror_health,
+    reorder_candidates_for_preferences,
 };
 pub use mirror::{
     DownloadMirror, DownloadSource, GitHubMirrorStrategy, HuggingFaceMirrorStrategy,

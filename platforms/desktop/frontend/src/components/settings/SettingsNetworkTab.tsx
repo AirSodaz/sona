@@ -318,15 +318,15 @@ export function SettingsNetworkTab({
         label: t('settings.model_download_mirror_direct', { defaultValue: 'Direct (Official)' }),
       },
       {
-        value: 'ghnet',
-        label: t('settings.model_download_mirror_ghnet', {
-          defaultValue: 'Mirror 2 (ghproxy.net)',
+        value: 'ghproxy',
+        label: t('settings.model_download_mirror_ghproxy', {
+          defaultValue: 'Mirror 1 (gh-proxy.org)',
         }),
       },
       {
-        value: 'ghproxy',
-        label: t('settings.model_download_mirror_ghproxy', {
-          defaultValue: 'Mirror 1 (ghproxy.com)',
+        value: 'ghnet',
+        label: t('settings.model_download_mirror_ghnet', {
+          defaultValue: 'Mirror 2 (ghproxy.net)',
         }),
       },
       {
@@ -610,7 +610,7 @@ export function SettingsNetworkTab({
                           'Enter a valid mirror URL above to activate Custom Mirror mode.',
                       })
                     : t('settings.network.github_custom_url_hint', {
-                        defaultValue: 'Prefix prepended to GitHub URLs, e.g. https://ghproxy.net/',
+                        defaultValue: 'Prefix prepended to GitHub URLs, e.g. https://gh-proxy.org/',
                       })}
               </span>
             }
@@ -626,7 +626,7 @@ export function SettingsNetworkTab({
               aria-describedby="settings-network-github-custom-url-hint"
               className={`settings-input ${customGithubInvalid ? 'invalid' : ''}`}
               style={{ width: '280px' }}
-              placeholder="https://ghproxy.net/"
+              placeholder="https://gh-proxy.org/"
               value={githubCustomMirrorUrl}
               onChange={(e) => updateGithubMirrorDraft('custom', e.target.value)}
               onBlur={() => setGithubCustomUrlDraft((prev) => prev.trim())}

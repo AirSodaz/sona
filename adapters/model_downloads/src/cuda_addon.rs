@@ -5,10 +5,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 use crate::downloads::{
-    DownloadClient, DownloadError, DownloadFileOperation, remove_download_file, sha256_file,
-    temporary_download_path,
+    DownloadClient, DownloadError, DownloadFileOperation, remove_download_file,
+    temporary_download_path, verify_download_file,
 };
-use crate::mirror::{DownloadMirror, MirrorPreferences, download_candidates_for_preferences};
+use crate::failover::{download_file_from_candidates, fetch_parsed_from_candidates};
+use crate::mirror::{
+    DownloadMirror, MirrorPreferences, detect_download_source, download_candidates_for_preferences,
+};
 use crate::models::{ModelDownloadProgress, ModelDownloadStage};
 use sona_core::runtime::cuda_addon::{
     CudaAddonInspection, CudaAddonManifest, EXPECTED_CUDA_ADDON_LLAMA_CPP_REF,
@@ -20,9 +23,6 @@ const DEFAULT_CUDA_REPO: &str = "AirSodaz/sona";
 const CUDA_ADDON_RELEASES_API: &str =
     "https://api.github.com/repos/AirSodaz/sona/releases?per_page=100";
 const CUDA_ADDON_MANIFEST_ASSET_NAME: &str = "cuda-addon-manifest.json";
-// GitHub asset requests routinely take ~10s on high-latency links, so the
-// per-request budget must stay above that or every lookup reports a timeout.
-const RELEASE_REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const RELEASE_SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 const RELEASE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const RELEASE_FAILURE_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -140,62 +140,35 @@ async fn fetch_release_json<T: serde::de::DeserializeOwned>(
     accept: Option<&str>,
     deadline: Instant,
 ) -> Result<T, FetchReleaseError> {
-    let mut last_error: Option<FetchReleaseError> = None;
-    for candidate in download_candidates_for_preferences(url, prefs, None) {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(FetchReleaseError::TimedOut);
-        };
-        let timeout = remaining.min(RELEASE_REQUEST_TIMEOUT);
-        let endpoint = sona_core::runtime::logging::redacted_endpoint(&candidate);
-        let mut request = client.http_client().get(&candidate).timeout(timeout);
-        if let Some(accept) = accept {
-            request = request.header(reqwest::header::ACCEPT, accept);
-        }
-        match request.send().await {
-            Ok(response) => match response.error_for_status() {
-                Ok(response) => match response.text().await {
-                    Ok(body) => match serde_json::from_str::<T>(&body) {
-                        Ok(parsed) => return Ok(parsed),
-                        Err(error) => {
-                            last_error = Some(FetchReleaseError::InvalidJson(format!(
-                                "Invalid JSON from {endpoint}: {error}"
-                            )));
-                        }
-                    },
-                    Err(error) => {
-                        let msg = sona_core::network::sanitize_global_proxy_error_text(
-                            &error.without_url().to_string(),
-                        );
-                        last_error = Some(FetchReleaseError::Transport(format!(
-                            "Failed to read {endpoint}: {msg}"
-                        )));
-                    }
-                },
-                Err(error) => {
-                    let msg = sona_core::network::sanitize_global_proxy_error_text(
-                        &error.without_url().to_string(),
-                    );
-                    last_error = Some(FetchReleaseError::Transport(format!(
-                        "Request to {endpoint} failed: {msg}"
-                    )));
-                }
-            },
-            Err(error) => {
-                let msg = sona_core::network::sanitize_global_proxy_error_text(
-                    &error.without_url().to_string(),
-                );
-                last_error = Some(FetchReleaseError::Transport(format!(
-                    "Request to {endpoint} failed: {msg}"
-                )));
-            }
-        }
+    if Instant::now() >= deadline {
+        return Err(FetchReleaseError::TimedOut);
     }
-    Err(last_error.unwrap_or_else(|| {
-        FetchReleaseError::Transport(format!(
-            "Request to {} failed",
-            sona_core::runtime::logging::redacted_endpoint(url)
-        ))
-    }))
+    let candidates = download_candidates_for_preferences(url, prefs, None);
+    let source = detect_download_source(url);
+    fetch_parsed_from_candidates(
+        client,
+        source,
+        prefs,
+        &candidates,
+        accept,
+        Some(deadline),
+        |candidate, body| {
+            serde_json::from_str::<T>(body).map_err(|error| {
+                let endpoint = sona_core::runtime::logging::redacted_endpoint(candidate);
+                DownloadError::Validation(format!("Invalid JSON from {endpoint}: {error}"))
+            })
+        },
+    )
+    .await
+    .map_err(|error| {
+        if Instant::now() >= deadline {
+            return FetchReleaseError::TimedOut;
+        }
+        match error {
+            DownloadError::Validation(msg) => FetchReleaseError::InvalidJson(msg),
+            other => FetchReleaseError::Transport(other.to_string()),
+        }
+    })
 }
 
 pub async fn find_compatible_cuda_addon_release(
@@ -757,55 +730,56 @@ where
     })?;
 
     let progress = Arc::new(Mutex::new(on_progress));
-    let mut last_error = None;
-    let mut downloaded = false;
+    let source = detect_download_source(download_url);
+    let download_progress = progress.clone();
+    let verifying_progress = progress.clone();
+    let expected_sha_owned = expected_sha256.map(ToString::to_string);
+    let has_sha = expected_sha_owned.is_some();
 
-    for (candidate_index, candidate_url) in candidates.iter().enumerate() {
-        if candidate_index > 0 {
-            remove_download_file(&temp_download_path).await;
-        }
-        let notify = cancel_notify.clone();
-        let download_progress = progress.clone();
-        let download_result = client
-            .download_file(
-                candidate_url,
-                &temp_download_path,
-                notify,
-                Some(Box::new(move |downloaded, total| {
-                    report_progress(
-                        &download_progress,
-                        ModelDownloadProgress {
-                            stage: ModelDownloadStage::Downloading,
-                            downloaded_bytes: downloaded,
-                            total_bytes: total,
-                        },
-                    );
-                })),
-            )
-            .await;
-        match download_result {
-            Ok(()) => {
-                downloaded = true;
-                break;
+    let download_result = download_file_from_candidates(
+        client,
+        source,
+        mirror_prefs,
+        &candidates,
+        &temp_download_path,
+        cancel_notify,
+        move |downloaded, total| {
+            report_progress(
+                &download_progress,
+                ModelDownloadProgress {
+                    stage: ModelDownloadStage::Downloading,
+                    downloaded_bytes: downloaded,
+                    total_bytes: total,
+                },
+            );
+        },
+        move || {
+            if has_sha {
+                report_progress(
+                    &verifying_progress,
+                    ModelDownloadProgress {
+                        stage: ModelDownloadStage::Verifying,
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                    },
+                );
             }
-            Err(DownloadError::Cancelled) => {
-                remove_download_file(&temp_download_path).await;
-                return Err(DownloadError::Cancelled);
-            }
-            Err(error) => {
-                remove_download_file(&temp_download_path).await;
-                last_error = Some(error);
-            }
-        }
-    }
+        },
+        |path| {
+            let path = path.to_path_buf();
+            let sha = expected_sha_owned.clone();
+            async move { verify_download_file(&path, sha.as_deref()).await }
+        },
+    )
+    .await;
 
-    if !downloaded {
-        let _ = tokio::fs::remove_file(&temp_download_path).await;
-        return Err(last_error.unwrap_or(DownloadError::Cancelled));
+    if let Err(error) = download_result {
+        remove_download_file(&temp_download_path).await;
+        return Err(error);
     }
 
     if let Err(error) = tokio::fs::rename(&temp_download_path, &temp_archive_path).await {
-        let _ = tokio::fs::remove_file(&temp_download_path).await;
+        remove_download_file(&temp_download_path).await;
         return Err(DownloadError::file_system(
             DownloadFileOperation::Publish,
             &temp_archive_path,
@@ -813,31 +787,6 @@ where
         ));
     }
 
-    if let Some(expected_sha) = expected_sha256 {
-        report_progress(
-            &progress,
-            ModelDownloadProgress {
-                stage: ModelDownloadStage::Verifying,
-                downloaded_bytes: 0,
-                total_bytes: 0,
-            },
-        );
-        let actual_sha = match sha256_file(&temp_archive_path).await {
-            Ok(sha) => sha,
-            Err(error) => {
-                let _ = tokio::fs::remove_file(&temp_archive_path).await;
-                return Err(error);
-            }
-        };
-        if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-            let _ = tokio::fs::remove_file(&temp_archive_path).await;
-            return Err(DownloadError::HashMismatch {
-                path: temp_archive_path,
-                expected: expected_sha.to_string(),
-                actual: actual_sha,
-            });
-        }
-    }
     if let Err(reason) = prepare_before_install().await {
         let _ = tokio::fs::remove_file(&temp_archive_path).await;
         return Err(DownloadError::Validation(reason));

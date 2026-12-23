@@ -671,12 +671,12 @@
     <string name="general_storage_clear_cache">清除快取</string>
     <string name="mirror_auto">自動</string>
     <string name="mirror_direct">直連（官方）</string>
-    <string name="mirror_ghproxy">mirror.ghproxy.com</string>
+    <string name="mirror_ghproxy">gh-proxy.org</string>
     <string name="mirror_ghnet">ghproxy.net</string>
     <string name="mirror_hfmirror">hf-mirror.com</string>
     <string name="mirror_auto_desc">優先直連官方來源，失敗時自動切換可用鏡像</string>
     <string name="mirror_direct_desc">始終直連 GitHub 或 Hugging Face，不使用代理鏡像</string>
-    <string name="mirror_ghproxy_desc">優先透過 mirror.ghproxy.com 下載 GitHub 更新與模型</string>
+    <string name="mirror_ghproxy_desc">優先透過 gh-proxy.org 下載 GitHub 更新與模型</string>
     <string name="mirror_ghnet_desc">優先透過 ghproxy.net 下載 GitHub 更新與模型</string>
     <string name="mirror_hfmirror_desc">優先透過 hf-mirror.com 下載 Hugging Face 模型檔案</string>
     <string name="log_level_trace">Trace（最詳細）</string>
@@ -722,7 +722,7 @@
     <string name="network_hf_mirror">Hugging Face 下載鏡像</string>
     <string name="network_hf_custom_url">自訂 Hugging Face 鏡像網址</string>
     <string name="network_hf_custom_url_hint">請輸入以 http:// 或 https:// 開頭的鏡像來源，用於替換 https://huggingface.co。</string>
-    <string name="network_hf_mirror_auto_desc">優先嘗試官方直連，必要時自動回退至 hf-mirror.com</string>
+    <string name="network_hf_mirror_auto_desc">優先嘗試官方直連，必要時自動回退至 ModelScope 或 hf-mirror.com</string>
     <string name="network_hf_mirror_custom_desc">優先使用自訂的 Hugging Face 鏡像網址</string>
     <string name="network_mirror_custom">自訂鏡像 URL</string>
     <string name="network_current_connection">目前網路狀態</string>

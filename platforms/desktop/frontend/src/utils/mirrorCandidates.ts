@@ -11,7 +11,7 @@ import type { MirrorPreferences } from '../types/config';
 
 export type DownloadSource = 'github' | 'huggingface' | 'modelscope' | 'other';
 
-export const GHPROXY_PREFIX = 'https://mirror.ghproxy.com/';
+export const GHPROXY_PREFIX = 'https://gh-proxy.org/';
 export const GHNET_PREFIX = 'https://ghproxy.net/';
 export const HF_MIRROR_ORIGIN = 'https://hf-mirror.com';
 const HUGGINGFACE_ORIGIN = 'https://huggingface.co';
@@ -176,8 +176,8 @@ export function resolveMirrorCandidates(
         break;
       case 'auto':
         pushUnique(candidates, url);
-        pushUnique(candidates, ghNet);
         pushUnique(candidates, ghProxy);
+        pushUnique(candidates, ghNet);
         break;
       case 'ghnet':
         pushUnique(candidates, ghNet);
@@ -197,6 +197,7 @@ export function resolveMirrorCandidates(
           pushUnique(candidates, `${customPrefix}${url}`);
         }
         pushUnique(candidates, url);
+        pushUnique(candidates, ghProxy);
         pushUnique(candidates, ghNet);
         break;
       }
@@ -209,6 +210,9 @@ export function resolveMirrorCandidates(
         break;
       case 'auto':
         pushUnique(candidates, url);
+        if (alternateUrl) {
+          pushUnique(candidates, alternateUrl);
+        }
         pushUnique(candidates, hfMirror);
         break;
       case 'hf-mirror':

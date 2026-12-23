@@ -140,7 +140,7 @@ class AndroidAppUpdateAdapterTest {
             updatesDir = temporaryFolder.newFolder("updates"),
             connectionFactory = { url ->
                 requestedUrls += url.toString()
-                if (!url.toString().startsWith("https://ghproxy.net/")) {
+                if (!url.toString().startsWith("https://gh-proxy.org/")) {
                     FakeConnection(url, ByteArray(0), responseCodeValue = 503)
                 } else {
                     FakeConnection(url, manifest().toByteArray())
@@ -155,7 +155,7 @@ class AndroidAppUpdateAdapterTest {
         )
         assertEquals("1.2.4", release.versionName)
         assertEquals(2, requestedUrls.size)
-        assertTrue(requestedUrls[1].startsWith("https://ghproxy.net/"))
+        assertTrue(requestedUrls[1].startsWith("https://gh-proxy.org/"))
     }
 
     @Test
@@ -325,7 +325,7 @@ class AndroidAppUpdateAdapterTest {
         val adapter = AndroidAppUpdateAdapter(
             updatesDir = updatesDir,
             connectionFactory = { url ->
-                if (url.toString().startsWith("https://mirror.ghproxy.com/")) {
+                if (url.toString().startsWith("https://gh-proxy.org/")) {
                     object : HttpURLConnection(url) {
                         override fun connect() = Unit
                         override fun disconnect() = Unit

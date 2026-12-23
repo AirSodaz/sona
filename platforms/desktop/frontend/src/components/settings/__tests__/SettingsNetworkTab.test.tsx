@@ -94,7 +94,7 @@ describe('SettingsNetworkTab', () => {
       name: 'GitHub Mirror',
     });
     fireEvent.click(githubTrigger);
-    fireEvent.click(screen.getByRole('option', { name: 'Mirror 1 (ghproxy.com)' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Mirror 1 (gh-proxy.org)' }));
 
     await waitFor(() => {
       expect(useConfigStore.getState().config.githubMirror).toBe('ghproxy');

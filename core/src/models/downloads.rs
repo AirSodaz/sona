@@ -319,6 +319,18 @@ pub fn clean_interrupted_download(models_dir: &Path, model_id: &str) -> std::io:
         Err(e) => return Err(e),
     }
 
+    let mut temp_source = temp_download.as_os_str().to_os_string();
+    temp_source.push(".source");
+    let temp_source = PathBuf::from(temp_source);
+    match std::fs::symlink_metadata(&temp_source) {
+        Ok(_) => {
+            std::fs::remove_file(&temp_source)?;
+            removed = true;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+
     if resolved.download_path != resolved.install_path {
         match std::fs::symlink_metadata(&resolved.download_path) {
             Ok(_) => {

@@ -202,7 +202,7 @@ internal fun NetworkSettingsPane(
             title = stringResource(R.string.network_github_custom_url),
             value = draft,
             onValueChange = { draft = it },
-            label = "https://ghproxy.net/",
+            label = "https://gh-proxy.org/",
             confirmText = stringResource(R.string.action_save),
             confirmEnabled = valid,
             onConfirm = {
