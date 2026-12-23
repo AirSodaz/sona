@@ -458,9 +458,7 @@ class RunAudioImport(
             modelId = engine.modelId,
         )
         val effectiveConfig = job.options.speakerDiarization?.let { enabled ->
-            baseConfig.copy(
-                extraFields = baseConfig.extraFields + ("speakerDiarization" to enabled.toString()),
-            )
+            baseConfig.copy(speakerDiarization = enabled)
         } ?: baseConfig
         val resolvedLanguage = job.options.language.trim().ifEmpty { "auto" }
         val resolvedHotwords = try {

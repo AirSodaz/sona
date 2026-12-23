@@ -30,6 +30,7 @@ import { useDialogStore } from '../../stores/dialogStore';
 import { useEffectiveConfigStore } from '../../stores/effectiveConfigStore';
 import { useEmbyHistoryStore } from '../../stores/embyHistoryStore';
 import { useHistoryStore } from '../../stores/historyStore';
+import { useRetranscribeQueueStore } from '../../stores/retranscribeQueueStore';
 import { useTranscriptPlaybackStore } from '../../stores/transcriptPlaybackStore';
 import { useTranscriptRuntimeStore } from '../../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
@@ -346,7 +347,14 @@ export function TranscriptWorkbench({
   };
 
   const handleCancelRetranscribe = () => {
-    retranscribeAbortRef.current?.abort();
+    if (retranscribeAbortRef.current) {
+      retranscribeAbortRef.current.abort();
+      return;
+    }
+    const queueState = useRetranscribeQueueStore.getState();
+    if (sourceHistoryId && queueState.activeJob?.historyId === sourceHistoryId) {
+      queueState.cancelCurrent();
+    }
   };
 
   const historyDefaultIconType =

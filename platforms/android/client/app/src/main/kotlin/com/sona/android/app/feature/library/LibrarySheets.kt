@@ -99,13 +99,14 @@ internal fun RetranscriptionSheet(
         )
     }
     val selectedModel = modelOptions.firstOrNull { it.key == selectedKey }
-    var selectedLanguage by remember(request, selectedKey) {
+    var selectedLanguage by remember(request) {
         mutableStateOf(coerceRetranscriptionLanguage(selectedModel, request.defaultLanguage))
     }
     var enableItn by remember(request) { mutableStateOf(request.defaultEnableItn) }
-    var speakerDiarization by remember(request, selectedKey) {
+    var speakerDiarization by remember(request) {
         mutableStateOf(selectedModel?.defaultSpeakerDiarization ?: false)
     }
+    var speakerDiarizationTouched by remember(request) { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
 
     val hasModels = modelOptions.isNotEmpty()
@@ -195,7 +196,9 @@ internal fun RetranscriptionSheet(
                             onClick = {
                                 selectedKey = option.key
                                 selectedLanguage = coerceRetranscriptionLanguage(option, selectedLanguage)
-                                if (option.supportsSpeakerDiarization) {
+                                if (!option.supportsSpeakerDiarization) {
+                                    speakerDiarization = false
+                                } else if (!speakerDiarizationTouched) {
                                     speakerDiarization = option.defaultSpeakerDiarization
                                 }
                             },
@@ -281,7 +284,10 @@ internal fun RetranscriptionSheet(
                                     )
                                     Switch(
                                         checked = speakerDiarization,
-                                        onCheckedChange = { speakerDiarization = it },
+                                        onCheckedChange = {
+                                            speakerDiarizationTouched = true
+                                            speakerDiarization = it
+                                        },
                                     )
                                 }
                             }

@@ -11,6 +11,7 @@ import {
 import type { TranscriptSegment } from '../../types/transcript';
 import { normalizeTranscriptSegments } from '../../utils/transcriptTiming';
 import { historyService, isHistoryItemRetranscribable } from '../historyService';
+import { isRetranscribeSelectionConfigured } from '../retranscribeConfig';
 import {
   RetranscribeAudioMissingError,
   RetranscribeCancelledError,
@@ -440,5 +441,25 @@ describe('RetranscribeService', () => {
     expect(useCanonicalTranscriptStore.getState().sessions['live-rec'].segments).toEqual(
       otherSegments
     );
+  });
+
+  it('does not treat upstream errors containing abort/cancel text as cancellations when signal is not aborted', async () => {
+    useTranscriptStore.setState({
+      sourceHistoryId: 'history-a',
+      segments: [{ id: 'old-1', start: 0, end: 1, text: 'old text', isFinal: true }],
+    });
+    vi.mocked(transcriptionService.transcribeFile).mockRejectedValue(
+      new Error('Connection aborted by peer')
+    );
+
+    await expect(retranscribeService.retranscribeCurrentRecord()).rejects.toThrow(
+      'Connection aborted by peer'
+    );
+  });
+
+  it('returns false from isRetranscribeSelectionConfigured when catalog is null for a local model key', () => {
+    expect(
+      isRetranscribeSelectionConfigured(mockEffectiveConfig as never, 'sensevoice-small', null)
+    ).toBe(false);
   });
 });

@@ -83,14 +83,6 @@ export interface RetranscribeServicePorts {
   getModelCatalogSnapshot: () => Promise<ModelCatalogSnapshot | null>;
 }
 
-function isAbortLikeError(error: unknown): boolean {
-  if (error instanceof RetranscribeCancelledError) {
-    return true;
-  }
-  const message = error instanceof Error ? error.message : String(error ?? '');
-  return /cancel|abort/i.test(message);
-}
-
 export class RetranscribeService {
   constructor(private readonly ports: RetranscribeServicePorts) {}
 
@@ -212,7 +204,7 @@ export class RetranscribeService {
           }
         );
       } catch (error) {
-        if (options.signal?.aborted || isAbortLikeError(error)) {
+        if (options.signal?.aborted || error instanceof RetranscribeCancelledError) {
           throw new RetranscribeCancelledError();
         }
         throw error;

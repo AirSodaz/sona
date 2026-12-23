@@ -161,6 +161,7 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
   const [retranscribeRequest, setRetranscribeRequest] = useState<{
     items: HistoryItemType[];
     skippedCount: number;
+    skippedIds: string[];
   } | null>(null);
   const retranscribeActiveJob = useRetranscribeQueueStore((state) => state.activeJob);
   const retranscribePendingCount = useRetranscribeQueueStore((state) => state.pending.length);
@@ -1064,8 +1065,8 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
     onRestoreHistoryItems: (ids) => {
       void handleRestoreHistoryItems(ids);
     },
-    onRetranscribeItems: (eligibleItems, skippedCount) => {
-      setRetranscribeRequest({ items: eligibleItems, skippedCount });
+    onRetranscribeItems: (eligibleItems, skippedCount, skippedIds = []) => {
+      setRetranscribeRequest({ items: eligibleItems, skippedCount, skippedIds });
     },
     onSelectAllVisible: selectionState.handleToggleSelectAll,
     onShowInFolder: (item) => {
@@ -1379,7 +1380,8 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
             })),
             options,
             catalog,
-            retranscribeRequest.skippedCount
+            retranscribeRequest.skippedCount,
+            retranscribeRequest.skippedIds
           );
           setRetranscribeRequest(null);
           selectionState.clearSelection();

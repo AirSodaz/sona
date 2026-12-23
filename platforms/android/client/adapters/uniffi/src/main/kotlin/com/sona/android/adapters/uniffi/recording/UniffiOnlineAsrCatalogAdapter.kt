@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -93,6 +94,7 @@ private fun toApplication(provider: FfiOnlineAsrProvider): OnlineAsrProviderDesc
                 isDefault = model.isDefault,
             )
         },
+        defaultSpeakerDiarization = parseBooleanDefault(provider.defaultsJson, "speakerDiarization"),
     )
 }
 
@@ -120,6 +122,11 @@ private fun parseStringDefaults(defaultsJson: String): Map<String, String> = run
     }
 }.getOrDefault(emptyMap())
 
+private fun parseBooleanDefault(defaultsJson: String, key: String): Boolean? = runCatching {
+    val element = recordingJson.parseToJsonElement(defaultsJson) as? JsonObject ?: return null
+    (element[key] as? JsonPrimitive)?.booleanOrNull
+}.getOrNull()
+
 internal fun onlineProviderConfigOverridesJson(config: OnlineAsrProviderConfig): String =
     buildJsonObject {
         config.model?.takeIf { it.isNotBlank() }?.let { put("model", it) }
@@ -127,8 +134,9 @@ internal fun onlineProviderConfigOverridesJson(config: OnlineAsrProviderConfig):
         config.streamingEndpoint?.takeIf { it.isNotBlank() }?.let { put("streamingEndpoint", it) }
         config.batchResourceId?.takeIf { it.isNotBlank() }?.let { put("batchResourceId", it) }
         config.streamingResourceId?.takeIf { it.isNotBlank() }?.let { put("streamingResourceId", it) }
+        config.speakerDiarization?.let { put("speakerDiarization", it) }
         config.extraFields.forEach { (key, value) ->
-            if (key != "apiKey" && value.isNotBlank()) {
+            if (key != "apiKey" && key != "speakerDiarization" && value.isNotBlank()) {
                 put(key, value)
             }
         }

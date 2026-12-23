@@ -262,6 +262,14 @@ class UniffiOnlineAsrConfigAdapterTest {
             .getValue("deepgram").jsonObject
         assertFalse(deepgram.containsKey("region"))
         assertEquals("true", deepgram.getValue("speakerDiarization").jsonPrimitive.content)
+        assertFalse(deepgram.getValue("speakerDiarization").jsonPrimitive.isString)
+        val overrides = recordingJson.parseToJsonElement(
+            onlineProviderConfigOverridesJson(
+                OnlineAsrProviderConfig(speakerDiarization = false),
+            ),
+        ).jsonObject
+        assertEquals("false", overrides.getValue("speakerDiarization").jsonPrimitive.content)
+        assertFalse(overrides.getValue("speakerDiarization").jsonPrimitive.isString)
     }
 
     @Test

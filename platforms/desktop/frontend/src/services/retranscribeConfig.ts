@@ -233,6 +233,12 @@ export function isRetranscribeSelectionConfigured(
   modelSelectionKey: string,
   catalog: ModelCatalogSnapshot | null
 ): boolean {
+  if (!modelSelectionKey.trim()) {
+    return false;
+  }
+  if (!resolveRetranscribeModelSelection(modelSelectionKey, catalog)) {
+    return false;
+  }
   const overrideConfig = buildRetranscribeConfigOverride(baseConfig, modelSelectionKey, catalog);
   const request = asrConfigService.resolveAsrTranscriptionRequest(overrideConfig, 'batch');
   return asrConfigService.isAsrRequestConfigured(request);

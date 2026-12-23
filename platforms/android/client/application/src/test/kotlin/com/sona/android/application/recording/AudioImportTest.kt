@@ -143,6 +143,33 @@ class AudioImportTest {
     }
 
     @Test
+    fun `online retranscription sets typed speakerDiarization instead of extraFields string`() = runTest {
+        val fixture = Fixture()
+        fixture.onlineResult = listOf(segment("cloud"))
+
+        val outcome = fixture.run(
+            job = AudioImportJob(
+                id = "import-diar",
+                target = AudioImportTarget.NewImport(AudioImportSource("content://audio/1")),
+                engine = AudioImportEngine.Online(OnlineAsrProviderIds.GROQ_WHISPER),
+                options = AudioTranscriptionOptions(
+                    language = "en",
+                    enableItn = false,
+                    speakerDiarization = false,
+                ),
+            ),
+            allowWarning = false,
+        )
+
+        assertEquals(RunAudioImportOutcome.Completed("import-diar", false), outcome)
+        val request = fixture.onlineRequests.single()
+        assertEquals("en", request.language)
+        assertEquals(false, request.enableItn)
+        assertEquals(false, request.config.speakerDiarization)
+        assertEquals(false, request.config.extraFields.containsKey("speakerDiarization"))
+    }
+
+    @Test
     fun `local import sends normalized wav through batch transcription`() = runTest {
         val fixture = Fixture()
         fixture.localResult = listOf(segment("local"))

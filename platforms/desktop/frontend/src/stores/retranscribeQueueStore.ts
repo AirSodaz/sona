@@ -44,7 +44,8 @@ export interface RetranscribeQueueState {
     items: Array<{ historyId: string; title: string }>,
     options: RetranscribeOptions,
     catalog: ModelCatalogSnapshot | null,
-    skippedCount?: number
+    skippedCount?: number,
+    skippedIds?: string[]
   ) => void;
   cancelCurrent: () => void;
   cancelAll: () => void;
@@ -54,6 +55,7 @@ export interface RetranscribeQueueState {
 let activeAbortController: AbortController | null = null;
 let workerRunning = false;
 let batchAccumulator: RetranscribeBatchSummary | null = null;
+let countedSkippedIds = new Set<string>();
 
 async function drainQueue(): Promise<void> {
   if (workerRunning) {
@@ -149,6 +151,7 @@ async function drainQueue(): Promise<void> {
     workerRunning = false;
     const finalSummary = batchAccumulator;
     batchAccumulator = null;
+    countedSkippedIds = new Set<string>();
     useRetranscribeQueueStore.setState({
       isRunning: false,
       activeJob: null,
@@ -167,7 +170,7 @@ export const useRetranscribeQueueStore = create<RetranscribeQueueState>((set, ge
   lastSummary: null,
   isRunning: false,
 
-  enqueueBatch: (items, options, catalog, skippedCount = 0) => {
+  enqueueBatch: (items, options, catalog, skippedCount = 0, skippedIds) => {
     if (items.length === 0) {
       return;
     }
@@ -194,19 +197,31 @@ export const useRetranscribeQueueStore = create<RetranscribeQueueState>((set, ge
       return;
     }
 
+    let effectiveSkipped = 0;
+    if (skippedIds && skippedIds.length > 0) {
+      for (const id of skippedIds) {
+        if (!countedSkippedIds.has(id)) {
+          countedSkippedIds.add(id);
+          effectiveSkipped += 1;
+        }
+      }
+    } else if (!batchAccumulator || additions.length === items.length) {
+      effectiveSkipped = skippedCount;
+    }
+
     if (!batchAccumulator) {
       batchAccumulator = {
-        total: additions.length + skippedCount,
+        total: additions.length + effectiveSkipped,
         completed: 0,
         unchanged: 0,
-        skipped: skippedCount,
+        skipped: effectiveSkipped,
         conflicts: 0,
         failed: 0,
         cancelled: false,
       };
     } else {
-      batchAccumulator.total += additions.length + skippedCount;
-      batchAccumulator.skipped += skippedCount;
+      batchAccumulator.total += additions.length + effectiveSkipped;
+      batchAccumulator.skipped += effectiveSkipped;
     }
 
     set({

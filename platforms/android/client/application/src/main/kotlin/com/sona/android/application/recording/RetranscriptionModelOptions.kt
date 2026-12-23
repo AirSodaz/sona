@@ -78,7 +78,7 @@ fun buildRetranscriptionModelOptions(
         val supportsDiarization = providerSupportsSpeakerDiarization(provider.id) ||
             provider.fields.any { it.name == "speakerDiarization" }
         val defaultDiarization = supportsDiarization &&
-            config.fieldValue("speakerDiarization", provider).lowercase() != "false"
+            (config.speakerDiarization ?: provider.defaultSpeakerDiarization ?: true)
 
         if (activeModels.isEmpty()) {
             val isDefault = defaultSelection is AsrModelSelection.Online &&

@@ -1,0 +1,131 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  RetranscribeCancelledError,
+  retranscribeService,
+} from '../../services/retranscribeService';
+import { useRetranscribeQueueStore } from '../retranscribeQueueStore';
+import { useTranscriptSidecarStore } from '../transcriptSidecarStore';
+
+const defaultOptions = {
+  modelSelectionKey: 'sensevoice-small',
+  language: 'zh',
+  enableItn: true,
+  enableSpeakerDiarization: false,
+};
+
+describe('useRetranscribeQueueStore', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useRetranscribeQueueStore.setState({
+      activeJob: null,
+      pending: [],
+      progress: 0,
+      activeInstanceId: null,
+      lastSummary: null,
+      isRunning: false,
+    });
+    useTranscriptSidecarStore.setState({ llmStates: {} });
+  });
+
+  it('deduplicates skippedIds across overlapping enqueueBatch calls', async () => {
+    let releaseFirst: (() => void) | undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      vi.spyOn(retranscribeService, 'retranscribeCurrentRecord').mockImplementation(
+        async (opts) => {
+          if (opts && typeof opts === 'object' && opts.historyId === 'a') {
+            resolve();
+            await new Promise<void>((done) => {
+              releaseFirst = done;
+            });
+            return {
+              status: 'committed',
+              historyId: 'a',
+              snapshot: {
+                id: 'snap-a',
+                historyId: 'a',
+                reason: 'retranscribe',
+                createdAt: 1,
+                segmentCount: 1,
+              },
+            };
+          }
+          return {
+            status: 'committed',
+            historyId: (opts && typeof opts === 'object' && opts.historyId) || 'b',
+            snapshot: {
+              id: 'snap-b',
+              historyId: 'b',
+              reason: 'retranscribe',
+              createdAt: 2,
+              segmentCount: 1,
+            },
+          };
+        }
+      );
+    });
+
+    useRetranscribeQueueStore
+      .getState()
+      .enqueueBatch([{ historyId: 'a', title: 'A' }], defaultOptions, null, 1, ['missing-1']);
+    await firstStarted;
+
+    useRetranscribeQueueStore.getState().enqueueBatch(
+      [
+        { historyId: 'a', title: 'A' },
+        { historyId: 'b', title: 'B' },
+      ],
+      defaultOptions,
+      null,
+      2,
+      ['missing-1', 'missing-2']
+    );
+
+    releaseFirst?.();
+    await vi.waitFor(() => {
+      expect(useRetranscribeQueueStore.getState().isRunning).toBe(false);
+    });
+
+    expect(useRetranscribeQueueStore.getState().lastSummary).toMatchObject({
+      total: 4,
+      completed: 2,
+      skipped: 2,
+      failed: 0,
+      conflicts: 0,
+    });
+  });
+
+  it('cancels the active queued job via cancelCurrent', async () => {
+    let signalRef: AbortSignal | undefined;
+    const started = new Promise<void>((resolve) => {
+      vi.spyOn(retranscribeService, 'retranscribeCurrentRecord').mockImplementation(
+        async (opts) => {
+          if (opts && typeof opts === 'object') {
+            signalRef = opts.signal;
+          }
+          resolve();
+          await new Promise<void>((_, reject) => {
+            signalRef?.addEventListener('abort', () => reject(new RetranscribeCancelledError()));
+          });
+          throw new RetranscribeCancelledError();
+        }
+      );
+    });
+
+    useRetranscribeQueueStore
+      .getState()
+      .enqueueBatch([{ historyId: 'a', title: 'A' }], defaultOptions, null);
+    await started;
+
+    useRetranscribeQueueStore.getState().cancelCurrent();
+    expect(signalRef?.aborted).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(useRetranscribeQueueStore.getState().isRunning).toBe(false);
+    });
+    expect(useRetranscribeQueueStore.getState().lastSummary).toMatchObject({
+      cancelled: true,
+      completed: 0,
+      failed: 0,
+    });
+  });
+});

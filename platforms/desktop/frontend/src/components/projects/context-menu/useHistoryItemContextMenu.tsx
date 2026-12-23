@@ -39,7 +39,7 @@ export interface UseHistoryItemContextMenuParams {
   onRenameHistoryItem: (id: string) => void;
   onResyncEmby?: (item: HistoryItem, context: EmbyTaskContext) => Promise<void>;
   onRestoreHistoryItems: (ids: string[]) => void;
-  onRetranscribeItems?: (items: HistoryItem[], skippedCount: number) => void;
+  onRetranscribeItems?: (items: HistoryItem[], skippedCount: number, skippedIds?: string[]) => void;
   onSelectAllVisible: () => void;
   onShowInFolder?: (item: HistoryItem) => void;
   openContextMenu: (options: OpenContextMenuOptions) => void;
@@ -175,6 +175,9 @@ export function useHistoryItemContextMenu({
         if (onRetranscribeItems) {
           const eligibleItems = selectedItems.filter(isHistoryItemRetranscribable);
           if (eligibleItems.length > 0) {
+            const skippedIds = selectedItems
+              .filter((entry) => !isHistoryItemRetranscribable(entry))
+              .map((entry) => entry.id);
             actions.push({
               id: 'retranscribe_batch',
               label: t('retranscribe.batch_action', {
@@ -185,7 +188,7 @@ export function useHistoryItemContextMenu({
               dividerBefore: true,
               disabled: hasLockedItem,
               onSelect: () => {
-                onRetranscribeItems(eligibleItems, selectedItems.length - eligibleItems.length);
+                onRetranscribeItems(eligibleItems, skippedIds.length, skippedIds);
               },
             });
           }

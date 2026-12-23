@@ -548,11 +548,27 @@ class LibraryViewModel(
                 val settings = recognitionSettings?.load()
                 val credentials = batchCredentials?.configuration?.first()
                 if (settings != null && credentials != null) {
-                    val providers = runCatching { onlineAsrCatalog?.loadProviders().orEmpty() }.getOrDefault(emptyList())
-                    val configs = runCatching { onlineAsrConfig?.loadAll().orEmpty() }.getOrDefault(emptyMap())
-                    val catalogModels = runCatching { localModelCatalog?.loadModels().orEmpty() }
-                        .getOrDefault(emptyList())
-                        .associateBy { it.id }
+                    val providers = try {
+                        onlineAsrCatalog?.loadProviders().orEmpty()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    val configs = try {
+                        onlineAsrConfig?.loadAll().orEmpty()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptyMap()
+                    }
+                    val catalogModels = try {
+                        localModelCatalog?.loadModels().orEmpty()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptyList()
+                    }.associateBy { it.id }
                     buildRetranscriptionModelOptions(
                         settings = settings,
                         credentials = credentials,
@@ -600,6 +616,9 @@ class LibraryViewModel(
         val detailId = request.detailId
         val engine = selectedEngine ?: plan.engine
         if (engine == null || plan.targets.isEmpty()) return
+        if (request.availableModels.isNotEmpty() && request.availableModels.none { it.engine == engine }) {
+            return
+        }
         val valid = if (detailId == null) {
             current.query.scope != HistoryScope.Trash && plan.targets.all { it.historyId in current.selectedIds }
         } else {
