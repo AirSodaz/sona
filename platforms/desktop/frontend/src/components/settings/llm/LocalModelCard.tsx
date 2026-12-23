@@ -22,6 +22,7 @@ import { Tooltip } from '../../ui/Tooltip';
 import './LocalModelCard.css';
 export interface LocalDownloadProgressState {
   progress: number;
+  queued?: boolean;
   statusText?: string;
   downloadedBytes?: number;
   totalBytes?: number;
@@ -58,6 +59,7 @@ export interface LocalModelCardProps {
   ) => void;
   t: (key: string, options?: Record<string, unknown>) => string;
   disabled?: boolean;
+  disabledIds?: ReadonlySet<string>;
 }
 
 export function resolveFamilyName(card: LocalLlmModelCardType): string {
@@ -160,6 +162,7 @@ export function LocalModelCard({
   onTest,
   isAnyTesting = false,
   disabled = false,
+  disabledIds,
   onDownload,
   onCancelDownload,
   onDelete,
@@ -176,7 +179,11 @@ export function LocalModelCard({
     const familyName = resolveFamilyName(baseModel);
     const allLanguages = Array.from(new Set(models.flatMap((m) => m.languages ?? [])));
 
-    const downloadingModel = models.find((m) => downloads?.[m.id]);
+    const activelyDownloadingModel = models.find(
+      (m) => downloads?.[m.id] && !downloads[m.id].queued
+    );
+    const queuedModel = models.find((m) => downloads?.[m.id]?.queued);
+    const downloadingModel = activelyDownloadingModel ?? queuedModel;
     const downloadingState = downloadingModel ? downloads?.[downloadingModel.id] : undefined;
     const installedCount = models.filter((m) => m.isInstalled).length;
     const interruptedModel = models.find((m) => !m.isInstalled && m.interruptedDownload);
@@ -238,11 +245,17 @@ export function LocalModelCard({
           <div className="local-model-status-chip-wrap">
             {downloadingState ? (
               <span className="model-status-chip model-status-downloading">
-                <Loader2 className="animate-spin" size={11} />
-                <span>
-                  {t('settings.llm.status_downloading', { defaultValue: 'Downloading' })}{' '}
-                  {Math.round(downloadingState.progress)}%
-                </span>
+                {downloadingState.queued ? (
+                  <span>{t('settings.downloading_queued', { defaultValue: 'Queued' })}</span>
+                ) : (
+                  <>
+                    <Loader2 className="animate-spin" size={11} />
+                    <span>
+                      {t('settings.llm.status_downloading', { defaultValue: 'Downloading' })}{' '}
+                      {Math.round(downloadingState.progress)}%
+                    </span>
+                  </>
+                )}
               </span>
             ) : installedCount === models.length ? (
               <span className="model-status-chip model-status-installed">
@@ -290,6 +303,7 @@ export function LocalModelCard({
             const isModelInstalled = model.isInstalled;
             const modelDl = downloads?.[model.id];
             const isModelDownloading = Boolean(modelDl);
+            const isModelActionDisabled = disabled || Boolean(disabledIds?.has(model.id));
             const mTestState = modelTestStates?.[model.id];
             const isModelTesting = mTestState?.status === 'loading';
             const mTestTooltip = !isModelInstalled
@@ -397,7 +411,7 @@ export function LocalModelCard({
                           size="sm"
                           icon={<DownloadIcon />}
                           onClick={() => onDownload(model)}
-                          disabled={disabled}
+                          disabled={isModelActionDisabled}
                           aria-label={`${t('settings.resume_download', { defaultValue: 'Resume download' })} ${model.name}`}
                           tooltip={
                             model.interruptedDownload.percentage != null
@@ -416,7 +430,7 @@ export function LocalModelCard({
                             size="sm"
                             icon={<TrashIcon />}
                             onClick={() => onDiscardDownload(model)}
-                            disabled={disabled}
+                            disabled={isModelActionDisabled}
                             aria-label={`${t('settings.discard_download', { defaultValue: 'Discard incomplete download' })} ${model.name}`}
                             tooltip={t('settings.discard_download_tooltip', {
                               size:
@@ -433,7 +447,7 @@ export function LocalModelCard({
                         size="sm"
                         icon={<DownloadIcon />}
                         onClick={() => onDownload(model)}
-                        disabled={disabled}
+                        disabled={isModelActionDisabled}
                         aria-label={`${t('common.download', { defaultValue: 'Download' })} ${model.name}`}
                         tooltip={t('common.download', { defaultValue: 'Download' })}
                         tooltipPos="top"
@@ -445,32 +459,40 @@ export function LocalModelCard({
                   <div className="progress-container-mini local-download-progress-container">
                     <div className="progress-info-mini" aria-live="polite">
                       <span className="progress-status-mini">
-                        {modelDl?.statusText ||
-                          `${t('settings.llm.status_downloading', { defaultValue: 'Downloading' })} ${
-                            modelDl?.downloadedBytes && modelDl.totalBytes
-                              ? `(${formatBytes(modelDl.downloadedBytes)} / ${formatBytes(modelDl.totalBytes)})${
-                                  modelDl.speed ? ` (${modelDl.speed})` : ''
-                                }`
-                              : modelDl?.speed
-                                ? `(${modelDl.speed})`
-                                : ''
-                          }`.trim()}
+                        {modelDl?.queued
+                          ? t('settings.model_download_status.queued', {
+                              defaultValue: 'Waiting in queue…',
+                            })
+                          : modelDl?.statusText ||
+                            `${t('settings.llm.status_downloading', { defaultValue: 'Downloading' })} ${
+                              modelDl?.downloadedBytes && modelDl.totalBytes
+                                ? `(${formatBytes(modelDl.downloadedBytes)} / ${formatBytes(modelDl.totalBytes)})${
+                                    modelDl.speed ? ` (${modelDl.speed})` : ''
+                                  }`
+                                : modelDl?.speed
+                                  ? `(${modelDl.speed})`
+                                  : ''
+                            }`.trim()}
                       </span>
-                      <span>{Math.round(modelDl?.progress ?? 0)}%</span>
+                      {!modelDl?.queued && <span>{Math.round(modelDl?.progress ?? 0)}%</span>}
                     </div>
-                    <div
-                      className="progress-bar-mini"
-                      role="progressbar"
-                      aria-valuenow={Math.round(modelDl?.progress ?? 0)}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-label={`${t('common.download')} ${model.name}`}
-                    >
+                    {!modelDl?.queued && (
                       <div
-                        className="progress-fill"
-                        style={{ width: `${Math.min(100, Math.max(0, modelDl?.progress ?? 0))}%` }}
-                      />
-                    </div>
+                        className="progress-bar-mini"
+                        role="progressbar"
+                        aria-valuenow={Math.round(modelDl?.progress ?? 0)}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label={`${t('common.download')} ${model.name}`}
+                      >
+                        <div
+                          className="progress-fill"
+                          style={{
+                            width: `${Math.min(100, Math.max(0, modelDl?.progress ?? 0))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -485,6 +507,7 @@ export function LocalModelCard({
   const downloadState = downloadStateProp ?? downloads?.[card.id];
   const testState = testStateProp ?? modelTestStates?.[card.id];
   const isDownloading = Boolean(downloadState);
+  const isActionDisabled = disabled || Boolean(disabledIds?.has(card.id));
   const isInstalled = card.isInstalled;
   const isTesting = testState?.status === 'loading';
   const modalities = resolveModelModalities(card);
@@ -572,11 +595,17 @@ export function LocalModelCard({
         <div className="local-model-status-chip-wrap">
           {isDownloading ? (
             <span className="model-status-chip model-status-downloading">
-              <Loader2 className="animate-spin" size={11} />
-              <span>
-                {t('settings.llm.status_downloading', { defaultValue: 'Downloading' })}{' '}
-                {downloadState ? Math.round(downloadState.progress) : 0}%
-              </span>
+              {downloadState?.queued ? (
+                <span>{t('settings.downloading_queued', { defaultValue: 'Queued' })}</span>
+              ) : (
+                <>
+                  <Loader2 className="animate-spin" size={11} />
+                  <span>
+                    {t('settings.llm.status_downloading', { defaultValue: 'Downloading' })}{' '}
+                    {downloadState ? Math.round(downloadState.progress) : 0}%
+                  </span>
+                </>
+              )}
             </span>
           ) : isInstalled ? (
             <span className="model-status-chip model-status-installed">
@@ -663,32 +692,38 @@ export function LocalModelCard({
         <div className="progress-container-mini local-download-progress-container">
           <div className="progress-info-mini" aria-live="polite">
             <span className="progress-status-mini">
-              {downloadState?.statusText ||
-                `${t('settings.llm.status_downloading', { defaultValue: 'Downloading' })} ${
-                  downloadState?.downloadedBytes && downloadState.totalBytes
-                    ? `(${formatBytes(downloadState.downloadedBytes)} / ${formatBytes(downloadState.totalBytes)})${
-                        downloadState.speed ? ` (${downloadState.speed})` : ''
-                      }`
-                    : downloadState?.speed
-                      ? `(${downloadState.speed})`
-                      : ''
-                }`.trim()}
+              {downloadState?.queued
+                ? t('settings.model_download_status.queued', {
+                    defaultValue: 'Waiting in queue…',
+                  })
+                : downloadState?.statusText ||
+                  `${t('settings.llm.status_downloading', { defaultValue: 'Downloading' })} ${
+                    downloadState?.downloadedBytes && downloadState.totalBytes
+                      ? `(${formatBytes(downloadState.downloadedBytes)} / ${formatBytes(downloadState.totalBytes)})${
+                          downloadState.speed ? ` (${downloadState.speed})` : ''
+                        }`
+                      : downloadState?.speed
+                        ? `(${downloadState.speed})`
+                        : ''
+                  }`.trim()}
             </span>
-            <span>{Math.round(downloadState?.progress ?? 0)}%</span>
+            {!downloadState?.queued && <span>{Math.round(downloadState?.progress ?? 0)}%</span>}
           </div>
-          <div
-            className="progress-bar-mini"
-            role="progressbar"
-            aria-valuenow={Math.round(downloadState?.progress ?? 0)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label={`${t('common.download')} ${card.name}`}
-          >
+          {!downloadState?.queued && (
             <div
-              className="progress-fill"
-              style={{ width: `${Math.min(100, Math.max(0, downloadState?.progress ?? 0))}%` }}
-            />
-          </div>
+              className="progress-bar-mini"
+              role="progressbar"
+              aria-valuenow={Math.round(downloadState?.progress ?? 0)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={`${t('common.download')} ${card.name}`}
+            >
+              <div
+                className="progress-fill"
+                style={{ width: `${Math.min(100, Math.max(0, downloadState?.progress ?? 0))}%` }}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -755,7 +790,7 @@ export function LocalModelCard({
                 size="sm"
                 icon={<DownloadIcon />}
                 onClick={() => onDownload(card)}
-                disabled={disabled}
+                disabled={isActionDisabled}
                 aria-label={`${t('settings.resume_download', { defaultValue: 'Resume download' })} ${card.name}`}
                 tooltip={
                   card.interruptedDownload.percentage != null
@@ -774,7 +809,7 @@ export function LocalModelCard({
                   size="sm"
                   icon={<TrashIcon />}
                   onClick={() => onDiscardDownload(card)}
-                  disabled={disabled}
+                  disabled={isActionDisabled}
                   aria-label={`${t('settings.discard_download', { defaultValue: 'Discard incomplete download' })} ${card.name}`}
                   tooltip={t('settings.discard_download_tooltip', {
                     size: formatBytes(card.interruptedDownload.downloadedBytes) || '0 MB',
@@ -790,7 +825,7 @@ export function LocalModelCard({
               size="sm"
               icon={<DownloadIcon />}
               onClick={() => onDownload(card)}
-              disabled={disabled}
+              disabled={isActionDisabled}
               aria-label={`${t('common.download', { defaultValue: 'Download' })} ${card.name}`}
               tooltip={t('common.download', { defaultValue: 'Download' })}
               tooltipPos="top"

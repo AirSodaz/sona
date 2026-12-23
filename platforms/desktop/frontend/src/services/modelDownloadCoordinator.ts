@@ -1,6 +1,7 @@
 import { resolveMirrorPreferencesFromConfig, useConfigStore } from '../stores/configStore';
 import {
   ensureModelDownloadListener,
+  isActiveModelDownloadStatus,
   type ModelDownloadType,
   resolveModelDownloadMeta,
   useModelDownloadStore,
@@ -81,7 +82,7 @@ class ModelDownloadCoordinator {
   isDownloading(modelId: string): boolean {
     return (
       this.inFlight.has(modelId) ||
-      useModelDownloadStore.getState().downloads[modelId]?.status === 'downloading'
+      isActiveModelDownloadStatus(useModelDownloadStore.getState().downloads[modelId]?.status)
     );
   }
 
@@ -91,7 +92,7 @@ class ModelDownloadCoordinator {
       return active.downloadId;
     }
     const storeItem = useModelDownloadStore.getState().downloads[modelId];
-    return storeItem?.status === 'downloading' ? storeItem.downloadId : undefined;
+    return isActiveModelDownloadStatus(storeItem?.status) ? storeItem?.downloadId : undefined;
   }
 
   async syncActiveDownloads(): Promise<void> {
@@ -131,7 +132,7 @@ class ModelDownloadCoordinator {
 
     const store = useModelDownloadStore.getState();
     const existingStoreItem = store.downloads[modelId];
-    const isJoiningBackend = existingStoreItem?.status === 'downloading';
+    const isJoiningBackend = isActiveModelDownloadStatus(existingStoreItem?.status);
     const downloadId = isJoiningBackend
       ? existingStoreItem.downloadId
       : `${modelId}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
@@ -175,7 +176,11 @@ class ModelDownloadCoordinator {
     } else {
       useModelDownloadStore.setState((state) => {
         const current = state.downloads[modelId];
-        if (!current || current.downloadId !== downloadId || current.status !== 'downloading') {
+        if (
+          !current ||
+          current.downloadId !== downloadId ||
+          !isActiveModelDownloadStatus(current.status)
+        ) {
           return state;
         }
         return {

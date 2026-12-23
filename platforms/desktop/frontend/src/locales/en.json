@@ -2277,6 +2277,7 @@
     "installed_count": "{{count}} installed",
     "not_installed": "Not installed",
     "downloading_progress": "Downloading ({{progress}}%)",
+    "downloading_queued": "Queued",
     "asr": {
       "api_key": "API Key",
       "api_key_hint": "Not written to logs.",
@@ -2688,6 +2689,7 @@
       "downloading": "{{label}}... {{downloadedMB}}MB / {{totalMB}}MB ({{speed}})",
       "downloading_from_mirror": "{{label}} from mirror...",
       "downloading_only": "{{label}}...",
+      "queued": "Waiting in queue…",
       "done": "Done",
       "extracting": "Extracting (this may take a while)...",
       "extracting_file": "Extracting: {{filename}}"
@@ -3693,6 +3695,8 @@
   "notifications": {
     "model_download": {
       "downloading_title": "Downloading {{name}}…",
+      "queued_title": "Queued {{name}}",
+      "queued_body": "Waiting for an available download slot…",
       "completed_title": "{{name}} ready",
       "completed_body": "Model installed and ready to use.",
       "failed_title": "{{name}} download failed",

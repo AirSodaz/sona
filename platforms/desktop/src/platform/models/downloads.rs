@@ -1,10 +1,12 @@
-use sona_model_downloads::DownloadClient;
+use sona_model_downloads::{DownloadCancellation, DownloadClient};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 const DOWNLOAD_PROGRESS_EVENT: &str = "download-progress";
 const DOWNLOAD_STATUS_EVENT: &str = "download-status";
+const PROGRESS_EMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+pub const MAX_CONCURRENT_MODEL_DOWNLOADS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +15,7 @@ pub struct ActiveDownloadSnapshot {
     pub model_id: Option<String>,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
+    pub status: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -25,17 +28,50 @@ pub struct DownloadStatusEventPayload {
     pub error: Option<String>,
 }
 
+struct ProgressEmitThrottle {
+    last_emit: Option<std::time::Instant>,
+    last_downloaded: u64,
+}
+
+impl ProgressEmitThrottle {
+    fn new() -> Self {
+        Self {
+            last_emit: None,
+            last_downloaded: 0,
+        }
+    }
+
+    fn should_emit(&mut self, downloaded: u64, total: u64, now: std::time::Instant) -> bool {
+        let is_first = self.last_emit.is_none();
+        let is_complete = total > 0 && downloaded >= total && downloaded != self.last_downloaded;
+        let restarted = downloaded < self.last_downloaded;
+        let interval_elapsed = self
+            .last_emit
+            .is_some_and(|prev| now.saturating_duration_since(prev) >= PROGRESS_EMIT_INTERVAL);
+        if is_first || is_complete || restarted || interval_elapsed {
+            self.last_emit = Some(now);
+            self.last_downloaded = downloaded;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct ActiveDownloadRecord {
     model_id: Option<String>,
     notify: Arc<Notify>,
+    cancel: DownloadCancellation,
     downloaded_bytes: u64,
     total_bytes: u64,
+    status: &'static str,
     is_alias: bool,
 }
 
 struct InFlightModelDownload {
     download_id: String,
     notify: Arc<Notify>,
+    cancel: DownloadCancellation,
     completion_rx: tokio::sync::watch::Receiver<Option<Result<String, String>>>,
 }
 
@@ -127,7 +163,7 @@ impl Drop for ModelDownloadOwnerGuard {
 pub enum ModelDownloadSlot {
     Owner {
         download_id: String,
-        notify: Arc<Notify>,
+        cancel: DownloadCancellation,
         guard: ModelDownloadOwnerGuard,
     },
     Joined {
@@ -141,6 +177,7 @@ pub enum ModelDownloadSlot {
 pub struct DownloadState {
     registry: Arc<std::sync::Mutex<DownloadRegistry>>,
     client: Arc<std::sync::RwLock<Option<(u64, DownloadClient)>>>,
+    concurrency_limiter: Arc<Semaphore>,
 }
 
 impl Default for DownloadState {
@@ -151,9 +188,14 @@ impl Default for DownloadState {
 
 impl DownloadState {
     pub fn new() -> Self {
+        Self::with_max_concurrent(MAX_CONCURRENT_MODEL_DOWNLOADS)
+    }
+
+    pub fn with_max_concurrent(max_concurrent: usize) -> Self {
         Self {
             registry: Arc::new(std::sync::Mutex::new(DownloadRegistry::default())),
             client: Arc::new(std::sync::RwLock::new(None)),
+            concurrency_limiter: Arc::new(Semaphore::new(max_concurrent.max(1))),
         }
     }
 
@@ -172,12 +214,22 @@ impl DownloadState {
         Ok(rebuilt)
     }
 
+    #[cfg(test)]
     pub(crate) fn register_download(
         &self,
         id: String,
         notify: Arc<Notify>,
     ) -> DownloadRegistrationGuard {
-        self.register_download_record(id, None, notify, false)
+        self.register_download_with_cancel(id, notify, DownloadCancellation::new())
+    }
+
+    pub(crate) fn register_download_with_cancel(
+        &self,
+        id: String,
+        notify: Arc<Notify>,
+        cancel: DownloadCancellation,
+    ) -> DownloadRegistrationGuard {
+        self.register_download_record(id, None, notify, cancel, false)
     }
 
     fn register_download_record(
@@ -185,6 +237,7 @@ impl DownloadState {
         id: String,
         model_id: Option<String>,
         notify: Arc<Notify>,
+        cancel: DownloadCancellation,
         is_alias: bool,
     ) -> DownloadRegistrationGuard {
         if let Ok(mut registry) = self.registry.lock() {
@@ -193,8 +246,10 @@ impl DownloadState {
                 ActiveDownloadRecord {
                     model_id,
                     notify: notify.clone(),
+                    cancel,
                     downloaded_bytes: 0,
                     total_bytes: 0,
+                    status: "downloading",
                     is_alias,
                 },
             );
@@ -216,14 +271,17 @@ impl DownloadState {
                 let canonical_download_id = existing.download_id.clone();
                 let completion_rx = existing.completion_rx.clone();
                 let notify = Arc::clone(&existing.notify);
+                let cancel = existing.cancel.clone();
                 let alias_guard = if download_id != canonical_download_id {
                     registry.downloads.insert(
                         download_id.clone(),
                         ActiveDownloadRecord {
                             model_id: Some(model_id),
                             notify: Arc::clone(&notify),
+                            cancel,
                             downloaded_bytes: 0,
                             total_bytes: 0,
+                            status: "downloading",
                             is_alias: true,
                         },
                     );
@@ -242,11 +300,11 @@ impl DownloadState {
                 };
             }
 
-            let notify = registry
+            let (notify, cancel) = registry
                 .downloads
                 .get(&download_id)
-                .map(|record| Arc::clone(&record.notify))
-                .unwrap_or_else(|| Arc::new(Notify::new()));
+                .map(|record| (Arc::clone(&record.notify), record.cancel.clone()))
+                .unwrap_or_else(|| (Arc::new(Notify::new()), DownloadCancellation::new()));
             let (completion_tx, completion_rx) = tokio::sync::watch::channel(None);
 
             registry.downloads.insert(
@@ -254,8 +312,10 @@ impl DownloadState {
                 ActiveDownloadRecord {
                     model_id: Some(model_id.clone()),
                     notify: Arc::clone(&notify),
+                    cancel: cancel.clone(),
                     downloaded_bytes: 0,
                     total_bytes: 0,
+                    status: "downloading",
                     is_alias: false,
                 },
             );
@@ -264,13 +324,14 @@ impl DownloadState {
                 InFlightModelDownload {
                     download_id: download_id.clone(),
                     notify: Arc::clone(&notify),
+                    cancel: cancel.clone(),
                     completion_rx,
                 },
             );
 
             return ModelDownloadSlot::Owner {
                 download_id: download_id.clone(),
-                notify: Arc::clone(&notify),
+                cancel,
                 guard: ModelDownloadOwnerGuard {
                     registry: Arc::clone(&self.registry),
                     download_id: Some(download_id),
@@ -283,10 +344,11 @@ impl DownloadState {
 
         // Poisoned mutex fallback: create an unshared owner slot so the download can proceed.
         let notify = Arc::new(Notify::new());
+        let cancel = DownloadCancellation::new();
         let (completion_tx, _) = tokio::sync::watch::channel(None);
         ModelDownloadSlot::Owner {
             download_id: download_id.clone(),
-            notify: Arc::clone(&notify),
+            cancel,
             guard: ModelDownloadOwnerGuard {
                 registry: Arc::clone(&self.registry),
                 download_id: Some(download_id),
@@ -311,6 +373,14 @@ impl DownloadState {
         }
     }
 
+    pub(crate) fn update_status(&self, download_id: &str, status: &'static str) {
+        if let Ok(mut registry) = self.registry.lock()
+            && let Some(record) = registry.downloads.get_mut(download_id)
+        {
+            record.status = status;
+        }
+    }
+
     pub(crate) async fn list_active_downloads(&self) -> Vec<ActiveDownloadSnapshot> {
         let Ok(registry) = self.registry.lock() else {
             return Vec::new();
@@ -324,6 +394,7 @@ impl DownloadState {
                 model_id: record.model_id.clone(),
                 downloaded_bytes: record.downloaded_bytes,
                 total_bytes: record.total_bytes,
+                status: record.status,
             })
             .collect();
         snapshots.sort_by(|left, right| left.download_id.cmp(&right.download_id));
@@ -338,8 +409,10 @@ impl DownloadState {
                 ActiveDownloadRecord {
                     model_id: None,
                     notify,
+                    cancel: DownloadCancellation::new(),
                     downloaded_bytes: 0,
                     total_bytes: 0,
+                    status: "downloading",
                     is_alias: false,
                 },
             );
@@ -357,7 +430,8 @@ impl DownloadState {
     }
 
     pub(crate) async fn notify_download(&self, id: &str) -> bool {
-        if let Some(notify) = self.notify_for_download(id).await {
+        if let Some((notify, cancel)) = self.handles_for_download(id).await {
+            cancel.cancel();
             notify.notify_one();
             true
         } else {
@@ -372,19 +446,33 @@ impl DownloadState {
             .unwrap_or(false)
     }
 
-    async fn notify_for_download(&self, id: &str) -> Option<Arc<Notify>> {
+    async fn handles_for_download(&self, id: &str) -> Option<(Arc<Notify>, DownloadCancellation)> {
         let registry = self.registry.lock().ok()?;
         if let Some(record) = registry.downloads.get(id) {
-            return Some(Arc::clone(&record.notify));
+            return Some((Arc::clone(&record.notify), record.cancel.clone()));
         }
         if let Some(in_flight) = registry.in_flight_models.get(id) {
-            return Some(Arc::clone(&in_flight.notify));
+            return Some((Arc::clone(&in_flight.notify), in_flight.cancel.clone()));
         }
         registry
             .downloads
             .values()
             .find(|record| record.model_id.as_deref() == Some(id))
-            .map(|record| Arc::clone(&record.notify))
+            .map(|record| (Arc::clone(&record.notify), record.cancel.clone()))
+    }
+
+    #[cfg(test)]
+    async fn notify_for_download(&self, id: &str) -> Option<Arc<Notify>> {
+        self.handles_for_download(id)
+            .await
+            .map(|(notify, _)| notify)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn cancellation_for_download(&self, id: &str) -> Option<DownloadCancellation> {
+        self.handles_for_download(id)
+            .await
+            .map(|(_, cancel)| cancel)
     }
 }
 
@@ -402,19 +490,24 @@ pub async fn download_file(
     let temp_path = temporary_download_path(&final_path);
 
     let notify = Arc::new(Notify::new());
-    let _download_guard = state.register_download(id.clone(), notify.clone());
+    let cancel = DownloadCancellation::new();
+    let _download_guard =
+        state.register_download_with_cancel(id.clone(), notify.clone(), cancel.clone());
 
     let id_clone = id.clone();
     let state_for_progress = state.clone();
-    let mut last_emit = std::time::Instant::now();
+    let cancel_for_progress = cancel.clone();
+    let mut throttle = ProgressEmitThrottle::new();
     let progress_cb = Box::new(move |downloaded: u64, total: u64| {
-        state_for_progress.update_progress(&id_clone, downloaded, total);
-        if downloaded == total || last_emit.elapsed().as_millis() >= 100 {
+        if cancel_for_progress.is_cancelled() {
+            return;
+        }
+        if throttle.should_emit(downloaded, total, std::time::Instant::now()) {
+            state_for_progress.update_progress(&id_clone, downloaded, total);
             let _ = emitter.emit(
                 DOWNLOAD_PROGRESS_EVENT,
                 serde_json::json!([downloaded, total, &id_clone]),
             );
-            last_emit = std::time::Instant::now();
         }
     });
 
@@ -464,7 +557,7 @@ pub async fn download_preset_model_with_preferences(
     match state.acquire_or_join_model_download(model_id.clone(), download_id) {
         ModelDownloadSlot::Owner {
             download_id,
-            notify,
+            cancel,
             guard,
         } => {
             run_owned_preset_model_download(
@@ -473,7 +566,7 @@ pub async fn download_preset_model_with_preferences(
                 state,
                 model_id,
                 download_id,
-                notify,
+                cancel,
                 guard,
                 mirror_prefs,
             )
@@ -503,18 +596,21 @@ pub(crate) async fn run_owned_preset_model_download(
     state: &DownloadState,
     model_id: String,
     download_id: String,
-    notify: Arc<Notify>,
+    cancel: DownloadCancellation,
     guard: ModelDownloadOwnerGuard,
     mirror_prefs: sona_core::network::MirrorPreferences,
 ) -> Result<String, String> {
     use sona_core::models::downloads::resolve_model_download;
     use sona_core::network::global_network_proxy_config;
     use sona_model_downloads::{
-        DownloadError, download_model_with_options, installed_model_is_valid,
+        DownloadError, download_model_with_options_and_cancellation, installed_model_is_valid,
     };
 
     let proxy_cfg = global_network_proxy_config();
     let outcome: Result<String, (bool, String)> = async {
+        if cancel.is_cancelled() {
+            return Err((true, "Download cancelled".to_string()));
+        }
         let resolved = resolve_model_download(&model_id, models_dir)
             .map_err(|error| (false, error.to_string()))?;
         if installed_model_is_valid(&resolved)
@@ -523,33 +619,87 @@ pub(crate) async fn run_owned_preset_model_download(
         {
             return Ok(resolved.install_path.to_string_lossy().into_owned());
         }
+        if cancel.is_cancelled() {
+            return Err((true, "Download cancelled".to_string()));
+        }
+
+        let _permit = match state.concurrency_limiter.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                state.update_status(&download_id, "queued");
+                if let Ok(payload) = serde_json::to_value(DownloadStatusEventPayload {
+                    download_id: download_id.clone(),
+                    model_id: model_id.clone(),
+                    status: "queued",
+                    path: None,
+                    error: None,
+                }) {
+                    let _ = emitter.emit(DOWNLOAD_STATUS_EVENT, payload);
+                }
+
+                let permit = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        return Err((true, "Download cancelled".to_string()));
+                    }
+                    acquired = state.concurrency_limiter.clone().acquire_owned() => {
+                        acquired.map_err(|_| (true, "Download cancelled".to_string()))?
+                    }
+                };
+                if cancel.is_cancelled() {
+                    return Err((true, "Download cancelled".to_string()));
+                }
+                state.update_status(&download_id, "downloading");
+                if let Ok(payload) = serde_json::to_value(DownloadStatusEventPayload {
+                    download_id: download_id.clone(),
+                    model_id: model_id.clone(),
+                    status: "downloading",
+                    path: None,
+                    error: None,
+                }) {
+                    let _ = emitter.emit(DOWNLOAD_STATUS_EVENT, payload);
+                }
+                permit
+            }
+        };
 
         let emitter_clone = Arc::clone(&emitter);
         let event_download_id = download_id.clone();
         let event_model_id = model_id.clone();
         let state_for_progress = state.clone();
+        let cancel_for_progress = cancel.clone();
+        let mut throttle = ProgressEmitThrottle::new();
 
-        download_model_with_options(
+        download_model_with_options_and_cancellation(
             &resolved,
-            notify,
+            cancel,
             &mirror_prefs,
             &proxy_cfg,
             move |progress| {
                 if progress.stage == sona_model_downloads::ModelDownloadStage::Downloading {
-                    state_for_progress.update_progress(
-                        &event_download_id,
+                    if cancel_for_progress.is_cancelled() {
+                        return;
+                    }
+                    if throttle.should_emit(
                         progress.downloaded_bytes,
                         progress.total_bytes,
-                    );
-                    let _ = emitter_clone.emit(
-                        DOWNLOAD_PROGRESS_EVENT,
-                        serde_json::json!([
+                        std::time::Instant::now(),
+                    ) {
+                        state_for_progress.update_progress(
+                            &event_download_id,
                             progress.downloaded_bytes,
                             progress.total_bytes,
-                            &event_download_id,
-                            &event_model_id,
-                        ]),
-                    );
+                        );
+                        let _ = emitter_clone.emit(
+                            DOWNLOAD_PROGRESS_EVENT,
+                            serde_json::json!([
+                                progress.downloaded_bytes,
+                                progress.total_bytes,
+                                &event_download_id,
+                                &event_model_id,
+                            ]),
+                        );
+                    }
                 }
             },
         )
@@ -612,13 +762,19 @@ pub async fn delete_preset_model(
     models_dir: &std::path::Path,
     model_id: &str,
 ) -> Result<(), String> {
-    // Prune idle models from LLM and ASR llama.cpp caches so memory-mapped file handles are released
-    sona_llama_cpp::prune_idle_llm_models();
-    sona_llama_cpp::prune_idle_llama_models();
+    let models_dir = models_dir.to_path_buf();
+    let model_id = model_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        // Prune idle models from LLM and ASR llama.cpp caches so memory-mapped file handles are released
+        sona_llama_cpp::prune_idle_llm_models();
+        sona_llama_cpp::prune_idle_llama_models();
 
-    sona_model_downloads::delete_installed_model(models_dir, model_id)
-        .map_err(|error| error.to_string())?;
-    Ok(())
+        sona_model_downloads::delete_installed_model(&models_dir, &model_id)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub async fn delete_preset_model_for_app<R: tauri::Runtime>(
@@ -895,11 +1051,12 @@ where
             })?,
     };
 
-    let notify = state
-        .notify_for_download(&download_id)
+    let (notify, cancel) = state
+        .handles_for_download(&download_id)
         .await
-        .unwrap_or_else(|| Arc::new(Notify::new()));
-    let _download_guard = state.register_download(download_id.clone(), notify.clone());
+        .unwrap_or_else(|| (Arc::new(Notify::new()), DownloadCancellation::new()));
+    let _download_guard =
+        state.register_download_with_cancel(download_id.clone(), notify.clone(), cancel.clone());
     let emitter_clone = Arc::clone(&emitter);
     let event_download_id = download_id.clone();
     let mutation_guard_holder = Arc::new(std::sync::Mutex::new(
@@ -928,6 +1085,8 @@ where
 
     let client = state.client()?;
     let state_for_progress = state.clone();
+    let cancel_for_progress = cancel.clone();
+    let mut throttle = ProgressEmitThrottle::new();
     let result = download_addon(
         &client,
         &cuda_dir,
@@ -937,19 +1096,28 @@ where
         notify,
         move |progress| {
             if progress.stage == sona_model_downloads::ModelDownloadStage::Downloading {
-                state_for_progress.update_progress(
-                    &event_download_id,
+                if cancel_for_progress.is_cancelled() {
+                    return;
+                }
+                if throttle.should_emit(
                     progress.downloaded_bytes,
                     progress.total_bytes,
-                );
-                let _ = emitter_clone.emit(
-                    DOWNLOAD_PROGRESS_EVENT,
-                    serde_json::json!([
+                    std::time::Instant::now(),
+                ) {
+                    state_for_progress.update_progress(
+                        &event_download_id,
                         progress.downloaded_bytes,
                         progress.total_bytes,
-                        &event_download_id,
-                    ]),
-                );
+                    );
+                    let _ = emitter_clone.emit(
+                        DOWNLOAD_PROGRESS_EVENT,
+                        serde_json::json!([
+                            progress.downloaded_bytes,
+                            progress.total_bytes,
+                            &event_download_id,
+                        ]),
+                    );
+                }
             }
         },
         guarded_prepare,
@@ -1078,15 +1246,15 @@ mod tests {
 
         let owner = state
             .acquire_or_join_model_download("sensevoice".to_string(), "dl-firstguide".to_string());
-        let (owner_guard, owner_notify) = match owner {
+        let (owner_guard, owner_cancel) = match owner {
             ModelDownloadSlot::Owner {
                 download_id,
-                notify,
+                cancel,
                 guard,
             } => {
                 assert_eq!(download_id, "dl-firstguide");
                 assert_eq!(guard.download_id(), Some("dl-firstguide"));
-                (guard, notify)
+                (guard, cancel)
             }
             ModelDownloadSlot::Joined { .. } => panic!("expected owner slot"),
         };
@@ -1114,14 +1282,18 @@ mod tests {
                 model_id: Some("sensevoice".to_string()),
                 downloaded_bytes: 50,
                 total_bytes: 100,
+                status: "downloading",
             }]
         );
 
-        // Cancelling by alias id, canonical id, or model_id all resolve to owner_notify
-        let by_alias = state.notify_for_download("dl-settings").await.unwrap();
-        let by_model = state.notify_for_download("sensevoice").await.unwrap();
-        assert!(Arc::ptr_eq(&by_alias, &owner_notify));
-        assert!(Arc::ptr_eq(&by_model, &owner_notify));
+        // Cancelling by alias id, canonical id, or model_id all resolve to owner_cancel
+        let by_alias = state
+            .cancellation_for_download("dl-settings")
+            .await
+            .unwrap();
+        let by_model = state.cancellation_for_download("sensevoice").await.unwrap();
+        assert!(by_alias.ptr_eq(&owner_cancel));
+        assert!(by_model.ptr_eq(&owner_cancel));
 
         let waiter =
             tokio::spawn(
@@ -1160,5 +1332,117 @@ mod tests {
 
         drop(alias_guard);
         assert!(!state.has_active_downloads().await);
+    }
+
+    #[test]
+    fn progress_emit_throttle_limits_high_frequency_updates_and_keeps_endpoints() {
+        let mut throttle = ProgressEmitThrottle::new();
+        let t0 = std::time::Instant::now();
+
+        // First progress always emits immediately.
+        assert!(throttle.should_emit(1024, 10_000, t0));
+        // Rapid chunks within 100ms are suppressed.
+        assert!(!throttle.should_emit(2048, 10_000, t0 + std::time::Duration::from_millis(10)));
+        assert!(!throttle.should_emit(4096, 10_000, t0 + std::time::Duration::from_millis(50)));
+        // After 100ms, emits again.
+        assert!(throttle.should_emit(6144, 10_000, t0 + std::time::Duration::from_millis(105)));
+        // Failover restart (downloaded decreased) emits immediately.
+        assert!(throttle.should_emit(512, 10_000, t0 + std::time::Duration::from_millis(120)));
+        // Final 100% always emits immediately even within 100ms.
+        assert!(throttle.should_emit(10_000, 10_000, t0 + std::time::Duration::from_millis(130)));
+        // Duplicate final 100% within 100ms is suppressed.
+        assert!(!throttle.should_emit(10_000, 10_000, t0 + std::time::Duration::from_millis(140)));
+    }
+
+    #[tokio::test]
+    async fn notify_download_sets_sticky_cancellation_flag() {
+        let state = DownloadState::new();
+        let owner =
+            state.acquire_or_join_model_download("vad".to_string(), "dl-sticky".to_string());
+        let (cancel, _guard) = match owner {
+            ModelDownloadSlot::Owner { cancel, guard, .. } => (cancel, guard),
+            ModelDownloadSlot::Joined { .. } => panic!("expected owner"),
+        };
+
+        assert!(!cancel.is_cancelled());
+        assert!(state.notify_download("dl-sticky").await);
+        assert!(cancel.is_cancelled());
+
+        // Subsequent await resolves immediately without needing another notify.
+        tokio::time::timeout(std::time::Duration::from_millis(50), cancel.cancelled())
+            .await
+            .expect("sticky cancellation should resolve immediately");
+    }
+
+    #[tokio::test]
+    async fn concurrency_queue_queues_excess_downloads_and_supports_cancel_while_queued() {
+        let state = DownloadState::with_max_concurrent(1);
+        let emitter = Arc::new(crate::platform::event::MockEventEmitter::new());
+        let temp = tempfile::tempdir().unwrap();
+        let models_dir = temp.path().to_path_buf();
+
+        // Hold the sole concurrency slot to simulate an active download.
+        let held_permit = state
+            .concurrency_limiter
+            .clone()
+            .try_acquire_owned()
+            .expect("slot 1 available");
+
+        let state_for_task = state.clone();
+        let emitter_for_task: Arc<dyn crate::platform::event::EventEmitterPort> = emitter.clone();
+        let models_dir_for_task = models_dir.clone();
+        let queued_task = tokio::spawn(async move {
+            download_preset_model_with_preferences(
+                emitter_for_task,
+                &models_dir_for_task,
+                &state_for_task,
+                "silero-v5-vad".to_string(),
+                "dl-queued-1".to_string(),
+                sona_core::network::MirrorPreferences::default(),
+            )
+            .await
+        });
+
+        // Wait until the queued task enters the queue and emits status="queued".
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let snapshots = state.list_active_downloads().await;
+                if snapshots
+                    .iter()
+                    .any(|s| s.download_id == "dl-queued-1" && s.status == "queued")
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("task should enter queued state");
+
+        // Cancelling while queued resolves immediately without releasing held_permit.
+        assert!(state.notify_download("dl-queued-1").await);
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), queued_task)
+            .await
+            .expect("queued cancel should not block on held permit")
+            .unwrap();
+        assert_eq!(outcome, Err("Download cancelled".to_string()));
+        assert!(!state.has_active_downloads().await);
+
+        let emitted_statuses: Vec<String> = emitter
+            .emitted
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(ev, _)| ev == DOWNLOAD_STATUS_EVENT)
+            .filter_map(|(_, payload)| {
+                payload
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .collect();
+        assert_eq!(emitted_statuses, vec!["queued", "cancelled"]);
+
+        drop(held_permit);
     }
 }

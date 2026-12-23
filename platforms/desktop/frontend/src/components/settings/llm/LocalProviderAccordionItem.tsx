@@ -6,14 +6,12 @@ import type {
   LocalLlmModelCard as LocalLlmModelCardType,
 } from '../../../bindings';
 import { formatBytes } from '../../../hooks/notifications/modelDownloadAdapter';
-import { parseDownloadProgressPayload } from '../../../services/modelDownloadService';
 import { confirmDownloadOnMeteredNetwork } from '../../../services/networkDownloadGuard';
 import {
   cleanInterruptedDownload,
   deletePresetModel,
   downloadPresetModel,
 } from '../../../services/tauri/app';
-import { TauriEvent } from '../../../services/tauri/events';
 import {
   completeLlm,
   importLocalLlmFile,
@@ -22,10 +20,12 @@ import {
   testLocalNmtModel,
 } from '../../../services/tauri/llm';
 import { openDialog } from '../../../services/tauri/platform/dialog';
-import { listen } from '../../../services/tauri/platform/events';
 import { resolveMirrorPreferencesFromConfig, useConfigStore } from '../../../stores/configStore';
 import { useDialogStore } from '../../../stores/dialogStore';
-import { useModelDownloadStore } from '../../../stores/modelDownloadStore';
+import {
+  isActiveModelDownloadStatus,
+  useModelDownloadStore,
+} from '../../../stores/modelDownloadStore';
 import type { LlmAssistantConfig } from '../../../types/config';
 import { normalizeError } from '../../../utils/errorUtils';
 import { logger } from '../../../utils/logger';
@@ -77,7 +77,26 @@ export function LocalProviderAccordionItem({
   const [llmData, setLlmData] = useState<LocalLlmCardsResponse>({ modelsDir: '', cards: [] });
   const [nmtData, setNmtData] = useState<LocalLlmCardsResponse>({ modelsDir: '', cards: [] });
   const [isLoading, setIsLoading] = useState(false);
-  const [downloads, setDownloads] = useState<Record<string, LocalDownloadProgressState>>({});
+  const storeDownloads = useModelDownloadStore((state) => state.downloads);
+  const catalogRevision = useModelDownloadStore((state) => state.catalogRevision);
+  const lastSeenCatalogRevisionRef = useRef(catalogRevision);
+  const downloads = useMemo<Record<string, LocalDownloadProgressState>>(() => {
+    const projected: Record<string, LocalDownloadProgressState> = {};
+    for (const [modelId, item] of Object.entries(storeDownloads)) {
+      if (isActiveModelDownloadStatus(item.status)) {
+        const isQueued = item.status === 'queued';
+        projected[modelId] = {
+          progress: isQueued ? 0 : (item.progress ?? 0),
+          queued: isQueued,
+          downloadedBytes: isQueued ? undefined : item.downloadedBytes,
+          totalBytes: isQueued ? undefined : item.totalBytes,
+          speed: isQueued ? undefined : item.speed,
+          statusText: isQueued ? undefined : item.statusText,
+        };
+      }
+    }
+    return projected;
+  }, [storeDownloads]);
   const [modelTestStates, setModelTestStates] = useState<Record<string, LocalModelTestState>>({});
   const [inFlightActionIds, setInFlightActionIds] = useState<Set<string>>(new Set());
   const activeDownloadsRef = useRef(downloads);
@@ -121,54 +140,13 @@ export function LocalProviderAccordionItem({
     fetchCards();
   }, [fetchCards]);
 
-  // Listen to download-progress events
   useEffect(() => {
-    const isTauri =
-      typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
-    if (!isTauri) return;
-
-    let unlistenFn: (() => void) | undefined;
-    let isCancelled = false;
-    listen<unknown>(TauriEvent.app.downloadProgress, (event) => {
-      const { downloaded, total, id } = parseDownloadProgressPayload(event.payload);
-      if (!id || total <= 0) return;
-
-      const storeItem =
-        useModelDownloadStore.getState().downloads[id] ??
-        Object.values(useModelDownloadStore.getState().downloads).find(
-          (item) => item.downloadId === id || item.modelId === id
-        );
-      const storeSpeed = storeItem?.speed;
-      setDownloads((prev) => {
-        if (!prev[id]) return prev;
-        const progress = Math.min(100, Math.round((downloaded / total) * 100));
-        return {
-          ...prev,
-          [id]: {
-            ...prev[id],
-            progress,
-            downloadedBytes: downloaded,
-            totalBytes: total,
-            speed: storeSpeed ?? prev[id].speed,
-            statusText: undefined,
-          },
-        };
-      });
-    })
-      .then((unsub) => {
-        if (isCancelled) {
-          unsub();
-        } else {
-          unlistenFn = unsub;
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      isCancelled = true;
-      unlistenFn?.();
-    };
-  }, []);
+    if (catalogRevision === lastSeenCatalogRevisionRef.current) {
+      return;
+    }
+    lastSeenCatalogRevisionRef.current = catalogRevision;
+    void fetchCards();
+  }, [catalogRevision, fetchCards]);
 
   const handleCancelDownload = useCallback(
     async (cardId: string) => {
@@ -177,11 +155,7 @@ export function LocalProviderAccordionItem({
       } catch (err) {
         logger.error(`[LocalModels] Failed to cancel download for ${cardId}:`, err);
       } finally {
-        setDownloads((prev) => {
-          const next = { ...prev };
-          delete next[cardId];
-          return next;
-        });
+        lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
         await fetchCards();
       }
     },
@@ -190,21 +164,22 @@ export function LocalProviderAccordionItem({
 
   const handleDownload = useCallback(
     async (card: LocalLlmModelCardType) => {
-      const downloadId = card.id;
       if (
-        inFlightDownloadsRef.current.has(downloadId) ||
-        activeDownloadsRef.current[downloadId] ||
-        useModelDownloadStore.getState().downloads[card.id]?.status === 'downloading'
+        inFlightDownloadsRef.current.has(card.id) ||
+        activeDownloadsRef.current[card.id] ||
+        isActiveModelDownloadStatus(useModelDownloadStore.getState().downloads[card.id]?.status)
       ) {
         return;
       }
-      inFlightDownloadsRef.current.add(downloadId);
+      inFlightDownloadsRef.current.add(card.id);
 
       const meteredAllowed = await confirmDownloadOnMeteredNetwork({ itemLabel: card.name });
       if (!meteredAllowed) {
-        inFlightDownloadsRef.current.delete(downloadId);
+        inFlightDownloadsRef.current.delete(card.id);
         return;
       }
+
+      const downloadId = `${card.id}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
 
       useModelDownloadStore.getState().startDownload({
         modelId: card.id,
@@ -215,20 +190,7 @@ export function LocalProviderAccordionItem({
           const freshCard = cardsRef.current?.find((c) => c.id === card.id) ?? card;
           void handleDownload(freshCard);
         },
-        onCancel: () => {
-          setDownloads((prev) => {
-            if (!prev[downloadId]) return prev;
-            const next = { ...prev };
-            delete next[downloadId];
-            return next;
-          });
-        },
       });
-
-      setDownloads((prev) => ({
-        ...prev,
-        [downloadId]: { progress: 0 },
-      }));
 
       try {
         await downloadPresetModel({
@@ -237,6 +199,7 @@ export function LocalProviderAccordionItem({
           mirrorPrefs,
         });
         useModelDownloadStore.getState().completeDownload(card.id, downloadId);
+        lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
         try {
           await fetchCards();
         } catch (cardErr) {
@@ -250,15 +213,11 @@ export function LocalProviderAccordionItem({
           logger.error(`[LocalModels] Failed to download model ${card.id}:`, err);
           useModelDownloadStore.getState().failDownload(card.id, errorMsg, downloadId);
         }
+        lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
         await fetchCards();
         return;
       } finally {
-        inFlightDownloadsRef.current.delete(downloadId);
-        setDownloads((prev) => {
-          const next = { ...prev };
-          delete next[downloadId];
-          return next;
-        });
+        inFlightDownloadsRef.current.delete(card.id);
       }
     },
     [fetchCards, mirrorPrefs]
@@ -294,7 +253,7 @@ export function LocalProviderAccordionItem({
       if (
         activeDownloadsRef.current[card.id] ||
         inFlightDownloadsRef.current.has(card.id) ||
-        useModelDownloadStore.getState().downloads[card.id]?.status === 'downloading' ||
+        isActiveModelDownloadStatus(useModelDownloadStore.getState().downloads[card.id]?.status) ||
         !card.interruptedDownload
       ) {
         return;
@@ -334,7 +293,7 @@ export function LocalProviderAccordionItem({
 
         if (
           activeDownloadsRef.current[card.id] ||
-          useModelDownloadStore.getState().downloads[card.id]?.status === 'downloading'
+          isActiveModelDownloadStatus(useModelDownloadStore.getState().downloads[card.id]?.status)
         ) {
           return;
         }
@@ -448,7 +407,10 @@ export function LocalProviderAccordionItem({
     return allCards.filter((c) => c.isInstalled);
   }, [allCards]);
   const hasInstalled = installedCards.length > 0;
-  const isAnyDownloading = Object.keys(downloads).length > 0;
+  const isAnyDownloading = useMemo(
+    () => allCards.some((c) => Boolean(downloads[c.id])),
+    [allCards, downloads]
+  );
   const isAnyTesting = useMemo(
     () => Object.values(modelTestStates).some((s) => s.status === 'loading'),
     [modelTestStates]
@@ -642,7 +604,7 @@ export function LocalProviderAccordionItem({
                 downloadState={downloads[primaryCard.id]}
                 modelTestStates={modelTestStates}
                 testState={modelTestStates[primaryCard.id]}
-                disabled={group.some((c) => inFlightActionIds.has(c.id) || !!downloads[c.id])}
+                disabledIds={inFlightActionIds}
                 onTest={handleTestModel}
                 isAnyTesting={isAnyTesting}
                 onDownload={handleDownload}

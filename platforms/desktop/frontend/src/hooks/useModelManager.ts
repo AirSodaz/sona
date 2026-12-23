@@ -19,7 +19,7 @@ import { confirmDownloadOnMeteredNetwork } from '../services/networkDownloadGuar
 import { cleanInterruptedDownload } from '../services/tauri/app';
 import { resolveMirrorPreferencesFromConfig, useConfigStore } from '../stores/configStore';
 import { useDialogStore } from '../stores/dialogStore';
-import { useModelDownloadStore } from '../stores/modelDownloadStore';
+import { isActiveModelDownloadStatus, useModelDownloadStore } from '../stores/modelDownloadStore';
 import {
   EMPTY_SCENARIO_SELECTED_MODEL_IDS,
   type ModelCatalogModel,
@@ -37,6 +37,7 @@ import { formatBytes } from './notifications/modelDownloadAdapter';
 type DownloadState = {
   progress: number;
   status: string;
+  queued?: boolean;
   controller?: AbortController;
 };
 
@@ -120,9 +121,13 @@ export function useModelManager(isOpen: boolean) {
   const downloads = useMemo(() => {
     const projection: Record<string, DownloadState> = {};
     for (const [modelId, item] of Object.entries(storeDownloads)) {
-      if (item.status === 'downloading') {
-        let status = item.statusText || '';
+      if (isActiveModelDownloadStatus(item.status)) {
+        const isQueued = item.status === 'queued';
+        let status = isQueued
+          ? t('settings.model_download_status.queued', { defaultValue: 'Waiting in queue…' })
+          : item.statusText || '';
         if (
+          !isQueued &&
           !status &&
           item.downloadedBytes != null &&
           item.totalBytes != null &&
@@ -141,13 +146,14 @@ export function useModelManager(isOpen: boolean) {
                 speed: item.speed,
               })
             : `${label}... ${downloadedMB}MB / ${totalMB}MB`;
-        } else if (!status && item.speed) {
+        } else if (!isQueued && !status && item.speed) {
           status = item.speed;
         }
 
         projection[modelId] = {
-          progress: item.progress ?? 0,
+          progress: isQueued ? 0 : (item.progress ?? 0),
           status,
+          queued: isQueued,
         };
       }
     }

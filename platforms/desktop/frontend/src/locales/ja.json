@@ -2277,6 +2277,7 @@
     "installed_count": "{{count}} がインストールされました",
     "not_installed": "インストールされていません",
     "downloading_progress": "ダウンロード中 ({{progress}}%)",
+    "downloading_queued": "待機中",
     "asr": {
       "api_key": "API Key",
       "api_key_hint": "ログには記録されません。",
@@ -2779,6 +2780,7 @@
       "downloading": "{{label}}...{{downloadedMB}}MB / {{totalMB}}MB ({{speed}})",
       "downloading_from_mirror": "{{label}} 鏡から...",
       "downloading_only": "{{label}}...",
+      "queued": "順番待ち中…",
       "done": "完了",
       "extracting": "抽出中 (しばらく時間がかかる場合があります)...",
       "extracting_file": "抽出中: {{filename}}"
@@ -3693,6 +3695,8 @@
   "notifications": {
     "model_download": {
       "downloading_title": "{{name}} をダウンロード中…",
+      "queued_title": "{{name}} を待機中",
+      "queued_body": "ダウンロードスロットの空きを待っています…",
       "completed_title": "{{name}} のダウンロード完了",
       "completed_body": "モデルがインストールされ、使用可能になりました。",
       "failed_title": "{{name}} のダウンロードに失敗しました",

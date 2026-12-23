@@ -812,4 +812,136 @@ describe('LocalProviderAccordionItem', () => {
     expect(cleanInterruptedDownload).not.toHaveBeenCalled();
     expect(downloadPresetModel).not.toHaveBeenCalled();
   });
+
+  it('allows parallel downloads within the same model family, immediate cancel, and deleting another installed model', async () => {
+    const {
+      cancelDownload: mockCancelDownload,
+      deletePresetModel: mockDeletePresetModel,
+      downloadPresetModel: mockDownloadPresetModel,
+    } = await import('../../../services/tauri/app');
+
+    let resolveDl4b!: (value: string) => void;
+    let resolveDl9b!: (value: string) => void;
+    vi.mocked(mockDownloadPresetModel)
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveDl4b = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            resolveDl9b = resolve;
+          })
+      );
+    vi.mocked(mockCancelDownload).mockResolvedValue(true);
+    vi.mocked(mockDeletePresetModel).mockResolvedValue(undefined);
+    mockConfirm.mockResolvedValueOnce(true);
+
+    const card4b = {
+      ...mockInstalledCard,
+      id: 'qwen3.5-4b',
+      name: 'Qwen3.5 4B',
+      groupId: 'qwen3.5',
+      versionLabel: '4B Q4_K_M',
+      isInstalled: false,
+      installedPath: null,
+      installedSizeBytes: null,
+    };
+    const card9b = {
+      ...mockInstalledCard,
+      id: 'qwen3.5-9b',
+      name: 'Qwen3.5 9B',
+      groupId: 'qwen3.5',
+      versionLabel: '9B Q4_K_M',
+      isInstalled: false,
+      installedPath: null,
+      installedSizeBytes: null,
+    };
+    const cardInstalled = {
+      ...mockInstalledCard,
+      id: 'gemma-4-e2b',
+      name: 'Gemma 4 E2B',
+      groupId: 'gemma-4',
+      versionLabel: 'E2B',
+      isInstalled: true,
+      installedPath: '/test/models/gemma-4-e2b.gguf',
+      installedSizeBytes: 1_000_000_000,
+    };
+
+    vi.mocked(listLocalLlmCards).mockResolvedValue({
+      modelsDir: '/test/models',
+      cards: [card4b, card9b, cardInstalled],
+    });
+    useModelDownloadStore.setState({ downloads: {}, catalogRevision: 0 });
+
+    render(
+      <LocalProviderAccordionItem
+        config={mockConfig}
+        isOpen={true}
+        onToggle={vi.fn()}
+        applyLlmSettings={vi.fn()}
+        t={defaultT}
+      />
+    );
+
+    const download9bBtn = await screen.findByRole('button', {
+      name: /(Download|下载) Qwen3\.5 9B/i,
+    });
+    const download4bBtn = screen.getByRole('button', {
+      name: /(Download|下载) Qwen3\.5 4B/i,
+    });
+
+    // Start first download
+    await act(async () => {
+      fireEvent.click(download4bBtn);
+    });
+    await vi.waitFor(() => {
+      expect(mockDownloadPresetModel).toHaveBeenCalledWith(
+        expect.objectContaining({ modelId: 'qwen3.5-4b' })
+      );
+    });
+
+    // Sibling variant in the same family group must remain enabled and start in parallel
+    expect((download9bBtn as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(download9bBtn);
+    });
+    await vi.waitFor(() => {
+      expect(mockDownloadPresetModel).toHaveBeenCalledWith(
+        expect.objectContaining({ modelId: 'qwen3.5-9b' })
+      );
+    });
+
+    // Both downloads show progress bars simultaneously
+    expect(screen.getAllByRole('progressbar')).toHaveLength(2);
+
+    // Deleting another installed model works while downloads are active
+    const deleteInstalledBtn = screen.getByRole('button', {
+      name: /(Delete|删除) Gemma 4 E2B/i,
+    });
+    await act(async () => {
+      fireEvent.click(deleteInstalledBtn);
+    });
+    await vi.waitFor(() => {
+      expect(mockDeletePresetModel).toHaveBeenCalledWith('gemma-4-e2b');
+    });
+
+    // Cancel first download immediately updates UI & calls backend cancel
+    const cancelBtns = screen.getAllByRole('button', { name: /(Cancel|取消)/i });
+    await act(async () => {
+      fireEvent.click(cancelBtns[0]);
+    });
+    await vi.waitFor(() => {
+      expect(mockCancelDownload).toHaveBeenCalled();
+      expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+    });
+
+    // Settle pending promises
+    await act(async () => {
+      resolveDl4b('/test/models/qwen3.5-4b.gguf');
+      resolveDl9b('/test/models/qwen3.5-9b.gguf');
+    });
+  });
 });
