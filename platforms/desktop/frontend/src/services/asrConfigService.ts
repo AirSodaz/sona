@@ -582,10 +582,14 @@ export class AsrConfigService {
     ) {
       const providerId = rawSelection.providerId || '';
       const definition = getOnlineAsrProviderDefinition(providerId);
+      const modelId =
+        typeof rawSelection.modelId === 'string' && rawSelection.modelId.trim()
+          ? rawSelection.modelId.trim()
+          : null;
       return {
         engine: 'online',
         mode,
-        modelId: null,
+        modelId,
         modelPath: '',
         providerId,
         profileId: rawSelection.profileId || definition?.profileId || providerId,

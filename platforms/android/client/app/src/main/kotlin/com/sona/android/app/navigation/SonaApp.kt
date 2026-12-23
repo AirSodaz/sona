@@ -1295,7 +1295,6 @@ private fun LibraryDetailRoute(
         historyId = historyId,
         item = resolvedItem,
         detail = libraryState.detail,
-        cloudTranscription = libraryState.cloudTranscription,
         transcriptionTask = task,
         onDismissTask = libraryVm::dismissAudioImportFailure,
         onCancelTask = libraryVm::cancelAudioImportJob,

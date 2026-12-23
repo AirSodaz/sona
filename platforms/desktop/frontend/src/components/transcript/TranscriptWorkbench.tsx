@@ -133,11 +133,7 @@ export function TranscriptWorkbench({
     sourceHistoryId ? state.lastOutcomeByHistoryId[sourceHistoryId] : undefined
   );
   const retranscribeNotice =
-    retranscribeOutcome &&
-    retranscribeOutcome.seq !== dismissedOutcomeSeq &&
-    (retranscribeOutcome.kind === 'committed' ||
-      retranscribeOutcome.kind === 'unchanged' ||
-      retranscribeOutcome.kind === 'conflict')
+    retranscribeOutcome && retranscribeOutcome.seq !== dismissedOutcomeSeq
       ? retranscribeOutcome
       : null;
   const embyContext = useEmbyHistoryStore((state) =>
@@ -257,7 +253,11 @@ export function TranscriptWorkbench({
   );
 
   useEffect(() => {
+    void sourceHistoryId;
     setDismissedOutcomeSeq(null);
+  }, [sourceHistoryId]);
+
+  useEffect(() => {
     if (!isCandidateRetranscribable || !sourceHistoryId) {
       setVerifiedAudioHistoryId(null);
       return;
@@ -552,9 +552,11 @@ export function TranscriptWorkbench({
             fontSize: '0.82rem',
             borderBottom: '1px solid var(--color-border)',
             background:
-              retranscribeNotice.kind === 'conflict'
+              retranscribeNotice.kind === 'conflict' || retranscribeNotice.kind === 'audio_missing'
                 ? 'var(--color-warning-bg, rgba(245, 158, 11, 0.12))'
-                : 'var(--color-bg-secondary)',
+                : retranscribeNotice.kind === 'error'
+                  ? 'var(--color-error-bg, rgba(239, 68, 68, 0.12))'
+                  : 'var(--color-bg-secondary)',
           }}
         >
           <span>
@@ -568,9 +570,17 @@ export function TranscriptWorkbench({
                     defaultValue:
                       'The transcript changed during re-transcription. No changes were overwritten.',
                   })
-                : t('retranscribe.unchanged_notice', {
-                    defaultValue: 'Re-transcription result matches the current transcript.',
-                  })}
+                : retranscribeNotice.kind === 'audio_missing'
+                  ? t('retranscribe.audio_missing_notice', {
+                      defaultValue: 'Audio file is no longer available for re-transcription.',
+                    })
+                  : retranscribeNotice.kind === 'error'
+                    ? t('retranscribe.failed_notice', {
+                        defaultValue: 'Re-transcription failed. Please try again.',
+                      })
+                    : t('retranscribe.unchanged_notice', {
+                        defaultValue: 'Re-transcription result matches the current transcript.',
+                      })}
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
             {retranscribeNotice.kind === 'committed' && showVersionButton && (

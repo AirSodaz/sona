@@ -285,4 +285,52 @@ describe('RetranscribeModal', () => {
       expect.anything()
     );
   });
+
+  it('expands folded provider::model key for a non-default cloud provider with one non-default added model', async () => {
+    const onConfirm = vi.fn();
+    useEffectiveConfigStore.setState({
+      config: {
+        ...useEffectiveConfigStore.getState().config,
+        asr: {
+          selections: {
+            live: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+            caption: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+            voiceTyping: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+            batch: {
+              engine: 'local',
+              mode: 'batch',
+              modelId: 'sensevoice-small',
+              modelPath: 'C:/models/sensevoice',
+            },
+          },
+          providers: {
+            online: {
+              deepgram: {
+                apiKey: 'dg-test',
+                model: 'nova-2',
+                addedModels: ['nova-3'],
+              },
+            },
+          },
+        },
+      } as never,
+    });
+
+    render(<RetranscribeModal isOpen onClose={vi.fn()} targetCount={1} onConfirm={onConfirm} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('SenseVoice Small')).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /SenseVoice Small/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Nova-3/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Re-transcribe' }));
+
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelSelectionKey: 'deepgram::nova-3',
+      }),
+      expect.anything()
+    );
+  });
 });

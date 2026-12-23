@@ -85,7 +85,6 @@ class MainActivity : AppCompatActivity() {
             val libraryViewModel: LibraryViewModel = viewModel(
                 factory = LibraryViewModel.factory(
                     library = container.recordingLibrary,
-                    transcribeRecordingWithCloud = container.transcribeRecordingWithCloud,
                     scheduleAudioImport = container.scheduleAudioImport,
                     scheduleAudioRetranscription = container.scheduleAudioRetranscription,
                     audioImportJobs = container.audioImportJobsController,

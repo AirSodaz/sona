@@ -1412,7 +1412,8 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
             options,
             catalog,
             retranscribeRequest.skippedCount,
-            retranscribeRequest.skippedIds
+            retranscribeRequest.skippedIds,
+            retranscribeRequest.items.length === 1 ? { showErrorDialog: true } : undefined
           );
           setRetranscribeRequest(null);
           selectionState.clearSelection();

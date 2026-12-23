@@ -3854,6 +3854,8 @@
     "progress_short": "重转中 {{percent}}%",
     "completed_notice": "重新转录已完成，原稿已自动保存到版本历史。",
     "conflict_notice": "重新转录期间文稿已被修改，未覆盖最新内容。",
+    "audio_missing_notice": "原始音频文件已不可用，无法重新转录。",
+    "failed_notice": "重新转录失败，请稍后重试。",
     "unchanged_notice": "重新转录结果与当前文稿一致。",
     "view_versions": "查看版本 / 撤销",
     "queue_progress": "正在重新转录“{{title}}”（{{percent}}%）· 剩余 {{remaining}} 条",

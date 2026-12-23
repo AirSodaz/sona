@@ -3854,6 +3854,8 @@
     "progress_short": "Re-transcribing {{percent}}%",
     "completed_notice": "Re-transcription completed. Previous transcript was saved to version history.",
     "conflict_notice": "The transcript changed during re-transcription. No changes were overwritten.",
+    "audio_missing_notice": "Audio file is no longer available for re-transcription.",
+    "failed_notice": "Re-transcription failed. Please try again.",
     "unchanged_notice": "Re-transcription result matches the current transcript.",
     "view_versions": "View versions / Undo",
     "queue_progress": "Re-transcribing \"{{title}}\" ({{percent}}%) · {{remaining}} queued",

@@ -3854,6 +3854,8 @@
     "progress_short": "再文字起こし中 {{percent}}%",
     "completed_notice": "再文字起こしが完了しました。以前の文字起こしはバージョン履歴に保存されました。",
     "conflict_notice": "再文字起こし中に文字起こしが変更されたため、上書きされませんでした。",
+    "audio_missing_notice": "元の音声ファイルが見つからないため、再文字起こしできません。",
+    "failed_notice": "再文字起こしに失敗しました。もう一度お試しください。",
     "unchanged_notice": "再文字起こしの結果は現在の文字起こしと同じです。",
     "view_versions": "バージョン履歴 / 元に戻す",
     "queue_progress": "「{{title}}」を再文字起こし中（{{percent}}%）· 残り {{remaining}} 件",

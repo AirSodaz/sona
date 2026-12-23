@@ -59,7 +59,6 @@ import com.sona.android.application.recording.AudioImportJobState
 import com.sona.android.application.recording.AudioImportQueueState
 import com.sona.android.application.recording.AudioImportTask
 import com.sona.android.application.recording.AudioImportTaskStatus
-import com.sona.android.application.recording.CloudTranscriptionFailure
 import com.sona.android.application.recording.CompleteLiveDraftRequest
 import com.sona.android.application.recording.CreateLiveDraftRequest
 import com.sona.android.application.recording.HistoryRecordingSummary
@@ -69,7 +68,6 @@ import com.sona.android.application.recording.OnlineBatchTranscriptionResult
 import com.sona.android.application.recording.RecordingDraft
 import com.sona.android.application.recording.RecordingHistoryPort
 import com.sona.android.application.recording.SpeakerTag
-import com.sona.android.application.recording.TranscribeRecordingWithCloud
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.recovery.TranscriptEditDraft
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
@@ -787,219 +785,6 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun `cloud transcription republishes the transcript and refreshes the list`() = runTest {
-        val recording = item("history-1").copy(
-            audioPath = "/recordings/history-1.wav",
-            audioAvailable = true,
-        )
-        val port = FakeLibraryPort().apply {
-            pages += page(items = listOf(recording), hasMore = false)
-        }
-        val history = FakeHistoryPort()
-        val viewModel = libraryViewModel(
-            port = port,
-            transcribe = TranscribeRecordingWithCloud(
-                credentials = { activeCredential() },
-                transcription = { batchResult(listOf(segment("cloud-segment"))) },
-                history = history,
-            ),
-        )
-
-        viewModel.transcribeWithCloud(recording)
-        assertEquals(
-            CloudTranscriptionUiState.Running("history-1"),
-            viewModel.state.value.cloudTranscription,
-        )
-        advanceUntilIdle()
-
-        assertEquals(
-            CloudTranscriptionUiState.Completed("history-1"),
-            viewModel.state.value.cloudTranscription,
-        )
-        assertEquals(
-            LibraryDetailUiState.Ready("history-1", listOf(segment("cloud-segment"))),
-            viewModel.state.value.detail,
-        )
-        assertEquals(listOf("history-1"), history.checkpointedHistoryIds)
-        assertEquals(listOf(0 to 30), port.pageRequests)
-    }
-
-    @Test
-    fun `a draft is completed instead of checkpointed`() = runTest {
-        val draft = item("history-draft").copy(
-            status = HistoryItemStatus.DRAFT,
-            audioPath = "/recordings/history-draft.wav",
-            audioAvailable = true,
-        )
-        val port = FakeLibraryPort().apply {
-            pages += page(items = emptyList(), hasMore = false)
-        }
-        val history = FakeHistoryPort()
-        val viewModel = libraryViewModel(
-            port = port,
-            transcribe = TranscribeRecordingWithCloud(
-                credentials = { activeCredential() },
-                transcription = {
-                    batchResult(listOf(segment("cloud-segment")), audioDurationMillis = 2_400.4)
-                },
-                history = history,
-            ),
-        )
-
-        viewModel.transcribeWithCloud(draft)
-        advanceUntilIdle()
-
-        assertEquals(emptyList<String>(), history.checkpointedHistoryIds)
-        assertEquals(listOf("history-draft" to 2_400L), history.completedDrafts)
-    }
-
-    @Test
-    fun `cloud transcription conflicts reload the concurrent change instead of showing a storage failure`() = runTest {
-        val recording = item("history-1").copy(audioPath = "one.wav", audioAvailable = true)
-        val port = FakeLibraryPort().apply {
-            transcripts[recording.historyId] = listOf(segment("old"))
-            pages += page(listOf(recording), false)
-        }
-        val history = FakeHistoryPort().apply { conflict = true }
-        val vm = libraryViewModel(port, transcribe = TranscribeRecordingWithCloud(
-            credentials = { activeCredential() },
-            transcription = {
-                port.transcripts[recording.historyId] = listOf(segment("edited"))
-                batchResult(listOf(segment("cloud")))
-            },
-            history = history,
-        ))
-        vm.loadTranscript(recording.historyId)
-        advanceUntilIdle()
-        vm.transcribeWithCloud(recording)
-        advanceUntilIdle()
-        assertTrue(vm.state.value.transcriptConflict)
-        assertEquals("edited", (vm.state.value.detail as LibraryDetailUiState.Ready).segments.single().id)
-        assertTrue(history.checkpointedHistoryIds.isEmpty())
-    }
-
-    @Test
-    fun `a missing credential is reported without touching history`() = runTest {
-        val recording = item("history-1").copy(
-            audioPath = "/recordings/history-1.wav",
-            audioAvailable = true,
-        )
-        val history = FakeHistoryPort()
-        val viewModel = libraryViewModel(
-            port = FakeLibraryPort(),
-            transcribe = TranscribeRecordingWithCloud(
-                credentials = { null },
-                transcription = { throw AssertionError("must not transcribe") },
-                history = history,
-            ),
-        )
-
-        viewModel.transcribeWithCloud(recording)
-        advanceUntilIdle()
-
-        assertEquals(
-            CloudTranscriptionUiState.Failed(
-                historyId = "history-1",
-                reason = CloudTranscriptionFailure.MISSING_CREDENTIAL,
-            ),
-            viewModel.state.value.cloudTranscription,
-        )
-        assertEquals(emptyList<String>(), history.checkpointedHistoryIds)
-    }
-
-    @Test
-    fun `provider failures stay categorized and never leak provider text`() = runTest {
-        val sensitiveMessage = "Bearer sk-live-secret at https://provider.example/v1"
-        val recording = item("history-1").copy(
-            audioPath = "/recordings/history-1.wav",
-            audioAvailable = true,
-        )
-        val history = FakeHistoryPort()
-        val viewModel = libraryViewModel(
-            port = FakeLibraryPort(),
-            transcribe = TranscribeRecordingWithCloud(
-                credentials = { activeCredential() },
-                transcription = { throw IllegalStateException(sensitiveMessage) },
-                history = history,
-            ),
-        )
-
-        viewModel.transcribeWithCloud(recording)
-        advanceUntilIdle()
-
-        assertEquals(
-            CloudTranscriptionUiState.Failed(
-                historyId = "history-1",
-                reason = CloudTranscriptionFailure.TRANSCRIPTION_FAILED,
-            ),
-            viewModel.state.value.cloudTranscription,
-        )
-        assertFalse(viewModel.state.value.toString().contains(sensitiveMessage))
-        assertEquals(emptyList<String>(), history.checkpointedHistoryIds)
-    }
-
-    @Test
-    fun `a second run is ignored while one is still in flight`() = runTest {
-        val pending = PendingResult<OnlineBatchTranscriptionResult>()
-        val recording = item("history-1").copy(
-            audioPath = "/recordings/history-1.wav",
-            audioAvailable = true,
-        )
-        var transcribeCalls = 0
-        val viewModel = libraryViewModel(
-            port = FakeLibraryPort(),
-            transcribe = TranscribeRecordingWithCloud(
-                credentials = { activeCredential() },
-                transcription = {
-                    transcribeCalls += 1
-                    pending.await()
-                },
-                history = FakeHistoryPort(),
-            ),
-        )
-
-        viewModel.transcribeWithCloud(recording)
-        runCurrent()
-        viewModel.transcribeWithCloud(recording)
-        runCurrent()
-
-        assertEquals(1, transcribeCalls)
-        pending.complete(batchResult(listOf(segment("cloud-segment"))))
-        advanceUntilIdle()
-        assertEquals(
-            CloudTranscriptionUiState.Completed("history-1"),
-            viewModel.state.value.cloudTranscription,
-        )
-    }
-
-    @Test
-    fun `reopening a recording clears an earlier cloud banner`() = runTest {
-        val recording = item("history-1").copy(
-            audioPath = "/recordings/history-1.wav",
-            audioAvailable = true,
-        )
-        val port = FakeLibraryPort().apply {
-            pages += page(items = listOf(recording), hasMore = false)
-            transcripts["history-1"] = listOf(segment("cloud-segment"))
-        }
-        val viewModel = libraryViewModel(
-            port = port,
-            transcribe = TranscribeRecordingWithCloud(
-                credentials = { activeCredential() },
-                transcription = { batchResult(listOf(segment("cloud-segment"))) },
-                history = FakeHistoryPort(),
-            ),
-        )
-
-        viewModel.transcribeWithCloud(recording)
-        advanceUntilIdle()
-        viewModel.loadTranscript("history-1")
-        advanceUntilIdle()
-
-        assertEquals(CloudTranscriptionUiState.Idle, viewModel.state.value.cloudTranscription)
-    }
-
-    @Test
     fun `query changes reset offset and forward typed filters`() = runTest {
         val port = FakeLibraryPort().apply {
             repeat(3) { pages += page(emptyList(), false) }
@@ -1200,7 +985,6 @@ class LibraryViewModelTest {
         )))
         val vm = LibraryViewModel(
             library = port,
-            transcribeRecordingWithCloud = TranscribeRecordingWithCloud({ null }, { error("unused") }, FakeHistoryPort()),
             audioImportJobs = object : AudioImportJobPort {
                 override val state = MutableStateFlow<AudioImportJobState>(AudioImportJobState.Idle)
                 override val queueState = queue
@@ -1260,11 +1044,6 @@ class LibraryViewModelTest {
         }
         val viewModel = LibraryViewModel(
             library = FakeLibraryPort(),
-            transcribeRecordingWithCloud = TranscribeRecordingWithCloud(
-                credentials = { null },
-                transcription = { throw AssertionError("must not transcribe") },
-                history = FakeHistoryPort(),
-            ),
             audioImportJobs = importJobs,
             projects = FakeProjectWorkspace,
             exporter = TranscriptExportPort { error("must not export") },
@@ -1517,11 +1296,6 @@ class LibraryViewModelTest {
 
     private fun libraryViewModel(
         port: HistoryWorkspacePort,
-        transcribe: TranscribeRecordingWithCloud = TranscribeRecordingWithCloud(
-            credentials = { null },
-            transcription = { throw AssertionError("must not transcribe") },
-            history = FakeHistoryPort(),
-        ),
         exporter: TranscriptExportPort = TranscriptExportPort { error("must not export") },
         files: LibraryFileTransferPort = FakeFileTransfer,
         editor: TranscriptEditorPort? = null,
@@ -1536,7 +1310,6 @@ class LibraryViewModelTest {
         projects: ProjectWorkspacePort = FakeProjectWorkspace,
     ) = LibraryViewModel(
         library = port,
-        transcribeRecordingWithCloud = transcribe,
         projects = projects,
         exporter = exporter,
         files = files,

@@ -5,6 +5,12 @@ import { useTranslation } from 'react-i18next';
 import { asrConfigService } from '../../services/asrConfigService';
 import { modelService } from '../../services/modelService';
 import {
+  getOnlineAsrProviderDefinition,
+  getOnlineProviderConfig,
+  getProviderAddedModels,
+  isOnlineAsrProviderId,
+} from '../../services/onlineAsrProviders';
+import {
   getRetranscribeModelCapabilities,
   isRetranscribeSelectionConfigured,
   type RetranscribeOptions,
@@ -128,28 +134,55 @@ export function RetranscribeModal({
       modelConfig: config,
       t: (key, options) => t(key, options),
     });
-    const remapFoldedOnlineKey = (options: DropdownOption[], explicitKey: string) => {
-      if (!explicitKey.includes('::') || options.some((option) => option.value === explicitKey)) {
-        return options;
-      }
-      const [providerId] = explicitKey.split('::');
-      const hasCompoundForProvider = options.some((option) =>
-        option.value.startsWith(`${providerId}::`)
-      );
-      if (hasCompoundForProvider) {
-        return options;
-      }
-      return options.map((option) =>
-        option.value === providerId ? { ...option, value: explicitKey } : option
-      );
+    const expandFoldedOnlineOptions = (options: DropdownOption[], explicitDefaultKey: string) => {
+      const hasExplicitDefaultMatch =
+        explicitDefaultKey.includes('::') &&
+        options.some((option) => option.value === explicitDefaultKey);
+      const [defaultProviderId] = explicitDefaultKey.includes('::')
+        ? explicitDefaultKey.split('::')
+        : [''];
+      const hasCompoundForDefault =
+        Boolean(defaultProviderId) &&
+        options.some((option) => option.value.startsWith(`${defaultProviderId}::`));
+
+      return options.map((option) => {
+        if (!isOnlineAsrProviderId(option.value)) {
+          return option;
+        }
+        // Preserve explicit provider::model for the default key when folded.
+        if (
+          explicitDefaultKey.includes('::') &&
+          !hasExplicitDefaultMatch &&
+          !hasCompoundForDefault &&
+          option.value === defaultProviderId
+        ) {
+          return { ...option, value: explicitDefaultKey };
+        }
+        // Preserve explicit provider::model for non-default providers with a single active batch model.
+        if (option.value === explicitDefaultKey) {
+          return option;
+        }
+        const definition = getOnlineAsrProviderDefinition(option.value);
+        if (!definition) {
+          return option;
+        }
+        const providerConfig = getOnlineProviderConfig(config.asr?.providers, option.value);
+        const addedModels = getProviderAddedModels(providerConfig, definition);
+        const modeModels = definition.models.filter((m) => m.modes.includes('batch'));
+        const activeModels = modeModels.filter(
+          (m) => addedModels.includes(m.id) || (option.value === explicitDefaultKey && m.isDefault)
+        );
+        if (activeModels.length === 1) {
+          return { ...option, value: `${option.value}::${activeModels[0].id}` };
+        }
+        return option;
+      });
     };
-    const alignedRawOptions = defaultModelKey
-      ? remapFoldedOnlineKey(rawBaseOptions, defaultModelKey)
-      : rawBaseOptions;
+    const alignedRawOptions = expandFoldedOnlineOptions(rawBaseOptions, defaultModelKey);
     const baseOptions =
       defaultModelKey && !alignedRawOptions.some((option) => option.value === defaultModelKey)
         ? [
-            ...remapFoldedOnlineKey(
+            ...expandFoldedOnlineOptions(
               buildAsrModelDropdownOptions({
                 slot: 'batch',
                 snapshot: catalog,

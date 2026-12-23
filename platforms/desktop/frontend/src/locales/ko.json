@@ -3854,6 +3854,8 @@
     "progress_short": "다시 전사 중 {{percent}}%",
     "completed_notice": "다시 전사가 완료되었습니다. 이전 전사는 버전 기록에 저장되었습니다.",
     "conflict_notice": "다시 전사하는 동안 전사가 변경되어 덮어쓰지 않았습니다.",
+    "audio_missing_notice": "원본 오디오 파일을 사용할 수 없어 다시 전사할 수 없습니다.",
+    "failed_notice": "다시 전사에 실패했습니다. 다시 시도해 주세요.",
     "unchanged_notice": "다시 전사 결과가 현재 전사와 동일합니다.",
     "view_versions": "버전 보기 / 실행 취소",
     "queue_progress": "\"{{title}}\" 다시 전사 중 ({{percent}}%) · 대기 {{remaining}}개",

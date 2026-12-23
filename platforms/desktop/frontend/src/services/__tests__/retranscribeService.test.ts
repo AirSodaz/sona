@@ -10,8 +10,12 @@ import {
 } from '../../test-utils/transcriptStoreTestUtils';
 import type { TranscriptSegment } from '../../types/transcript';
 import { normalizeTranscriptSegments } from '../../utils/transcriptTiming';
+import { asrConfigService } from '../asrConfigService';
 import { historyService, isHistoryItemRetranscribable } from '../historyService';
-import { isRetranscribeSelectionConfigured } from '../retranscribeConfig';
+import {
+  buildRetranscribeConfigOverride,
+  isRetranscribeSelectionConfigured,
+} from '../retranscribeConfig';
 import {
   RetranscribeAudioMissingError,
   RetranscribeCancelledError,
@@ -514,6 +518,38 @@ describe('RetranscribeService', () => {
       expect(downloadSpy).not.toHaveBeenCalled();
     } finally {
       document.removeEventListener('download-background-model', downloadSpy);
+    }
+  });
+
+  it('preserves explicit online sub-model id through resolveAsrTranscriptionRequest', () => {
+    const baseConfig = {
+      ...mockEffectiveConfig,
+      batchModelPath: '',
+      asr: {
+        selections: {
+          live: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+          caption: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+          voiceTyping: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+          batch: { engine: 'local', mode: 'batch', modelId: null, modelPath: '' },
+        },
+        providers: {
+          online: {
+            deepgram: {
+              apiKey: 'dg-test',
+              model: 'nova-2',
+              addedModels: ['nova-3'],
+            },
+          },
+        },
+      },
+    } as never;
+
+    const override = buildRetranscribeConfigOverride(baseConfig, 'deepgram::nova-3', null);
+    const request = asrConfigService.resolveAsrTranscriptionRequest(override, 'batch');
+    expect(request.engine).toBe('online');
+    if (request.engine === 'online') {
+      expect(request.onlineProvider.providerId).toBe('deepgram');
+      expect(request.onlineProvider.config.model).toBe('nova-3');
     }
   });
 });

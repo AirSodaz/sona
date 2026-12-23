@@ -77,7 +77,6 @@ import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Plus
-import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Replace
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Share2
@@ -90,7 +89,6 @@ internal fun DetailMoreActionsSheet(
     isTranscriptLoaded: Boolean,
     operationInProgress: Boolean,
     editorDirty: Boolean,
-    cloudRunning: Boolean,
     retranscribeRunning: Boolean = false,
     canEditTranscript: Boolean = false,
     onEditTranscript: (() -> Unit)? = null,
@@ -219,7 +217,7 @@ internal fun DetailMoreActionsSheet(
                 DetailActionRow(
                     icon = Lucide.RotateCcw,
                     label = stringResource(R.string.retranscribe_title),
-                    enabled = actionsReady && !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
+                    enabled = actionsReady && !editorDirty && !retranscribeRunning && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onRetranscribeCurrent) },
                 )
             }

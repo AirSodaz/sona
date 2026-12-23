@@ -87,7 +87,6 @@ import com.sona.android.application.recording.OnlineAsrConnectionTestPort
 import com.sona.android.application.recording.RunAudioImport
 import com.sona.android.application.recording.ScheduleAudioImport
 import com.sona.android.application.recording.ScheduleAudioRetranscription
-import com.sona.android.application.recording.TranscribeRecordingWithCloud
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.settings.ApkInstallerPort
 import com.sona.android.application.settings.AppLogLevel
@@ -319,14 +318,6 @@ class SonaAppContainer(context: Context) {
     val historyMediaSources: HistoryMediaSourcePort = history
     val audioPlayback: AudioPlaybackPort = audioPlaybackAdapter
     val transcriptEditRecovery: TranscriptEditRecoveryPort = transcriptEditRecoveryAdapter
-    val transcribeRecordingWithCloud = TranscribeRecordingWithCloud(
-        credentials = batchCredentialRepository,
-        transcription = batchTranscription,
-        history = history,
-        onlineConfigs = onlineAsrConfigAdapter,
-        recognitionSettings = recognitionSettingsRepository,
-        vocabularyConfig = vocabularyConfigAdapter,
-    )
     private val runAudioImport = RunAudioImport(
         transcoder = audioTranscoder,
         recognitionSettings = recognitionSettingsRepository,
