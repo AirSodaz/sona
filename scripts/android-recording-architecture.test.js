@@ -293,15 +293,16 @@ test('Android cloud batch transcription is wired end to end behind its own crede
   assert.match(container, /AndroidKeyStoreCredentialStore\.create\(/u);
   assert.match(container, /unifiedCredentialStore\.asBatchCredentialRepository\(\)/u);
   assert.match(container, /UniffiOnlineBatchTranscriptionAdapter\(/u);
-  assert.match(container, /val transcribeRecordingWithCloud = TranscribeRecordingWithCloud\(/u);
+  assert.match(container, /private val runAudioImport = RunAudioImport\(/u);
+  assert.match(container, /val scheduleAudioRetranscription = ScheduleAudioRetranscription\(/u);
   assert.match(container, /val batchCredentialSettings: BatchCredentialSettingsPort/u);
-  assert.match(libraryViewModel, /fun transcribeWithCloud\(item: HistoryItem\)/u);
-  assert.match(libraryViewModel, /CloudTranscriptionUiState\.Running/u);
+  assert.match(libraryViewModel, /fun confirmRetranscription\(/u);
+  assert.match(libraryViewModel, /private val scheduleAudioRetranscription: ScheduleAudioRetranscription\?/u);
   assert.match(settingsViewModel, /apiKeyInput=<redacted>/u);
   assert.doesNotMatch(settingsViewModel, /SavedStateHandle/u);
   assert.match(settingsPane, /PasswordVisualTransformation/u);
   assert.doesNotMatch(settingsPane, /rememberSaveable\(\) \{ mutableStateOf\(""\) \}/u);
-  assert.match(detailScreen, /onTranscribeWithCloud/u);
+  assert.match(detailScreen, /onTranscribeWithCurrentEngine/u);
   assert.match(detailSheets, /item\.audioAvailable/u);
 });
 
