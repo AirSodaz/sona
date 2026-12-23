@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RetranscribeCancelledError,
+  RetranscribeConflictError,
   retranscribeService,
 } from '../../services/retranscribeService';
+import { useDialogStore } from '../dialogStore';
 import { useRetranscribeQueueStore } from '../retranscribeQueueStore';
 import { useTranscriptSidecarStore } from '../transcriptSidecarStore';
 
@@ -22,6 +24,7 @@ describe('useRetranscribeQueueStore', () => {
       progress: 0,
       activeInstanceId: null,
       lastSummary: null,
+      lastOutcomeByHistoryId: {},
       isRunning: false,
     });
     useTranscriptSidecarStore.setState({ llmStates: {} });
@@ -180,5 +183,74 @@ describe('useRetranscribeQueueStore', () => {
       completed: 1,
       failed: 0,
     });
+  });
+
+  it('removes a queued job with cancelByHistoryId, records conflict outcomes, and shows errors when requested', async () => {
+    let releaseFirst: (() => void) | undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      vi.spyOn(retranscribeService, 'retranscribeCurrentRecord').mockImplementation(
+        async (opts) => {
+          const historyId = opts && typeof opts === 'object' ? opts.historyId : undefined;
+          if (historyId === 'a') {
+            resolve();
+            await new Promise<void>((done) => {
+              releaseFirst = done;
+            });
+            throw new RetranscribeConflictError('a');
+          }
+          if (historyId === 'c') {
+            throw new Error('ASR failure');
+          }
+          return {
+            status: 'committed',
+            historyId: historyId || 'unknown',
+            snapshot: {
+              id: 'snap-x',
+              historyId: historyId || 'unknown',
+              reason: 'retranscribe',
+              createdAt: 1,
+              segmentCount: 1,
+            },
+          };
+        }
+      );
+    });
+    const showErrorSpy = vi.spyOn(useDialogStore.getState(), 'showError').mockResolvedValue();
+
+    useRetranscribeQueueStore.getState().enqueueBatch(
+      [
+        { historyId: 'a', title: 'A' },
+        { historyId: 'b', title: 'B' },
+      ],
+      defaultOptions,
+      null
+    );
+    await firstStarted;
+
+    useRetranscribeQueueStore
+      .getState()
+      .enqueueBatch([{ historyId: 'c', title: 'C' }], defaultOptions, null, 0, undefined, {
+        showErrorDialog: true,
+      });
+    useRetranscribeQueueStore.getState().cancelByHistoryId('b');
+    expect(useRetranscribeQueueStore.getState().pending.map((item) => item.historyId)).toEqual([
+      'c',
+    ]);
+
+    releaseFirst?.();
+    await vi.waitFor(() => {
+      expect(useRetranscribeQueueStore.getState().isRunning).toBe(false);
+    });
+
+    const state = useRetranscribeQueueStore.getState();
+    expect(state.lastSummary).toMatchObject({
+      total: 2,
+      conflicts: 1,
+      failed: 1,
+      completed: 0,
+    });
+    expect(state.lastOutcomeByHistoryId.a?.kind).toBe('conflict');
+    expect(state.lastOutcomeByHistoryId.c?.kind).toBe('error');
+    expect(showErrorSpy).toHaveBeenCalledTimes(1);
   });
 });

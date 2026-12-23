@@ -156,7 +156,6 @@ internal fun LibraryDetailScreen(
     operationInProgress: Boolean,
     operationError: Boolean,
     onRetry: () -> Unit,
-    onTranscribeWithCloud: (HistoryItem) -> Unit,
     onTranscribeWithCurrentEngine: (HistoryItem) -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateProject: (String?) -> Unit,

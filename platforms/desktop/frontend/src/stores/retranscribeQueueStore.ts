@@ -9,6 +9,7 @@ import {
 } from '../services/retranscribeService';
 import type { ModelCatalogSnapshot } from '../types/modelCatalog';
 import { logger } from '../utils/logger';
+import { useDialogStore } from './dialogStore';
 import { useTranscriptSidecarStore } from './transcriptSidecarStore';
 
 export interface RetranscribeQueueItem {
@@ -16,6 +17,14 @@ export interface RetranscribeQueueItem {
   title: string;
   options: RetranscribeOptions;
   catalog: ModelCatalogSnapshot | null;
+  showErrorDialog?: boolean;
+}
+
+export interface RetranscribeJobOutcome {
+  seq: number;
+  historyId: string;
+  kind: 'committed' | 'unchanged' | 'conflict' | 'audio_missing' | 'error';
+  snapshotId?: string;
 }
 
 export interface RetranscribeBatchSummary {
@@ -32,12 +41,17 @@ export interface RetranscribeBatchSummary {
   };
 }
 
+export interface RetranscribeQueueEnqueueOptions {
+  showErrorDialog?: boolean;
+}
+
 export interface RetranscribeQueueState {
   activeJob: RetranscribeQueueItem | null;
   pending: RetranscribeQueueItem[];
   progress: number;
   activeInstanceId: string | null;
   lastSummary: RetranscribeBatchSummary | null;
+  lastOutcomeByHistoryId: Record<string, RetranscribeJobOutcome>;
   isRunning: boolean;
 
   enqueueBatch: (
@@ -45,17 +59,40 @@ export interface RetranscribeQueueState {
     options: RetranscribeOptions,
     catalog: ModelCatalogSnapshot | null,
     skippedCount?: number,
-    skippedIds?: string[]
+    skippedIds?: string[],
+    enqueueOptions?: RetranscribeQueueEnqueueOptions
   ) => void;
   cancelCurrent: () => void;
+  cancelByHistoryId: (historyId: string) => void;
   cancelAll: () => void;
   clearSummary: () => void;
+  clearOutcome: (historyId: string) => void;
 }
 
 let activeAbortController: AbortController | null = null;
 let workerRunning = false;
 let batchAccumulator: RetranscribeBatchSummary | null = null;
 let countedSkippedIds = new Set<string>();
+let nextOutcomeSeq = 1;
+
+function recordOutcome(
+  historyId: string,
+  kind: RetranscribeJobOutcome['kind'],
+  snapshotId?: string
+): void {
+  const outcome: RetranscribeJobOutcome = {
+    seq: nextOutcomeSeq++,
+    historyId,
+    kind,
+    ...(snapshotId ? { snapshotId } : {}),
+  };
+  useRetranscribeQueueStore.setState((state) => ({
+    lastOutcomeByHistoryId: {
+      ...state.lastOutcomeByHistoryId,
+      [historyId]: outcome,
+    },
+  }));
+}
 
 async function drainQueue(): Promise<void> {
   if (workerRunning) {
@@ -119,19 +156,45 @@ async function drainQueue(): Promise<void> {
             batchAccumulator.unchanged += 1;
           }
         }
+        recordOutcome(
+          result.historyId,
+          result.status === 'committed' ? 'committed' : 'unchanged',
+          result.status === 'committed' ? result.snapshot.id : undefined
+        );
       } catch (error) {
-        if (batchAccumulator) {
-          if (error instanceof RetranscribeCancelledError) {
-            if (useRetranscribeQueueStore.getState().pending.length === 0) {
-              batchAccumulator.cancelled = true;
-            }
-          } else if (error instanceof RetranscribeAudioMissingError) {
+        if (error instanceof RetranscribeCancelledError) {
+          if (batchAccumulator && useRetranscribeQueueStore.getState().pending.length === 0) {
+            batchAccumulator.cancelled = true;
+          }
+        } else if (error instanceof RetranscribeAudioMissingError) {
+          if (batchAccumulator) {
             batchAccumulator.skipped += 1;
-          } else if (error instanceof RetranscribeConflictError) {
+          }
+          recordOutcome(next.historyId, 'audio_missing');
+          if (next.showErrorDialog) {
+            void useDialogStore.getState().showError({
+              code: 'polish.retranscribe_failed',
+              messageKey: 'errors.polish.retranscribe_failed',
+              cause: error,
+            });
+          }
+        } else if (error instanceof RetranscribeConflictError) {
+          if (batchAccumulator) {
             batchAccumulator.conflicts += 1;
-          } else {
+          }
+          recordOutcome(next.historyId, 'conflict');
+        } else {
+          if (batchAccumulator) {
             batchAccumulator.failed += 1;
-            logger.error(`[RetranscribeQueue] Failed re-transcribing ${next.historyId}:`, error);
+          }
+          logger.error(`[RetranscribeQueue] Failed re-transcribing ${next.historyId}:`, error);
+          recordOutcome(next.historyId, 'error');
+          if (next.showErrorDialog) {
+            void useDialogStore.getState().showError({
+              code: 'polish.retranscribe_failed',
+              messageKey: 'errors.polish.retranscribe_failed',
+              cause: error,
+            });
           }
         }
       } finally {
@@ -170,9 +233,10 @@ export const useRetranscribeQueueStore = create<RetranscribeQueueState>((set, ge
   progress: 0,
   activeInstanceId: null,
   lastSummary: null,
+  lastOutcomeByHistoryId: {},
   isRunning: false,
 
-  enqueueBatch: (items, options, catalog, skippedCount = 0, skippedIds) => {
+  enqueueBatch: (items, options, catalog, skippedCount = 0, skippedIds, enqueueOptions) => {
     if (items.length === 0) {
       return;
     }
@@ -192,6 +256,7 @@ export const useRetranscribeQueueStore = create<RetranscribeQueueState>((set, ge
         title: entry.title,
         options,
         catalog,
+        showErrorDialog: enqueueOptions?.showErrorDialog,
       });
     }
 
@@ -226,10 +291,16 @@ export const useRetranscribeQueueStore = create<RetranscribeQueueState>((set, ge
       batchAccumulator.skipped += effectiveSkipped;
     }
 
+    const nextOutcomes = { ...state.lastOutcomeByHistoryId };
+    for (const addition of additions) {
+      delete nextOutcomes[addition.historyId];
+    }
+
     set({
       pending: [...state.pending, ...additions],
       isRunning: true,
       lastSummary: null,
+      lastOutcomeByHistoryId: nextOutcomes,
     });
 
     void drainQueue();
@@ -237,6 +308,22 @@ export const useRetranscribeQueueStore = create<RetranscribeQueueState>((set, ge
 
   cancelCurrent: () => {
     activeAbortController?.abort();
+  },
+
+  cancelByHistoryId: (historyId) => {
+    const state = get();
+    if (state.activeJob?.historyId === historyId) {
+      activeAbortController?.abort();
+      return;
+    }
+    const nextPending = state.pending.filter((item) => item.historyId !== historyId);
+    if (nextPending.length !== state.pending.length) {
+      if (batchAccumulator) {
+        const removedCount = state.pending.length - nextPending.length;
+        batchAccumulator.total = Math.max(0, batchAccumulator.total - removedCount);
+      }
+      set({ pending: nextPending });
+    }
   },
 
   cancelAll: () => {
@@ -248,4 +335,14 @@ export const useRetranscribeQueueStore = create<RetranscribeQueueState>((set, ge
   },
 
   clearSummary: () => set({ lastSummary: null }),
+
+  clearOutcome: (historyId) =>
+    set((state) => {
+      if (!(historyId in state.lastOutcomeByHistoryId)) {
+        return state;
+      }
+      const next = { ...state.lastOutcomeByHistoryId };
+      delete next[historyId];
+      return { lastOutcomeByHistoryId: next };
+    }),
 }));

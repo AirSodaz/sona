@@ -1311,7 +1311,6 @@ private fun LibraryDetailRoute(
         operationInProgress = libraryState.operationInProgress,
         operationError = libraryState.operationError,
         onRetry = { libraryVm.loadTranscript(historyId) },
-        onTranscribeWithCloud = libraryVm::transcribeWithCloud,
         onTranscribeWithCurrentEngine = libraryVm::transcribeWithCurrentEngine,
         onUpdateTitle = { title -> libraryVm.updateTitle(historyId, title) },
         onUpdateProject = { projectId -> libraryVm.updateItemProject(historyId, projectId) },

@@ -106,7 +106,7 @@ internal fun RetranscriptionSheet(
     var speakerDiarization by remember(request) {
         mutableStateOf(selectedModel?.defaultSpeakerDiarization ?: false)
     }
-    var speakerDiarizationTouched by remember(request) { mutableStateOf(false) }
+    var userSpeakerDiarizationChoice by remember(request) { mutableStateOf<Boolean?>(null) }
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     var languagesExpanded by remember(request, selectedKey) { mutableStateOf(false) }
     var pendingAfterDismiss by remember(request) { mutableStateOf<(() -> Unit)?>(null) }
@@ -220,8 +220,9 @@ internal fun RetranscriptionSheet(
                                 selectedLanguage = coerceRetranscriptionLanguage(option, selectedLanguage)
                                 if (!option.supportsSpeakerDiarization) {
                                     speakerDiarization = false
-                                } else if (!speakerDiarizationTouched) {
-                                    speakerDiarization = option.defaultSpeakerDiarization
+                                } else {
+                                    speakerDiarization = userSpeakerDiarizationChoice
+                                        ?: option.defaultSpeakerDiarization
                                 }
                             },
                         )
@@ -337,7 +338,7 @@ internal fun RetranscriptionSheet(
                                     Switch(
                                         checked = speakerDiarization,
                                         onCheckedChange = {
-                                            speakerDiarizationTouched = true
+                                            userSpeakerDiarizationChoice = it
                                             speakerDiarization = it
                                         },
                                     )

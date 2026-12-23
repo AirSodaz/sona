@@ -115,4 +115,174 @@ describe('RetranscribeModal', () => {
       expect.anything()
     );
   });
+
+  it('does not download missing dependencies on open, but dispatches download when selecting a model from dropdown', async () => {
+    const downloadSpy = vi.fn();
+    document.addEventListener('download-background-model', downloadSpy);
+    try {
+      const catalogWithMissingDeps: ModelCatalogSnapshot = {
+        ...mockCatalog,
+        models: [
+          ...mockCatalog.models,
+          {
+            id: 'paraformer-batch',
+            name: 'Paraformer Batch',
+            engine: 'sherpa-onnx',
+            type: 'paraformer',
+            languages: ['zh', 'en'],
+            languageMode: 'selectable',
+            isInstalled: true,
+            installPath: 'C:/models/paraformer',
+          } as never,
+        ],
+        selectionOptions: {
+          streaming: [],
+          batch: [
+            { id: 'sensevoice-small', label: 'SenseVoice Small', isInstalled: true } as never,
+            { id: 'paraformer-batch', label: 'Paraformer Batch', isInstalled: true } as never,
+          ],
+        },
+        modelPathById: {
+          'sensevoice-small': 'C:/models/sensevoice',
+          'paraformer-batch': 'C:/models/paraformer',
+        },
+        dependencyRequestsByModelId: {
+          'sensevoice-small': [
+            { modelId: 'fsmn-vad', configKey: 'vad', isInstalled: false, installPath: '' },
+          ],
+          'paraformer-batch': [
+            { modelId: 'ct-punc', configKey: 'punctuation', isInstalled: false, installPath: '' },
+          ],
+        },
+      } as unknown as ModelCatalogSnapshot;
+
+      vi.spyOn(modelService, 'getModelCatalogSnapshot').mockResolvedValue(catalogWithMissingDeps);
+
+      render(<RetranscribeModal isOpen onClose={vi.fn()} targetCount={1} onConfirm={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('SenseVoice Small')).toBeDefined();
+      });
+      // Opening and validating the default model must NOT trigger dependency download.
+      expect(downloadSpy).not.toHaveBeenCalled();
+
+      // Open dropdown and actively select a model that lacks its dependency.
+      fireEvent.click(screen.getByRole('button', { name: /SenseVoice Small/i }));
+      fireEvent.click(screen.getByRole('option', { name: /Paraformer Batch/i }));
+
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+      expect((downloadSpy.mock.calls[0][0] as CustomEvent).detail).toEqual({
+        modelId: 'ct-punc',
+      });
+    } finally {
+      document.removeEventListener('download-background-model', downloadSpy);
+    }
+  });
+
+  it('preserves explicit provider::model key when a cloud provider has only one non-default added model', async () => {
+    const onConfirm = vi.fn();
+    useEffectiveConfigStore.setState({
+      config: {
+        ...useEffectiveConfigStore.getState().config,
+        batchModelPath: '',
+        batchLanguage: 'auto',
+        enableITN: true,
+        asr: {
+          selections: {
+            live: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+            caption: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+            voiceTyping: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+            batch: {
+              engine: 'online',
+              mode: 'batch',
+              providerId: 'deepgram',
+              modelId: 'nova-3',
+              modelPath: '',
+            },
+          },
+          providers: {
+            online: {
+              deepgram: {
+                apiKey: 'dg-test',
+                addedModels: ['nova-3'],
+              },
+            },
+          },
+        },
+      } as never,
+    });
+
+    render(<RetranscribeModal isOpen onClose={vi.fn()} targetCount={1} onConfirm={onConfirm} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Default')).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start Re-transcribe' }));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelSelectionKey: 'deepgram::nova-3',
+      }),
+      expect.anything()
+    );
+  });
+
+  it('restores user speaker diarization choice after switching through a llama-cpp model and back', async () => {
+    const onConfirm = vi.fn();
+    const catalogWithLlama: ModelCatalogSnapshot = {
+      ...mockCatalog,
+      models: [
+        ...mockCatalog.models,
+        {
+          id: 'qwen-llama',
+          name: 'Qwen Llama',
+          engine: 'llama-cpp',
+          type: 'qwen3-asr',
+          languages: ['auto'],
+          languageMode: 'auto',
+          isInstalled: true,
+          installPath: 'C:/models/qwen.gguf',
+        } as never,
+      ],
+      selectionOptions: {
+        streaming: [],
+        batch: [
+          { id: 'sensevoice-small', label: 'SenseVoice Small', isInstalled: true } as never,
+          { id: 'qwen-llama', label: 'Qwen Llama', isInstalled: true } as never,
+        ],
+      },
+      modelPathById: {
+        'sensevoice-small': 'C:/models/sensevoice',
+        'qwen-llama': 'C:/models/qwen.gguf',
+      },
+    } as unknown as ModelCatalogSnapshot;
+    vi.spyOn(modelService, 'getModelCatalogSnapshot').mockResolvedValue(catalogWithLlama);
+
+    render(<RetranscribeModal isOpen onClose={vi.fn()} targetCount={1} onConfirm={onConfirm} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('SenseVoice Small')).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced options' }));
+    const switches = screen.getAllByRole('switch');
+    // Second switch is speaker diarization (default false).
+    fireEvent.click(switches[1]);
+    expect(switches[1].getAttribute('aria-checked')).toBe('true');
+
+    // Switch to llama-cpp (disables diarization) and back to SenseVoice.
+    fireEvent.click(screen.getByRole('button', { name: /SenseVoice Small/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Qwen Llama/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Qwen Llama/i }));
+    fireEvent.click(screen.getByRole('option', { name: /SenseVoice Small/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start Re-transcribe' }));
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelSelectionKey: 'sensevoice-small',
+        enableSpeakerDiarization: true,
+      }),
+      expect.anything()
+    );
+  });
 });

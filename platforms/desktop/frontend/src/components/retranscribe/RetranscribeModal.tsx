@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, Settings2 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { asrConfigService } from '../../services/asrConfigService';
 import { modelService } from '../../services/modelService';
 import {
   getRetranscribeModelCapabilities,
@@ -64,7 +65,7 @@ export function RetranscribeModal({
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
   const wasOpenRef = useRef<boolean>(false);
   const userTouchedRef = useRef<boolean>(false);
-  const speakerDiarizationTouchedRef = useRef<boolean>(false);
+  const userSpeakerDiarizationChoiceRef = useRef<boolean | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -88,7 +89,7 @@ export function RetranscribeModal({
     if (!isOpen) {
       wasOpenRef.current = false;
       userTouchedRef.current = false;
-      speakerDiarizationTouchedRef.current = false;
+      userSpeakerDiarizationChoiceRef.current = null;
       return;
     }
     const defaults = resolveDefaultRetranscribeOptions(config, catalog);
@@ -127,19 +128,40 @@ export function RetranscribeModal({
       modelConfig: config,
       t: (key, options) => t(key, options),
     });
+    const remapFoldedOnlineKey = (options: DropdownOption[], explicitKey: string) => {
+      if (!explicitKey.includes('::') || options.some((option) => option.value === explicitKey)) {
+        return options;
+      }
+      const [providerId] = explicitKey.split('::');
+      const hasCompoundForProvider = options.some((option) =>
+        option.value.startsWith(`${providerId}::`)
+      );
+      if (hasCompoundForProvider) {
+        return options;
+      }
+      return options.map((option) =>
+        option.value === providerId ? { ...option, value: explicitKey } : option
+      );
+    };
+    const alignedRawOptions = defaultModelKey
+      ? remapFoldedOnlineKey(rawBaseOptions, defaultModelKey)
+      : rawBaseOptions;
     const baseOptions =
-      defaultModelKey && !rawBaseOptions.some((option) => option.value === defaultModelKey)
+      defaultModelKey && !alignedRawOptions.some((option) => option.value === defaultModelKey)
         ? [
-            ...buildAsrModelDropdownOptions({
-              slot: 'batch',
-              snapshot: catalog,
-              selectedModelId: defaultModelKey,
-              modelConfig: config,
-              t: (key, options) => t(key, options),
-            }).filter((option) => option.value === defaultModelKey),
-            ...rawBaseOptions,
+            ...remapFoldedOnlineKey(
+              buildAsrModelDropdownOptions({
+                slot: 'batch',
+                snapshot: catalog,
+                selectedModelId: defaultModelKey,
+                modelConfig: config,
+                t: (key, options) => t(key, options),
+              }),
+              defaultModelKey
+            ).filter((option) => option.value === defaultModelKey),
+            ...alignedRawOptions,
           ]
-        : rawBaseOptions;
+        : alignedRawOptions;
 
     return baseOptions.map((option) => {
       const isDefault = option.value === defaultModelKey;
@@ -213,6 +235,9 @@ export function RetranscribeModal({
     userTouchedRef.current = true;
     setSelectedModelKey(nextKey);
     const nextCaps = getRetranscribeModelCapabilities(config, nextKey, catalog);
+    if (!nextCaps.isOnline && catalog) {
+      asrConfigService.buildModelSelectionPatch(config, 'batch', nextKey, catalog);
+    }
     if (nextCaps.isLlamaCpp) {
       setLanguage('auto');
       setEnableItn(false);
@@ -221,8 +246,11 @@ export function RetranscribeModal({
       setLanguage((prev) => coerceLanguage(nextCaps.languageCapability, prev));
       if (!nextCaps.supportsSpeakerDiarization) {
         setEnableSpeakerDiarization(false);
-      } else if (!speakerDiarizationTouchedRef.current) {
-        setEnableSpeakerDiarization(resolveDefaultSpeakerDiarization(config, nextCaps));
+      } else {
+        setEnableSpeakerDiarization(
+          userSpeakerDiarizationChoiceRef.current ??
+            resolveDefaultSpeakerDiarization(config, nextCaps)
+        );
       }
     }
   };
@@ -465,7 +493,7 @@ export function RetranscribeModal({
                       checked={enableSpeakerDiarization}
                       onChange={(checked) => {
                         userTouchedRef.current = true;
-                        speakerDiarizationTouchedRef.current = true;
+                        userSpeakerDiarizationChoiceRef.current = checked;
                         setEnableSpeakerDiarization(checked);
                       }}
                     />

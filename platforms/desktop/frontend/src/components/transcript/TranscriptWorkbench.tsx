@@ -16,12 +16,6 @@ import { historyService, isHistoryItemRetranscribable } from '../../services/his
 import { resyncMediaServerSubtitles } from '../../services/mediaServer/mediaServerService';
 import type { RetranscribeOptions } from '../../services/retranscribeConfig';
 import {
-  RetranscribeAudioMissingError,
-  RetranscribeCancelledError,
-  RetranscribeConflictError,
-  retranscribeService,
-} from '../../services/retranscribeService';
-import {
   selectIsDocumentEditorLocked,
   useDocumentMutationLockStore,
 } from '../../services/task/documentMutationCoordinator';
@@ -109,11 +103,7 @@ export function TranscriptWorkbench({
   const [isRenameModalOpen, setIsRenameModalOpen] = useState(false);
   const [isRetranscribeModalOpen, setIsRetranscribeModalOpen] = useState(false);
   const [verifiedAudioHistoryId, setVerifiedAudioHistoryId] = useState<string | null>(null);
-  const [retranscribeNotice, setRetranscribeNotice] = useState<
-    { kind: 'committed' } | { kind: 'unchanged' } | { kind: 'conflict' } | null
-  >(null);
-  const retranscribeAbortMapRef = useRef<Map<string, AbortController>>(new Map());
-  const activeSourceHistoryIdRef = useRef<string | null>(null);
+  const [dismissedOutcomeSeq, setDismissedOutcomeSeq] = useState<number | null>(null);
 
   // Store state
   const segments = useTranscriptSessionStore((state) => state.segments);
@@ -122,7 +112,6 @@ export function TranscriptWorkbench({
   const storeTitle = useTranscriptSessionStore((state) => state.title);
   const storeIcon = useTranscriptSessionStore((state) => state.icon);
   const sourceHistoryId = useTranscriptSessionStore((state) => state.sourceHistoryId);
-  activeSourceHistoryIdRef.current = sourceHistoryId;
   const isRecording = useTranscriptRuntimeStore((state) => state.isRecording);
   const recordingSessionId = useTranscriptStore((state) => state.recordingSessionId);
   const setTitle = useTranscriptSessionStore((state) => state.setTitle);
@@ -137,7 +126,20 @@ export function TranscriptWorkbench({
   const retranscribeState = useTranscriptSidecarStore((state) => state.llmStates[sidecarKey]);
   const isRetranscribing = Boolean(retranscribeState?.isRetranscribing);
   const retranscribeProgress = retranscribeState?.retranscribeProgress ?? 0;
-  const updateLlmState = useTranscriptSidecarStore((state) => state.updateLlmState);
+  const isRetranscribeQueued = useRetranscribeQueueStore((state) =>
+    Boolean(sourceHistoryId && state.pending.some((item) => item.historyId === sourceHistoryId))
+  );
+  const retranscribeOutcome = useRetranscribeQueueStore((state) =>
+    sourceHistoryId ? state.lastOutcomeByHistoryId[sourceHistoryId] : undefined
+  );
+  const retranscribeNotice =
+    retranscribeOutcome &&
+    retranscribeOutcome.seq !== dismissedOutcomeSeq &&
+    (retranscribeOutcome.kind === 'committed' ||
+      retranscribeOutcome.kind === 'unchanged' ||
+      retranscribeOutcome.kind === 'conflict')
+      ? retranscribeOutcome
+      : null;
   const embyContext = useEmbyHistoryStore((state) =>
     sourceHistoryId ? state.getContext(sourceHistoryId) : undefined
   );
@@ -255,7 +257,7 @@ export function TranscriptWorkbench({
   );
 
   useEffect(() => {
-    setRetranscribeNotice(null);
+    setDismissedOutcomeSeq(null);
     if (!isCandidateRetranscribable || !sourceHistoryId) {
       setVerifiedAudioHistoryId(null);
       return;
@@ -285,86 +287,33 @@ export function TranscriptWorkbench({
   const showRetranscribeButton =
     isCandidateRetranscribable && verifiedAudioHistoryId === sourceHistoryId;
 
-  const handleConfirmRetranscribe = async (
+  const handleConfirmRetranscribe = (
     options: RetranscribeOptions,
     catalog: ModelCatalogSnapshot | null
   ) => {
-    if (!sourceHistoryId || isRetranscribing) {
+    if (!sourceHistoryId || isRetranscribing || isRetranscribeQueued) {
       return;
     }
     setIsRetranscribeModalOpen(false);
-    setRetranscribeNotice(null);
-
-    const targetHistoryId = sourceHistoryId;
-    const controller = new AbortController();
-    retranscribeAbortMapRef.current.set(targetHistoryId, controller);
-    const targetSidecarKey = sidecarKey;
-    updateLlmState(
-      { isRetranscribing: true, retranscribeProgress: 0, retranscribeInstanceId: null },
-      targetSidecarKey
-    );
-
-    try {
-      const result = await retranscribeService.retranscribeCurrentRecord({
-        sessionId: boundSessionId,
-        historyId: targetHistoryId,
-        retranscribeOptions: options,
+    setDismissedOutcomeSeq(null);
+    useRetranscribeQueueStore.getState().clearOutcome(sourceHistoryId);
+    useRetranscribeQueueStore
+      .getState()
+      .enqueueBatch(
+        [{ historyId: sourceHistoryId, title: displayTitle }],
+        options,
         catalog,
-        signal: controller.signal,
-        onProgress: (progress) => {
-          updateLlmState({ retranscribeProgress: progress }, targetSidecarKey);
-        },
-        onInstanceId: (instanceId) => {
-          updateLlmState({ retranscribeInstanceId: instanceId }, targetSidecarKey);
-        },
-      });
-      if (!isMountedRef.current || activeSourceHistoryIdRef.current !== targetHistoryId) return;
-      setRetranscribeNotice(
-        result.status === 'committed' ? { kind: 'committed' } : { kind: 'unchanged' }
+        0,
+        undefined,
+        { showErrorDialog: true }
       );
-    } catch (error) {
-      if (error instanceof RetranscribeCancelledError) {
-        return;
-      }
-      if (error instanceof RetranscribeAudioMissingError) {
-        if (activeSourceHistoryIdRef.current === targetHistoryId) {
-          setVerifiedAudioHistoryId(null);
-        }
-        useHistoryStore.getState().setItemAudioStatus(targetHistoryId, 'missing');
-      } else if (error instanceof RetranscribeConflictError) {
-        if (isMountedRef.current && activeSourceHistoryIdRef.current === targetHistoryId) {
-          setRetranscribeNotice({ kind: 'conflict' });
-        }
-        return;
-      }
-      await useDialogStore.getState().showError({
-        code: 'polish.retranscribe_failed',
-        messageKey: 'errors.polish.retranscribe_failed',
-        cause: error,
-      });
-    } finally {
-      if (retranscribeAbortMapRef.current.get(targetHistoryId) === controller) {
-        retranscribeAbortMapRef.current.delete(targetHistoryId);
-      }
-      updateLlmState(
-        { isRetranscribing: false, retranscribeProgress: 0, retranscribeInstanceId: null },
-        targetSidecarKey
-      );
-    }
   };
 
   const handleCancelRetranscribe = () => {
-    const controller = sourceHistoryId
-      ? retranscribeAbortMapRef.current.get(sourceHistoryId)
-      : undefined;
-    if (controller) {
-      controller.abort();
+    if (!sourceHistoryId) {
       return;
     }
-    const queueState = useRetranscribeQueueStore.getState();
-    if (sourceHistoryId && queueState.activeJob?.historyId === sourceHistoryId) {
-      queueState.cancelCurrent();
-    }
+    useRetranscribeQueueStore.getState().cancelByHistoryId(sourceHistoryId);
   };
 
   const historyDefaultIconType =
@@ -524,8 +473,8 @@ export function TranscriptWorkbench({
                 tooltipPos="bottom"
               />
             )}
-            {(showRetranscribeButton || isRetranscribing) &&
-              (isRetranscribing ? (
+            {(showRetranscribeButton || isRetranscribing || isRetranscribeQueued) &&
+              (isRetranscribing || isRetranscribeQueued ? (
                 <div
                   className="projects-detail-header-action"
                   style={{
@@ -540,10 +489,12 @@ export function TranscriptWorkbench({
                   }}
                 >
                   <span>
-                    {t('retranscribe.progress_short', {
-                      percent: Math.floor(retranscribeProgress),
-                      defaultValue: `Re-transcribing ${Math.floor(retranscribeProgress)}%`,
-                    })}
+                    {isRetranscribing
+                      ? t('retranscribe.progress_short', {
+                          percent: Math.floor(retranscribeProgress),
+                          defaultValue: `Re-transcribing ${Math.floor(retranscribeProgress)}%`,
+                        })
+                      : t('retranscribe.queued_short', { defaultValue: 'Queued' })}
                   </span>
                   <IconButton
                     tier="ghost"
@@ -628,7 +579,10 @@ export function TranscriptWorkbench({
                 size="sm"
                 onClick={() => {
                   setIsVersionPanelOpen(true);
-                  setRetranscribeNotice(null);
+                  setDismissedOutcomeSeq(retranscribeNotice.seq);
+                  if (sourceHistoryId) {
+                    useRetranscribeQueueStore.getState().clearOutcome(sourceHistoryId);
+                  }
                 }}
               >
                 {t('retranscribe.view_versions', { defaultValue: 'View versions / Undo' })}
@@ -638,7 +592,12 @@ export function TranscriptWorkbench({
               tier="ghost"
               size="sm"
               icon={<X size={14} />}
-              onClick={() => setRetranscribeNotice(null)}
+              onClick={() => {
+                setDismissedOutcomeSeq(retranscribeNotice.seq);
+                if (sourceHistoryId) {
+                  useRetranscribeQueueStore.getState().clearOutcome(sourceHistoryId);
+                }
+              }}
               aria-label={t('common.close', { defaultValue: 'Close' })}
             />
           </div>

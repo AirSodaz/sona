@@ -2,7 +2,7 @@ import type { AppConfig, AsrModelSelection, OnlineAsrProviderId } from '../types
 import type { ModelCatalogSnapshot, ModelInfo } from '../types/modelCatalog';
 import { resolveActiveAsrModelId } from '../utils/asrModelOptions';
 import { coerceLanguage, type LanguageCapable } from '../utils/languages';
-import { getScenarioLanguage } from '../utils/scenarioModels';
+import { getScenarioLanguage, scenarioModelFieldKey } from '../utils/scenarioModels';
 import { asrConfigService } from './asrConfigService';
 import { PRESET_MODELS_MAP } from './modelService';
 import {
@@ -173,33 +173,13 @@ export function resolveDefaultRetranscribeOptions(
 
 /**
  * Builds an in-memory cloned AppConfig with the chosen batch model applied.
- * Never mutates `baseConfig` or writes back to persisted settings.
+ * Pure: never mutates `baseConfig`, writes persisted settings, or dispatches downloads.
  */
 export function buildRetranscribeConfigOverride(
   baseConfig: AppConfig,
   modelSelectionKey: string,
   catalog: ModelCatalogSnapshot | null
 ): AppConfig {
-  if (!modelSelectionKey.trim()) {
-    return baseConfig;
-  }
-
-  if (catalog) {
-    const patch = asrConfigService.buildModelSelectionPatch(
-      baseConfig,
-      'batch',
-      modelSelectionKey,
-      catalog
-    );
-    if (Object.keys(patch).length > 0) {
-      return {
-        ...baseConfig,
-        ...patch,
-        asr: patch.asr ?? baseConfig.asr,
-      };
-    }
-  }
-
   const selection = resolveRetranscribeModelSelection(modelSelectionKey, catalog);
   if (!selection) {
     return baseConfig;
@@ -223,9 +203,26 @@ export function buildRetranscribeConfigOverride(
     modelId: selection.modelId,
     modelPath: selection.modelPath,
   });
+
+  const dependencyUpdates: Partial<AppConfig> = {};
+  const dependencies =
+    selection.modelId && catalog?.dependencyRequestsByModelId
+      ? (catalog.dependencyRequestsByModelId[selection.modelId] ?? [])
+      : [];
+  for (const dependency of dependencies) {
+    if (!dependency.isInstalled) {
+      continue;
+    }
+    const batchKey = scenarioModelFieldKey(dependency.configKey, 'batch');
+    if (!baseConfig[batchKey]) {
+      dependencyUpdates[batchKey] = dependency.installPath;
+    }
+  }
+
   return {
     ...baseConfig,
     ...patch,
+    ...dependencyUpdates,
     asr: patch.asr ?? baseConfig.asr,
   };
 }

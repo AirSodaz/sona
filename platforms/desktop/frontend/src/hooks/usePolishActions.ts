@@ -1,13 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useBoundSessionId } from '../contexts/TranscriptSessionContext';
 import { getFeatureLlmConfig, isLlmConfigComplete } from '../services/llm/configUtils';
 import { polishService } from '../services/polishService';
 import { useDialogStore } from '../stores/dialogStore';
 import { useEffectiveConfigStore } from '../stores/effectiveConfigStore';
+import { useHistoryStore } from '../stores/historyStore';
 import { setSegmentsForSession } from '../stores/transcriptCoordinator';
 import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import { resolveSidecarKey } from '../stores/transcriptSidecarState';
 import { useTranscriptSidecarStore } from '../stores/transcriptSidecarStore';
+import { useTranscriptStore } from '../stores/transcriptStore';
 import type { TranscriptSegment } from '../types/transcript';
 
 export function usePolishActions() {
@@ -41,6 +43,38 @@ export function usePolishActions() {
   const setRedoSegments = (next: TranscriptSegment[] | null) => {
     setRedoBySession((prev) => ({ ...prev, [boundSessionId]: next }));
   };
+
+  useEffect(() => {
+    const addListener = useHistoryStore.getState().addTranscriptUpdateListener;
+    if (typeof addListener !== 'function') {
+      return;
+    }
+    return addListener((updatedHistoryId) => {
+      const sessions = useTranscriptStore.getState().sessions;
+      const affectedSessionIds = new Set<string>();
+      for (const [sessionId, session] of Object.entries(sessions)) {
+        if (sessionId === updatedHistoryId || session.sourceHistoryId === updatedHistoryId) {
+          affectedSessionIds.add(sessionId);
+        }
+      }
+      if (affectedSessionIds.size === 0) {
+        return;
+      }
+      const clearAffected = (prev: Record<string, TranscriptSegment[] | null | undefined>) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const id of affectedSessionIds) {
+          if (id in next && next[id] != null) {
+            next[id] = null;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      };
+      setUndoBySession(clearAffected);
+      setRedoBySession(clearAffected);
+    });
+  }, []);
 
   const handleStartPolish = async (onPreStart?: () => void) => {
     if (isPolishing) return;

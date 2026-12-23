@@ -3860,6 +3860,8 @@
     "queue_progress_single": "正在重新轉錄「{{title}}」（{{percent}}%）",
     "queue_summary": "重新轉錄完成：成功 {{completed}} 筆 · 略過 {{skipped}} 筆 · 失敗 {{failed}} 筆",
     "queue_summary_unchanged": "無變化 {{count}} 筆",
+    "queue_summary_conflicts": "衝突 {{count}} 筆",
+    "queued_short": "排隊中",
     "queue_summary_cancelled": "已取消"
   }
 }

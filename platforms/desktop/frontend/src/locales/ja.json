@@ -3860,6 +3860,8 @@
     "queue_progress_single": "「{{title}}」を再文字起こし中（{{percent}}%）",
     "queue_summary": "再文字起こし完了：完了 {{completed}} 件 · スキップ {{skipped}} 件 · 失敗 {{failed}} 件",
     "queue_summary_unchanged": "変更なし {{count}} 件",
+    "queue_summary_conflicts": "競合 {{count}} 件",
+    "queued_short": "待機中",
     "queue_summary_cancelled": "キャンセル済み"
   }
 }

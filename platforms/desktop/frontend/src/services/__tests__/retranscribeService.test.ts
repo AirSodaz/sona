@@ -479,4 +479,41 @@ describe('RetranscribeService', () => {
     ).rejects.toBeInstanceOf(RetranscribeCancelledError);
     expect(transcriptionService.transcribeFile).not.toHaveBeenCalled();
   });
+
+  it('does not dispatch dependency downloads when checking selection configuration', () => {
+    const downloadSpy = vi.fn();
+    document.addEventListener('download-background-model', downloadSpy);
+    try {
+      const catalog = {
+        models: [
+          {
+            id: 'sensevoice-small',
+            name: 'SenseVoice Small',
+            engine: 'sherpa-onnx',
+            type: 'sensevoice',
+            languages: ['zh'],
+            languageMode: 'selectable',
+            isInstalled: true,
+            installPath: 'C:/models/asr.onnx',
+          },
+        ],
+        selectionOptions: { streaming: [], batch: [] },
+        modelPathById: { 'sensevoice-small': 'C:/models/asr.onnx' },
+        modelIdByNormalizedPath: {},
+        pathMatchTokens: [],
+        dependencyRequestsByModelId: {
+          'sensevoice-small': [
+            { modelId: 'fsmn-vad', configKey: 'vad', isInstalled: false, installPath: '' },
+          ],
+        },
+      } as never;
+
+      expect(
+        isRetranscribeSelectionConfigured(mockEffectiveConfig as never, 'sensevoice-small', catalog)
+      ).toBe(true);
+      expect(downloadSpy).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('download-background-model', downloadSpy);
+    }
+  });
 });

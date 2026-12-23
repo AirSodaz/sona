@@ -78,22 +78,27 @@ vi.mock('../../services/projectService', () => ({
   },
 }));
 
-vi.mock('../../services/historyService', () => ({
-  historyService: {
-    getAll: vi.fn().mockResolvedValue([]),
-    loadTranscript: vi.fn().mockResolvedValue([]),
-    getAudioUrl: vi.fn().mockResolvedValue('asset:///audio.wav'),
-    updateTranscript: vi.fn().mockResolvedValue(undefined),
-    commitTranscriptEdit: vi.fn().mockResolvedValue({ status: 'unchanged' }),
-    updateItemMeta: vi.fn().mockResolvedValue(undefined),
-    updateProjectAssignments: vi.fn().mockResolvedValue(undefined),
-    deleteRecording: vi.fn().mockResolvedValue(undefined),
-    deleteRecordings: vi.fn().mockResolvedValue(undefined),
-    restoreRecordings: vi.fn().mockResolvedValue(undefined),
-    purgeRecordings: vi.fn().mockResolvedValue(undefined),
-    openHistoryFolder: vi.fn().mockResolvedValue(undefined),
-  },
-}));
+vi.mock('../../services/historyService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/historyService')>();
+  return {
+    ...actual,
+    historyService: {
+      ...actual.historyService,
+      getAll: vi.fn().mockResolvedValue([]),
+      loadTranscript: vi.fn().mockResolvedValue([]),
+      getAudioUrl: vi.fn().mockResolvedValue('asset:///audio.wav'),
+      updateTranscript: vi.fn().mockResolvedValue(undefined),
+      commitTranscriptEdit: vi.fn().mockResolvedValue({ status: 'unchanged' }),
+      updateItemMeta: vi.fn().mockResolvedValue(undefined),
+      updateProjectAssignments: vi.fn().mockResolvedValue(undefined),
+      deleteRecording: vi.fn().mockResolvedValue(undefined),
+      deleteRecordings: vi.fn().mockResolvedValue(undefined),
+      restoreRecordings: vi.fn().mockResolvedValue(undefined),
+      purgeRecordings: vi.fn().mockResolvedValue(undefined),
+      openHistoryFolder: vi.fn().mockResolvedValue(undefined),
+    },
+  };
+});
 
 vi.mock('../../services/aiRenameService', () => {
   aiRenameModuleState.loadCount += 1;

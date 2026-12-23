@@ -3860,6 +3860,8 @@
     "queue_progress_single": "Re-transcribing \"{{title}}\" ({{percent}}%)",
     "queue_summary": "Re-transcribed: {{completed}} completed · {{skipped}} skipped · {{failed}} failed",
     "queue_summary_unchanged": "{{count}} unchanged",
+    "queue_summary_conflicts": "{{count}} conflicts",
+    "queued_short": "Queued",
     "queue_summary_cancelled": "Cancelled"
   }
 }

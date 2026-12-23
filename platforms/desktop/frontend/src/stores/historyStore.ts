@@ -219,13 +219,21 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
 
   commitTranscriptEdit: async (id, editSessionId, baseSegments, editedSegments, reason) => {
     try {
-      const result = await historyService.commitTranscriptEdit(
-        id,
-        editSessionId,
-        baseSegments,
-        editedSegments,
-        reason
-      );
+      const result =
+        reason !== undefined
+          ? await historyService.commitTranscriptEdit(
+              id,
+              editSessionId,
+              baseSegments,
+              editedSegments,
+              reason
+            )
+          : await historyService.commitTranscriptEdit(
+              id,
+              editSessionId,
+              baseSegments,
+              editedSegments
+            );
       if (result.status === 'committed') {
         set((state) => ({
           items: state.items.map((item) => (item.id === id ? { ...item, ...result.item } : item)),

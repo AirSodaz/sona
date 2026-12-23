@@ -1223,9 +1223,17 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
                       t('retranscribe.queue_summary', {
                         completed: retranscribeSummary.completed,
                         skipped: retranscribeSummary.skipped,
-                        failed: retranscribeSummary.failed + retranscribeSummary.conflicts,
-                        defaultValue: `Re-transcribed: ${retranscribeSummary.completed} completed · ${retranscribeSummary.skipped} skipped · ${retranscribeSummary.failed + retranscribeSummary.conflicts} failed`,
+                        failed: retranscribeSummary.failed,
+                        defaultValue: `Re-transcribed: ${retranscribeSummary.completed} completed · ${retranscribeSummary.skipped} skipped · ${retranscribeSummary.failed} failed`,
                       }),
+                      ...(retranscribeSummary.conflicts > 0
+                        ? [
+                            t('retranscribe.queue_summary_conflicts', {
+                              count: retranscribeSummary.conflicts,
+                              defaultValue: `${retranscribeSummary.conflicts} conflicts`,
+                            }),
+                          ]
+                        : []),
                       ...(retranscribeSummary.unchanged > 0
                         ? [
                             t('retranscribe.queue_summary_unchanged', {

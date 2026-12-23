@@ -11,6 +11,7 @@ import type { TranscriptSegment } from '../types/transcript';
 import type { TranscriptSnapshotMetadata } from '../types/transcriptSnapshot';
 import { logger } from '../utils/logger';
 import { getScenarioLanguage } from '../utils/scenarioModels';
+import { normalizeTranscriptSegments } from '../utils/transcriptTiming';
 import { isAsrRequestConfigured, resolveAsrTranscriptionRequest } from './asrConfigService';
 import { historyService, isHistoryItemRetranscribable } from './historyService';
 import { modelService } from './modelService';
@@ -252,10 +253,13 @@ export class RetranscribeService {
         return { status: 'unchanged', historyId };
       }
 
-      this.ports.setSegmentsForHistory(historyId, segments);
-      getAutoSaveLifecycleHooks()?.rebaseline(historyId, segments);
+      const normalizedSegments = normalizeTranscriptSegments(segments).sort(
+        (a, b) => a.start - b.start
+      );
+      this.ports.setSegmentsForHistory(historyId, normalizedSegments);
+      getAutoSaveLifecycleHooks()?.rebaseline(historyId, normalizedSegments);
       for (const listener of historyStore.transcriptUpdateListeners ?? []) {
-        listener(historyId, segments);
+        listener(historyId, normalizedSegments);
       }
 
       logger.info(

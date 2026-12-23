@@ -3860,6 +3860,8 @@
     "queue_progress_single": "正在重新转录“{{title}}”（{{percent}}%）",
     "queue_summary": "重新转录完成：成功 {{completed}} 条 · 跳过 {{skipped}} 条 · 失败 {{failed}} 条",
     "queue_summary_unchanged": "无变化 {{count}} 条",
+    "queue_summary_conflicts": "冲突 {{count}} 条",
+    "queued_short": "排队中",
     "queue_summary_cancelled": "已取消"
   }
 }

@@ -3860,6 +3860,8 @@
     "queue_progress_single": "\"{{title}}\" 다시 전사 중 ({{percent}}%)",
     "queue_summary": "다시 전사 완료: 완료 {{completed}}개 · 건너뜀 {{skipped}}개 · 실패 {{failed}}개",
     "queue_summary_unchanged": "변경 없음 {{count}}개",
+    "queue_summary_conflicts": "충돌 {{count}}개",
+    "queued_short": "대기 중",
     "queue_summary_cancelled": "취소됨"
   }
 }
