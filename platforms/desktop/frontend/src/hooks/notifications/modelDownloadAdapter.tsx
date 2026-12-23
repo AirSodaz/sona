@@ -1,8 +1,5 @@
 import { CheckIcon, DownloadIcon } from '../../components/Icons';
-import {
-  isActiveModelDownloadStatus,
-  type ModelDownloadItem,
-} from '../../stores/modelDownloadStore';
+import type { ModelDownloadItem } from '../../stores/modelDownloadStore';
 import type {
   NotificationAction,
   NotificationEntry,
@@ -48,7 +45,7 @@ export function adaptModelDownloadsEntries(
   for (const item of Object.values(downloads)) {
     const isQueued = item.status === 'queued';
     const isDownloading = item.status === 'downloading';
-    const isActive = isActiveModelDownloadStatus(item.status);
+    const isActive = isQueued || isDownloading;
     const isSuccess = item.status === 'completed';
     const isFailed = item.status === 'failed';
     const isCancelled = item.status === 'cancelled';
