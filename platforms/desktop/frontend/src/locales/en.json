@@ -3857,6 +3857,9 @@
     "unchanged_notice": "Re-transcription result matches the current transcript.",
     "view_versions": "View versions / Undo",
     "queue_progress": "Re-transcribing \"{{title}}\" ({{percent}}%) · {{remaining}} queued",
-    "queue_summary": "Re-transcribed: {{completed}} completed · {{skipped}} skipped · {{failed}} failed"
+    "queue_progress_single": "Re-transcribing \"{{title}}\" ({{percent}}%)",
+    "queue_summary": "Re-transcribed: {{completed}} completed · {{skipped}} skipped · {{failed}} failed",
+    "queue_summary_unchanged": "{{count}} unchanged",
+    "queue_summary_cancelled": "Cancelled"
   }
 }

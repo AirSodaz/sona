@@ -172,6 +172,10 @@ export class RetranscribeService {
         (fallbackSession.sourceHistoryId === historyId ? fallbackSession.segments : []);
       const baseSegments = await resolveLatestSegmentsForTarget(target, fallbackSegments);
 
+      if (options.signal?.aborted) {
+        throw new RetranscribeCancelledError();
+      }
+
       let activeInstanceId: string | null = null;
       const handleAbort = () => {
         if (activeInstanceId) {

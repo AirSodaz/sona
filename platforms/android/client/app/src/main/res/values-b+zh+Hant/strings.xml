@@ -1012,6 +1012,11 @@
     <plurals name="retranscribe_target_summary">
         <item quantity="other">將 %1$d 筆錄音加入佇列（略過 %2$d 筆無音訊或不可用記錄）。</item>
     </plurals>
+    <plurals name="retranscribe_target_summary_no_skip">
+        <item quantity="other">將 %1$d 筆錄音加入佇列。</item>
+    </plurals>
+    <string name="retranscribe_show_all_languages">展開全部 %1$d 種語言</string>
+    <string name="retranscribe_show_fewer_languages">收合語言清單</string>
     <string name="llm_summary_write">手寫摘要</string>
     <string name="llm_summary_conflict">已儲存的摘要有變更，本次未寫入。請核對最新內容後再儲存。</string>
     <string name="speaker_review">複核說話者</string>

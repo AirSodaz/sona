@@ -3857,6 +3857,9 @@
     "unchanged_notice": "再文字起こしの結果は現在の文字起こしと同じです。",
     "view_versions": "バージョン履歴 / 元に戻す",
     "queue_progress": "「{{title}}」を再文字起こし中（{{percent}}%）· 残り {{remaining}} 件",
-    "queue_summary": "再文字起こし完了：完了 {{completed}} 件 · スキップ {{skipped}} 件 · 失敗 {{failed}} 件"
+    "queue_progress_single": "「{{title}}」を再文字起こし中（{{percent}}%）",
+    "queue_summary": "再文字起こし完了：完了 {{completed}} 件 · スキップ {{skipped}} 件 · 失敗 {{failed}} 件",
+    "queue_summary_unchanged": "変更なし {{count}} 件",
+    "queue_summary_cancelled": "キャンセル済み"
   }
 }

@@ -170,6 +170,45 @@ class AudioImportTest {
     }
 
     @Test
+    fun `retranscription model options preserve explicit model id when only one non-default model is added`() {
+        val provider = OnlineAsrProviderDescriptor(
+            id = "deepgram",
+            profileId = "deepgram",
+            supportsStreaming = false,
+            supportsBatch = true,
+            models = listOf(
+                OnlineAsrSupportedModel(
+                    id = "nova-2",
+                    name = "Nova 2",
+                    supportedModes = setOf(AsrMode.BATCH),
+                    isDefault = true,
+                ),
+                OnlineAsrSupportedModel(
+                    id = "nova-3",
+                    name = "Nova 3",
+                    supportedModes = setOf(AsrMode.BATCH),
+                    isDefault = false,
+                ),
+            ),
+        )
+        val options = buildRetranscriptionModelOptions(
+            settings = RecognitionSettings(
+                batchSelection = AsrModelSelection.Online("deepgram", "nova-3"),
+            ),
+            credentials = BatchCredentialConfiguration(
+                configuredProviderIds = setOf("deepgram"),
+            ),
+            providers = listOf(provider),
+            configsByProvider = mapOf(
+                "deepgram" to OnlineAsrProviderConfig(addedModels = listOf("nova-3")),
+            ),
+        )
+        val single = options.single()
+        assertEquals("online::deepgram::nova-3", single.key)
+        assertEquals(AudioImportEngine.Online("deepgram", "nova-3"), single.engine)
+    }
+
+    @Test
     fun `local import sends normalized wav through batch transcription`() = runTest {
         val fixture = Fixture()
         fixture.localResult = listOf(segment("local"))

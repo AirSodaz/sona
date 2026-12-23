@@ -128,4 +128,57 @@ describe('useRetranscribeQueueStore', () => {
       failed: 0,
     });
   });
+
+  it('does not mark the whole batch summary cancelled when cancelCurrent skips one item and remaining items finish', async () => {
+    let firstSignal: AbortSignal | undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      vi.spyOn(retranscribeService, 'retranscribeCurrentRecord').mockImplementation(
+        async (opts) => {
+          const historyId = opts && typeof opts === 'object' ? opts.historyId : undefined;
+          if (historyId === 'a') {
+            firstSignal = opts && typeof opts === 'object' ? opts.signal : undefined;
+            resolve();
+            await new Promise<void>((_, reject) => {
+              firstSignal?.addEventListener('abort', () =>
+                reject(new RetranscribeCancelledError())
+              );
+            });
+            throw new RetranscribeCancelledError();
+          }
+          return {
+            status: 'committed',
+            historyId: historyId || 'b',
+            snapshot: {
+              id: 'snap-b',
+              historyId: historyId || 'b',
+              reason: 'retranscribe',
+              createdAt: 2,
+              segmentCount: 1,
+            },
+          };
+        }
+      );
+    });
+
+    useRetranscribeQueueStore.getState().enqueueBatch(
+      [
+        { historyId: 'a', title: 'A' },
+        { historyId: 'b', title: 'B' },
+      ],
+      defaultOptions,
+      null
+    );
+    await firstStarted;
+
+    useRetranscribeQueueStore.getState().cancelCurrent();
+    await vi.waitFor(() => {
+      expect(useRetranscribeQueueStore.getState().isRunning).toBe(false);
+    });
+
+    expect(useRetranscribeQueueStore.getState().lastSummary).toMatchObject({
+      cancelled: false,
+      completed: 1,
+      failed: 0,
+    });
+  });
 });

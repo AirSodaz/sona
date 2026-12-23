@@ -1033,6 +1033,12 @@
         <item quantity="one">Queue %1$d recording (%2$d skipped without audio or ineligible).</item>
         <item quantity="other">Queue %1$d recordings (%2$d skipped without audio or ineligible).</item>
     </plurals>
+    <plurals name="retranscribe_target_summary_no_skip">
+        <item quantity="one">Queue %1$d recording.</item>
+        <item quantity="other">Queue %1$d recordings.</item>
+    </plurals>
+    <string name="retranscribe_show_all_languages">Show all %1$d languages</string>
+    <string name="retranscribe_show_fewer_languages">Show fewer languages</string>
     <string name="llm_summary_write">Write a summary</string>
     <string name="llm_summary_conflict">The saved summary changed. Your changes were not applied. Review the latest version before saving again.</string>
     <string name="speaker_review">Review speakers</string>

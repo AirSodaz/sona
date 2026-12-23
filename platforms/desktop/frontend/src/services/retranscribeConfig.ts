@@ -134,6 +134,24 @@ export function getRetranscribeModelCapabilities(
   };
 }
 
+export function resolveDefaultSpeakerDiarization(
+  config: AppConfig,
+  capabilities: RetranscribeModelCapabilities
+): boolean {
+  if (!capabilities.supportsSpeakerDiarization) {
+    return false;
+  }
+  if (capabilities.isOnline && capabilities.providerId) {
+    const def = getOnlineAsrProviderDefinition(capabilities.providerId);
+    const providerConfig = getOnlineProviderConfig(config.asr?.providers, capabilities.providerId);
+    return (
+      (providerConfig?.speakerDiarization as boolean | undefined) ??
+      def?.defaultConfig?.speakerDiarization !== false
+    );
+  }
+  return Boolean(config.batchSpeakerDiarizationEnabled);
+}
+
 export function resolveDefaultRetranscribeOptions(
   config: AppConfig,
   catalog: ModelCatalogSnapshot | null
@@ -145,27 +163,11 @@ export function resolveDefaultRetranscribeOptions(
     ? 'auto'
     : coerceLanguage(capabilities.languageCapability, configuredLanguage);
 
-  let enableSpeakerDiarization = false;
-  if (capabilities.supportsSpeakerDiarization) {
-    if (capabilities.isOnline && capabilities.providerId) {
-      const def = getOnlineAsrProviderDefinition(capabilities.providerId);
-      const providerConfig = getOnlineProviderConfig(
-        config.asr?.providers,
-        capabilities.providerId
-      );
-      enableSpeakerDiarization =
-        (providerConfig?.speakerDiarization as boolean | undefined) ??
-        def?.defaultConfig?.speakerDiarization !== false;
-    } else {
-      enableSpeakerDiarization = Boolean(config.batchSpeakerDiarizationEnabled);
-    }
-  }
-
   return {
     modelSelectionKey,
     language,
     enableItn: capabilities.supportsItn ? Boolean(config.enableITN) : false,
-    enableSpeakerDiarization,
+    enableSpeakerDiarization: resolveDefaultSpeakerDiarization(config, capabilities),
   };
 }
 

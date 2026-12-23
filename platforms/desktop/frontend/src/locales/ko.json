@@ -3857,6 +3857,9 @@
     "unchanged_notice": "다시 전사 결과가 현재 전사와 동일합니다.",
     "view_versions": "버전 보기 / 실행 취소",
     "queue_progress": "\"{{title}}\" 다시 전사 중 ({{percent}}%) · 대기 {{remaining}}개",
-    "queue_summary": "다시 전사 완료: 완료 {{completed}}개 · 건너뜀 {{skipped}}개 · 실패 {{failed}}개"
+    "queue_progress_single": "\"{{title}}\" 다시 전사 중 ({{percent}}%)",
+    "queue_summary": "다시 전사 완료: 완료 {{completed}}개 · 건너뜀 {{skipped}}개 · 실패 {{failed}}개",
+    "queue_summary_unchanged": "변경 없음 {{count}}개",
+    "queue_summary_cancelled": "취소됨"
   }
 }

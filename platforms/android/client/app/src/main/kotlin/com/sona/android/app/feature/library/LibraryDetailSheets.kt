@@ -105,7 +105,6 @@ internal fun DetailMoreActionsSheet(
     onReviewSpeakers: (() -> Unit)?,
     onPreviewReplacements: (() -> Unit)?,
     onRetranscribeCurrent: () -> Unit,
-    onCloudTranscribe: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }

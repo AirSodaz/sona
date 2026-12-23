@@ -122,7 +122,9 @@ async function drainQueue(): Promise<void> {
       } catch (error) {
         if (batchAccumulator) {
           if (error instanceof RetranscribeCancelledError) {
-            batchAccumulator.cancelled = true;
+            if (useRetranscribeQueueStore.getState().pending.length === 0) {
+              batchAccumulator.cancelled = true;
+            }
           } else if (error instanceof RetranscribeAudioMissingError) {
             batchAccumulator.skipped += 1;
           } else if (error instanceof RetranscribeConflictError) {

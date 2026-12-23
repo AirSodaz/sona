@@ -3857,6 +3857,9 @@
     "unchanged_notice": "重新轉錄結果與目前文稿一致。",
     "view_versions": "檢視版本 / 復原",
     "queue_progress": "正在重新轉錄「{{title}}」（{{percent}}%）· 剩餘 {{remaining}} 筆",
-    "queue_summary": "重新轉錄完成：成功 {{completed}} 筆 · 略過 {{skipped}} 筆 · 失敗 {{failed}} 筆"
+    "queue_progress_single": "正在重新轉錄「{{title}}」（{{percent}}%）",
+    "queue_summary": "重新轉錄完成：成功 {{completed}} 筆 · 略過 {{skipped}} 筆 · 失敗 {{failed}} 筆",
+    "queue_summary_unchanged": "無變化 {{count}} 筆",
+    "queue_summary_cancelled": "已取消"
   }
 }

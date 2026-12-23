@@ -1195,12 +1195,18 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
               {retranscribeActiveJob ? (
                 <>
                   <span>
-                    {t('retranscribe.queue_progress', {
-                      title: retranscribeActiveJob.title,
-                      percent: Math.floor(retranscribeQueueProgress),
-                      remaining: retranscribePendingCount,
-                      defaultValue: `Re-transcribing "${retranscribeActiveJob.title}" (${Math.floor(retranscribeQueueProgress)}%)${retranscribePendingCount > 0 ? ` · ${retranscribePendingCount} queued` : ''}`,
-                    })}
+                    {retranscribePendingCount > 0
+                      ? t('retranscribe.queue_progress', {
+                          title: retranscribeActiveJob.title,
+                          percent: Math.floor(retranscribeQueueProgress),
+                          remaining: retranscribePendingCount,
+                          defaultValue: `Re-transcribing "${retranscribeActiveJob.title}" (${Math.floor(retranscribeQueueProgress)}%) · ${retranscribePendingCount} queued`,
+                        })
+                      : t('retranscribe.queue_progress_single', {
+                          title: retranscribeActiveJob.title,
+                          percent: Math.floor(retranscribeQueueProgress),
+                          defaultValue: `Re-transcribing "${retranscribeActiveJob.title}" (${Math.floor(retranscribeQueueProgress)}%)`,
+                        })}
                   </span>
                   <button
                     type="button"
@@ -1213,12 +1219,29 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
               ) : retranscribeSummary ? (
                 <>
                   <span>
-                    {t('retranscribe.queue_summary', {
-                      completed: retranscribeSummary.completed,
-                      skipped: retranscribeSummary.skipped,
-                      failed: retranscribeSummary.failed + retranscribeSummary.conflicts,
-                      defaultValue: `Re-transcribed: ${retranscribeSummary.completed} completed · ${retranscribeSummary.skipped} skipped · ${retranscribeSummary.failed + retranscribeSummary.conflicts} failed`,
-                    })}
+                    {[
+                      t('retranscribe.queue_summary', {
+                        completed: retranscribeSummary.completed,
+                        skipped: retranscribeSummary.skipped,
+                        failed: retranscribeSummary.failed + retranscribeSummary.conflicts,
+                        defaultValue: `Re-transcribed: ${retranscribeSummary.completed} completed · ${retranscribeSummary.skipped} skipped · ${retranscribeSummary.failed + retranscribeSummary.conflicts} failed`,
+                      }),
+                      ...(retranscribeSummary.unchanged > 0
+                        ? [
+                            t('retranscribe.queue_summary_unchanged', {
+                              count: retranscribeSummary.unchanged,
+                              defaultValue: `${retranscribeSummary.unchanged} unchanged`,
+                            }),
+                          ]
+                        : []),
+                      ...(retranscribeSummary.cancelled
+                        ? [
+                            t('retranscribe.queue_summary_cancelled', {
+                              defaultValue: 'Cancelled',
+                            }),
+                          ]
+                        : []),
+                    ].join(' · ')}
                   </span>
                   <button
                     type="button"

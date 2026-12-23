@@ -3857,6 +3857,9 @@
     "unchanged_notice": "重新转录结果与当前文稿一致。",
     "view_versions": "查看版本 / 撤销",
     "queue_progress": "正在重新转录“{{title}}”（{{percent}}%）· 剩余 {{remaining}} 条",
-    "queue_summary": "重新转录完成：成功 {{completed}} 条 · 跳过 {{skipped}} 条 · 失败 {{failed}} 条"
+    "queue_progress_single": "正在重新转录“{{title}}”（{{percent}}%）",
+    "queue_summary": "重新转录完成：成功 {{completed}} 条 · 跳过 {{skipped}} 条 · 失败 {{failed}} 条",
+    "queue_summary_unchanged": "无变化 {{count}} 条",
+    "queue_summary_cancelled": "已取消"
   }
 }

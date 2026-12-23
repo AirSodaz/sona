@@ -505,7 +505,6 @@ internal fun LibraryDetailScreen(
             onReviewSpeakers = if (canApplyTranscriptChange && currentSegments.isNotEmpty()) { { onReviewSpeakers(null) } } else null,
             onPreviewReplacements = onPreviewReplacements.takeIf { canApplyTranscriptChange },
             onRetranscribeCurrent = { item?.let(onTranscribeWithCurrentEngine) },
-            onCloudTranscribe = { item?.let(onTranscribeWithCloud) },
             onDismiss = { moreActionsSheetVisible = false },
         )
     }

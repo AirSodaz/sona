@@ -103,9 +103,9 @@ fun buildRetranscriptionModelOptions(
                     defaultSelection.providerId == provider.id &&
                     (defaultSelection.modelId == model.id ||
                         (defaultSelection.modelId == null && model.isDefault))
-                val resolvedModelId = if (activeModels.size > 1) model.id else null
+                val resolvedModelId = model.id
                 options += RetranscriptionModelOption(
-                    key = if (resolvedModelId != null) "online::${provider.id}::$resolvedModelId" else "online::${provider.id}",
+                    key = "online::${provider.id}::$resolvedModelId",
                     engine = AudioImportEngine.Online(provider.id, resolvedModelId),
                     displayName = model.name,
                     providerLabel = provider.id,

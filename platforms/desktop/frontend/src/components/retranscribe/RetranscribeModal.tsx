@@ -8,6 +8,7 @@ import {
   isRetranscribeSelectionConfigured,
   type RetranscribeOptions,
   resolveDefaultRetranscribeOptions,
+  resolveDefaultSpeakerDiarization,
 } from '../../services/retranscribeConfig';
 import { useEffectiveConfigStore } from '../../stores/effectiveConfigStore';
 import type { ModelCatalogSnapshot } from '../../types/modelCatalog';
@@ -63,6 +64,7 @@ export function RetranscribeModal({
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
   const wasOpenRef = useRef<boolean>(false);
   const userTouchedRef = useRef<boolean>(false);
+  const speakerDiarizationTouchedRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!isOpen) {
@@ -86,6 +88,7 @@ export function RetranscribeModal({
     if (!isOpen) {
       wasOpenRef.current = false;
       userTouchedRef.current = false;
+      speakerDiarizationTouchedRef.current = false;
       return;
     }
     const defaults = resolveDefaultRetranscribeOptions(config, catalog);
@@ -117,13 +120,26 @@ export function RetranscribeModal({
     if (!catalog) {
       return [];
     }
-    const baseOptions = buildAsrModelDropdownOptions({
+    const rawBaseOptions = buildAsrModelDropdownOptions({
       slot: 'batch',
       snapshot: catalog,
       selectedModelId: selectedModelKey,
       modelConfig: config,
       t: (key, options) => t(key, options),
     });
+    const baseOptions =
+      defaultModelKey && !rawBaseOptions.some((option) => option.value === defaultModelKey)
+        ? [
+            ...buildAsrModelDropdownOptions({
+              slot: 'batch',
+              snapshot: catalog,
+              selectedModelId: defaultModelKey,
+              modelConfig: config,
+              t: (key, options) => t(key, options),
+            }).filter((option) => option.value === defaultModelKey),
+            ...rawBaseOptions,
+          ]
+        : rawBaseOptions;
 
     return baseOptions.map((option) => {
       const isDefault = option.value === defaultModelKey;
@@ -205,6 +221,8 @@ export function RetranscribeModal({
       setLanguage((prev) => coerceLanguage(nextCaps.languageCapability, prev));
       if (!nextCaps.supportsSpeakerDiarization) {
         setEnableSpeakerDiarization(false);
+      } else if (!speakerDiarizationTouchedRef.current) {
+        setEnableSpeakerDiarization(resolveDefaultSpeakerDiarization(config, nextCaps));
       }
     }
   };
@@ -447,6 +465,7 @@ export function RetranscribeModal({
                       checked={enableSpeakerDiarization}
                       onChange={(checked) => {
                         userTouchedRef.current = true;
+                        speakerDiarizationTouchedRef.current = true;
                         setEnableSpeakerDiarization(checked);
                       }}
                     />

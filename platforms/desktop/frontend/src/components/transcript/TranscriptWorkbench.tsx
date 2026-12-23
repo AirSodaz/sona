@@ -112,7 +112,8 @@ export function TranscriptWorkbench({
   const [retranscribeNotice, setRetranscribeNotice] = useState<
     { kind: 'committed' } | { kind: 'unchanged' } | { kind: 'conflict' } | null
   >(null);
-  const retranscribeAbortRef = useRef<AbortController | null>(null);
+  const retranscribeAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const activeSourceHistoryIdRef = useRef<string | null>(null);
 
   // Store state
   const segments = useTranscriptSessionStore((state) => state.segments);
@@ -121,6 +122,7 @@ export function TranscriptWorkbench({
   const storeTitle = useTranscriptSessionStore((state) => state.title);
   const storeIcon = useTranscriptSessionStore((state) => state.icon);
   const sourceHistoryId = useTranscriptSessionStore((state) => state.sourceHistoryId);
+  activeSourceHistoryIdRef.current = sourceHistoryId;
   const isRecording = useTranscriptRuntimeStore((state) => state.isRecording);
   const recordingSessionId = useTranscriptStore((state) => state.recordingSessionId);
   const setTitle = useTranscriptSessionStore((state) => state.setTitle);
@@ -293,8 +295,9 @@ export function TranscriptWorkbench({
     setIsRetranscribeModalOpen(false);
     setRetranscribeNotice(null);
 
+    const targetHistoryId = sourceHistoryId;
     const controller = new AbortController();
-    retranscribeAbortRef.current = controller;
+    retranscribeAbortMapRef.current.set(targetHistoryId, controller);
     const targetSidecarKey = sidecarKey;
     updateLlmState(
       { isRetranscribing: true, retranscribeProgress: 0, retranscribeInstanceId: null },
@@ -304,7 +307,7 @@ export function TranscriptWorkbench({
     try {
       const result = await retranscribeService.retranscribeCurrentRecord({
         sessionId: boundSessionId,
-        historyId: sourceHistoryId,
+        historyId: targetHistoryId,
         retranscribeOptions: options,
         catalog,
         signal: controller.signal,
@@ -315,7 +318,7 @@ export function TranscriptWorkbench({
           updateLlmState({ retranscribeInstanceId: instanceId }, targetSidecarKey);
         },
       });
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || activeSourceHistoryIdRef.current !== targetHistoryId) return;
       setRetranscribeNotice(
         result.status === 'committed' ? { kind: 'committed' } : { kind: 'unchanged' }
       );
@@ -324,10 +327,12 @@ export function TranscriptWorkbench({
         return;
       }
       if (error instanceof RetranscribeAudioMissingError) {
-        setVerifiedAudioHistoryId(null);
-        useHistoryStore.getState().setItemAudioStatus(sourceHistoryId, 'missing');
+        if (activeSourceHistoryIdRef.current === targetHistoryId) {
+          setVerifiedAudioHistoryId(null);
+        }
+        useHistoryStore.getState().setItemAudioStatus(targetHistoryId, 'missing');
       } else if (error instanceof RetranscribeConflictError) {
-        if (isMountedRef.current) {
+        if (isMountedRef.current && activeSourceHistoryIdRef.current === targetHistoryId) {
           setRetranscribeNotice({ kind: 'conflict' });
         }
         return;
@@ -338,7 +343,9 @@ export function TranscriptWorkbench({
         cause: error,
       });
     } finally {
-      retranscribeAbortRef.current = null;
+      if (retranscribeAbortMapRef.current.get(targetHistoryId) === controller) {
+        retranscribeAbortMapRef.current.delete(targetHistoryId);
+      }
       updateLlmState(
         { isRetranscribing: false, retranscribeProgress: 0, retranscribeInstanceId: null },
         targetSidecarKey
@@ -347,8 +354,11 @@ export function TranscriptWorkbench({
   };
 
   const handleCancelRetranscribe = () => {
-    if (retranscribeAbortRef.current) {
-      retranscribeAbortRef.current.abort();
+    const controller = sourceHistoryId
+      ? retranscribeAbortMapRef.current.get(sourceHistoryId)
+      : undefined;
+    if (controller) {
+      controller.abort();
       return;
     }
     const queueState = useRetranscribeQueueStore.getState();

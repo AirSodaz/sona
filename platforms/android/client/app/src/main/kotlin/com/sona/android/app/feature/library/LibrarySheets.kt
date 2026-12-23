@@ -108,37 +108,54 @@ internal fun RetranscriptionSheet(
     }
     var speakerDiarizationTouched by remember(request) { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var languagesExpanded by remember(request, selectedKey) { mutableStateOf(false) }
+    var pendingAfterDismiss by remember(request) { mutableStateOf<(() -> Unit)?>(null) }
 
     val hasModels = modelOptions.isNotEmpty()
     val hasTargets = plan.targets.isNotEmpty()
-    val canConfirm = !state.operationInProgress && (!hasModels || (hasTargets && selectedModel != null))
+    val canConfirm = !state.operationInProgress &&
+        pendingAfterDismiss == null &&
+        (!hasModels || (hasTargets && selectedModel != null))
 
     SonaSnapSheet(
-        onDismissRequest = onDismissRetranscription,
+        onDismissRequest = {
+            val followUp = pendingAfterDismiss
+            pendingAfterDismiss = null
+            if (followUp != null) {
+                followUp()
+            }
+            onDismissRetranscription()
+        },
         title = stringResource(R.string.retranscribe_title),
         trailingAction = {
-            TextButton(onClick = {
-                onDismissRetranscription()
-                onConfigureRecognition()
-            }) {
+            TextButton(
+                onClick = {
+                    if (pendingAfterDismiss != null) return@TextButton
+                    onDismissRetranscription()
+                    onConfigureRecognition()
+                },
+            ) {
                 Text(stringResource(R.string.retranscribe_open_settings))
             }
         },
         footer = { dismissWithAnimation ->
             Button(
                 onClick = {
+                    if (pendingAfterDismiss != null) return@Button
                     if (!hasModels) {
+                        pendingAfterDismiss = onConfigureRecognition
                         dismissWithAnimation()
-                        onConfigureRecognition()
                     } else if (selectedModel != null) {
-                        onConfirmRetranscription(
-                            selectedModel.engine,
-                            AudioTranscriptionOptions(
-                                language = coerceRetranscriptionLanguage(selectedModel, selectedLanguage),
-                                enableItn = if (selectedModel.supportsItn) enableItn else false,
-                                speakerDiarization = if (selectedModel.supportsSpeakerDiarization) speakerDiarization else null,
-                            ),
+                        val chosenEngine = selectedModel.engine
+                        val chosenOptions = AudioTranscriptionOptions(
+                            language = coerceRetranscriptionLanguage(selectedModel, selectedLanguage),
+                            enableItn = if (selectedModel.supportsItn) enableItn else false,
+                            speakerDiarization = if (selectedModel.supportsSpeakerDiarization) speakerDiarization else null,
                         )
+                        pendingAfterDismiss = {
+                            onConfirmRetranscription(chosenEngine, chosenOptions)
+                        }
+                        dismissWithAnimation()
                     }
                 },
                 enabled = canConfirm,
@@ -162,11 +179,16 @@ internal fun RetranscriptionSheet(
                 text = when {
                     !hasModels -> stringResource(R.string.audio_import_error_configuration)
                     !hasTargets -> stringResource(R.string.history_retranscribe_none)
-                    else -> pluralStringResource(
+                    plan.skipped > 0 -> pluralStringResource(
                         R.plurals.retranscribe_target_summary,
                         plan.targets.size,
                         plan.targets.size,
                         plan.skipped,
+                    )
+                    else -> pluralStringResource(
+                        R.plurals.retranscribe_target_summary_no_skip,
+                        plan.targets.size,
+                        plan.targets.size,
                     )
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -213,13 +235,29 @@ internal fun RetranscriptionSheet(
                         else -> listOf("auto")
                     }
                     if (languageChoices.isNotEmpty()) {
+                        val maxCollapsedLanguages = 12
+                        val canCollapseLanguages = languageChoices.size > maxCollapsedLanguages
+                        val visibleLanguages = if (canCollapseLanguages && !languagesExpanded) {
+                            buildList {
+                                addAll(languageChoices.take(maxCollapsedLanguages))
+                                languageChoices.firstOrNull {
+                                    it.equals(selectedLanguage, ignoreCase = true)
+                                }?.let { current ->
+                                    if (none { it.equals(current, ignoreCase = true) }) {
+                                        add(current)
+                                    }
+                                }
+                            }
+                        } else {
+                            languageChoices
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SonaSheetSectionLabel(title = stringResource(R.string.retranscribe_language_label))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                languageChoices.forEach { code ->
+                                visibleLanguages.forEach { code ->
                                     val label = if (code == "auto") {
                                         stringResource(R.string.retranscribe_language_auto)
                                     } else {
@@ -230,6 +268,20 @@ internal fun RetranscriptionSheet(
                                         selected = selectedLanguage.equals(code, ignoreCase = true),
                                         onClick = { selectedLanguage = code },
                                         role = Role.RadioButton,
+                                    )
+                                }
+                            }
+                            if (canCollapseLanguages) {
+                                TextButton(onClick = { languagesExpanded = !languagesExpanded }) {
+                                    Text(
+                                        text = if (languagesExpanded) {
+                                            stringResource(R.string.retranscribe_show_fewer_languages)
+                                        } else {
+                                            stringResource(
+                                                R.string.retranscribe_show_all_languages,
+                                                languageChoices.size,
+                                            )
+                                        },
                                     )
                                 }
                             }

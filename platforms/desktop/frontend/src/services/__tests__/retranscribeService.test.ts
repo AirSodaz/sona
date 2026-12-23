@@ -462,4 +462,21 @@ describe('RetranscribeService', () => {
       isRetranscribeSelectionConfigured(mockEffectiveConfig as never, 'sensevoice-small', null)
     ).toBe(false);
   });
+
+  it('does not invoke transcribeFile if signal is aborted during preflight checks', async () => {
+    const controller = new AbortController();
+    useTranscriptStore.setState({
+      sourceHistoryId: 'history-a',
+      segments: [{ id: 'old-1', start: 0, end: 1, text: 'old text', isFinal: true }],
+    });
+    vi.mocked(historyService.getAudioAbsolutePath).mockImplementation(async () => {
+      controller.abort();
+      return 'C:/audio/history-a.wav';
+    });
+
+    await expect(
+      retranscribeService.retranscribeCurrentRecord({ signal: controller.signal })
+    ).rejects.toBeInstanceOf(RetranscribeCancelledError);
+    expect(transcriptionService.transcribeFile).not.toHaveBeenCalled();
+  });
 });

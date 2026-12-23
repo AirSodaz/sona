@@ -1012,6 +1012,11 @@
     <plurals name="retranscribe_target_summary">
         <item quantity="other">녹음 %1$d개를 대기열에 추가합니다(오디오 없음 또는 대상 외 %2$d개 건너뜀).</item>
     </plurals>
+    <plurals name="retranscribe_target_summary_no_skip">
+        <item quantity="other">녹음 %1$d개를 대기열에 추가합니다.</item>
+    </plurals>
+    <string name="retranscribe_show_all_languages">전체 %1$d개 언어 보기</string>
+    <string name="retranscribe_show_fewer_languages">언어 접기</string>
     <string name="llm_summary_write">요약 직접 작성</string>
     <string name="llm_summary_conflict">저장된 요약이 변경되어 작업을 적용하지 않았습니다. 최신 내용을 확인한 후 다시 저장하세요.</string>
     <string name="speaker_review">화자 검토</string>

@@ -71,6 +71,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -661,8 +662,8 @@ internal fun recoveryPayloadToJob(payload: String): AudioImportJob? = runCatchin
     val projectId = value["projectId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
     val projectName = value["projectName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
     val language = value["language"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "auto"
-    val enableItn = value["enableItn"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
-    val speakerDiarization = value["speakerDiarization"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
+    val enableItn = value["enableItn"]?.jsonPrimitive?.booleanOrNull ?: true
+    val speakerDiarization = value["speakerDiarization"]?.jsonPrimitive?.booleanOrNull
     AudioImportJob(
         id = id,
         target = target,
