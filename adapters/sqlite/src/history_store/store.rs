@@ -424,6 +424,38 @@ where
         })
     }
 
+    fn update_audio_status_if_matches(
+        &self,
+        history_id: &str,
+        expected_status: HistoryAudioStatus,
+        status: HistoryAudioStatus,
+        require_complete: bool,
+    ) -> Result<bool, DatabaseError> {
+        let expected_str = expected_status.to_string();
+        let status_str = status.to_string();
+        self.get_db()?.with_write_connection(|conn| {
+            let changed = if require_complete {
+                conn.execute(
+                    "UPDATE history_items
+                     SET audio_status = ?1
+                     WHERE id = ?2
+                       AND status = 'complete'
+                       AND audio_status = ?3",
+                    rusqlite::params![status_str, history_id, expected_str],
+                )?
+            } else {
+                conn.execute(
+                    "UPDATE history_items
+                     SET audio_status = ?1
+                     WHERE id = ?2
+                       AND audio_status = ?3",
+                    rusqlite::params![status_str, history_id, expected_str],
+                )?
+            };
+            Ok(changed > 0)
+        })
+    }
+
     fn audio_cleanup_cutoff(now_millis: u64, retention_days: Option<u64>) -> Option<i64> {
         let retention_days = retention_days?;
         let retention_millis = retention_days
@@ -484,6 +516,12 @@ where
             }
         }
 
+        let _file_lock = if apply {
+            Some(acquire_history_file_lock(&self.app_local_data_dir)?)
+        } else {
+            None
+        };
+
         let history_dir = self.history_dir();
         let candidates = self.audio_cleanup_candidates(cutoff_millis)?;
         let mut report = HistoryAudioCleanupReport::default();
@@ -498,31 +536,46 @@ where
 
             let Some(audio_path) = optional_history_child_path(&history_dir, &candidate.audio_path)
             else {
-                report.missing_marked_count += 1;
                 if apply {
-                    self.update_audio_status(&candidate.id, HistoryAudioStatus::Missing)?;
+                    if self.update_audio_status_if_matches(
+                        &candidate.id,
+                        HistoryAudioStatus::Available,
+                        HistoryAudioStatus::Missing,
+                        true,
+                    )? {
+                        report.missing_marked_count += 1;
+                    } else {
+                        report.eligible_count -= 1;
+                    }
+                } else {
+                    report.missing_marked_count += 1;
                 }
                 continue;
             };
 
             match fs::metadata(&audio_path) {
                 Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {
-                    report.removed_count += 1;
-                    report.removed_bytes = report.removed_bytes.saturating_add(metadata.len());
                     if apply {
-                        if let Err(error) =
-                            self.update_audio_status(&candidate.id, HistoryAudioStatus::Removed)
-                        {
-                            log::warn!(
-                                "Failed to mark history audio removed before cleanup {}: {}",
-                                audio_path.display(),
-                                error
-                            );
-                            report.removed_count -= 1;
-                            report.removed_bytes =
-                                report.removed_bytes.saturating_sub(metadata.len());
-                            report.failed_count += 1;
-                            continue;
+                        match self.update_audio_status_if_matches(
+                            &candidate.id,
+                            HistoryAudioStatus::Available,
+                            HistoryAudioStatus::Removed,
+                            true,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                report.eligible_count -= 1;
+                                continue;
+                            }
+                            Err(error) => {
+                                log::warn!(
+                                    "Failed to mark history audio removed before cleanup {}: {}",
+                                    audio_path.display(),
+                                    error
+                                );
+                                report.failed_count += 1;
+                                continue;
+                            }
                         }
 
                         if let Err(error) = remove_path_if_exists(&audio_path) {
@@ -531,32 +584,55 @@ where
                                 audio_path.display(),
                                 error
                             );
-                            if let Err(reset_error) = self
-                                .update_audio_status(&candidate.id, HistoryAudioStatus::Available)
-                            {
+                            if let Err(reset_error) = self.update_audio_status_if_matches(
+                                &candidate.id,
+                                HistoryAudioStatus::Removed,
+                                HistoryAudioStatus::Available,
+                                false,
+                            ) {
                                 log::warn!(
                                     "Failed to restore history audio status after cleanup failure {}: {}",
                                     candidate.id,
                                     reset_error
                                 );
                             }
-                            report.removed_count -= 1;
-                            report.removed_bytes =
-                                report.removed_bytes.saturating_sub(metadata.len());
                             report.failed_count += 1;
+                            continue;
                         }
                     }
+                    report.removed_count += 1;
+                    report.removed_bytes = report.removed_bytes.saturating_add(metadata.len());
                 }
                 Ok(_) => {
-                    report.missing_marked_count += 1;
                     if apply {
-                        self.update_audio_status(&candidate.id, HistoryAudioStatus::Missing)?;
+                        if self.update_audio_status_if_matches(
+                            &candidate.id,
+                            HistoryAudioStatus::Available,
+                            HistoryAudioStatus::Missing,
+                            true,
+                        )? {
+                            report.missing_marked_count += 1;
+                        } else {
+                            report.eligible_count -= 1;
+                        }
+                    } else {
+                        report.missing_marked_count += 1;
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    report.missing_marked_count += 1;
                     if apply {
-                        self.update_audio_status(&candidate.id, HistoryAudioStatus::Missing)?;
+                        if self.update_audio_status_if_matches(
+                            &candidate.id,
+                            HistoryAudioStatus::Available,
+                            HistoryAudioStatus::Missing,
+                            true,
+                        )? {
+                            report.missing_marked_count += 1;
+                        } else {
+                            report.eligible_count -= 1;
+                        }
+                    } else {
+                        report.missing_marked_count += 1;
                     }
                 }
                 Err(error) => {

@@ -946,18 +946,39 @@
     <string name="history_export_summary">匯出摘要（Markdown）</string>
     <string name="history_export_progress">正在匯出 %1$d / %2$d</string>
     <string name="history_export_result">已匯出 %1$d 份，略過 %2$d 份。</string>
-    <string name="audio_cleanup_heading">清理舊音訊</string>
-    <string name="audio_cleanup_hint">選擇時間範圍後預覽。僅清理已完成記錄的音訊，包含垃圾桶內的記錄。文稿、摘要及歷史版本都會保留。</string>
+    <string name="audio_cleanup_heading">清理歷史音訊</string>
+    <string name="audio_cleanup_hint">自動清理會在啟動後執行，應用程式保持開啟時最多每天執行一次。僅清理已完成記錄的音訊（包含垃圾桶內記錄），文稿、摘要及歷史版本都會保留。</string>
+    <string name="audio_cleanup_retention_label">音訊保留時間</string>
+    <string name="audio_cleanup_retention_forever">永久保留</string>
+    <string name="audio_cleanup_retention_forever_desc">保留全部歷史音訊，不自動清理。</string>
+    <string name="audio_cleanup_retention_immediate">立即移除</string>
+    <string name="audio_cleanup_retention_immediate_desc">清理全部已完成記錄的音訊。</string>
     <plurals name="audio_cleanup_days">
         <item quantity="other">%1$d 天</item>
     </plurals>
-    <string name="audio_cleanup_review">預覽清理範圍</string>
-    <plurals name="audio_cleanup_preview">
-        <item quantity="other">至少 %1$s前的音訊：%2$d 個（%3$s）。已略過 %4$d 個使用中的檔案。</item>
+    <string name="audio_cleanup_manual_title">手動清理</string>
+    <string name="audio_cleanup_manual_hint">先預覽符合條件的音訊，確認後才會移除。</string>
+    <string name="audio_cleanup_manual_disabled_hint">選擇有限的保留時間後即可立即清理音訊。</string>
+    <string name="audio_cleanup_clean_now">立即清理</string>
+    <string name="audio_cleanup_checking">正在檢查…</string>
+    <string name="audio_cleanup_noop">沒有需要清理的音訊檔案。</string>
+    <string name="audio_cleanup_preview_files">待移除檔案</string>
+    <string name="audio_cleanup_preview_space">預計釋出空間</string>
+    <string name="audio_cleanup_preview_missing">待標記遺失</string>
+    <string name="audio_cleanup_preview_skipped">略過使用中</string>
+    <string name="audio_cleanup_confirm">永久刪除這些受管理的歷史音訊檔案？文稿、摘要及歷史版本都會保留，此操作無法復原。</string>
+    <plurals name="audio_cleanup_result_removed">
+        <item quantity="other">已移除 %1$d 個檔案</item>
     </plurals>
-    <string name="audio_cleanup_confirm">永久刪除這些音訊檔案？此操作無法復原。</string>
-    <plurals name="audio_cleanup_result">
-        <item quantity="other">已刪除 %1$d 個音訊，釋出 %2$s，失敗 %3$d 個。</item>
+    <string name="audio_cleanup_result_bytes">釋出 %1$s</string>
+    <plurals name="audio_cleanup_result_missing">
+        <item quantity="other">標記 %1$d 個遺失</item>
+    </plurals>
+    <plurals name="audio_cleanup_result_failed">
+        <item quantity="other">%1$d 個失敗</item>
+    </plurals>
+    <plurals name="audio_cleanup_result_skipped">
+        <item quantity="other">略過 %1$d 個使用中</item>
     </plurals>
     <string name="history_project_description">專案描述</string>
     <string name="history_create_and_assign">建立並移入</string>

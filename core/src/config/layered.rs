@@ -851,6 +851,9 @@ pub struct AndroidDeviceConfig {
     pub reading_preferences: AndroidReadingPreferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignored_update_version_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub history_audio_retention_days: Option<i64>,
     pub local_model_revision: i32,
     pub datastore_migration_version: i32,
 }
@@ -866,6 +869,7 @@ impl Default for AndroidDeviceConfig {
             contrast_level: "standard".to_string(),
             reading_preferences: AndroidReadingPreferences::default(),
             ignored_update_version_code: None,
+            history_audio_retention_days: None,
             local_model_revision: 0,
             datastore_migration_version: 0,
         }
@@ -1237,6 +1241,9 @@ pub struct AndroidDevicePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub ignored_update_version_code: PatchField<i32>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub history_audio_retention_days: PatchField<i64>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub local_model_revision: PatchField<i32>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub datastore_migration_version: PatchField<i32>,
@@ -1398,6 +1405,20 @@ impl DeviceConfig {
             .is_some_and(|v| !v.is_finite())
         {
             self.desktop.microphone_boost = None;
+        }
+        if self
+            .desktop
+            .history_audio_retention_days
+            .is_some_and(|v| v < 0)
+        {
+            self.desktop.history_audio_retention_days = None;
+        }
+        if self
+            .android
+            .history_audio_retention_days
+            .is_some_and(|v| v < 0)
+        {
+            self.android.history_audio_retention_days = None;
         }
         if !self.desktop.caption_window_width.is_finite() {
             self.desktop.caption_window_width = 800.0;
@@ -1908,6 +1929,9 @@ fn apply_android_patch(target: &mut AndroidDeviceConfig, patch: &AndroidDevicePa
     patch
         .ignored_update_version_code
         .apply_option(&mut target.ignored_update_version_code);
+    patch
+        .history_audio_retention_days
+        .apply_option(&mut target.history_audio_retention_days);
     patch
         .local_model_revision
         .apply_with_default(&mut target.local_model_revision, || {
@@ -3251,6 +3275,8 @@ mod tests {
         device.desktop.http_server_port = 70_000;
         device.desktop.caption_font_size = f64::NAN;
         device.desktop.caption_window_x = Some(f64::INFINITY);
+        device.desktop.history_audio_retention_days = Some(-7);
+        device.android.history_audio_retention_days = Some(-1);
         device.transcription.llm_request_timeout_seconds = Some(f64::NAN);
         device.normalize_and_validate().unwrap();
 
@@ -3260,6 +3286,8 @@ mod tests {
         );
         assert_eq!(device.desktop.caption_font_size, 22.0);
         assert_eq!(device.desktop.caption_window_x, None);
+        assert_eq!(device.desktop.history_audio_retention_days, None);
+        assert_eq!(device.android.history_audio_retention_days, None);
         assert_eq!(device.transcription.llm_request_timeout_seconds, None);
 
         let flat = compose_flat_app_config(&portable, &device);

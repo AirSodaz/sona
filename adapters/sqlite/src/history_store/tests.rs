@@ -515,6 +515,120 @@ fn audio_cleanup_skips_multiple_excluded_history_ids() {
 }
 
 #[test]
+fn audio_cleanup_concurrent_calls_do_not_double_count_or_mark_missing() {
+    let root = tempdir().unwrap();
+    let db = Database::open(root.path()).unwrap();
+    let store = SqliteHistoryStore::with_db(root.path().to_path_buf(), db);
+    store.ensure_ready().unwrap();
+
+    let item = store
+        .save_recording(HistorySaveRecordingRequest {
+            segments: vec![segment_value("seg-race", "Concurrent cleanup", 0.0, 1.0)],
+            duration: 1.0,
+            project_id: None,
+            audio_bytes: Some(vec![1, 2, 3, 4, 5]),
+            native_audio_path: None,
+            audio_extension: Some("wav".to_string()),
+        })
+        .unwrap();
+    set_history_timestamp(&store, &item.id, 1);
+
+    let db_a = Database::open(root.path()).unwrap();
+    let db_b = Database::open(root.path()).unwrap();
+    let store_a = SqliteHistoryStore::with_db(root.path().to_path_buf(), db_a);
+    let store_b = SqliteHistoryStore::with_db(root.path().to_path_buf(), db_b);
+    let barrier = std::sync::Barrier::new(2);
+
+    let (report_a, report_b) = std::thread::scope(|scope| {
+        let handle_a = scope.spawn(|| {
+            barrier.wait();
+            store_a
+                .cleanup_audio(HistoryAudioCleanupRequest {
+                    retention_days: Some(0),
+                    exclude_history_id: None,
+                    exclude_history_ids: None,
+                })
+                .unwrap()
+        });
+        let handle_b = scope.spawn(|| {
+            barrier.wait();
+            store_b
+                .cleanup_audio(HistoryAudioCleanupRequest {
+                    retention_days: Some(0),
+                    exclude_history_id: None,
+                    exclude_history_ids: None,
+                })
+                .unwrap()
+        });
+        (handle_a.join().unwrap(), handle_b.join().unwrap())
+    });
+
+    assert_eq!(report_a.removed_count + report_b.removed_count, 1);
+    assert_eq!(report_a.removed_bytes + report_b.removed_bytes, 5);
+    assert_eq!(
+        report_a.missing_marked_count + report_b.missing_marked_count,
+        0
+    );
+    assert_eq!(report_a.failed_count + report_b.failed_count, 0);
+    assert!(!saved_audio_path(&root, &item).exists());
+
+    let updated = store
+        .list_items()
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.id == item.id)
+        .unwrap();
+    assert_eq!(updated.audio_status, HistoryAudioStatus::Removed);
+}
+
+#[test]
+fn audio_status_conditional_update_respects_expected_status() {
+    let root = tempdir().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let store = SqliteHistoryStore::with_db(root.path().to_path_buf(), db);
+    store.ensure_ready().unwrap();
+
+    let item = store
+        .save_recording(HistorySaveRecordingRequest {
+            segments: vec![segment_value("seg-cond", "Conditional status", 0.0, 1.0)],
+            duration: 1.0,
+            project_id: None,
+            audio_bytes: Some(vec![1]),
+            native_audio_path: None,
+            audio_extension: Some("wav".to_string()),
+        })
+        .unwrap();
+
+    assert!(
+        store
+            .update_audio_status_if_matches(
+                &item.id,
+                HistoryAudioStatus::Available,
+                HistoryAudioStatus::Removed,
+                true,
+            )
+            .unwrap()
+    );
+    assert!(
+        !store
+            .update_audio_status_if_matches(
+                &item.id,
+                HistoryAudioStatus::Available,
+                HistoryAudioStatus::Missing,
+                true,
+            )
+            .unwrap()
+    );
+    let updated = store
+        .list_items()
+        .unwrap()
+        .into_iter()
+        .find(|candidate| candidate.id == item.id)
+        .unwrap();
+    assert_eq!(updated.audio_status, HistoryAudioStatus::Removed);
+}
+
+#[test]
 fn save_imported_file_rolls_back_db_and_cleans_staging_when_promote_fails() {
     let root = tempdir().unwrap();
     let db = Database::open_in_memory().unwrap();

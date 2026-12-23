@@ -66,6 +66,7 @@ class AndroidGeneralSettingsRepository internal constructor(
                     ?.takeIf { it.isNotBlank() },
                 meteredDownloadPolicy = meteredDownloadPolicy,
                 logLevel = AppLogLevel.fromWireValue(preferences[LOG_LEVEL], defaultLogLevel),
+                historyAudioRetentionDays = preferences[HISTORY_AUDIO_RETENTION_DAYS]?.takeIf { it >= 0 },
             )
         }
         .distinctUntilChanged()
@@ -124,6 +125,17 @@ class AndroidGeneralSettingsRepository internal constructor(
         dataStore.edit { it[LOG_LEVEL] = level.wireValue }
     }
 
+    override suspend fun setHistoryAudioRetentionDays(days: Int?) {
+        require(days == null || days >= 0) { "History audio retention days must be non-negative or null." }
+        dataStore.edit { preferences ->
+            if (days == null) {
+                preferences.remove(HISTORY_AUDIO_RETENTION_DAYS)
+            } else {
+                preferences[HISTORY_AUDIO_RETENTION_DAYS] = days
+            }
+        }
+    }
+
     companion object {
         private const val DATASTORE_NAME = "general_settings"
         private val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
@@ -137,6 +149,7 @@ class AndroidGeneralSettingsRepository internal constructor(
             stringPreferencesKey("huggingface_custom_mirror_url")
         private val METERED_DOWNLOAD_POLICY = stringPreferencesKey("metered_download_policy")
         private val LOG_LEVEL = stringPreferencesKey("log_level")
+        private val HISTORY_AUDIO_RETENTION_DAYS = intPreferencesKey("history_audio_retention_days")
 
         @JvmStatic
         fun create(

@@ -113,6 +113,7 @@ data class GeneralSettings(
     val huggingfaceCustomMirrorUrl: String? = null,
     val meteredDownloadPolicy: MeteredDownloadPolicy = MeteredDownloadPolicy.ASK,
     val logLevel: AppLogLevel = AppLogLevel.INFO,
+    val historyAudioRetentionDays: Int? = null,
 ) {
     val mirrorPreferences: MirrorPreferences
         get() = MirrorPreferences(
@@ -138,6 +139,7 @@ interface GeneralSettingsPort {
     suspend fun setHuggingFaceCustomMirrorUrl(url: String?)
     suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy)
     suspend fun setLogLevel(level: AppLogLevel)
+    suspend fun setHistoryAudioRetentionDays(days: Int?)
 }
 
 object DownloadUrlResolver {

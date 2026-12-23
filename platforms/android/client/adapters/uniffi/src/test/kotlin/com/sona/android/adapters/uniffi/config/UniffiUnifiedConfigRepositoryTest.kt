@@ -133,6 +133,7 @@ class UniffiUnifiedConfigRepositoryTest {
         adapter.setHuggingFaceCustomMirrorUrl("https://hf.example")
         adapter.setMeteredDownloadPolicy(MeteredDownloadPolicy.BLOCK)
         adapter.setLogLevel(AppLogLevel.WARN)
+        adapter.setHistoryAudioRetentionDays(0)
 
         val updated = adapter.load()
         assertFalse(updated.autoCheckUpdates)
@@ -143,14 +144,17 @@ class UniffiUnifiedConfigRepositoryTest {
         assertEquals("https://hf.example", updated.huggingfaceCustomMirrorUrl)
         assertEquals(MeteredDownloadPolicy.BLOCK, updated.meteredDownloadPolicy)
         assertEquals(AppLogLevel.WARN, updated.logLevel)
+        assertEquals(0, updated.historyAudioRetentionDays)
 
         adapter.setIgnoredUpdateVersionCode(null)
         adapter.setGitHubCustomMirrorUrl(null)
         adapter.setHuggingFaceCustomMirrorUrl("")
+        adapter.setHistoryAudioRetentionDays(null)
         val cleared = adapter.load()
         assertNull(cleared.ignoredUpdateVersionCode)
         assertNull(cleared.githubCustomMirrorUrl)
         assertNull(cleared.huggingfaceCustomMirrorUrl)
+        assertNull(cleared.historyAudioRetentionDays)
         assertEquals(0, syncChanges)
     }
 

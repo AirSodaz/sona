@@ -87,6 +87,11 @@ class UniffiGeneralSettingsAdapter(
         )
     }
 
+    override suspend fun setHistoryAudioRetentionDays(days: Int?) {
+        require(days == null || days >= 0) { "History audio retention days must be non-negative or null." }
+        unifiedConfig.updateDeviceAndroid { it.copy(historyAudioRetentionDays = days) }
+    }
+
     private fun toGeneralSettings(device: DeviceConfigDto): GeneralSettings = GeneralSettings(
         autoCheckUpdates = device.general.autoCheckUpdates,
         ignoredUpdateVersionCode = device.android.ignoredUpdateVersionCode,
@@ -97,5 +102,6 @@ class UniffiGeneralSettingsAdapter(
             device.network.huggingfaceCustomMirrorUrl.trim().takeIf { it.isNotEmpty() },
         meteredDownloadPolicy = MeteredDownloadPolicy.fromWireValue(device.network.meteredDownloadPolicy),
         logLevel = AppLogLevel.fromWireValue(device.general.logLevel, defaultLogLevel),
+        historyAudioRetentionDays = device.android.historyAudioRetentionDays?.takeIf { it >= 0 },
     )
 }

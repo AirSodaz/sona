@@ -200,6 +200,7 @@ private class FakeGeneralSettingsForRecognition(
     override suspend fun setHuggingFaceCustomMirrorUrl(url: String?) = Unit
     override suspend fun setMeteredDownloadPolicy(policy: MeteredDownloadPolicy) = Unit
     override suspend fun setLogLevel(level: AppLogLevel) = Unit
+    override suspend fun setHistoryAudioRetentionDays(days: Int?) = Unit
 }
 
 private class FakeRecognitionSettingsPort : RecognitionSettingsPort {

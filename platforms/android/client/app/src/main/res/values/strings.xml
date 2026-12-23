@@ -961,21 +961,44 @@
     <string name="history_export_summary">Export summary (Markdown)</string>
     <string name="history_export_progress">Exporting %1$d of %2$d</string>
     <string name="history_export_result">Exported: %1$d. Skipped: %2$d.</string>
-    <string name="audio_cleanup_heading">Clean up older audio</string>
-    <string name="audio_cleanup_hint">Choose an age to review. Only audio from completed items is removed, including items in Trash. Transcripts, summaries and versions are kept.</string>
+    <string name="audio_cleanup_heading">Clean history audio</string>
+    <string name="audio_cleanup_hint">Automatic cleanup runs after startup and at most once per day while Sona stays open. Only audio from completed items (including Trash) is removed. Transcripts, summaries, and versions are kept.</string>
+    <string name="audio_cleanup_retention_label">Audio retention</string>
+    <string name="audio_cleanup_retention_forever">Keep forever</string>
+    <string name="audio_cleanup_retention_forever_desc">Keep all history audio without automatic cleanup.</string>
+    <string name="audio_cleanup_retention_immediate">Remove immediately</string>
+    <string name="audio_cleanup_retention_immediate_desc">Clean audio for all completed recordings.</string>
     <plurals name="audio_cleanup_days">
         <item quantity="one">%1$d day</item>
         <item quantity="other">%1$d days</item>
     </plurals>
-    <string name="audio_cleanup_review">Preview cleanup</string>
-    <plurals name="audio_cleanup_preview">
-        <item quantity="one">At least %1$s old: %2$d audio file (%3$s). In use and skipped: %4$d.</item>
-        <item quantity="other">At least %1$s old: %2$d audio files (%3$s). In use and skipped: %4$d.</item>
+    <string name="audio_cleanup_manual_title">Manual cleanup</string>
+    <string name="audio_cleanup_manual_hint">Preview eligible audio first, then confirm before anything is removed.</string>
+    <string name="audio_cleanup_manual_disabled_hint">Select a finite retention period to clean audio now.</string>
+    <string name="audio_cleanup_clean_now">Clean Now</string>
+    <string name="audio_cleanup_checking">Checking…</string>
+    <string name="audio_cleanup_noop">No audio files need cleanup.</string>
+    <string name="audio_cleanup_preview_files">Files to remove</string>
+    <string name="audio_cleanup_preview_space">Space to free</string>
+    <string name="audio_cleanup_preview_missing">Missing to mark</string>
+    <string name="audio_cleanup_preview_skipped">Active skipped</string>
+    <string name="audio_cleanup_confirm">Permanently delete these managed history audio files? Transcripts, summaries, and versions will stay intact. This cannot be undone.</string>
+    <plurals name="audio_cleanup_result_removed">
+        <item quantity="one">%1$d file removed</item>
+        <item quantity="other">%1$d files removed</item>
     </plurals>
-    <string name="audio_cleanup_confirm">Permanently delete these audio files? This cannot be undone.</string>
-    <plurals name="audio_cleanup_result">
-        <item quantity="one">Deleted %1$d audio file, freed %2$s. Failed: %3$d.</item>
-        <item quantity="other">Deleted %1$d audio files, freed %2$s. Failed: %3$d.</item>
+    <string name="audio_cleanup_result_bytes">%1$s freed</string>
+    <plurals name="audio_cleanup_result_missing">
+        <item quantity="one">%1$d missing</item>
+        <item quantity="other">%1$d missing</item>
+    </plurals>
+    <plurals name="audio_cleanup_result_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
+    <plurals name="audio_cleanup_result_skipped">
+        <item quantity="one">%1$d active skipped</item>
+        <item quantity="other">%1$d active skipped</item>
     </plurals>
     <string name="history_project_description">Project description</string>
     <string name="history_create_and_assign">Create and move here</string>

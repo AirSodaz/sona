@@ -75,6 +75,7 @@ export async function runHistoryAudioCleanupForCurrentConfig(
 
       return report;
     } catch (error) {
+      lastCleanupDayKey = null;
       logger.error('[HistoryAudioCleanup] Automatic cleanup failed:', error);
       return null;
     } finally {
