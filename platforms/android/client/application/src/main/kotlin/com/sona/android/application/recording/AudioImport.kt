@@ -41,6 +41,7 @@ data class AudioImportJob(
     val engine: AudioImportEngine,
     val projectId: String? = null,
     val projectName: String? = null,
+    val options: AudioTranscriptionOptions = AudioTranscriptionOptions(),
 )
 
 enum class AudioImportStage {
@@ -229,6 +230,7 @@ class ScheduleAudioImport(
         engine: AudioImportEngine,
         projectId: String?,
         projectName: String?,
+        options: AudioTranscriptionOptions = AudioTranscriptionOptions(),
     ): ScheduleAudioImportOutcome = try {
         val job = AudioImportJob(
             id = recordingIds.nextRecordingId(),
@@ -236,6 +238,7 @@ class ScheduleAudioImport(
             engine = engine,
             projectId = projectId?.trim()?.takeIf(String::isNotEmpty),
             projectName = projectName?.trim()?.takeIf(String::isNotEmpty),
+            options = options,
         )
         jobs.enqueue(job)
         ScheduleAudioImportOutcome.Scheduled(job.id)
@@ -450,10 +453,16 @@ class RunAudioImport(
     ): List<TranscriptSegment> {
         val credential = batchCredentials.load(engine.providerId)
             ?: throw AudioImportPortException(AudioImportFailure.CONFIGURATION)
-        val effectiveConfig = onlineConfigs.loadProviderConfigOrDefault(
+        val baseConfig = onlineConfigs.loadProviderConfigOrDefault(
             providerId = engine.providerId,
             modelId = engine.modelId,
         )
+        val effectiveConfig = job.options.speakerDiarization?.let { enabled ->
+            baseConfig.copy(
+                extraFields = baseConfig.extraFields + ("speakerDiarization" to enabled.toString()),
+            )
+        } ?: baseConfig
+        val resolvedLanguage = job.options.language.trim().ifEmpty { "auto" }
         val resolvedHotwords = try {
             vocabularyConfig?.resolveTermsForProject(
                 projectId = job.projectId,
@@ -472,8 +481,9 @@ class RunAudioImport(
                 audioPath = prepared.sourcePath,
                 providerId = engine.providerId,
                 credential = credential,
-                language = "auto",
+                language = resolvedLanguage,
                 config = effectiveConfig,
+                enableItn = job.options.enableItn,
                 hotwords = resolvedHotwords,
             ),
         ).segments
@@ -503,12 +513,13 @@ class RunAudioImport(
             .distinct()
             .joinToString("\n")
             .takeIf { it.isNotEmpty() }
+        val resolvedLanguage = job.options.language.trim().ifEmpty { "auto" }
         return localTranscription.transcribe(
             LocalBatchTranscriptionRequest(
                 audioPath = prepared.normalizedWavPath,
                 config = model.config.copy(hotwords = mergedHotwords),
-                language = "auto",
-                enableItn = true,
+                language = resolvedLanguage,
+                enableItn = job.options.enableItn,
             ),
         ).segments
     }

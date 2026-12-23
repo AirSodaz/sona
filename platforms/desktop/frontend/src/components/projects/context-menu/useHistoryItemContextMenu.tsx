@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import React from 'react';
+import { isHistoryItemRetranscribable } from '../../../services/historyService';
 import { useEmbyHistoryStore } from '../../../stores/embyHistoryStore';
 import type { EmbyTaskContext } from '../../../types/batchQueue';
 import type { HistoryItem } from '../../../types/history';
@@ -38,6 +39,7 @@ export interface UseHistoryItemContextMenuParams {
   onRenameHistoryItem: (id: string) => void;
   onResyncEmby?: (item: HistoryItem, context: EmbyTaskContext) => Promise<void>;
   onRestoreHistoryItems: (ids: string[]) => void;
+  onRetranscribeItems?: (items: HistoryItem[], skippedCount: number) => void;
   onSelectAllVisible: () => void;
   onShowInFolder?: (item: HistoryItem) => void;
   openContextMenu: (options: OpenContextMenuOptions) => void;
@@ -69,6 +71,7 @@ export function useHistoryItemContextMenu({
   onRenameHistoryItem,
   onResyncEmby,
   onRestoreHistoryItems,
+  onRetranscribeItems,
   onSelectAllVisible,
   onShowInFolder,
   openContextMenu,
@@ -168,6 +171,25 @@ export function useHistoryItemContextMenu({
             },
           },
         ];
+
+        if (onRetranscribeItems) {
+          const eligibleItems = selectedItems.filter(isHistoryItemRetranscribable);
+          if (eligibleItems.length > 0) {
+            actions.push({
+              id: 'retranscribe_batch',
+              label: t('retranscribe.batch_action', {
+                count: eligibleItems.length,
+                defaultValue: `Re-transcribe (${eligibleItems.length})`,
+              }),
+              icon: <RotateCcw size={16} />,
+              dividerBefore: true,
+              disabled: hasLockedItem,
+              onSelect: () => {
+                onRetranscribeItems(eligibleItems, selectedItems.length - eligibleItems.length);
+              },
+            });
+          }
+        }
 
         if (onCopyTranscripts && selectedItems.length > 0) {
           actions.push({
@@ -293,6 +315,19 @@ export function useHistoryItemContextMenu({
       ];
 
       // Copy actions
+      if (onRetranscribeItems && isHistoryItemRetranscribable(item)) {
+        actions.push({
+          id: 'retranscribe',
+          label: t('retranscribe.title', { defaultValue: 'Re-transcribe' }),
+          icon: <RotateCcw size={16} />,
+          dividerBefore: true,
+          disabled: locked,
+          onSelect: () => {
+            onRetranscribeItems([item], 0);
+          },
+        });
+      }
+
       if (onCopyTranscript) {
         actions.push({
           id: 'copy_transcript',
@@ -425,6 +460,7 @@ export function useHistoryItemContextMenu({
       onRenameHistoryItem,
       onResyncEmby,
       onRestoreHistoryItems,
+      onRetranscribeItems,
       onSelectAllVisible,
       onShowInFolder,
       openContextMenu,

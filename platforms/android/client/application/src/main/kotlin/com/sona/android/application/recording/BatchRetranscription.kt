@@ -35,9 +35,10 @@ class ScheduleAudioRetranscription(private val scheduler: ScheduleAudioImport) {
         loadItem: suspend (String) -> HistoryItem?,
         excluded: Set<String>,
         projectNames: Map<String, String>,
+        selectedEngine: AudioImportEngine? = plan.engine,
+        options: AudioTranscriptionOptions = AudioTranscriptionOptions(),
     ): RetranscriptionResult {
-        val engine = checkNotNull(plan.engine)
-        check(scheduler.resolveEngine() == engine) { "File transcription engine changed; confirm again." }
+        val engine = checkNotNull(selectedEngine) { "No transcription engine selected." }
         var queued = 0
         var skipped = plan.skipped
         var failed = 0
@@ -61,7 +62,7 @@ class ScheduleAudioRetranscription(private val scheduler: ScheduleAudioImport) {
             }
             val result = scheduler.enqueue(
                 AudioImportTarget.ExistingRecording(id, item.audioPath, item.title, item.durationMillis),
-                engine, item.projectId, item.projectId?.let(projectNames::get),
+                engine, item.projectId, item.projectId?.let(projectNames::get), options,
             )
             if (result is ScheduleAudioImportOutcome.Scheduled) queued++ else failed++
         }

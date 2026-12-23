@@ -89,9 +89,17 @@ export class SpeakerService {
     config: SpeakerConfigInput,
     scenario: AsrScenario,
     projectId?: string | null,
-    options?: { requireSegmentation?: boolean; bypassEnabledCheck?: boolean }
+    options?: {
+      requireSegmentation?: boolean;
+      bypassEnabledCheck?: boolean;
+      enabledOverride?: boolean;
+    }
   ): SpeakerProcessingConfig | null {
-    if (!options?.bypassEnabledCheck && !isScenarioSpeakerDiarizationEnabled(config, scenario)) {
+    const isEnabled =
+      options?.enabledOverride !== undefined
+        ? options.enabledOverride
+        : options?.bypassEnabledCheck || isScenarioSpeakerDiarizationEnabled(config, scenario);
+    if (!isEnabled) {
       return null;
     }
     const embeddingModelPath = getScenarioSpeakerEmbeddingModelPath(config, scenario);

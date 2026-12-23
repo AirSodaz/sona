@@ -427,7 +427,8 @@ export class TranscriptionService {
     configOverride?: AppConfig,
     onInstanceId?: (instanceId: string) => void,
     projectId?: string | null,
-    onRemove?: (ids: string[]) => void
+    onRemove?: (ids: string[]) => void,
+    options?: { enableItn?: boolean; enableSpeakerDiarization?: boolean }
   ): Promise<TranscriptSegment[]> {
     return await this._transcribeFileInternal(
       filePath,
@@ -438,7 +439,8 @@ export class TranscriptionService {
       configOverride,
       onInstanceId,
       projectId,
-      onRemove
+      onRemove,
+      options
     );
   }
 
@@ -451,7 +453,8 @@ export class TranscriptionService {
     configOverride?: AppConfig,
     onInstanceId?: (instanceId: string) => void,
     projectId?: string | null,
-    onRemove?: (ids: string[]) => void
+    onRemove?: (ids: string[]) => void,
+    options?: { enableItn?: boolean; enableSpeakerDiarization?: boolean }
   ): Promise<TranscriptSegment[]> {
     const appConfig = configOverride || this.ports.getEffectiveConfigSnapshot();
     const instanceId = `batch-${uuidv4()}`;
@@ -465,9 +468,10 @@ export class TranscriptionService {
       filePath,
       saveToPath: _saveToPath || null,
       language: language || getScenarioLanguage(appConfig, 'batch'),
-      enableItn: this.enableITN,
+      enableItn: options?.enableItn ?? this.enableITN,
       instanceId,
       projectId,
+      enableSpeakerDiarization: options?.enableSpeakerDiarization,
     });
     if (!isTranscriptionRequestConfigured(asrRequest)) {
       throw new Error('ASR is not configured');

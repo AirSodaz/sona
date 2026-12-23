@@ -341,13 +341,14 @@ pub async fn history_commit_transcript_edit(
     edit_session_id: String,
     base_segments: Vec<TranscriptSegment>,
     edited_segments: Vec<TranscriptSegment>,
+    reason: Option<TranscriptSnapshotReason>,
 ) -> Result<HistoryCommitTranscriptEditResult, String> {
     let request = HistoryCommitTranscriptEditRequest {
         history_id,
         edit_session_id,
         base_segments,
         edited_segments,
-        reason: None,
+        reason,
     };
     validate_history_input(&request)?;
     services

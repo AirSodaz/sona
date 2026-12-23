@@ -101,6 +101,11 @@ class MainActivity : AppCompatActivity() {
                     llmHistory = container.llmHistory,
                     llmConfiguration = container.llmConfiguration,
                     vocabularyConfig = container.vocabularyConfig,
+                    recognitionSettings = container.recognitionSettings,
+                    batchCredentials = container.batchCredentialSettings,
+                    onlineAsrCatalog = container.onlineAsrCatalog,
+                    onlineAsrConfig = container.onlineAsrConfig,
+                    localModelCatalog = container.recognitionModelCatalog,
                 ),
             )
             val appearanceSettingsViewModel: AppearanceSettingsViewModel = viewModel(

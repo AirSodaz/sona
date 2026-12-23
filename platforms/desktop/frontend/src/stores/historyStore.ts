@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { historyService, type TranscriptEditCommitResult } from '../services/historyService';
-import type { HistoryItem, HistoryItemMetaUpdate } from '../types/history';
+import type { HistoryAudioStatus, HistoryItem, HistoryItemMetaUpdate } from '../types/history';
 import type { TranscriptSegment } from '../types/transcript';
+import type { TranscriptSnapshotReason } from '../types/transcriptSnapshot';
 import { extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
 import { getAutoSaveLifecycleHooks } from './autoSaveHooks';
@@ -52,8 +53,10 @@ export interface HistoryState {
     id: string,
     editSessionId: string,
     baseSegments: TranscriptSegment[],
-    editedSegments: TranscriptSegment[]
+    editedSegments: TranscriptSegment[],
+    reason?: TranscriptSnapshotReason
   ) => Promise<TranscriptEditCommitResult>;
+  setItemAudioStatus: (id: string, audioStatus: HistoryAudioStatus) => void;
   /**
    * Updates metadata fields for a specific history item in the in-memory list and on disk.
    *
@@ -214,13 +217,14 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
     }
   },
 
-  commitTranscriptEdit: async (id, editSessionId, baseSegments, editedSegments) => {
+  commitTranscriptEdit: async (id, editSessionId, baseSegments, editedSegments, reason) => {
     try {
       const result = await historyService.commitTranscriptEdit(
         id,
         editSessionId,
         baseSegments,
-        editedSegments
+        editedSegments,
+        reason
       );
       if (result.status === 'committed') {
         set((state) => ({
@@ -234,6 +238,12 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
       set({ error: errorMessage || 'Failed to commit history transcript edit' });
       throw error;
     }
+  },
+
+  setItemAudioStatus: (id, audioStatus) => {
+    set((state) => ({
+      items: state.items.map((item) => (item.id === id ? { ...item, audioStatus } : item)),
+    }));
   },
 
   updateItemMeta: async (id, updates) => {

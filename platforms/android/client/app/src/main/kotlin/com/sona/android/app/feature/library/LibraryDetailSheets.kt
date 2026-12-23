@@ -212,20 +212,16 @@ internal fun DetailMoreActionsSheet(
                     onClick = { dispatchAfterDismiss(onPreviewReplacements) },
                 )
             }
-            if (item != null) {
+            if (item != null &&
+                item.audioAvailable &&
+                item.status == HistoryItemStatus.COMPLETE &&
+                item.deletedAtEpochMillis == null
+            ) {
                 DetailActionRow(
                     icon = Lucide.RotateCcw,
-                    label = stringResource(R.string.action_transcribe_current_engine),
-                    enabled = actionsReady && item.audioAvailable && item.status == HistoryItemStatus.COMPLETE &&
-                        item.deletedAtEpochMillis == null && !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
+                    label = stringResource(R.string.retranscribe_title),
+                    enabled = actionsReady && !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onRetranscribeCurrent) },
-                )
-                DetailActionRow(
-                    icon = Lucide.RefreshCw,
-                    label = stringResource(R.string.action_cloud_transcribe),
-                    enabled = actionsReady && item.audioAvailable && item.deletedAtEpochMillis == null &&
-                        !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
-                    onClick = { dispatchAfterDismiss(onCloudTranscribe) },
                 )
             }
         }

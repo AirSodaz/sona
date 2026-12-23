@@ -135,7 +135,6 @@
     <string name="history_operation_failed">操作を完了できませんでした</string>
     <string name="action_save">保存</string>
     <string name="action_close">閉じる</string>
-    <string name="action_cloud_transcribe">クラウド文字起こし</string>
     <string name="action_transcribe_current_engine">現在のエンジンで再実行</string>
     <string name="cloud_transcription_running">文字起こし中</string>
     <string name="cloud_transcription_completed">文字起こしを更新しました</string>
@@ -995,13 +994,24 @@
     <string name="history_after_replacement">置換後</string>
     <string name="history_no_replacements">現在の辞書で置換できる箇所はありません。</string>
     <string name="history_retranscription_conflict">文字起こし中に内容が変更されたため、新しい版を保持しました。</string>
-    <string name="history_engine_local">端末内：%1$s</string>
-    <string name="history_engine_cloud">音声を %1$s に送信してクラウドで文字起こしします。</string>
     <string name="history_retranscribe_none">対象がありません。下書き、処理中の項目、音声のない項目は除外されます。</string>
-    <plurals name="history_retranscribe_confirm">
-        <item quantity="other">%1$d 件を追加し、%2$d 件を除外します。%3$s 成功時は以前の版を保存してから置き換えます。</item>
-    </plurals>
     <string name="history_retranscribe_result">追加：%1$d 件・除外：%2$d 件・失敗：%3$d 件</string>
+    <string name="retranscribe_title">再文字起こし</string>
+    <string name="retranscribe_confirm">再文字起こしを開始</string>
+    <string name="retranscribe_open_settings">モデル設定</string>
+    <string name="retranscribe_model_label">モデル</string>
+    <string name="retranscribe_source_local">ローカル</string>
+    <string name="retranscribe_source_online">オンライン</string>
+    <string name="retranscribe_badge_default">デフォルト</string>
+    <string name="retranscribe_language_label">言語</string>
+    <string name="retranscribe_language_auto">自動検出</string>
+    <string name="retranscribe_advanced_options">詳細オプション</string>
+    <string name="retranscribe_itn_label">逆テキスト正規化（ITN）</string>
+    <string name="retranscribe_diarization_label">話者分離</string>
+    <string name="retranscribe_scope_note">今回の実行にのみ適用され、グローバル設定は変更されません。元の文字起こしはスナップショットとして自動保存され、既存の AI 要約は古い情報としてマークされます。</string>
+    <plurals name="retranscribe_target_summary">
+        <item quantity="other">%1$d 件をキューに追加します（音声なし・対象外 %2$d 件をスキップ）。</item>
+    </plurals>
     <string name="llm_summary_write">要約を書く</string>
     <string name="llm_summary_conflict">保存された要約が変更されたため、書き込みませんでした。最新版を確認してから再度保存してください。</string>
     <string name="speaker_review">話者を確認</string>

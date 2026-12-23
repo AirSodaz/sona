@@ -40,6 +40,7 @@ import com.sona.android.application.recording.AudioImportStage
 import com.sona.android.application.recording.AudioImportTarget
 import com.sona.android.application.recording.AudioImportTask
 import com.sona.android.application.recording.AudioImportTaskStatus
+import com.sona.android.application.recording.AudioTranscriptionOptions
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RunAudioImport
 import com.sona.android.application.recording.RunAudioImportOutcome
@@ -622,6 +623,9 @@ internal fun AudioImportJob.toRecoveryPayload(): String = buildJsonObject {
                 value.modelId?.let { put("modelId", it) }
             }
         }
+        put("language", this@toRecoveryPayload.options.language)
+        put("enableItn", this@toRecoveryPayload.options.enableItn)
+        this@toRecoveryPayload.options.speakerDiarization?.let { put("speakerDiarization", it) }
     })
 }.toString()
 
@@ -656,7 +660,21 @@ internal fun recoveryPayloadToJob(payload: String): AudioImportJob? = runCatchin
     }
     val projectId = value["projectId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
     val projectName = value["projectName"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-    AudioImportJob(id, target, engine, projectId = projectId, projectName = projectName)
+    val language = value["language"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "auto"
+    val enableItn = value["enableItn"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+    val speakerDiarization = value["speakerDiarization"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull()
+    AudioImportJob(
+        id = id,
+        target = target,
+        engine = engine,
+        projectId = projectId,
+        projectName = projectName,
+        options = AudioTranscriptionOptions(
+            language = language,
+            enableItn = enableItn,
+            speakerDiarization = speakerDiarization,
+        ),
+    )
 }.getOrNull()
 
 private fun AudioImportStage.toRecoveryStage() = when (this) {
@@ -679,6 +697,11 @@ internal fun AudioImportJob.toWorkData(displayName: String?): Data {
         .putString(KEY_DISPLAY_NAME, resolvedDisplayName)
         .putString(KEY_PROJECT_ID, projectId)
         .putString(KEY_PROJECT_NAME, projectName)
+        .putString(KEY_LANGUAGE, options.language)
+        .putBoolean(KEY_ENABLE_ITN, options.enableItn)
+        .apply {
+            options.speakerDiarization?.let { putBoolean(KEY_SPEAKER_DIARIZATION, it) }
+        }
     when (val jobTarget = target) {
         is AudioImportTarget.NewImport -> builder
             .putString(KEY_TARGET, TARGET_NEW)
@@ -742,7 +765,25 @@ internal fun Data.toAudioImportJob(): AudioImportJob? {
     }
     val projectId = getString(KEY_PROJECT_ID)?.takeIf { it.isNotBlank() }
     val projectName = getString(KEY_PROJECT_NAME)?.takeIf { it.isNotBlank() }
-    return AudioImportJob(jobId, target, engine, projectId = projectId, projectName = projectName)
+    val language = getString(KEY_LANGUAGE)?.takeIf { it.isNotBlank() } ?: "auto"
+    val enableItn = getBoolean(KEY_ENABLE_ITN, true)
+    val speakerDiarization = if (keyValueMap.containsKey(KEY_SPEAKER_DIARIZATION)) {
+        getBoolean(KEY_SPEAKER_DIARIZATION, false)
+    } else {
+        null
+    }
+    return AudioImportJob(
+        id = jobId,
+        target = target,
+        engine = engine,
+        projectId = projectId,
+        projectName = projectName,
+        options = AudioTranscriptionOptions(
+            language = language,
+            enableItn = enableItn,
+            speakerDiarization = speakerDiarization,
+        ),
+    )
 }
 
 private fun progressData(
@@ -916,6 +957,9 @@ private const val KEY_PROGRESS_PERCENT = "progress_percent"
 private const val KEY_HISTORY_ID = "history_id"
 private const val KEY_PROJECT_ID = "project_id"
 private const val KEY_PROJECT_NAME = "project_name"
+private const val KEY_LANGUAGE = "language"
+private const val KEY_ENABLE_ITN = "enable_itn"
+private const val KEY_SPEAKER_DIARIZATION = "speaker_diarization"
 private const val KEY_TRANSCRIPTION_WARNING = "transcription_warning"
 private const val KEY_FAILURE = "failure"
 private const val ENGINE_LOCAL = "local"

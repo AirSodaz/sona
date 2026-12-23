@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { useBoundSessionId } from '../contexts/TranscriptSessionContext';
 import { getFeatureLlmConfig, isLlmConfigComplete } from '../services/llm/configUtils';
 import { polishService } from '../services/polishService';
-import { retranscribeService } from '../services/retranscribeService';
 import { useDialogStore } from '../stores/dialogStore';
 import { useEffectiveConfigStore } from '../stores/effectiveConfigStore';
 import { setSegmentsForSession } from '../stores/transcriptCoordinator';
@@ -25,8 +24,7 @@ export function usePolishActions() {
     isRetranscribing: false,
     retranscribeProgress: 0,
   };
-  const { isPolishing, polishProgress, isRetranscribing, retranscribeProgress } = llmState;
-  const updateLlmState = useTranscriptSidecarStore((state) => state.updateLlmState);
+  const { isPolishing, polishProgress, isRetranscribing } = llmState;
 
   const [undoBySession, setUndoBySession] = useState<
     Record<string, TranscriptSegment[] | null | undefined>
@@ -42,46 +40,6 @@ export function usePolishActions() {
   };
   const setRedoSegments = (next: TranscriptSegment[] | null) => {
     setRedoBySession((prev) => ({ ...prev, [boundSessionId]: next }));
-  };
-
-  const handleRetranscribe = async (onPreStart?: () => void) => {
-    if (isRetranscribing) return;
-
-    if (!config.batchModelPath) {
-      await showError({
-        code: 'config.batch_model_missing',
-        messageKey: 'errors.config.batch_model_missing',
-        showCause: false,
-      });
-      return;
-    }
-
-    if (onPreStart) onPreStart();
-
-    const targetSidecarKey = sidecarKey;
-    updateLlmState({ isRetranscribing: true, retranscribeProgress: 0 }, targetSidecarKey);
-
-    try {
-      await retranscribeService.retranscribeCurrentRecord({
-        sessionId: boundSessionId,
-        historyId: sourceHistoryId,
-        onProgress: (progress) => {
-          updateLlmState({ retranscribeProgress: progress }, targetSidecarKey);
-        },
-      });
-
-      // Clear old polish undo/redo states only for this session after successful re-transcription
-      setUndoSegments(null);
-      setRedoSegments(null);
-    } catch (error) {
-      await showError({
-        code: 'polish.retranscribe_failed',
-        messageKey: 'errors.polish.retranscribe_failed',
-        cause: error,
-      });
-    } finally {
-      updateLlmState({ isRetranscribing: false, retranscribeProgress: 0 }, targetSidecarKey);
-    }
   };
 
   const handleStartPolish = async (onPreStart?: () => void) => {
@@ -140,11 +98,9 @@ export function usePolishActions() {
     isPolishing,
     polishProgress,
     isRetranscribing,
-    retranscribeProgress,
     undoSegments,
     redoSegments,
     handleStartPolish,
-    handleRetranscribe,
     handleUndoPolish,
     handleRedoPolish,
   };

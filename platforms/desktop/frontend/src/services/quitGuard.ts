@@ -1,6 +1,7 @@
 import i18n from '../i18n';
 import { useBatchQueueStore } from '../stores/batchQueueStore';
 import { useDialogStore } from '../stores/dialogStore';
+import { useRetranscribeQueueStore } from '../stores/retranscribeQueueStore';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
 import { useTranscriptSidecarStore } from '../stores/transcriptSidecarStore';
 import { logger } from '../utils/logger';
@@ -55,7 +56,8 @@ export function hasActiveBackgroundQuitTasks(): boolean {
 
 export function hasActiveFrontendQuitTasks(
   transcriptState: TranscriptQuitTaskSnapshot,
-  batchQueueState: BatchQueueQuitTaskSnapshot
+  batchQueueState: BatchQueueQuitTaskSnapshot,
+  retranscribeQueueRunning = useRetranscribeQueueStore.getState().isRunning
 ): boolean {
   return (
     transcriptState.isRecording ||
@@ -65,6 +67,7 @@ export function hasActiveFrontendQuitTasks(
     hasActiveLlmTasks(transcriptState) ||
     hasActiveSummaryTasks(transcriptState) ||
     hasActiveBatchQueueTasks(batchQueueState) ||
+    retranscribeQueueRunning ||
     documentMutationCoordinator.hasActiveTasks() ||
     hasActiveBackgroundQuitTasks()
   );

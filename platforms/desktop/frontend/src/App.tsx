@@ -184,6 +184,15 @@ function App(): React.JSX.Element | null {
     setIsSettingsOpen(true);
   };
 
+  useEffect(() => {
+    const handleOpenSettingsTab = (event: Event) => {
+      const tab = (event as CustomEvent<{ tab?: SettingsTab }>).detail?.tab ?? 'models';
+      openSettingsTab(tab);
+    };
+    window.addEventListener('sona:open-settings-tab', handleOpenSettingsTab);
+    return () => window.removeEventListener('sona:open-settings-tab', handleOpenSettingsTab);
+  });
+
   const openSettingsTabFromDiagnostics = (tab: SettingsTab) => {
     setDiagnosticsReturnPending(true);
     closeDiagnostics();

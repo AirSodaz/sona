@@ -135,7 +135,6 @@
     <string name="history_operation_failed">操作無法完成</string>
     <string name="action_save">儲存</string>
     <string name="action_close">關閉</string>
-    <string name="action_cloud_transcribe">雲端轉寫</string>
     <string name="action_transcribe_current_engine">以目前引擎重試</string>
     <string name="cloud_transcription_running">轉寫中</string>
     <string name="cloud_transcription_completed">轉寫結果已更新</string>
@@ -995,13 +994,24 @@
     <string name="history_after_replacement">取代後</string>
     <string name="history_no_replacements">目前字典沒有可套用的取代。</string>
     <string name="history_retranscription_conflict">轉錄期間文稿已變更，已保留較新的版本。</string>
-    <string name="history_engine_local">本機引擎：%1$s</string>
-    <string name="history_engine_cloud">音訊將傳送至 %1$s 進行雲端轉錄。</string>
     <string name="history_retranscribe_none">沒有可重新轉錄的錄音。已略過草稿、處理中或未保留音訊的文稿。</string>
-    <plurals name="history_retranscribe_confirm">
-        <item quantity="other">將 %1$d 筆錄音加入佇列，略過 %2$d 筆。%3$s 轉錄成功後會保留原文稿快照，再寫入新版本。</item>
-    </plurals>
     <string name="history_retranscribe_result">已排隊 %1$d 筆 · 略過 %2$d 筆 · 失敗 %3$d 筆</string>
+    <string name="retranscribe_title">重新轉錄</string>
+    <string name="retranscribe_confirm">開始重新轉錄</string>
+    <string name="retranscribe_open_settings">前往模型設定</string>
+    <string name="retranscribe_model_label">模型</string>
+    <string name="retranscribe_source_local">本機</string>
+    <string name="retranscribe_source_online">線上</string>
+    <string name="retranscribe_badge_default">目前預設</string>
+    <string name="retranscribe_language_label">辨識語言</string>
+    <string name="retranscribe_language_auto">自動偵測</string>
+    <string name="retranscribe_advanced_options">進階選項</string>
+    <string name="retranscribe_itn_label">逆文字正規化（ITN）</string>
+    <string name="retranscribe_diarization_label">說話者分離</string>
+    <string name="retranscribe_scope_note">僅對本次重新轉錄生效，不會修改全域預設設定；完成後將自動儲存原稿快照，現有 AI 摘要將標記為已過期。</string>
+    <plurals name="retranscribe_target_summary">
+        <item quantity="other">將 %1$d 筆錄音加入佇列（略過 %2$d 筆無音訊或不可用記錄）。</item>
+    </plurals>
     <string name="llm_summary_write">手寫摘要</string>
     <string name="llm_summary_conflict">已儲存的摘要有變更，本次未寫入。請核對最新內容後再儲存。</string>
     <string name="speaker_review">複核說話者</string>

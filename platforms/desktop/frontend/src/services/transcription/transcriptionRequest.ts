@@ -27,6 +27,7 @@ interface BatchRequestOptions {
   enableItn: boolean;
   instanceId?: string;
   projectId?: string | null;
+  enableSpeakerDiarization?: boolean;
 }
 
 interface ResolvedBatchTranscriptionRequest {
@@ -98,10 +99,14 @@ export function buildBatchTranscriptionRequest({
   enableItn,
   instanceId,
   projectId,
+  enableSpeakerDiarization,
 }: BatchRequestOptions): ResolvedBatchTranscriptionRequest {
-  const resolvedBatchRequest = resolveAsrTranscriptionRequest(appConfig, 'batch', { language });
+  const resolvedBatchRequest = resolveAsrTranscriptionRequest(appConfig, 'batch', {
+    language,
+    projectId,
+  });
   const runtimeRequest = applyRuntimeOptions(resolvedBatchRequest, modelPathOverride, enableItn);
-  const asrRequest = isLlamaCppBatchRequest(runtimeRequest)
+  const rawAsrRequest = isLlamaCppBatchRequest(runtimeRequest)
     ? {
         ...runtimeRequest,
         language: 'auto',
@@ -110,10 +115,23 @@ export function buildBatchTranscriptionRequest({
         punctuationModel: null,
       }
     : runtimeRequest;
-  const isOnline = asrRequest.engine === 'online';
-  const isLlamaCpp = isLlamaCppBatchRequest(asrRequest);
+  const isOnline = rawAsrRequest.engine === 'online';
+  const isLlamaCpp = isLlamaCppBatchRequest(rawAsrRequest);
+  const asrRequest: AsrTranscriptionRequest =
+    isOnline && enableSpeakerDiarization !== undefined && rawAsrRequest.onlineProvider
+      ? {
+          ...rawAsrRequest,
+          onlineProvider: {
+            ...rawAsrRequest.onlineProvider,
+            config: {
+              ...rawAsrRequest.onlineProvider.config,
+              speakerDiarization: enableSpeakerDiarization,
+            },
+          },
+        }
+      : rawAsrRequest;
   const isCloudSpeakerEnabled =
-    isOnline &&
+    asrRequest.engine === 'online' &&
     providerSupportsSpeakerDiarization(asrRequest.onlineProvider?.providerId) &&
     asrRequest.onlineProvider.config?.speakerDiarization !== false;
 
@@ -126,7 +144,11 @@ export function buildBatchTranscriptionRequest({
             bypassEnabledCheck: true,
           })
         : null
-      : speakerService.buildProcessingConfig(appConfig, 'batch', projectId);
+      : speakerService.buildProcessingConfig(appConfig, 'batch', projectId, {
+          ...(enableSpeakerDiarization !== undefined
+            ? { enabledOverride: enableSpeakerDiarization }
+            : {}),
+        });
 
   const resolvedAsrRequest: AsrTranscriptionRequest = {
     ...asrRequest,

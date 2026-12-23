@@ -52,6 +52,7 @@ import com.sona.android.application.llm.currentUtcIsoTimestamp
 import com.sona.android.application.media.AudioPlaybackPort
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.media.AudioPlaybackStatus
+import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.recording.AudioImportFailure
 import com.sona.android.application.recording.AudioImportJobPort
 import com.sona.android.application.recording.AudioImportJobState
@@ -59,10 +60,19 @@ import com.sona.android.application.recording.AudioImportQueueState
 import com.sona.android.application.recording.AudioImportSource
 import com.sona.android.application.recording.AudioImportTask
 import com.sona.android.application.recording.AudioImportTaskStatus
+import com.sona.android.application.recording.AudioTranscriptionOptions
+import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.recording.CloudTranscriptionFailure
 import com.sona.android.application.recording.CloudTranscriptionOutcome
 import com.sona.android.application.recording.CloudTranscriptionRequest
+import com.sona.android.application.recording.LanguageMode
+import com.sona.android.application.recording.LocalAsrModelCatalogPort
+import com.sona.android.application.recording.OnlineAsrCatalogPort
+import com.sona.android.application.recording.OnlineAsrConfigPort
+import com.sona.android.application.recording.RecognitionSettingsPort
 import com.sona.android.application.recording.RecordingProject
+import com.sona.android.application.recording.RetranscriptionModelOption
+import com.sona.android.application.recording.buildRetranscriptionModelOptions
 import com.sona.android.application.recording.RetranscriptionPlan
 import com.sona.android.application.recording.RetranscriptionResult
 import com.sona.android.application.recording.ScheduleAudioImport
@@ -91,6 +101,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -150,7 +161,14 @@ data class TranscriptChangePreview(
     val changes: List<TranscriptDiffRow>,
 )
 
-data class RetranscriptionRequest(val plan: RetranscriptionPlan, val detailId: String?)
+data class RetranscriptionRequest(
+    val plan: RetranscriptionPlan,
+    val detailId: String?,
+    val availableModels: List<RetranscriptionModelOption> = emptyList(),
+    val defaultModelKey: String? = null,
+    val defaultLanguage: String = "auto",
+    val defaultEnableItn: Boolean = true,
+)
 
 data class LibraryUiState(
     val items: List<HistoryItem> = emptyList(),
@@ -267,6 +285,11 @@ class LibraryViewModel(
     private val llmConfiguration: LlmConfigurationPort? = null,
     private val vocabularyConfig: VocabularyConfigPort? = null,
     private val speakerPort: SpeakerReviewPort? = null,
+    private val recognitionSettings: RecognitionSettingsPort? = null,
+    private val batchCredentials: BatchCredentialSettingsPort? = null,
+    private val onlineAsrCatalog: OnlineAsrCatalogPort? = null,
+    private val onlineAsrConfig: OnlineAsrConfigPort? = null,
+    private val localModelCatalog: LocalAsrModelCatalogPort? = null,
 ) : ViewModel() {
     private val libraryExport = LibraryExport(library, exporter, files)
     private val mutableState = MutableStateFlow(LibraryUiState())
@@ -325,8 +348,16 @@ class LibraryViewModel(
                 val previousSucceeded = previous
                     .filter { it.status == AudioImportTaskStatus.SUCCEEDED }
                     .mapTo(mutableSetOf()) { it.jobId }
+                val previousFailed = previous
+                    .filter { it.status == AudioImportTaskStatus.FAILED }
+                    .mapTo(mutableSetOf()) { it.jobId }
                 val newlySucceeded = visibleQueueState.tasks.filter {
                     it.status == AudioImportTaskStatus.SUCCEEDED && it.jobId !in previousSucceeded
+                }
+                val newlyConflicted = visibleQueueState.tasks.filter {
+                    it.status == AudioImportTaskStatus.FAILED &&
+                        it.jobId !in previousFailed &&
+                        it.failure == AudioImportFailure.TRANSCRIPT_CONFLICT
                 }
                 // WorkManager can replace a finished slot before the next poll ever sees SUCCEEDED.
                 val visibleIds = visibleQueueState.tasks.mapTo(mutableSetOf()) { it.jobId }
@@ -335,8 +366,11 @@ class LibraryViewModel(
                         it.jobId !in visibleIds
                 }
                 mutableState.update { it.copy(audioImportQueue = visibleQueueState) }
-                if (newlySucceeded.isNotEmpty() || disappeared.isNotEmpty()) {
-                    val active = mutableState.value.detail as? LibraryDetailUiState.Ready
+                val active = mutableState.value.detail as? LibraryDetailUiState.Ready
+                if (active != null && newlyConflicted.any { it.historyId == active.historyId }) {
+                    refreshSilently()
+                    mutableState.update { it.copy(transcriptConflict = true) }
+                } else if (newlySucceeded.isNotEmpty() || disappeared.isNotEmpty()) {
                     if (active != null && (newlySucceeded + disappeared).any { it.historyId == active.historyId }) {
                         refreshSilently()
                     } else refresh()
@@ -510,22 +544,62 @@ class LibraryViewModel(
         ) return
         mutateWorkspace(refreshAfter = false) {
             val plan = scheduler.preview(library::loadItem, ids, excludedTranscriptions())
+            val availableModels = try {
+                val settings = recognitionSettings?.load()
+                val credentials = batchCredentials?.configuration?.first()
+                if (settings != null && credentials != null) {
+                    val providers = runCatching { onlineAsrCatalog?.loadProviders().orEmpty() }.getOrDefault(emptyList())
+                    val configs = runCatching { onlineAsrConfig?.loadAll().orEmpty() }.getOrDefault(emptyMap())
+                    val catalogModels = runCatching { localModelCatalog?.loadModels().orEmpty() }
+                        .getOrDefault(emptyList())
+                        .associateBy { it.id }
+                    buildRetranscriptionModelOptions(
+                        settings = settings,
+                        credentials = credentials,
+                        providers = providers,
+                        configsByProvider = configs,
+                        localModelLanguageInfo = { modelId ->
+                            catalogModels[modelId]?.let { it.languages to it.languageMode }
+                                ?: (emptyList<String>() to LanguageMode.AUTO)
+                        },
+                    )
+                } else {
+                    emptyList()
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val defaultOption = availableModels.firstOrNull { it.isDefault } ?: availableModels.firstOrNull()
             mutableState.update {
                 val stillCurrent = if (detailId == null) {
                     it.query == current.query && it.selectedIds === current.selectedIds
                 } else it.detail === current.detail
                 if (stillCurrent) it.copy(
-                    retranscriptionRequest = RetranscriptionRequest(plan, detailId), retranscriptionResult = null,
+                    retranscriptionRequest = RetranscriptionRequest(
+                        plan = plan,
+                        detailId = detailId,
+                        availableModels = availableModels,
+                        defaultModelKey = defaultOption?.key,
+                    ),
+                    retranscriptionResult = null,
                 ) else it
             }
         }
     }
 
-    fun confirmRetranscription() {
+    fun confirmRetranscription(
+        selectedEngine: AudioImportEngine? = null,
+        options: AudioTranscriptionOptions = AudioTranscriptionOptions(),
+    ) {
         val scheduler = scheduleAudioRetranscription ?: return
         val current = state.value
-        val (plan, detailId) = current.retranscriptionRequest ?: return
-        if (plan.engine == null || plan.targets.isEmpty()) return
+        val request = current.retranscriptionRequest ?: return
+        val plan = request.plan
+        val detailId = request.detailId
+        val engine = selectedEngine ?: plan.engine
+        if (engine == null || plan.targets.isEmpty()) return
         val valid = if (detailId == null) {
             current.query.scope != HistoryScope.Trash && plan.targets.all { it.historyId in current.selectedIds }
         } else {
@@ -535,7 +609,12 @@ class LibraryViewModel(
         mutateWorkspace(refreshAfter = false) {
             dismissRetranscription()
             val result = scheduler.submit(
-                plan, library::loadItem, excludedTranscriptions(), current.projects.associate { it.id to it.name },
+                plan,
+                library::loadItem,
+                excludedTranscriptions(),
+                current.projects.associate { it.id to it.name },
+                selectedEngine = engine,
+                options = options,
             )
             mutableState.update {
                 when {
@@ -2001,6 +2080,11 @@ class LibraryViewModel(
             llmConfiguration: LlmConfigurationPort? = null,
             vocabularyConfig: VocabularyConfigPort? = null,
             speakerReview: SpeakerReviewPort? = null,
+            recognitionSettings: RecognitionSettingsPort? = null,
+            batchCredentials: BatchCredentialSettingsPort? = null,
+            onlineAsrCatalog: OnlineAsrCatalogPort? = null,
+            onlineAsrConfig: OnlineAsrConfigPort? = null,
+            localModelCatalog: LocalAsrModelCatalogPort? = null,
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -2024,6 +2108,11 @@ class LibraryViewModel(
                         llmConfiguration,
                         vocabularyConfig,
                         speakerReview,
+                        recognitionSettings,
+                        batchCredentials,
+                        onlineAsrCatalog,
+                        onlineAsrConfig,
+                        localModelCatalog,
                     ) as T
                 }
             }

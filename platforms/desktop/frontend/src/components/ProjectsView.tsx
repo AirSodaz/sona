@@ -22,6 +22,7 @@ import { useDialogStore } from '../stores/dialogStore';
 import { useEmbyHistoryStore } from '../stores/embyHistoryStore';
 import { useHistoryStore } from '../stores/historyStore';
 import { useProjectStore } from '../stores/projectStore';
+import { useRetranscribeQueueStore } from '../stores/retranscribeQueueStore';
 import {
   openTranscriptSession,
   updateSessionMetaByHistoryId,
@@ -53,6 +54,7 @@ import { ProjectsResults } from './projects/ProjectsResults';
 import { ProjectsSelectionBar } from './projects/ProjectsSelectionBar';
 import { ProjectsToolbar } from './projects/ProjectsToolbar';
 import type { RenameTarget } from './projects/types';
+import { RetranscribeModal } from './retranscribe/RetranscribeModal';
 import { TranscriptWorkbench } from './transcript/TranscriptWorkbench';
 
 interface ProjectsViewProps {
@@ -155,6 +157,15 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
   const projectsWithActiveTasks = useProjectsWithActiveTasks();
+
+  const [retranscribeRequest, setRetranscribeRequest] = useState<{
+    items: HistoryItemType[];
+    skippedCount: number;
+  } | null>(null);
+  const retranscribeActiveJob = useRetranscribeQueueStore((state) => state.activeJob);
+  const retranscribePendingCount = useRetranscribeQueueStore((state) => state.pending.length);
+  const retranscribeQueueProgress = useRetranscribeQueueStore((state) => state.progress);
+  const retranscribeSummary = useRetranscribeQueueStore((state) => state.lastSummary);
 
   const guardProjectDeletionBlocked = useCallback(
     (projectId: string): boolean => {
@@ -1053,6 +1064,9 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
     onRestoreHistoryItems: (ids) => {
       void handleRestoreHistoryItems(ids);
     },
+    onRetranscribeItems: (eligibleItems, skippedCount) => {
+      setRetranscribeRequest({ items: eligibleItems, skippedCount });
+    },
     onSelectAllVisible: selectionState.handleToggleSelectAll,
     onShowInFolder: (item) => {
       void handleShowInFolder(item);
@@ -1161,6 +1175,60 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
               totalVisibleItems={visibleFilteredAndSortedItems.length}
               t={t}
             />
+          )}
+
+          {(retranscribeActiveJob || retranscribeSummary) && (
+            <div
+              role="status"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                padding: '8px 16px',
+                fontSize: '0.82rem',
+                background: 'var(--color-bg-secondary)',
+                borderBottom: '1px solid var(--color-border)',
+              }}
+            >
+              {retranscribeActiveJob ? (
+                <>
+                  <span>
+                    {t('retranscribe.queue_progress', {
+                      title: retranscribeActiveJob.title,
+                      percent: Math.floor(retranscribeQueueProgress),
+                      remaining: retranscribePendingCount,
+                      defaultValue: `Re-transcribing "${retranscribeActiveJob.title}" (${Math.floor(retranscribeQueueProgress)}%)${retranscribePendingCount > 0 ? ` · ${retranscribePendingCount} queued` : ''}`,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => useRetranscribeQueueStore.getState().cancelAll()}
+                  >
+                    {t('common.cancel', { defaultValue: 'Cancel' })}
+                  </button>
+                </>
+              ) : retranscribeSummary ? (
+                <>
+                  <span>
+                    {t('retranscribe.queue_summary', {
+                      completed: retranscribeSummary.completed,
+                      skipped: retranscribeSummary.skipped,
+                      failed: retranscribeSummary.failed + retranscribeSummary.conflicts,
+                      defaultValue: `Re-transcribed: ${retranscribeSummary.completed} completed · ${retranscribeSummary.skipped} skipped · ${retranscribeSummary.failed + retranscribeSummary.conflicts} failed`,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => useRetranscribeQueueStore.getState().clearSummary()}
+                  >
+                    {t('common.close', { defaultValue: 'Close' })}
+                  </button>
+                </>
+              ) : null}
+            </div>
           )}
 
           <ProjectsResults
@@ -1290,6 +1358,31 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
           await deleteProject(pid, cascadeAction);
           await refreshHistory();
           setProjectToDelete(null);
+        }}
+      />
+      <RetranscribeModal
+        isOpen={retranscribeRequest !== null}
+        onClose={() => setRetranscribeRequest(null)}
+        targetTitle={
+          retranscribeRequest && retranscribeRequest.items.length === 1
+            ? retranscribeRequest.items[0].title
+            : undefined
+        }
+        targetCount={retranscribeRequest?.items.length ?? 0}
+        skippedCount={retranscribeRequest?.skippedCount ?? 0}
+        onConfirm={(options, catalog) => {
+          if (!retranscribeRequest) return;
+          useRetranscribeQueueStore.getState().enqueueBatch(
+            retranscribeRequest.items.map((entry) => ({
+              historyId: entry.id,
+              title: entry.title,
+            })),
+            options,
+            catalog,
+            retranscribeRequest.skippedCount
+          );
+          setRetranscribeRequest(null);
+          selectionState.clearSelection();
         }}
       />
     </div>

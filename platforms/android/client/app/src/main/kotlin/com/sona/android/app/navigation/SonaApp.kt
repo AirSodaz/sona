@@ -1191,7 +1191,9 @@ private fun LibraryTabRoute(
         onDismissBatchSummary = libraryVm::dismissBatchSummary,
         onConfigureLlm = onConfigureLlm,
         onPreviewRetranscription = libraryVm::previewRetranscription,
-        onConfirmRetranscription = libraryVm::confirmRetranscription,
+        onConfirmRetranscription = { engine, options ->
+            libraryVm.confirmRetranscription(engine, options)
+        },
         onDismissRetranscription = libraryVm::dismissRetranscription,
         onPrepareArchive = libraryVm::prepareArchive,
         onFinishArchive = libraryVm::finishArchive,
@@ -1266,7 +1268,13 @@ private fun LibraryDetailRoute(
         it.historyId == historyId && it.status == AudioImportTaskStatus.FAILED
     }
     RetranscriptionSheet(
-        libraryState, historyId, onConfigureFileRecognition, libraryVm::confirmRetranscription, libraryVm::dismissRetranscription,
+        state = libraryState,
+        detailId = historyId,
+        onConfigureRecognition = onConfigureFileRecognition,
+        onConfirmRetranscription = { engine, options ->
+            libraryVm.confirmRetranscription(engine, options)
+        },
+        onDismissRetranscription = libraryVm::dismissRetranscription,
     )
 
     libraryState.speakerReview?.takeIf { it.detail.historyId == historyId && it.detail === libraryState.detail }?.let { panel ->

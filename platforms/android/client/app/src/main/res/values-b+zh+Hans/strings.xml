@@ -135,7 +135,6 @@
     <string name="history_operation_failed">操作无法完成</string>
     <string name="action_save">保存</string>
     <string name="action_close">关闭</string>
-    <string name="action_cloud_transcribe">云端转写</string>
     <string name="action_transcribe_current_engine">按当前引擎重试</string>
     <string name="cloud_transcription_running">转写中</string>
     <string name="cloud_transcription_completed">转写结果已更新</string>
@@ -995,13 +994,24 @@
     <string name="history_after_replacement">替换后</string>
     <string name="history_no_replacements">当前词典没有可应用的替换。</string>
     <string name="history_retranscription_conflict">转写期间文稿已变更，已保留较新的版本。</string>
-    <string name="history_engine_local">本地引擎：%1$s</string>
-    <string name="history_engine_cloud">音频将发送至 %1$s 进行云端转写。</string>
     <string name="history_retranscribe_none">没有可重新转写的录音。已跳过草稿、正在处理或没有保留音频的文稿。</string>
-    <plurals name="history_retranscribe_confirm">
-        <item quantity="other">将 %1$d 条录音加入队列，跳过 %2$d 条。%3$s 转写成功后会保留原文稿快照，再写入新版本。</item>
-    </plurals>
     <string name="history_retranscribe_result">已排队 %1$d 条 · 跳过 %2$d 条 · 失败 %3$d 条</string>
+    <string name="retranscribe_title">重新转录</string>
+    <string name="retranscribe_confirm">开始重新转录</string>
+    <string name="retranscribe_open_settings">前往模型设置</string>
+    <string name="retranscribe_model_label">模型</string>
+    <string name="retranscribe_source_local">本地</string>
+    <string name="retranscribe_source_online">在线</string>
+    <string name="retranscribe_badge_default">当前默认</string>
+    <string name="retranscribe_language_label">识别语言</string>
+    <string name="retranscribe_language_auto">自动检测</string>
+    <string name="retranscribe_advanced_options">高级选项</string>
+    <string name="retranscribe_itn_label">逆文本正则化（ITN）</string>
+    <string name="retranscribe_diarization_label">说话人分离</string>
+    <string name="retranscribe_scope_note">仅对本次重新转录生效，不会修改全局默认设置；完成后将自动保存原稿快照，现有 AI 摘要将标记为已过期。</string>
+    <plurals name="retranscribe_target_summary">
+        <item quantity="other">将 %1$d 条录音加入队列（跳过 %2$d 条无音频或不可用记录）。</item>
+    </plurals>
     <string name="llm_summary_write">手写摘要</string>
     <string name="llm_summary_conflict">已保存的摘要发生变化，本次未写入。请核对最新内容后再保存。</string>
     <string name="speaker_review">复核说话人</string>

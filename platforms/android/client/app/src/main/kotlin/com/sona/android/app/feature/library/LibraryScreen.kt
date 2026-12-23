@@ -89,16 +89,19 @@ import com.sona.android.application.data.TranscriptExportMode
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
 import com.sona.android.application.library.HistoryItem
+import com.sona.android.application.library.HistoryItemStatus
 import com.sona.android.application.library.HistoryScope
 import com.sona.android.application.library.HistorySortOrder
 import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.llm.LlmSummaryTemplate
+import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.recording.AudioImportFailure
 import com.sona.android.application.recording.AudioImportJobState
 import com.sona.android.application.recording.AudioImportStage
 import com.sona.android.application.recording.AudioImportTask
 import com.sona.android.application.recording.AudioImportTaskStatus
+import com.sona.android.application.recording.AudioTranscriptionOptions
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -139,7 +142,7 @@ internal fun LibraryScreen(
     onDismissBatchSummary: () -> Unit,
     onConfigureLlm: () -> Unit,
     onPreviewRetranscription: () -> Unit,
-    onConfirmRetranscription: () -> Unit,
+    onConfirmRetranscription: (AudioImportEngine?, AudioTranscriptionOptions) -> Unit,
     onDismissRetranscription: () -> Unit,
     onPrepareArchive: () -> Boolean,
     onFinishArchive: (String?, TranscriptExportFormat, TranscriptExportMode) -> Unit,
@@ -417,6 +420,14 @@ internal fun LibraryScreen(
                 onExportSelected = { if (!state.operationInProgress) showExport = true },
                 onSummarizeSelected = if (state.llm.summaryEnabled) { { showBatchSummary = true } } else null,
                 onRetranscribeSelected = onPreviewRetranscription,
+                canRetranscribeSelected = state.query.scope != HistoryScope.Trash &&
+                    state.items.any { item ->
+                        item.historyId in state.selectedIds &&
+                            item.status == HistoryItemStatus.COMPLETE &&
+                            item.deletedAtEpochMillis == null &&
+                            item.audioAvailable &&
+                            item.audioPath.isNotBlank()
+                    },
             )
 
             // 2. Inline Notices (Update + Audio Import Queue)

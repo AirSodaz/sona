@@ -11,17 +11,14 @@ import {
 import { useTaskProjectContext } from '../services/task/taskProjectContext';
 import { useConfigStore } from '../stores/configStore';
 import { useEffectiveConfigStore } from '../stores/effectiveConfigStore';
-import { useHistoryStore } from '../stores/historyStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
-import { isHistoryItemDraft } from '../types/history';
 import { DEFAULT_PROJECT_PIPELINE } from '../types/project';
 import { coercePolishPresetId, getPolishPresetOptions } from '../utils/polishPresets';
 import {
   CheckIcon,
   ChevronDownIcon,
-  FileTextIcon,
   ProcessingIcon,
   RedoIcon,
   RestoreIcon,
@@ -53,11 +50,9 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
     isPolishing,
     polishProgress,
     isRetranscribing,
-    retranscribeProgress,
     undoSegments,
     redoSegments,
     handleStartPolish,
-    handleRetranscribe,
     handleUndoPolish,
     handleRedoPolish,
   } = usePolishActions();
@@ -72,11 +67,6 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
   const isDocumentLocked = useDocumentMutationLockStore((state) =>
     selectIsDocumentEditorLocked(state.locks, boundSessionId, sourceHistoryId)
   );
-  const currentHistoryItem = useHistoryStore((state) =>
-    sourceHistoryId ? state.items.find((item) => item.id === sourceHistoryId) || null : null
-  );
-  const canRetranscribeCurrentHistory =
-    !!currentHistoryItem && !isHistoryItemDraft(currentHistoryItem);
 
   const { projectId, pipelineSnapshot } = useTaskProjectContext(boundSessionId, sourceHistoryId);
   const projectPipeline = pipelineSnapshot ?? resolveItemPipeline(projectId, projects, config);
@@ -191,10 +181,6 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
     triggerRef.current?.focus();
   };
 
-  const onRetranscribeClick = () => {
-    handleRetranscribe(onActionStart);
-  };
-
   const onStartPolishClick = () => {
     handleStartPolish(onActionStart);
   };
@@ -212,9 +198,7 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
   }
 
   let tooltipText = t('polish.title');
-  if (isRetranscribing) {
-    tooltipText = t('polish.retranscribing', 'Retranscribing...');
-  } else if (isPolishing) {
+  if (isPolishing) {
     tooltipText = t('polish.polishing');
   }
   return (
@@ -241,16 +225,6 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
         aria-label={tooltipText}
       >
         {(() => {
-          if (isRetranscribing) {
-            return (
-              <>
-                <ProcessingIcon />
-                <span style={{ fontSize: '0.75rem', fontWeight: 600 }}>
-                  {Math.floor(retranscribeProgress)}%
-                </span>
-              </>
-            );
-          }
           if (isPolishing) {
             return (
               <>
@@ -272,26 +246,6 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
           role="menu"
           aria-labelledby="polish-menu-button"
         >
-          {Boolean(
-            sourceHistoryId && sourceHistoryId !== 'current' && canRetranscribeCurrentHistory
-          ) && (
-            <button
-              type="button"
-              className="export-dropdown-item"
-              onClick={onRetranscribeClick}
-              disabled={isRetranscribing || isPolishing || isDocumentLocked}
-              role="menuitem"
-              tabIndex={-1}
-            >
-              <FileTextIcon />
-              <span>
-                {isRetranscribing
-                  ? t('polish.retranscribing', 'Retranscribing...')
-                  : t('polish.retranscribe', 'Re-transcribe')}
-              </span>
-            </button>
-          )}
-
           <button
             type="button"
             className="export-dropdown-item"
