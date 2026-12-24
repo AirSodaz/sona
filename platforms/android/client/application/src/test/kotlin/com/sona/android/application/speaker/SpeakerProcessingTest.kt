@@ -79,6 +79,9 @@ class SpeakerProcessingTest {
         val cloud = resolveCloudVoiceprintSpeakerRequest(cloudConfig, listOf(embModel), projectId = "p1")
         assertNotNull(cloud)
         assertEquals("/models/emb.onnx", cloud!!.embeddingModelPath)
-        assertNull(resolveCloudVoiceprintSpeakerRequest(LocalSpeakerConfig(), listOf(embModel), projectId = null))
+        val defaultCloud = resolveCloudVoiceprintSpeakerRequest(LocalSpeakerConfig(), listOf(embModel), projectId = null)
+        assertNotNull(defaultCloud)
+        assertEquals("/models/emb.onnx", defaultCloud!!.embeddingModelPath)
+        assertNull(resolveCloudVoiceprintSpeakerRequest(LocalSpeakerConfig(), emptyList(), projectId = null))
     }
 }

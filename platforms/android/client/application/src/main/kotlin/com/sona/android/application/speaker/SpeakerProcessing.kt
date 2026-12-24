@@ -209,6 +209,13 @@ interface SpeakerProfilePort {
 
     suspend fun load(): List<SpeakerProfileRecord>
     suspend fun save(profiles: List<SpeakerProfileRecord>)
+    suspend fun update(
+        transform: suspend (List<SpeakerProfileRecord>) -> List<SpeakerProfileRecord>,
+    ): List<SpeakerProfileRecord> {
+        val next = transform(load())
+        save(next)
+        return next
+    }
     suspend fun refreshFromStore() {}
 
     suspend fun importSample(
@@ -258,7 +265,7 @@ fun resolveCloudVoiceprintSpeakerRequest(
     installedModels: List<InstalledSpeakerModel>,
     projectId: String?,
 ): SpeakerProcessingRequest? {
-    val embId = config.batchEmbeddingModelId.trim().ifEmpty { return null }
+    val embId = config.batchEmbeddingModelId.trim().ifEmpty { DEFAULT_SPEAKER_EMBEDDING_MODEL_ID }
     val emb = installedModels.firstOrNull { it.id == embId && it.kind == SpeakerModelKind.EMBEDDING }
         ?: return null
     return SpeakerProcessingRequest(

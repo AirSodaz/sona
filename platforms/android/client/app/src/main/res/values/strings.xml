@@ -1145,6 +1145,8 @@
     <string name="action_pause">Pause</string>
     <string name="action_resume">Resume</string>
     <string name="retranscribe_local_speaker_models_missing">Download speaker segmentation &amp; embedding models to enable local diarization.</string>
+    <string name="retranscribe_local_speaker_status_unavailable">Unable to check local speaker model status right now.</string>
+    <string name="speaker_enroll_failed">Failed to save voiceprint sample. Please try again.</string>
     <string name="speaker_batch_enable_label">Enable for batch &amp; imports</string>
     <string name="speaker_cloud_voiceprint_header">Local voiceprint matching</string>
     <string name="speaker_embedding_model_label">Speaker embedding model</string>

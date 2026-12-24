@@ -9,6 +9,7 @@ import com.sona.android.application.speaker.SpeakerProfileSample
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,8 +25,8 @@ import uniffi.sona_uniffi_bind.listSpeakerProfilesV1
 import uniffi.sona_uniffi_bind.saveSpeakerProfilesV1
 
 internal interface UniffiSpeakerProfileBindings {
-    fun list(appDataDir: String): List<FfiSpeakerProfileV1>
-    fun save(appDataDir: String, profiles: List<FfiSpeakerProfileV1>)
+    suspend fun list(appDataDir: String): List<FfiSpeakerProfileV1>
+    suspend fun save(appDataDir: String, profiles: List<FfiSpeakerProfileV1>)
     suspend fun importSample(
         appDataDir: String,
         profileId: String,
@@ -40,14 +41,14 @@ internal interface UniffiSpeakerProfileBindings {
         endSeconds: Double,
         sourceName: String?,
     ): FfiSpeakerProfileSampleV1
-    fun deleteSampleFile(appDataDir: String, profileId: String, sampleId: String)
+    suspend fun deleteSampleFile(appDataDir: String, profileId: String, sampleId: String)
 }
 
 internal object GeneratedUniffiSpeakerProfileBindings : UniffiSpeakerProfileBindings {
-    override fun list(appDataDir: String): List<FfiSpeakerProfileV1> =
+    override suspend fun list(appDataDir: String): List<FfiSpeakerProfileV1> =
         listSpeakerProfilesV1(appDataDir)
 
-    override fun save(appDataDir: String, profiles: List<FfiSpeakerProfileV1>) {
+    override suspend fun save(appDataDir: String, profiles: List<FfiSpeakerProfileV1>) {
         saveSpeakerProfilesV1(appDataDir, profiles)
     }
 
@@ -75,7 +76,7 @@ internal object GeneratedUniffiSpeakerProfileBindings : UniffiSpeakerProfileBind
         sourceName,
     )
 
-    override fun deleteSampleFile(appDataDir: String, profileId: String, sampleId: String) {
+    override suspend fun deleteSampleFile(appDataDir: String, profileId: String, sampleId: String) {
         deleteSpeakerProfileSampleFileV1(appDataDir, profileId, sampleId)
     }
 }
@@ -122,6 +123,22 @@ class UniffiSpeakerProfileAdapter internal constructor(
         onLocalChange()
     }
 
+    override suspend fun update(
+        transform: suspend (List<SpeakerProfileRecord>) -> List<SpeakerProfileRecord>,
+    ): List<SpeakerProfileRecord> = withContext(ioDispatcher) {
+        val updated = mutex.withLock {
+            val current = bindings.list(appDataDir).map { it.toDomain() }
+            val next = transform(current)
+            if (next != current) {
+                bindings.save(appDataDir, next.map { it.toFfi() })
+            }
+            mutableProfiles.value = next
+            next
+        }
+        onLocalChange()
+        updated
+    }
+
     override suspend fun importSample(
         profileId: String,
         sourceLocator: String,
@@ -141,7 +158,9 @@ class UniffiSpeakerProfileAdapter internal constructor(
                 sourceName = sourceName?.takeIf { it.isNotBlank() } ?: prepared.displayName,
             ).toDomain()
         } finally {
-            runCatching { transcoder.cleanup(tempJobId) }
+            withContext(NonCancellable) {
+                runCatching { transcoder.cleanup(tempJobId) }
+            }
         }
     }
 

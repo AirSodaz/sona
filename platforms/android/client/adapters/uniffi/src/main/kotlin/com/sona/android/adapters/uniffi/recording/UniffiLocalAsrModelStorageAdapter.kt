@@ -66,9 +66,13 @@ internal interface UniffiLocalAsrModelStorageBindings {
     fun delete(modelId: String, modelsDir: String)
 }
 
+internal interface NativeDownloadCancelHandle : LocalAsrDownloadCancelHandle {
+    val native: FfiDownloadCancelHandle
+}
+
 private class UniffiCancelHandleWrapper(
-    val native: FfiDownloadCancelHandle,
-) : LocalAsrDownloadCancelHandle {
+    override val native: FfiDownloadCancelHandle,
+) : NativeDownloadCancelHandle {
     override fun cancel() {
         native.cancel()
     }
@@ -89,7 +93,7 @@ internal object GeneratedUniffiLocalAsrModelStorageBindings : UniffiLocalAsrMode
         cancelHandle: LocalAsrDownloadCancelHandle?,
         observer: FfiModelDownloadObserver,
     ): FfiInstalledLocalAsrModel {
-        val nativeHandle = (cancelHandle as? UniffiCancelHandleWrapper)?.native
+        val nativeHandle = (cancelHandle as? NativeDownloadCancelHandle)?.native
             ?: FfiDownloadCancelHandle()
         return downloadLocalAsrModelWithCancel(
             modelId = modelId,

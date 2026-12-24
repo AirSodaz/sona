@@ -31,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -491,7 +492,6 @@ class VocabularySettingsViewModel(
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         mutate {
-            val current = port.load()
             val record = SpeakerProfileRecord(
                 id = UUID.randomUUID().toString(),
                 name = trimmed,
@@ -499,17 +499,18 @@ class VocabularySettingsViewModel(
                 scope = if (scope == "project") "project" else "global",
                 projectIds = if (scope == "project") projectIds.distinct() else emptyList(),
             )
-            port.save(current + record)
+            port.update { current -> current + record }
         }
     }
 
     fun toggleSpeakerProfileEnabled(profileId: String, enabled: Boolean) {
         val port = speakerProfiles ?: return
         mutate {
-            val next = port.load().map { profile ->
-                if (profile.id == profileId) profile.copy(enabled = enabled) else profile
+            port.update { current ->
+                current.map { profile ->
+                    if (profile.id == profileId) profile.copy(enabled = enabled) else profile
+                }
             }
-            port.save(next)
         }
     }
 
@@ -517,25 +518,25 @@ class VocabularySettingsViewModel(
         val port = speakerProfiles ?: return
         mutate {
             val normalizedScope = if (scope == "project") "project" else "global"
-            val next = port.load().map { profile ->
-                if (profile.id == profileId) {
-                    profile.copy(
-                        scope = normalizedScope,
-                        projectIds = if (normalizedScope == "project") projectIds.distinct() else emptyList(),
-                    )
-                } else {
-                    profile
+            port.update { current ->
+                current.map { profile ->
+                    if (profile.id == profileId) {
+                        profile.copy(
+                            scope = normalizedScope,
+                            projectIds = if (normalizedScope == "project") projectIds.distinct() else emptyList(),
+                        )
+                    } else {
+                        profile
+                    }
                 }
             }
-            port.save(next)
         }
     }
 
     fun deleteSpeakerProfile(profileId: String) {
         val port = speakerProfiles ?: return
         mutate {
-            val next = port.load().filterNot { it.id == profileId }
-            port.save(next)
+            port.update { current -> current.filterNot { it.id == profileId } }
         }
     }
 
@@ -543,29 +544,42 @@ class VocabularySettingsViewModel(
         val port = speakerProfiles ?: return
         mutate {
             val sample = port.importSample(profileId, sourceLocator, sourceName)
-            val next = port.load().map { profile ->
-                if (profile.id == profileId) {
-                    profile.copy(samples = profile.samples + sample)
-                } else {
-                    profile
+            try {
+                port.update { current ->
+                    current.map { profile ->
+                        if (profile.id == profileId) {
+                            profile.copy(samples = profile.samples + sample)
+                        } else {
+                            profile
+                        }
+                    }
                 }
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    runCatching { port.deleteSampleFile(profileId, sample.id) }
+                }
+                throw error
             }
-            port.save(next)
         }
     }
 
     fun deleteSpeakerSample(profileId: String, sampleId: String) {
         val port = speakerProfiles ?: return
         mutate {
-            val next = port.load().map { profile ->
-                if (profile.id == profileId) {
-                    profile.copy(samples = profile.samples.filterNot { it.id == sampleId })
-                } else {
-                    profile
+            try {
+                port.deleteSampleFile(profileId, sampleId)
+            } catch (error: CancellationException) {
+                throw error
+            }
+            port.update { current ->
+                current.map { profile ->
+                    if (profile.id == profileId) {
+                        profile.copy(samples = profile.samples.filterNot { it.id == sampleId })
+                    } else {
+                        profile
+                    }
                 }
             }
-            port.save(next)
-            runCatching { port.deleteSampleFile(profileId, sampleId) }
         }
     }
 

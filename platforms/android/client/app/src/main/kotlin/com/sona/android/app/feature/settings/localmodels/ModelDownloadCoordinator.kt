@@ -4,6 +4,7 @@ import com.sona.android.app.feature.settings.ModelDownloadNotificationPort
 import com.sona.android.app.feature.settings.ModelDownloadNotificationStage
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
+import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
 import com.sona.android.application.recording.LocalAsrDownloadCancelHandle
 import com.sona.android.application.recording.LocalAsrDownloadErrorKind
 import com.sona.android.application.recording.LocalAsrDownloadException
@@ -99,6 +100,7 @@ class ModelDownloadCoordinator(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val speakerModelStorage: SpeakerModelStoragePort? = null,
     private val generalSettings: GeneralSettingsPort? = null,
+    private val deviceCapabilities: LocalAsrDeviceCapabilitiesPort? = null,
 ) {
     private val lock = Mutex()
     private val pendingQueue = ArrayDeque<LocalAsrCatalogModel>()
@@ -245,7 +247,12 @@ class ModelDownloadCoordinator(
             serviceController.stopIfIdle()
             return
         }
-        val cancelHandle = settingsPort.createDownloadCancelHandle()
+        val isSpeakerModel = SpeakerModelKind.fromModelType(next.modelType) != null
+        val cancelHandle = if (isSpeakerModel && speakerModelStorage != null) {
+            speakerModelStorage.createDownloadCancelHandle()
+        } else {
+            settingsPort.createDownloadCancelHandle()
+        }
         activeModel = next
         activeCancelHandle = cancelHandle
         pausingModelId = null
@@ -310,6 +317,20 @@ class ModelDownloadCoordinator(
                 notificationPort?.update(model, progress, ModelDownloadNotificationStage.PROGRESS)
             }
             if (isSpeakerModel && speakerModelStorage != null) {
+                deviceCapabilities?.detect()?.let { capabilities ->
+                    if (!capabilities.supported) {
+                        throw LocalAsrDownloadException(
+                            kind = LocalAsrDownloadErrorKind.DEVICE_UNSUPPORTED,
+                            message = "This device does not support local recognition.",
+                        )
+                    }
+                    if (!hasSpeakerDownloadStorage(capabilities.availableStorageBytes, model.estimatedSizeBytes)) {
+                        throw LocalAsrDownloadException(
+                            kind = LocalAsrDownloadErrorKind.INSUFFICIENT_STORAGE,
+                            message = "Not enough storage for this model.",
+                        )
+                    }
+                }
                 val mirrorPreferences = (generalSettings?.load() ?: GeneralSettings()).mirrorPreferences
                 speakerModelStorage.downloadModel(
                     modelId = model.id,
@@ -515,4 +536,13 @@ private fun classifyGenericException(error: Throwable): LocalAsrDownloadErrorKin
             LocalAsrDownloadErrorKind.NETWORK
         else -> LocalAsrDownloadErrorKind.UNKNOWN
     }
+}
+
+private const val SPEAKER_MODEL_STORAGE_MARGIN_BYTES = 128L * 1024L * 1024L
+
+private fun hasSpeakerDownloadStorage(availableBytes: Long, estimatedSizeBytes: Long): Boolean {
+    if (estimatedSizeBytes <= 0) return true
+    if (estimatedSizeBytes > (Long.MAX_VALUE - SPEAKER_MODEL_STORAGE_MARGIN_BYTES) / 2) return false
+    val requiredBytes = estimatedSizeBytes * 2 + SPEAKER_MODEL_STORAGE_MARGIN_BYTES
+    return availableBytes >= requiredBytes
 }

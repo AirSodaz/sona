@@ -65,6 +65,7 @@ internal fun RetranscriptionSheet(
     onConfigureRecognition: () -> Unit,
     onConfirmRetranscription: (AudioImportEngine?, AudioTranscriptionOptions) -> Unit,
     onDismissRetranscription: () -> Unit,
+    onConfigureLocalSpeakerModels: () -> Unit = onConfigureRecognition,
 ) {
     val request = state.retranscriptionRequest?.takeIf { it.detailId == detailId } ?: return
     val plan = request.plan
@@ -360,12 +361,18 @@ internal fun RetranscriptionSheet(
                                     TextButton(
                                         onClick = {
                                             onDismissRetranscription()
-                                            onConfigureRecognition()
+                                            onConfigureLocalSpeakerModels()
                                         },
                                     ) {
                                         Text(stringResource(R.string.retranscribe_open_settings))
                                     }
                                 }
+                            } else if (selectedModel.speakerDiarizationUnavailableReason == SpeakerDiarizationUnavailableReason.STATUS_UNAVAILABLE) {
+                                Text(
+                                    text = stringResource(R.string.retranscribe_local_speaker_status_unavailable),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }

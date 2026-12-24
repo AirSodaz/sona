@@ -163,6 +163,7 @@ internal fun LocalModelsSettingsPane(
     onDismissMeteredDownloadDialogs: () -> Unit = {},
     onToggleSpeakerScenarioEnabled: (SpeakerScenario, Boolean) -> Unit = { _, _ -> },
     onSelectSpeakerModel: (SpeakerScenario, SpeakerModelKind, String) -> Unit = { _, _, _ -> },
+    onValidateSpeakerModel: (String) -> Unit = {},
     onDeleteSpeakerModel: (String) -> Unit = {},
     onSelectSpeakerSensitivity: (SpeakerDiarizationSensitivity) -> Unit = {},
     onOpenSpeakerProfiles: () -> Unit = {},
@@ -212,6 +213,22 @@ internal fun LocalModelsSettingsPane(
 
     val catalogById = remember(state.catalogModels) {
         state.catalogModels.associateBy { it.id }
+    }
+    val downloadCatalogById = remember(state.catalogModels, state.speakerCatalogModels) {
+        catalogById + state.speakerCatalogModels.associate { speaker ->
+            speaker.id to LocalAsrCatalogModel(
+                id = speaker.id,
+                displayName = speaker.name,
+                modelType = speaker.kind.modelType,
+                sizeLabel = speaker.sizeLabel,
+                estimatedSizeBytes = speaker.estimatedSizeBytes,
+                isRecommended = speaker.isRecommended,
+                supportedModes = emptySet(),
+            )
+        }
+    }
+    val speakerCatalogIds = remember(state.speakerCatalogModels) {
+        state.speakerCatalogModels.mapTo(mutableSetOf()) { it.id }
     }
     val installedById = remember(state.installedModels) {
         state.installedModels.associateBy { it.id }
@@ -296,7 +313,7 @@ internal fun LocalModelsSettingsPane(
     if (queueSheetOpen) {
         LocalModelDownloadQueueSheet(
             downloadManager = state.downloadManager,
-            catalogById = catalogById,
+            catalogById = downloadCatalogById,
             onPauseDownload = onPauseDownload,
             onPauseAll = onPauseAllDownloads,
             onResumeDownload = onResumeDownload,
@@ -433,8 +450,12 @@ internal fun LocalModelsSettingsPane(
             ) {
                 DownloadTasksGroup(
                     downloadManager = state.downloadManager,
-                    catalogById = catalogById,
-                    onOpenDetail = { activeDetailModelId = it },
+                    catalogById = downloadCatalogById,
+                    onOpenDetail = { modelId ->
+                        if (modelId !in speakerCatalogIds) {
+                            activeDetailModelId = modelId
+                        }
+                    },
                     onOpenQueue = { queueSheetOpen = true },
                     onPauseDownload = onPauseDownload,
                     onResumeDownload = onResumeDownload,
@@ -482,6 +503,9 @@ internal fun LocalModelsSettingsPane(
                     onDeleteSpeakerModel = onDeleteSpeakerModel,
                     onSelectSensitivity = onSelectSpeakerSensitivity,
                     onOpenSpeakerProfiles = onOpenSpeakerProfiles,
+                    validationByModelId = state.validationByModelId,
+                    validatingModelIds = state.validatingModelIds,
+                    onValidateSpeakerModel = onValidateSpeakerModel,
                 )
             }
 

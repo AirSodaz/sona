@@ -987,15 +987,17 @@ impl SonaContext {
         speaker_bridge::apply_speaker_change_v1(self.source(), project_id, segments, change)
     }
 
-    pub fn list_speaker_profiles_v1(&self) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileV1>> {
-        speaker_bridge::list_speaker_profiles_v1(self.source())
+    pub async fn list_speaker_profiles_v1(
+        &self,
+    ) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileV1>> {
+        speaker_bridge::list_speaker_profiles_v1(self.source()).await
     }
 
-    pub fn save_speaker_profiles_v1(
+    pub async fn save_speaker_profiles_v1(
         &self,
         profiles: Vec<FfiSpeakerProfileV1>,
     ) -> SonaCoreBindingResult<()> {
-        speaker_bridge::save_speaker_profiles_v1(self.app_data_dir(), profiles)
+        speaker_bridge::save_speaker_profiles_v1(self.app_data_dir(), profiles).await
     }
 
     pub async fn import_speaker_profile_sample_v1(
@@ -1032,7 +1034,7 @@ impl SonaContext {
         .await
     }
 
-    pub fn delete_speaker_profile_sample_file_v1(
+    pub async fn delete_speaker_profile_sample_file_v1(
         &self,
         profile_id: String,
         sample_id: String,
@@ -1042,6 +1044,7 @@ impl SonaContext {
             profile_id,
             sample_id,
         )
+        .await
     }
 
     pub async fn commit_history_transcript_edit_v1(

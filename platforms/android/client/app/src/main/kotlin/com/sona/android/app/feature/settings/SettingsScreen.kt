@@ -897,6 +897,7 @@ private fun SettingsDetailPane(
                         onRefreshCatalog = recognitionVm::refreshCatalog,
                         onToggleSpeakerScenarioEnabled = recognitionVm::toggleSpeakerScenarioEnabled,
                         onSelectSpeakerModel = recognitionVm::selectSpeakerModel,
+                        onValidateSpeakerModel = recognitionVm::validateSpeakerModel,
                         onDeleteSpeakerModel = recognitionVm::deleteSpeakerModel,
                         onSelectSpeakerSensitivity = recognitionVm::selectSpeakerSensitivity,
                         onOpenSpeakerProfiles = {
@@ -939,8 +940,10 @@ private fun SettingsDetailPane(
                             viewModels.recognitionSettingsViewModel.downloadLocalModel(modelId)
                         },
                         onPauseDownload = viewModels.recognitionSettingsViewModel::pauseDownload,
+                        onValidateSpeakerModel = viewModels.recognitionSettingsViewModel::validateSpeakerModel,
                         onDeleteSpeakerModel = viewModels.recognitionSettingsViewModel::deleteSpeakerModel,
-                        onSelectSpeakerSensitivity = viewModels.recognitionSettingsViewModel::selectSpeakerSensitivity,
+                        onConfirmMeteredDownload = viewModels.recognitionSettingsViewModel::confirmMeteredDownload,
+                        onDismissMeteredDownloadDialogs = viewModels.recognitionSettingsViewModel::dismissMeteredDownloadDialogs,
                         onOpenSpeakerProfiles = {
                             viewModels.vocabularySettingsViewModel.selectSubTab(VocabularySubTab.SPEAKERS)
                             onOpenModelsSettings(SettingsSection.VOCABULARY)

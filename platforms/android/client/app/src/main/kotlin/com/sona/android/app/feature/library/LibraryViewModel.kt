@@ -95,6 +95,7 @@ import com.sona.android.application.vocabulary.findTranslationLanguage
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -112,6 +113,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private const val SEARCH_DEBOUNCE_MS = 220L
 
@@ -553,11 +555,13 @@ class LibraryViewModel(
                     } catch (_: Exception) {
                         emptyList()
                     }.associateBy { it.id }
+                    var localSpeakerStatusUnavailable = false
                     val speakerConfig = try {
                         speakerSettings?.load()
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
+                        localSpeakerStatusUnavailable = true
                         null
                     }
                     val installedSpeakers = try {
@@ -565,6 +569,7 @@ class LibraryViewModel(
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
+                        localSpeakerStatusUnavailable = true
                         emptyList()
                     }
                     val localSpeakerReady = speakerConfig != null &&
@@ -580,6 +585,7 @@ class LibraryViewModel(
                         },
                         localSpeakerReady = localSpeakerReady,
                         defaultLocalSpeakerEnabled = localSpeakerReady && (speakerConfig?.batchEnabled == true),
+                        localSpeakerStatusUnavailable = localSpeakerStatusUnavailable,
                     )
                 } else {
                     emptyList()
@@ -650,6 +656,10 @@ class LibraryViewModel(
         }
     }
 
+    fun dismissSpeakerEnrollmentError() = mutableState.update { state ->
+        state.copy(speakerReview = state.speakerReview?.copy(enrollmentError = false))
+    }
+
     fun enrollSpeakerSampleFromSegment(
         segment: TranscriptSegment,
         existingProfileId: String?,
@@ -659,43 +669,76 @@ class LibraryViewModel(
         val media = mediaSources ?: return
         val ready = state.value.detail as? LibraryDetailUiState.Ready ?: return
         if (segment.endSeconds <= segment.startSeconds) return
-        mutateWorkspace(refreshAfter = false) {
-            val audioPath = media.resolve(ready.historyId)?.nativePath
-                ?: throw IllegalStateException("No retained audio available")
-            val currentProfiles = port.load()
-            val targetProfile = if (!existingProfileId.isNullOrBlank()) {
-                currentProfiles.firstOrNull { it.id == existingProfileId }
-                    ?: throw IllegalStateException("Speaker profile not found")
-            } else {
-                val trimmedName = newProfileName?.trim().orEmpty()
-                if (trimmedName.isEmpty()) throw IllegalArgumentException("Profile name required")
-                SpeakerProfileRecord(
-                    id = UUID.randomUUID().toString(),
-                    name = trimmedName,
-                    enabled = true,
-                    scope = "global",
-                )
-            }
-            val sample = port.enrollSampleFromRecording(
-                profileId = targetProfile.id,
-                sourceAudioPath = audioPath,
-                startSeconds = segment.startSeconds,
-                endSeconds = segment.endSeconds,
-                sourceName = segment.text.take(40).ifBlank { null },
+        if (mutableState.value.operationInProgress) return
+        mutableState.update { state ->
+            state.copy(
+                operationInProgress = true,
+                speakerReview = state.speakerReview?.copy(enrollmentError = false),
             )
-            val updated = if (currentProfiles.any { it.id == targetProfile.id }) {
-                currentProfiles.map { profile ->
-                    if (profile.id == targetProfile.id) {
-                        profile.copy(samples = profile.samples + sample)
+        }
+        viewModelScope.launch {
+            var enrolledProfileId: String? = null
+            var enrolledSampleId: String? = null
+            try {
+                val audioPath = media.resolve(ready.historyId)?.nativePath
+                    ?: throw IllegalStateException("No retained audio available")
+                val targetProfile = if (!existingProfileId.isNullOrBlank()) {
+                    port.load().firstOrNull { it.id == existingProfileId }
+                        ?: throw IllegalStateException("Speaker profile not found")
+                } else {
+                    val trimmedName = newProfileName?.trim().orEmpty()
+                    if (trimmedName.isEmpty()) throw IllegalArgumentException("Profile name required")
+                    SpeakerProfileRecord(
+                        id = UUID.randomUUID().toString(),
+                        name = trimmedName,
+                        enabled = true,
+                        scope = "global",
+                    )
+                }
+                val sample = port.enrollSampleFromRecording(
+                    profileId = targetProfile.id,
+                    sourceAudioPath = audioPath,
+                    startSeconds = segment.startSeconds,
+                    endSeconds = segment.endSeconds,
+                    sourceName = segment.text.take(40).ifBlank { null },
+                )
+                enrolledProfileId = targetProfile.id
+                enrolledSampleId = sample.id
+                port.update { currentProfiles ->
+                    if (currentProfiles.any { it.id == targetProfile.id }) {
+                        currentProfiles.map { profile ->
+                            if (profile.id == targetProfile.id) {
+                                profile.copy(samples = profile.samples + sample)
+                            } else {
+                                profile
+                            }
+                        }
                     } else {
-                        profile
+                        currentProfiles + targetProfile.copy(samples = listOf(sample))
                     }
                 }
-            } else {
-                currentProfiles + targetProfile.copy(samples = listOf(sample))
+                enrolledProfileId = null
+                enrolledSampleId = null
+                state.value.speakerReview?.let { loadSpeakerReview(it) }
+            } catch (error: CancellationException) {
+                if (enrolledProfileId != null && enrolledSampleId != null) {
+                    withContext(NonCancellable) {
+                        runCatching { port.deleteSampleFile(enrolledProfileId, enrolledSampleId) }
+                    }
+                }
+                throw error
+            } catch (_: Exception) {
+                if (enrolledProfileId != null && enrolledSampleId != null) {
+                    withContext(NonCancellable) {
+                        runCatching { port.deleteSampleFile(enrolledProfileId, enrolledSampleId) }
+                    }
+                }
+                mutableState.update { state ->
+                    state.copy(speakerReview = state.speakerReview?.copy(enrollmentError = true))
+                }
+            } finally {
+                mutableState.update { it.copy(operationInProgress = false) }
             }
-            port.save(updated)
-            state.value.speakerReview?.let { loadSpeakerReview(it) }
         }
     }
 

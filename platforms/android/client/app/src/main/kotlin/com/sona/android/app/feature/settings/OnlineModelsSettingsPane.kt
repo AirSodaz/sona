@@ -48,7 +48,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -66,7 +65,9 @@ import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaSwitch
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaConfirmSheet
 import com.sona.android.app.ui.liquid.SonaSheetSectionLabel
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.SonaTagTone
@@ -87,9 +88,7 @@ import com.composables.icons.lucide.Save
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.Zap
 import com.sona.android.app.ui.component.SonaIcons
-import com.sona.android.application.speaker.SpeakerDiarizationSensitivity
 import com.sona.android.application.speaker.SpeakerModelKind
-import com.sona.android.application.speaker.SpeakerScenario
 
 @Composable
 internal fun OnlineModelsSettingsPane(
@@ -109,8 +108,10 @@ internal fun OnlineModelsSettingsPane(
     onSelectBatchEmbeddingModel: (String) -> Unit = {},
     onDownloadSpeakerModel: (String) -> Unit = {},
     onPauseDownload: (String) -> Unit = {},
+    onValidateSpeakerModel: (String) -> Unit = {},
     onDeleteSpeakerModel: (String) -> Unit = {},
-    onSelectSpeakerSensitivity: (SpeakerDiarizationSensitivity) -> Unit = {},
+    onConfirmMeteredDownload: () -> Unit = {},
+    onDismissMeteredDownloadDialogs: () -> Unit = {},
     onOpenSpeakerProfiles: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
@@ -214,6 +215,7 @@ internal fun OnlineModelsSettingsPane(
 
                 if (recognitionState.speakerCatalogModels.isNotEmpty() || recognitionState.installedSpeakerModels.isNotEmpty()) {
                     var embPickerOpen by remember { mutableStateOf(false) }
+                    var pendingDeleteSpeakerId by remember { mutableStateOf<String?>(null) }
                     val installedById = remember(recognitionState.installedSpeakerModels) {
                         recognitionState.installedSpeakerModels.associateBy { it.id }
                     }
@@ -254,12 +256,101 @@ internal fun OnlineModelsSettingsPane(
                             onSelectModel = onSelectBatchEmbeddingModel,
                             onDownloadModel = onDownloadSpeakerModel,
                             onPauseDownload = onPauseDownload,
-                            onRequestDeleteModel = onDeleteSpeakerModel,
+                            onRequestDeleteModel = { pendingDeleteSpeakerId = it },
                             onDismiss = { embPickerOpen = false },
+                            validationByModelId = recognitionState.validationByModelId,
+                            validatingModelIds = recognitionState.validatingModelIds,
+                            onValidateModel = onValidateSpeakerModel,
+                        )
+                    }
+                    pendingDeleteSpeakerId?.let { modelId ->
+                        val name = embOptions.firstOrNull { it.id == modelId }?.name
+                            ?: installedById[modelId]?.name
+                            ?: modelId
+                        SonaConfirmSheet(
+                            title = stringResource(R.string.speaker_model_delete_title),
+                            message = stringResource(R.string.speaker_model_delete_body, name),
+                            confirmText = stringResource(R.string.action_delete),
+                            destructive = true,
+                            onConfirm = {
+                                pendingDeleteSpeakerId = null
+                                onDeleteSpeakerModel(modelId)
+                            },
+                            onDismiss = { pendingDeleteSpeakerId = null },
                         )
                     }
                 }
             }
+        }
+    }
+
+    recognitionState.pendingMeteredDownloadModelId?.let { modelId ->
+        val modelName = recognitionState.speakerCatalogModels.firstOrNull { it.id == modelId }?.name
+            ?: recognitionState.catalogModels.firstOrNull { it.id == modelId }?.displayName
+            ?: modelId
+        var pendingConfirm by remember { mutableStateOf(false) }
+        SonaSnapSheet(
+            onDismissRequest = {
+                if (pendingConfirm) {
+                    pendingConfirm = false
+                    onConfirmMeteredDownload()
+                } else {
+                    onDismissMeteredDownloadDialogs()
+                }
+            },
+            title = stringResource(R.string.network_metered_confirm_title),
+            footer = { dismissWithAnimation ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = dismissWithAnimation,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            pendingConfirm = true
+                            dismissWithAnimation()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_download_model))
+                    }
+                }
+            },
+        ) {
+            Text(
+                text = stringResource(R.string.network_metered_confirm_model_message, modelName),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    if (recognitionState.meteredDownloadBlocked) {
+        SonaSnapSheet(
+            onDismissRequest = onDismissMeteredDownloadDialogs,
+            title = stringResource(R.string.network_metered_blocked_title),
+            footer = { dismissWithAnimation ->
+                Button(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.action_dismiss))
+                }
+            },
+        ) {
+            Text(
+                text = stringResource(R.string.network_metered_blocked_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 

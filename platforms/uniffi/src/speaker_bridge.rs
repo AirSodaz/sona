@@ -43,17 +43,31 @@ impl From<FfiSpeakerProfileSampleV1> for SpeakerProfileSample {
 }
 
 fn validate_path_segment(value: &str, label: &str) -> SonaCoreBindingResult<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(invalid(format!("{label} must not be empty")));
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err(invalid(format!("Invalid {label}")));
     }
-    let mut components = Path::new(trimmed).components();
-    match (components.next(), components.next()) {
-        (Some(Component::Normal(_)), None) if !trimmed.contains('/') && !trimmed.contains('\\') => {
-            Ok(trimmed.to_string())
-        }
-        _ => Err(invalid(format!("Invalid {label}"))),
+    Ok(value.to_string())
+}
+
+fn validate_sample_file_path(profile_dir: &Path, file_path: &str) -> SonaCoreBindingResult<String> {
+    if file_path.is_empty() {
+        return Ok(String::new());
     }
+    let path = Path::new(file_path);
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+        || !path.is_absolute()
+        || !path.starts_with(profile_dir)
+    {
+        return Err(invalid("Invalid sample file_path"));
+    }
+    Ok(file_path.to_string())
 }
 
 fn speaker_profiles_root(app_data_dir: &str) -> SonaCoreBindingResult<PathBuf> {
@@ -75,14 +89,19 @@ fn remove_dir_if_exists(path: &Path) {
     }
 }
 
-fn remove_file_if_exists(path: &Path) {
-    if path.exists()
-        && let Err(error) = std::fs::remove_file(path)
-    {
-        log::warn!(
-            "[SpeakerProfiles] Failed to remove file {}: {error}",
-            path.display()
-        );
+fn remove_file_if_exists(path: &Path) -> SonaCoreBindingResult<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            log::warn!(
+                "[SpeakerProfiles] Failed to remove file {}: {error}",
+                path.display()
+            );
+            Err(repository(format!(
+                "Failed to remove speaker sample file: {error}"
+            )))
+        }
     }
 }
 
@@ -171,10 +190,19 @@ pub(crate) fn load_speaker_processing_config(
     })
 }
 
-pub(crate) fn list_speaker_profiles_v1(
+pub(crate) async fn list_speaker_profiles_v1(
     context: impl Into<ContextSource>,
 ) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileV1>> {
-    let context = context.into().resolve().map_err(repository)?;
+    let context = context.into();
+    tokio::task::spawn_blocking(move || list_speaker_profiles_v1_sync(context))
+        .await
+        .map_err(|error| repository(format!("Speaker profile list task failed: {error}")))?
+}
+
+fn list_speaker_profiles_v1_sync(
+    context: ContextSource,
+) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileV1>> {
+    let context = context.resolve().map_err(repository)?;
     let store = sona_sqlite::SqliteConfigStore::new(context.sqlite().database());
     let records = store
         .load_state()
@@ -203,31 +231,50 @@ pub(crate) fn list_speaker_profiles_v1(
         .collect())
 }
 
-pub(crate) fn save_speaker_profiles_v1(
+pub(crate) async fn save_speaker_profiles_v1(
+    app_data_dir: String,
+    profiles: Vec<FfiSpeakerProfileV1>,
+) -> SonaCoreBindingResult<()> {
+    tokio::task::spawn_blocking(move || save_speaker_profiles_v1_sync(app_data_dir, profiles))
+        .await
+        .map_err(|error| repository(format!("Speaker profile save task failed: {error}")))?
+}
+
+fn save_speaker_profiles_v1_sync(
     app_data_dir: String,
     profiles: Vec<FfiSpeakerProfileV1>,
 ) -> SonaCoreBindingResult<()> {
     let root = speaker_profiles_root(&app_data_dir)?;
-    let context = ContextSource::from(app_data_dir.clone())
-        .resolve()
-        .map_err(repository)?;
-    let store = sona_sqlite::SqliteConfigStore::new(context.sqlite().database());
-    let previous_ids: HashSet<String> = store
-        .load_state()
-        .map_err(repository)?
-        .map(|s| {
-            s.library
-                .speaker_profiles
-                .into_iter()
-                .map(|p| p.id)
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let mut seen_profile_ids = HashSet::new();
     let next_records: Vec<SpeakerProfile> = profiles
         .into_iter()
         .map(|p| {
             let id = validate_path_segment(&p.id, "profile_id")?;
+            if !seen_profile_ids.insert(id.clone()) {
+                return Err(invalid(format!("Duplicate profile_id: {id}")));
+            }
+            let profile_dir = root.join(&id);
+            let mut seen_sample_ids = HashSet::new();
+            let samples = p
+                .samples
+                .into_iter()
+                .map(|s| {
+                    let sample_id = validate_path_segment(&s.id, "sample_id")?;
+                    if !seen_sample_ids.insert(sample_id.clone()) {
+                        return Err(invalid(format!("Duplicate sample_id: {sample_id}")));
+                    }
+                    if !s.duration_seconds.is_finite() || s.duration_seconds < 0.0 {
+                        return Err(invalid("sample duration_seconds must be finite and >= 0"));
+                    }
+                    let file_path = validate_sample_file_path(&profile_dir, &s.file_path)?;
+                    Ok(SpeakerProfileSample {
+                        id: sample_id,
+                        file_path,
+                        source_name: s.source_name,
+                        duration_seconds: s.duration_seconds,
+                    })
+                })
+                .collect::<SonaCoreBindingResult<Vec<_>>>()?;
             Ok(SpeakerProfile {
                 id,
                 name: p.name,
@@ -238,11 +285,15 @@ pub(crate) fn save_speaker_profiles_v1(
                     p.scope.trim().to_string()
                 },
                 project_ids: p.project_ids,
-                samples: p.samples.into_iter().map(Into::into).collect(),
+                samples,
             })
         })
         .collect::<SonaCoreBindingResult<Vec<_>>>()?;
 
+    let context = ContextSource::from(app_data_dir.clone())
+        .resolve()
+        .map_err(repository)?;
+    let store = sona_sqlite::SqliteConfigStore::new(context.sqlite().database());
     let next_ids: HashSet<String> = next_records.iter().map(|p| p.id.clone()).collect();
     let stored_records: Vec<sona_core::config::SpeakerProfileRecord> = next_records
         .iter()
@@ -265,27 +316,54 @@ pub(crate) fn save_speaker_profiles_v1(
         })
         .collect();
 
-    if let Some(mut state) = store.load_state().map_err(repository)? {
-        state.library.speaker_profiles = stored_records;
-        state.updated_at = sona_core::ports::time::ClockPort::now_ms(&SystemClock)
-            .unwrap_or(0)
-            .min(i64::MAX as u64) as i64;
-        store.replace_state(state).map_err(repository)?;
-    } else {
-        let payload = serde_json::to_value(&next_records).map_err(invalid)?;
-        let adapter = context.sqlite().app_config_adapter(Arc::new(SystemClock));
-        adapter
-            .save_config(&serde_json::json!({
-                "sona-config": {
-                    "speakerProfiles": payload
-                }
-            }))
-            .map_err(repository)?;
-    }
+    let previous_ids: HashSet<String> =
+        if let Some(mut state) = store.load_state().map_err(repository)? {
+            let previous_ids: HashSet<String> = state
+                .library
+                .speaker_profiles
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            state.library.speaker_profiles = stored_records;
+            state.updated_at = sona_core::ports::time::ClockPort::now_ms(&SystemClock)
+                .map_err(repository)?
+                .min(i64::MAX as u64) as i64;
+            store.replace_state(state).map_err(repository)?;
+            previous_ids
+        } else {
+            let payload = serde_json::to_value(&next_records).map_err(invalid)?;
+            let adapter = context.sqlite().app_config_adapter(Arc::new(SystemClock));
+            adapter
+                .save_config(&serde_json::json!({
+                    "sona-config": {
+                        "speakerProfiles": payload
+                    }
+                }))
+                .map_err(repository)?;
+            HashSet::new()
+        };
 
-    for removed_id in previous_ids.difference(&next_ids) {
-        if let Ok(safe_id) = validate_path_segment(removed_id, "profile_id") {
-            remove_dir_if_exists(&root.join(safe_id));
+    let removed_candidates: Vec<String> = previous_ids
+        .difference(&next_ids)
+        .filter_map(|id| validate_path_segment(id, "profile_id").ok())
+        .collect();
+    if !removed_candidates.is_empty() {
+        // Re-check persisted ids so a concurrent writer's newly created profile dir is not deleted.
+        let current_ids: HashSet<String> = store
+            .load_state()
+            .map_err(repository)?
+            .map(|s| {
+                s.library
+                    .speaker_profiles
+                    .into_iter()
+                    .map(|p| p.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for removed_id in removed_candidates {
+            if !current_ids.contains(&removed_id) {
+                remove_dir_if_exists(&root.join(removed_id));
+            }
         }
     }
     Ok(())
@@ -332,6 +410,15 @@ pub(crate) async fn enroll_speaker_profile_sample_from_audio_v1(
     if source_audio_path.trim().is_empty() {
         return Err(invalid("source_audio_path must not be empty"));
     }
+    if !start_seconds.is_finite()
+        || !end_seconds.is_finite()
+        || start_seconds < 0.0
+        || end_seconds <= start_seconds
+    {
+        return Err(invalid(
+            "start_seconds and end_seconds must be finite, with 0 <= start_seconds < end_seconds",
+        ));
+    }
     sona_sherpa_onnx::speaker_processing::enroll_speaker_profile_sample_from_audio(
         Path::new(trimmed_dir),
         safe_profile_id,
@@ -345,7 +432,19 @@ pub(crate) async fn enroll_speaker_profile_sample_from_audio_v1(
     .map_err(Into::into)
 }
 
-pub(crate) fn delete_speaker_profile_sample_file_v1(
+pub(crate) async fn delete_speaker_profile_sample_file_v1(
+    app_data_dir: String,
+    profile_id: String,
+    sample_id: String,
+) -> SonaCoreBindingResult<()> {
+    tokio::task::spawn_blocking(move || {
+        delete_speaker_profile_sample_file_v1_sync(app_data_dir, profile_id, sample_id)
+    })
+    .await
+    .map_err(|error| repository(format!("Speaker sample delete task failed: {error}")))?
+}
+
+fn delete_speaker_profile_sample_file_v1_sync(
     app_data_dir: String,
     profile_id: String,
     sample_id: String,
@@ -353,12 +452,34 @@ pub(crate) fn delete_speaker_profile_sample_file_v1(
     let root = speaker_profiles_root(&app_data_dir)?;
     let safe_profile_id = validate_path_segment(&profile_id, "profile_id")?;
     let safe_sample_id = validate_path_segment(&sample_id, "sample_id")?;
-    remove_file_if_exists(
-        &root
-            .join(safe_profile_id)
-            .join(format!("{safe_sample_id}.wav")),
-    );
-    Ok(())
+    let profile_dir = root.join(&safe_profile_id);
+    let recorded_path = ContextSource::from(app_data_dir)
+        .resolve()
+        .ok()
+        .and_then(|context| {
+            let store = sona_sqlite::SqliteConfigStore::new(context.sqlite().database());
+            store.load_state().ok().flatten()
+        })
+        .and_then(|state| {
+            state
+                .library
+                .speaker_profiles
+                .into_iter()
+                .find(|p| p.id == safe_profile_id)
+        })
+        .and_then(|profile| profile.samples.into_iter().find(|s| s.id == safe_sample_id))
+        .and_then(|sample| {
+            let trimmed = sample.file_path.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                validate_sample_file_path(&profile_dir, trimmed)
+                    .ok()
+                    .map(PathBuf::from)
+            }
+        });
+    let target = recorded_path.unwrap_or_else(|| profile_dir.join(format!("{safe_sample_id}.wav")));
+    remove_file_if_exists(&target)
 }
 
 fn invalid(reason: impl ToString) -> SonaCoreBindingError {
@@ -381,7 +502,7 @@ pub(crate) fn build_speaker_review_v1(
     Ok(build_speaker_review_snapshot(segments, filter.into()).into())
 }
 
-// Project the existing SQLite library; never send sample paths to the Android UI.
+// Project the existing SQLite library without sample paths for speaker choices/corrections.
 fn profiles(
     context: ContextSource,
     project_id: Option<&str>,
@@ -612,7 +733,8 @@ mod tests {
         let sample_file = sample_dir.join("s1.wav");
         std::fs::write(&sample_file, b"wav").unwrap();
 
-        save_speaker_profiles_v1(
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(save_speaker_profiles_v1(
             path.clone(),
             vec![FfiSpeakerProfileV1 {
                 id: "p1".into(),
@@ -627,10 +749,10 @@ mod tests {
                     duration_seconds: 5.5,
                 }],
             }],
-        )
+        ))
         .unwrap();
 
-        let loaded = list_speaker_profiles_v1(path.clone()).unwrap();
+        let loaded = rt.block_on(list_speaker_profiles_v1(path.clone())).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].samples.len(), 1);
         assert_eq!(loaded[0].samples[0].duration_seconds, 5.5);
@@ -641,32 +763,150 @@ mod tests {
             .unwrap();
         assert_eq!(sensitivity, "strict");
 
-        // Reject path traversal
+        // Reject path traversal and Windows dot segments
+        for bad_id in ["../x", "...", "....", "a/b", "a\\b", ""] {
+            assert!(
+                rt.block_on(delete_speaker_profile_sample_file_v1(
+                    path.clone(),
+                    bad_id.into(),
+                    "s1".into(),
+                ))
+                .is_err(),
+                "expected error for delete profile id {bad_id:?}"
+            );
+            assert!(
+                rt.block_on(save_speaker_profiles_v1(
+                    path.clone(),
+                    vec![FfiSpeakerProfileV1 {
+                        id: bad_id.into(),
+                        name: "Evil".into(),
+                        enabled: true,
+                        scope: "global".into(),
+                        project_ids: vec![],
+                        samples: vec![],
+                    }]
+                ))
+                .is_err(),
+                "expected error for save profile id {bad_id:?}"
+            );
+        }
+
+        // Reject invalid sample id, out-of-root file_path, non-finite duration, duplicate ids
         assert!(
-            delete_speaker_profile_sample_file_v1(path.clone(), "../x".into(), "s1".into())
-                .is_err()
-        );
-        assert!(
-            save_speaker_profiles_v1(
+            rt.block_on(save_speaker_profiles_v1(
                 path.clone(),
                 vec![FfiSpeakerProfileV1 {
-                    id: "../evil".into(),
-                    name: "Evil".into(),
+                    id: "p1".into(),
+                    name: "Alice".into(),
                     enabled: true,
                     scope: "global".into(),
                     project_ids: vec![],
-                    samples: vec![],
+                    samples: vec![FfiSpeakerProfileSampleV1 {
+                        id: "../bad".into(),
+                        file_path: String::new(),
+                        source_name: "clip.wav".into(),
+                        duration_seconds: 5.0,
+                    }],
                 }]
-            )
+            ))
+            .is_err()
+        );
+        assert!(
+            rt.block_on(save_speaker_profiles_v1(
+                path.clone(),
+                vec![FfiSpeakerProfileV1 {
+                    id: "p1".into(),
+                    name: "Alice".into(),
+                    enabled: true,
+                    scope: "global".into(),
+                    project_ids: vec![],
+                    samples: vec![FfiSpeakerProfileSampleV1 {
+                        id: "s1".into(),
+                        file_path: dir.path().join("other.wav").to_string_lossy().into_owned(),
+                        source_name: "clip.wav".into(),
+                        duration_seconds: 5.0,
+                    }],
+                }]
+            ))
+            .is_err()
+        );
+        for bad_dur in [f32::NAN, f32::INFINITY, -1.0] {
+            assert!(
+                rt.block_on(save_speaker_profiles_v1(
+                    path.clone(),
+                    vec![FfiSpeakerProfileV1 {
+                        id: "p1".into(),
+                        name: "Alice".into(),
+                        enabled: true,
+                        scope: "global".into(),
+                        project_ids: vec![],
+                        samples: vec![FfiSpeakerProfileSampleV1 {
+                            id: "s1".into(),
+                            file_path: String::new(),
+                            source_name: "clip.wav".into(),
+                            duration_seconds: bad_dur,
+                        }],
+                    }]
+                ))
+                .is_err()
+            );
+        }
+        assert!(
+            rt.block_on(save_speaker_profiles_v1(
+                path.clone(),
+                vec![
+                    FfiSpeakerProfileV1 {
+                        id: "dup".into(),
+                        name: "A".into(),
+                        enabled: true,
+                        scope: "global".into(),
+                        project_ids: vec![],
+                        samples: vec![],
+                    },
+                    FfiSpeakerProfileV1 {
+                        id: "dup".into(),
+                        name: "B".into(),
+                        enabled: true,
+                        scope: "global".into(),
+                        project_ids: vec![],
+                        samples: vec![],
+                    },
+                ]
+            ))
             .is_err()
         );
 
+        // Reject invalid enroll time ranges before decoding
+        for (start, end) in [
+            (-10.0, -5.0),
+            (0.0, f64::INFINITY),
+            (f64::NAN, 1.0),
+            (2.0, 2.0),
+        ] {
+            assert!(
+                rt.block_on(enroll_speaker_profile_sample_from_audio_v1(
+                    path.clone(),
+                    "p1".into(),
+                    "missing.wav".into(),
+                    start,
+                    end,
+                    None,
+                ))
+                .is_err()
+            );
+        }
+
         // Delete sample file safely
-        delete_speaker_profile_sample_file_v1(path.clone(), "p1".into(), "s1".into()).unwrap();
+        rt.block_on(delete_speaker_profile_sample_file_v1(
+            path.clone(),
+            "p1".into(),
+            "s1".into(),
+        ))
+        .unwrap();
         assert!(!sample_file.exists());
 
         // Delete profile cleans directory
-        save_speaker_profiles_v1(path, vec![]).unwrap();
+        rt.block_on(save_speaker_profiles_v1(path, vec![])).unwrap();
         assert!(!sample_dir.exists());
     }
 }

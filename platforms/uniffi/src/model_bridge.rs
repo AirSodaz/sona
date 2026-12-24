@@ -22,8 +22,9 @@ use sona_core::models::preset_models::{
 use sona_core::network::{MirrorPreferences, global_network_proxy_config};
 use sona_core::runtime::gpu::resolve_gpu_acceleration as core_resolve_gpu_acceleration;
 use sona_model_downloads::{
-    DownloadError, ModelDownloadStage, download_model_with_options, installed_model_is_complete,
-    installed_model_is_valid, parse_download_mirror, remove_model_install_path,
+    DeleteModelResult, DownloadError, ModelDownloadStage, delete_installed_model,
+    download_model_with_options, installed_model_is_complete, installed_model_is_valid,
+    parse_download_mirror, remove_model_install_path,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -530,7 +531,9 @@ pub(crate) fn delete_speaker_model(
     }
     let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
     require_speaker_model(&resolved)?;
-    remove_model_install_path(&resolved.install_path).map_err(map_download_error)
+    match delete_installed_model(Path::new(&models_dir), &model_id).map_err(map_download_error)? {
+        DeleteModelResult::Deleted(_) | DeleteModelResult::NotInstalled(_) => Ok(()),
+    }
 }
 
 fn validate_model_arguments(models_dir: &str, num_threads: u32) -> SonaCoreBindingResult<()> {
@@ -918,8 +921,8 @@ mod tests {
         let seg = core_resolve_model_download(SEG_ID, &models_dir).unwrap();
         let emb = core_resolve_model_download(EMB_ID, &models_dir).unwrap();
 
-        std::fs::create_dir_all(&seg.install_path).unwrap();
-        std::fs::write(seg.install_path.join("model.onnx"), b"seg-bytes").unwrap();
+        std::fs::create_dir_all(seg.install_path.parent().unwrap()).unwrap();
+        std::fs::write(&seg.install_path, b"seg-bytes").unwrap();
         std::fs::create_dir_all(emb.install_path.parent().unwrap()).unwrap();
         std::fs::write(&emb.install_path, b"emb-bytes").unwrap();
 
@@ -937,12 +940,33 @@ mod tests {
             .is_err()
         );
 
+        // Also clean up staging/temp/sidecar alongside install path
+        let mut staging = seg.install_path.as_os_str().to_os_string();
+        staging.push(".installing");
+        let staging_path = PathBuf::from(staging);
+        std::fs::create_dir_all(&staging_path).unwrap();
+        std::fs::write(staging_path.join("part"), b"partial").unwrap();
+
         delete_speaker_model(
             SEG_ID.to_string(),
             models_dir.to_string_lossy().into_owned(),
         )
         .unwrap();
         assert!(!seg.install_path.exists());
+        assert!(!staging_path.exists());
         assert!(emb.install_path.exists());
+
+        // Leftover directory at single-file segmentation install path is not treated as installed
+        std::fs::create_dir_all(&seg.install_path).unwrap();
+        let installed_after =
+            list_installed_speaker_models(models_dir.to_string_lossy().into_owned()).unwrap();
+        assert!(!installed_after.iter().any(|m| m.id == SEG_ID));
+        let valid = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(validate_speaker_model(
+                SEG_ID.to_string(),
+                models_dir.to_string_lossy().into_owned(),
+            ));
+        assert!(!valid.unwrap());
     }
 }

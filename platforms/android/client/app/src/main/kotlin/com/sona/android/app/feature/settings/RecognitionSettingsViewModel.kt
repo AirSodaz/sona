@@ -307,6 +307,7 @@ class RecognitionSettingsViewModel(
 
     fun toggleSpeakerScenarioEnabled(scenario: SpeakerScenario, enabled: Boolean) {
         val port = speakerSettings ?: return
+        mutableUiState.update { it.copy(operationError = false) }
         viewModelScope.launch {
             runCatching {
                 port.update { current ->
@@ -333,6 +334,7 @@ class RecognitionSettingsViewModel(
 
     fun selectSpeakerModel(scenario: SpeakerScenario, kind: SpeakerModelKind, modelId: String) {
         val port = speakerSettings ?: return
+        mutableUiState.update { it.copy(operationError = false) }
         viewModelScope.launch {
             runCatching {
                 port.update { current ->
@@ -349,6 +351,7 @@ class RecognitionSettingsViewModel(
 
     fun selectSpeakerSensitivity(sensitivity: SpeakerDiarizationSensitivity) {
         val port = speakerSettings ?: return
+        mutableUiState.update { it.copy(operationError = false) }
         viewModelScope.launch {
             runCatching {
                 port.update { it.copy(sensitivity = sensitivity) }
@@ -358,8 +361,36 @@ class RecognitionSettingsViewModel(
         }
     }
 
+    fun validateSpeakerModel(modelId: String) {
+        val storage = speakerModelStorage ?: return
+        if (modelId in mutableUiState.value.validatingModelIds || modelId in mutableUiState.value.deletingModelIds) {
+            return
+        }
+        mutableUiState.update {
+            it.copy(
+                validatingModelIds = it.validatingModelIds + modelId,
+                operationError = false,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val valid = storage.validateModel(modelId)
+                mutableUiState.update {
+                    it.copy(validationByModelId = it.validationByModelId + (modelId to valid))
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                mutableUiState.update { it.copy(operationError = true) }
+            } finally {
+                mutableUiState.update { it.copy(validatingModelIds = it.validatingModelIds - modelId) }
+            }
+        }
+    }
+
     fun deleteSpeakerModel(modelId: String) {
         val storage = speakerModelStorage ?: return
+        mutableUiState.update { it.copy(operationError = false) }
         viewModelScope.launch {
             runCatching {
                 storage.deleteModel(modelId)

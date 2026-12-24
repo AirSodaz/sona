@@ -8,10 +8,9 @@ use serde_json::Value;
 use sona_core::export::ExportFormat;
 use sona_core::models::config::ModelFileConfig;
 use sona_core::ports::asr::{
-    AsrEngineConfig, AsrMode, AsrTranscriptionRequest, BatchTranscriberPort,
-    GROQ_WHISPER_PROVIDER_ID, MISTRAL_VOXTRAL_PROVIDER_ID, OnlineAsrProviderRequest,
-    OnlineBatchTranscriptionOutput, OnlineBatchTranscriptionRequest, VOLCENGINE_DOUBAO_PROVIDER_ID,
-    find_online_asr_provider,
+    AsrEngineConfig, AsrMode, AsrTranscriptionRequest, GROQ_WHISPER_PROVIDER_ID,
+    MISTRAL_VOXTRAL_PROVIDER_ID, OnlineAsrProviderRequest, OnlineBatchTranscriptionOutput,
+    OnlineBatchTranscriptionRequest, VOLCENGINE_DOUBAO_PROVIDER_ID, find_online_asr_provider,
 };
 use sona_core::transcription::postprocess::{
     TranscriptNormalizationOptions, TranscriptPostprocessOptions, TranscriptPostprocessor,
@@ -89,10 +88,15 @@ pub struct FfiOnlineAsrBatchRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct FfiSpeakerProcessingConfig {
+    #[uniffi(default = None)]
     pub speaker_segmentation_model_path: Option<String>,
+    #[uniffi(default = None)]
     pub speaker_embedding_model_path: Option<String>,
+    #[uniffi(default = None)]
     pub sensitivity: Option<String>,
+    #[uniffi(default = None)]
     pub app_data_dir: Option<String>,
+    #[uniffi(default = None)]
     pub project_id: Option<String>,
 }
 
@@ -105,6 +109,7 @@ pub struct FfiOnlineAsrDynamicBatchRequest {
     pub language: String,
     pub enable_itn: bool,
     pub hotwords: Option<String>,
+    #[uniffi(default = None)]
     pub speaker_processing: Option<FfiSpeakerProcessingConfig>,
 }
 
@@ -114,6 +119,7 @@ pub struct FfiOnlineAsrBatchResult {
     pub audio_duration_ms: f64,
     pub buffered_samples: u64,
     pub stage: String,
+    #[uniffi(default = None)]
     pub speaker_warning: Option<String>,
 }
 
@@ -150,12 +156,14 @@ pub struct FfiLocalAsrBatchRequest {
     pub enable_itn: bool,
     pub hotwords: Option<String>,
     pub gpu_acceleration: Option<String>,
+    #[uniffi(default = None)]
     pub speaker_processing: Option<FfiSpeakerProcessingConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FfiLocalAsrBatchResult {
     pub segments: Vec<FfiTranscriptSegment>,
+    #[uniffi(default = None)]
     pub speaker_warning: Option<String>,
 }
 
@@ -228,55 +236,32 @@ pub(crate) fn build_local_batch_plan(
 pub(crate) async fn transcribe_local_asr_batch(
     request: FfiLocalAsrBatchRequest,
 ) -> SonaCoreBindingResult<FfiLocalAsrBatchResult> {
-    let audio_path = request.audio_path.trim().to_string();
     let speaker_config = request.speaker_processing.clone().and_then(|sp| {
-        crate::speaker_bridge::load_speaker_processing_config(
+        let cfg = crate::speaker_bridge::load_speaker_processing_config(
             sp.speaker_segmentation_model_path,
             sp.speaker_embedding_model_path,
             sp.sensitivity,
             sp.app_data_dir,
             sp.project_id,
-        )
+        )?;
+        let has_seg = cfg
+            .speaker_segmentation_model_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+        let has_emb = cfg
+            .speaker_embedding_model_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+        (has_seg && has_emb).then_some(cfg)
     });
-    let plan = build_local_batch_plan(request)?;
-    let segments = sona_sherpa_onnx::batch::LocalBatchAsrAdapter::new(
+    let mut plan = build_local_batch_plan(request)?;
+    plan.speaker_processing = speaker_config;
+    let (segments, speaker_warning) = sona_sherpa_onnx::batch::LocalBatchAsrAdapter::new(
         sona_vad::built_in_engines(),
         sona_punct::built_in_engines(),
     )
-    .transcribe(plan)
+    .transcribe_with_speaker_warning(plan)
     .await?;
-
-    let (segments, speaker_warning) = match speaker_config {
-        Some(sp_config)
-            if sp_config
-                .speaker_segmentation_model_path
-                .as_deref()
-                .is_some_and(|p| !p.trim().is_empty())
-                && sp_config
-                    .speaker_embedding_model_path
-                    .as_deref()
-                    .is_some_and(|p| !p.trim().is_empty()) =>
-        {
-            match sona_sherpa_onnx::speaker_processing::annotate_speaker_segments_from_file(
-                audio_path,
-                segments.clone(),
-                Some(sp_config),
-            )
-            .await
-            {
-                Ok(annotated) => (annotated, None),
-                Err(error) => {
-                    let message =
-                        sona_core::runtime::logging::sanitize_log_text(&error.to_string());
-                    log::warn!(
-                        "[LocalBatchASR] speaker diarization degraded gracefully: {message}"
-                    );
-                    (segments, Some(message))
-                }
-            }
-        }
-        _ => (segments, None),
-    };
 
     Ok(FfiLocalAsrBatchResult {
         segments: segments.iter().map(transcript_segment_to_ffi).collect(),

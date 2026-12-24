@@ -58,6 +58,7 @@ internal fun SpeakerReviewSheet(
     onPlay: ((Long) -> Unit)?,
     onPause: () -> Unit,
     onDismiss: () -> Unit,
+    onDismissEnrollmentError: () -> Unit = {},
     onEnrollVoiceprint: ((segment: TranscriptSegment, existingProfileId: String?, newProfileName: String?) -> Unit)? = null,
 ) {
     val target = panel.target
@@ -75,6 +76,22 @@ internal fun SpeakerReviewSheet(
         if (failed || panel.failed) {
             Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { onLoad(panel.filter) }, enabled = !busy) { Text(stringResource(R.string.action_retry)) }
+        }
+        if (panel.enrollmentError) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    stringResource(R.string.speaker_enroll_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismissEnrollmentError) {
+                    Text(stringResource(R.string.action_dismiss))
+                }
+            }
         }
         if (review == null) {
             if (!panel.failed) CircularProgressIndicator()

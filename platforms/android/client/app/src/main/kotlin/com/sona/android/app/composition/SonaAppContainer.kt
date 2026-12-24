@@ -301,6 +301,7 @@ class SonaAppContainer(context: Context) {
         serviceController = AndroidModelDownloadServiceController(appContext),
         speakerModelStorage = speakerModelStorageAdapter,
         generalSettings = generalSettingsRepository,
+        deviceCapabilities = localAsrDeviceCapabilities,
     )
     val onlineAsrCatalog: OnlineAsrCatalogPort = onlineAsrCatalogAdapter
     val onlineAsrConnectionTest: OnlineAsrConnectionTestPort = onlineAsrCatalogAdapter

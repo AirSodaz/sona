@@ -8,6 +8,7 @@ data class AudioTranscriptionOptions(
 
 enum class SpeakerDiarizationUnavailableReason {
     LOCAL_MODELS_MISSING,
+    STATUS_UNAVAILABLE,
 }
 
 data class RetranscriptionModelOption(
@@ -47,6 +48,7 @@ fun buildRetranscriptionModelOptions(
     localModelLanguageInfo: (String) -> Pair<List<String>, LanguageMode> = { emptyList<String>() to LanguageMode.AUTO },
     localSpeakerReady: Boolean = false,
     defaultLocalSpeakerEnabled: Boolean = false,
+    localSpeakerStatusUnavailable: Boolean = false,
 ): List<RetranscriptionModelOption> {
     val defaultSelection = settings.batchSelection
     val options = mutableListOf<RetranscriptionModelOption>()
@@ -66,10 +68,10 @@ fun buildRetranscriptionModelOptions(
             supportsItn = true,
             supportsSpeakerDiarization = localSpeakerReady,
             defaultSpeakerDiarization = localSpeakerReady && defaultLocalSpeakerEnabled,
-            speakerDiarizationUnavailableReason = if (localSpeakerReady) {
-                null
-            } else {
-                SpeakerDiarizationUnavailableReason.LOCAL_MODELS_MISSING
+            speakerDiarizationUnavailableReason = when {
+                localSpeakerReady -> null
+                localSpeakerStatusUnavailable -> SpeakerDiarizationUnavailableReason.STATUS_UNAVAILABLE
+                else -> SpeakerDiarizationUnavailableReason.LOCAL_MODELS_MISSING
             },
         )
     }

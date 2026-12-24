@@ -1,5 +1,6 @@
 package com.sona.android.adapters.uniffi.speaker
 
+import com.sona.android.adapters.uniffi.recording.NativeDownloadCancelHandle
 import com.sona.android.adapters.uniffi.recording.parseSizeBytes
 import com.sona.android.adapters.uniffi.recording.toApplication
 import com.sona.android.adapters.uniffi.recording.toDownloadException
@@ -81,8 +82,8 @@ internal interface UniffiSpeakerModelStorageBindings {
 }
 
 private class SpeakerCancelHandleWrapper(
-    val native: FfiDownloadCancelHandle,
-) : LocalAsrDownloadCancelHandle {
+    override val native: FfiDownloadCancelHandle,
+) : NativeDownloadCancelHandle {
     override fun cancel() = native.cancel()
 }
 
@@ -100,7 +101,7 @@ internal object GeneratedUniffiSpeakerModelStorageBindings : UniffiSpeakerModelS
         cancelHandle: LocalAsrDownloadCancelHandle?,
         observer: FfiModelDownloadObserver,
     ): FfiInstalledSpeakerModel {
-        val native = (cancelHandle as? SpeakerCancelHandleWrapper)?.native ?: FfiDownloadCancelHandle()
+        val native = (cancelHandle as? NativeDownloadCancelHandle)?.native ?: FfiDownloadCancelHandle()
         return downloadSpeakerModelWithCancel(
             modelId = modelId,
             modelsDir = modelsDir,

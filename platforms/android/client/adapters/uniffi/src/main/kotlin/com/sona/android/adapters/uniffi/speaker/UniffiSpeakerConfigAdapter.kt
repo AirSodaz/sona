@@ -30,7 +30,11 @@ class UniffiSpeakerConfigAdapter(
         transform: (LocalSpeakerConfig) -> LocalSpeakerConfig,
     ): LocalSpeakerConfig {
         val updated = unifiedConfig.updateDevice { current ->
-            val next = transform(current.localModels.toDomain())
+            val currentDomain = current.localModels.toDomain()
+            val next = transform(currentDomain)
+            if (next == currentDomain) {
+                return@updateDevice buildJsonObject {}
+            }
             buildJsonObject {
                 put(
                     "localModels",

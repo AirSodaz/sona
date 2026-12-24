@@ -70,8 +70,8 @@ class UniffiSpeakerAdaptersTest {
         }
         var capturedSourcePath = ""
         val bindings = object : UniffiSpeakerProfileBindings {
-            override fun list(appDataDir: String): List<FfiSpeakerProfileV1> = emptyList()
-            override fun save(appDataDir: String, profiles: List<FfiSpeakerProfileV1>) = Unit
+            override suspend fun list(appDataDir: String): List<FfiSpeakerProfileV1> = emptyList()
+            override suspend fun save(appDataDir: String, profiles: List<FfiSpeakerProfileV1>) = Unit
             override suspend fun importSample(
                 appDataDir: String,
                 profileId: String,
@@ -91,7 +91,7 @@ class UniffiSpeakerAdaptersTest {
                 sourceName: String?,
             ): FfiSpeakerProfileSampleV1 = error("unused")
 
-            override fun deleteSampleFile(appDataDir: String, profileId: String, sampleId: String) = Unit
+            override suspend fun deleteSampleFile(appDataDir: String, profileId: String, sampleId: String) = Unit
         }
         val adapter = UniffiSpeakerProfileAdapter("/data", transcoder, bindings)
         val sample = adapter.importSample("p1", "content://media/1", null)

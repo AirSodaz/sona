@@ -367,6 +367,9 @@ internal fun SonaApp(
                 val provider = (selection as? AsrModelSelection.Online)?.providerId
                 navigateToSettingsSection(section, provider != null, provider)
             }
+            val onConfigureLocalSpeakerModels = {
+                navigateToSettingsSection(SettingsSection.LOCAL_MODELS, false, null)
+            }
             val onConfigureLlm = {
                 navigateToSettingsSection(SettingsSection.LLM, false, null)
             }
@@ -870,6 +873,7 @@ internal fun SonaApp(
                                             viewModels = viewModels,
                                             onConfigureLlm = onConfigureLlm,
                                             onConfigureFileRecognition = onConfigureFileRecognition,
+                                            onConfigureLocalSpeakerModels = onConfigureLocalSpeakerModels,
                                             exitRequestToken = detailExitRequestToken,
                                             onExitRequestConsumed = { detailExitRequestToken = 0 },
                                             onExitCancelled = { pendingDetailDestination = null },
@@ -1239,6 +1243,7 @@ private fun LibraryDetailRoute(
     viewModels: SonaAppViewModels,
     onConfigureLlm: () -> Unit,
     onConfigureFileRecognition: () -> Unit,
+    onConfigureLocalSpeakerModels: () -> Unit,
     exitRequestToken: Int,
     onExitRequestConsumed: () -> Unit,
     onExitCancelled: () -> Unit,
@@ -1275,6 +1280,7 @@ private fun LibraryDetailRoute(
             libraryVm.confirmRetranscription(engine, options)
         },
         onDismissRetranscription = libraryVm::dismissRetranscription,
+        onConfigureLocalSpeakerModels = onConfigureLocalSpeakerModels,
     )
 
     libraryState.speakerReview?.takeIf { it.detail.historyId == historyId && it.detail === libraryState.detail }?.let { panel ->
@@ -1288,6 +1294,7 @@ private fun LibraryDetailRoute(
             onPlay = if (resolvedItem?.audioAvailable == true || playbackHistoryId == historyId) libraryVm::playFrom else null,
             onPause = libraryVm::pausePlayback,
             onDismiss = libraryVm::closeSpeakerReview,
+            onDismissEnrollmentError = libraryVm::dismissSpeakerEnrollmentError,
             onEnrollVoiceprint = if (resolvedItem?.audioAvailable == true) {
                 { segment, profileId, newName ->
                     libraryVm.enrollSpeakerSampleFromSegment(segment, profileId, newName)

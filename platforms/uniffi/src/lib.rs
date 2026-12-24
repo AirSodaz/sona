@@ -1413,19 +1413,19 @@ pub fn apply_speaker_change_v1(
     speaker_bridge::apply_speaker_change_v1(app_data_dir, project_id, segments, change)
 }
 
-#[uniffi::export]
-pub fn list_speaker_profiles_v1(
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn list_speaker_profiles_v1(
     app_data_dir: String,
 ) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileV1>> {
-    speaker_bridge::list_speaker_profiles_v1(app_data_dir)
+    speaker_bridge::list_speaker_profiles_v1(app_data_dir).await
 }
 
-#[uniffi::export]
-pub fn save_speaker_profiles_v1(
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn save_speaker_profiles_v1(
     app_data_dir: String,
     profiles: Vec<FfiSpeakerProfileV1>,
 ) -> SonaCoreBindingResult<()> {
-    speaker_bridge::save_speaker_profiles_v1(app_data_dir, profiles)
+    speaker_bridge::save_speaker_profiles_v1(app_data_dir, profiles).await
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -1464,13 +1464,13 @@ pub async fn enroll_speaker_profile_sample_from_audio_v1(
     .await
 }
 
-#[uniffi::export]
-pub fn delete_speaker_profile_sample_file_v1(
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn delete_speaker_profile_sample_file_v1(
     app_data_dir: String,
     profile_id: String,
     sample_id: String,
 ) -> SonaCoreBindingResult<()> {
-    speaker_bridge::delete_speaker_profile_sample_file_v1(app_data_dir, profile_id, sample_id)
+    speaker_bridge::delete_speaker_profile_sample_file_v1(app_data_dir, profile_id, sample_id).await
 }
 
 #[uniffi::export]

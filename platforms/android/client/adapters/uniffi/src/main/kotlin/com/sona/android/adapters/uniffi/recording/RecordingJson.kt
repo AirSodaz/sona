@@ -216,10 +216,12 @@ private fun JsonObjectBuilder.putCommonStreamingOptions(
     }
     if (speakerProcessing != null && !speakerProcessing.embeddingModelPath.isNullOrBlank()) {
         val scopedProfiles = speakerProfiles.filter { profile ->
-            profile.enabled && (
-                profile.scope != "project" ||
-                    (speakerProcessing.projectId != null && speakerProcessing.projectId in profile.projectIds)
-                )
+            profile.enabled && when (profile.scope) {
+                "global" -> true
+                "project" -> speakerProcessing.projectId != null &&
+                    speakerProcessing.projectId in profile.projectIds
+                else -> false
+            }
         }
         put("speakerProcessing", buildJsonObject {
             put(

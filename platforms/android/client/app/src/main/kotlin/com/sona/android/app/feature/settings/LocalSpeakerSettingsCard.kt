@@ -33,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,8 +42,10 @@ import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pause
 import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.TriangleAlert
 import com.composables.icons.lucide.Users
 import com.sona.android.app.R
+import com.sona.android.app.ui.component.SonaIcons
 import com.sona.android.app.feature.settings.localmodels.ModelDownloadManagerState
 import com.sona.android.app.feature.settings.localmodels.formatLocalModelBytes
 import com.sona.android.app.ui.component.InsetGroupedCard
@@ -54,7 +55,6 @@ import com.sona.android.app.ui.component.SingleLineSwitchRow
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidSegmentedControl
 import com.sona.android.app.ui.liquid.SonaConfirmSheet
-import com.sona.android.app.ui.liquid.SonaSheetOptionCard
 import com.sona.android.app.ui.liquid.SonaSheetOptionDefaults
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.app.ui.liquid.SonaTagTone
@@ -81,6 +81,9 @@ internal fun LocalSpeakerSettingsSection(
     onSelectSensitivity: (SpeakerDiarizationSensitivity) -> Unit,
     onOpenSpeakerProfiles: () -> Unit,
     modifier: Modifier = Modifier,
+    validationByModelId: Map<String, Boolean> = emptyMap(),
+    validatingModelIds: Set<String> = emptySet(),
+    onValidateSpeakerModel: (String) -> Unit = {},
 ) {
     var scenario by rememberSaveable { mutableStateOf(SpeakerScenario.BATCH) }
     var pickerKind by remember { mutableStateOf<SpeakerModelKind?>(null) }
@@ -257,6 +260,9 @@ internal fun LocalSpeakerSettingsSection(
             onPauseDownload = onPauseDownload,
             onRequestDeleteModel = { pendingDeleteId = it },
             onDismiss = { pickerKind = null },
+            validationByModelId = validationByModelId,
+            validatingModelIds = validatingModelIds,
+            onValidateModel = onValidateSpeakerModel,
         )
     }
 
@@ -289,6 +295,9 @@ internal fun SpeakerModelPickerSheet(
     onPauseDownload: (String) -> Unit,
     onRequestDeleteModel: (String) -> Unit,
     onDismiss: () -> Unit,
+    validationByModelId: Map<String, Boolean> = emptyMap(),
+    validatingModelIds: Set<String> = emptySet(),
+    onValidateModel: (String) -> Unit = {},
 ) {
     SonaSnapSheet(
         onDismissRequest = onDismiss,
@@ -353,6 +362,20 @@ internal fun SpeakerModelPickerSheet(
                                             tone = SonaTagTone.Secondary,
                                             compact = true,
                                         )
+                                        validationByModelId[item.id]?.let { valid ->
+                                            Icon(
+                                                imageVector = if (valid) Lucide.CircleCheck else Lucide.TriangleAlert,
+                                                contentDescription = stringResource(
+                                                    if (valid) R.string.local_model_valid else R.string.local_model_invalid,
+                                                ),
+                                                tint = if (valid) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.error
+                                                },
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                     }
                                 }
                                 val sizeText = if (installed != null && installed.sizeBytes > 0L) {
@@ -398,6 +421,23 @@ internal fun SpeakerModelPickerSheet(
                                                 },
                                             ) {
                                                 Text(stringResource(R.string.speaker_model_use))
+                                            }
+                                        }
+                                        val isValidating = item.id in validatingModelIds
+                                        IconButton(
+                                            onClick = { onValidateModel(item.id) },
+                                            enabled = !isValidating,
+                                        ) {
+                                            if (isValidating) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = SonaIcons.FactCheck,
+                                                    contentDescription = stringResource(R.string.action_validate_model),
+                                                )
                                             }
                                         }
                                         IconButton(onClick = { onRequestDeleteModel(item.id) }) {
