@@ -2,16 +2,12 @@ import { CheckIcon, DownloadIcon } from '../../components/Icons';
 import type { AppUpdateInfo, UpdateStatus } from '../../stores/appUpdaterStore';
 import type { NotificationEntry, NotificationPriority } from '../../types/notification';
 import {
-  type CachedReleaseMetadata,
+  extractReleaseNotesSummary,
   formatDownloadBytes,
   sanitizeReleaseNotes,
 } from '../../utils/updateMetadataStorage';
 import type { TaskCenterActionRegistry } from '../useTaskLedgerActions';
-import {
-  createCloseNotificationAction,
-  NOTIFICATION_PINNED_RANK,
-  type TFunction,
-} from './adapterUtils';
+import { NOTIFICATION_PINNED_RANK, type TFunction } from './adapterUtils';
 
 export interface UpdateEntryExtra {
   downloadedBytes?: number;
@@ -41,10 +37,16 @@ export function adaptUpdateEntry(
   const isBusy = status === 'downloading' || status === 'installing';
   const priority: NotificationPriority = isBusy ? 'active' : 'action';
 
-  const registryActions = actionRegistry.getUpdateTaskActions({ status, isBusy, isVerifying });
+  const hasReleaseNotes = Boolean(sanitizeReleaseNotes(updateInfo.body));
+  const registryActions = actionRegistry.getUpdateTaskActions({
+    status,
+    isBusy,
+    isVerifying,
+    hasReleaseNotes,
+  });
 
-  const cleanBody = sanitizeReleaseNotes(updateInfo.body);
-  const body = status === 'available' ? (cleanBody ?? t('settings.update_desc_default')) : null;
+  const summary = extractReleaseNotesSummary(updateInfo.body, 2, 140);
+  const body = status === 'available' ? (summary ?? t('settings.update_desc_default')) : null;
 
   let progressIndeterminate = false;
   let progressLabel: string | undefined;
@@ -106,46 +108,5 @@ export function adaptUpdateEntry(
     closeAction: registryActions.close,
     support: statusBadge,
     itemClassName: 'notification-center-item-update',
-  };
-}
-
-export function adaptWhatsNewEntry(
-  whatsNew: CachedReleaseMetadata | null,
-  whatsNewVisible: boolean,
-  t: TFunction,
-  onViewRelease: (version: string) => void | Promise<void>,
-  onDismiss: () => void
-): NotificationEntry | null {
-  if (!whatsNewVisible || !whatsNew) {
-    return null;
-  }
-
-  const cleanBody = sanitizeReleaseNotes(whatsNew.body);
-  return {
-    id: 'whats-new',
-    source: 'update',
-    priority: 'info',
-    tone: 'success',
-    icon: <CheckIcon />,
-    title: t('settings.update_whats_new_title', {
-      version: whatsNew.version,
-      defaultValue: `Updated to v${whatsNew.version}`,
-    }),
-    body:
-      cleanBody ??
-      t('settings.update_whats_new_body', {
-        defaultValue: 'Sona has been updated to the latest version.',
-      }),
-    timestamp: 0,
-    pinnedRank: NOTIFICATION_PINNED_RANK.WHATS_NEW,
-    actions: [
-      {
-        id: 'view-release',
-        label: t('settings.update_whats_new_action', { defaultValue: 'View Release' }),
-        variant: 'secondary',
-        run: () => onViewRelease(whatsNew.version),
-      },
-    ],
-    closeAction: createCloseNotificationAction(t, onDismiss),
   };
 }

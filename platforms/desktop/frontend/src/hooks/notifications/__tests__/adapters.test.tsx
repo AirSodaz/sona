@@ -345,25 +345,32 @@ describe('Notification Adapters Evaluation', () => {
   });
 
   describe('adaptUpdateEntry', () => {
-    it('adapts available update with changelog body and update-body class', () => {
+    it('adapts available update with plain-text summary and flags hasReleaseNotes', () => {
+      const registry = {
+        ...mockActionRegistry,
+        getUpdateTaskActions: vi.fn(() => ({ row: [], close: undefined })),
+      };
       const entry = adaptUpdateEntry(
         'available',
         {
           version: '1.2.0',
           currentVersion: '1.1.0',
-          body: '## Changes\n- New notification collapse\n- Performance fixes',
+          body: '## Changes\n- **desktop:** New notification collapse\n- Performance fixes',
           date: '2026-10-08',
         } as any,
         0,
         true,
         mockT,
-        mockActionRegistry
+        registry
       );
 
       expect(entry).not.toBeNull();
-      expect(entry?.body).toBe('## Changes\n- New notification collapse\n- Performance fixes');
+      expect(entry?.body).toBe('desktop: New notification collapse · Performance fixes');
       expect(entry?.bodyClassName).toBe('notification-center-update-body');
       expect(entry?.detail).toBeUndefined();
+      expect(registry.getUpdateTaskActions).toHaveBeenCalledWith(
+        expect.objectContaining({ hasReleaseNotes: true })
+      );
     });
   });
 });

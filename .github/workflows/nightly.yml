@@ -124,20 +124,34 @@ jobs:
           echo "signing_kind=$signing_kind" >> "$GITHUB_OUTPUT"
 
       - name: Generate changelog since last nightly
-        id: changelog
         env:
           LAST_SHA: ${{ needs.check-commits.outputs.last_sha }}
         run: |
+          touch changelog.md
           if [ -n "$LAST_SHA" ] && git cat-file -e "$LAST_SHA" 2>/dev/null; then
-            git log --oneline "${LAST_SHA}..${{ github.sha }}" > changelog.txt || true
+            node scripts/changelog.js range \
+              --from "$LAST_SHA" \
+              --to "${{ github.sha }}" \
+              --fallback-raw \
+              --max-length 8192 \
+              --output changelog.md
           else
-            echo "(first nightly build, or previous nightly commit no longer reachable)" > changelog.txt
+            echo "(first nightly build, or previous nightly commit no longer reachable)" > changelog.md
           fi
+
           {
-            echo "changelog<<EOF"
-            cat changelog.txt
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+            echo "Automated nightly build from commit \`${{ github.sha }}\`, built ${{ needs.prepare.outputs.build_date }} UTC."
+            echo ""
+            echo "This is an unstable, unsigned-for-trust-only-by-you build for testing."
+            echo "Use the [stable releases](https://github.com/AirSodaz/sona/releases/latest) for everyday use."
+            if [ -s changelog.md ]; then
+              echo ""
+              echo "## Changes since last nightly"
+              echo ""
+              cat changelog.md
+              echo ""
+            fi
+          } > nightly_release_body.md
 
       - name: Move nightly tag via API
         env:
@@ -205,7 +219,7 @@ jobs:
 
           jq -n \
             --arg version "$VERSION" \
-            --arg notes "Nightly build from commit ${{ github.sha }}" \
+            --rawfile raw_notes changelog.md \
             --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg dl "$DOWNLOAD_BASE" \
             --arg mac_a64_sig "$MACOS_AARCH64_SIG" \
@@ -220,7 +234,7 @@ jobs:
             --arg linux_amd64_file "$LINUX_AMD64_FILE" \
             '{
               version: $version,
-              notes: $notes,
+              notes: ($raw_notes | gsub("^\\s+|\\s+$"; "")),
               pub_date: $pub_date,
               platforms: {
                 "darwin-aarch64": { url: "\($dl)/\($mac_a64_file)", signature: $mac_a64_sig },
@@ -236,6 +250,11 @@ jobs:
 
       - name: Build Android update manifest
         run: |
+          if [ -s changelog.md ]; then
+            NOTES_ARGS=(--notes-file changelog.md)
+          else
+            NOTES_ARGS=(--notes "Nightly build ${{ needs.prepare.outputs.version }}")
+          fi
           node scripts/android-update-manifest.js generate \
             --channel nightly \
             --version-name "${{ needs.prepare.outputs.version }}" \
@@ -244,7 +263,7 @@ jobs:
             --download-base "https://github.com/${{ github.repository }}/releases/download/nightly" \
             --signing "${{ steps.android-artifacts.outputs.signing_kind }}" \
             --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --notes-file changelog.txt \
+            "${NOTES_ARGS[@]}" \
             --output android-update.json
 
       - name: Collect release artifact paths
@@ -264,16 +283,7 @@ jobs:
           tag: nightly
           commit: ${{ github.sha }}
           name: "Nightly ${{ needs.prepare.outputs.build_date }} (${{ needs.prepare.outputs.version }})"
-          body: |
-            Automated nightly build from commit `${{ github.sha }}`, built ${{ needs.prepare.outputs.build_date }} UTC.
-
-            This is an unstable, unsigned-for-trust-only-by-you build for testing.
-            Use the [stable releases](https://github.com/AirSodaz/sona/releases/latest) for everyday use.
-
-            **Changes since last nightly:**
-            ```
-            ${{ steps.changelog.outputs.changelog }}
-            ```
+          bodyFile: "nightly_release_body.md"
           prerelease: true
           makeLatest: false
           allowUpdates: true

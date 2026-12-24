@@ -77,6 +77,13 @@ export function clearUptodateResetTimer(): void {
   }
 }
 
+export interface ReleaseNotesModalState {
+  version: string;
+  body: string | null;
+  date: string | null;
+  source: 'update' | 'whats-new';
+}
+
 interface AppUpdaterState {
   status: UpdateStatus;
   error: string | null;
@@ -93,6 +100,7 @@ interface AppUpdaterState {
   hasAutoCheckedThisSession: boolean;
   whatsNew: CachedReleaseMetadata | null;
   whatsNewVisible: boolean;
+  releaseNotesModal: ReleaseNotesModalState | null;
   checkUpdate: (manual?: boolean, options?: CheckUpdateOptions) => Promise<void>;
   hydratePendingAndWhatsNew: () => Promise<void>;
   resetStatus: () => void;
@@ -100,6 +108,8 @@ interface AppUpdaterState {
   cancelDownload: () => Promise<void>;
   dismissNotification: () => void;
   dismissWhatsNew: () => void;
+  openReleaseNotesModal: (target: ReleaseNotesModalState) => void;
+  closeReleaseNotesModal: () => void;
   relaunchToUpdate: () => Promise<void>;
 }
 
@@ -145,6 +155,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
   hasAutoCheckedThisSession: false,
   whatsNew: null,
   whatsNewVisible: false,
+  releaseNotesModal: null,
 
   resetStatus: () => {
     clearUptodateResetTimer();
@@ -166,15 +177,27 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         cachedMeta.version.replace(/^[vV]/, '') === currentVersion.replace(/^[vV]/, '')
           ? cachedMeta
           : { version: currentVersion, body: null, date: null };
+      const cleanNotes = sanitizeReleaseNotes(matchingMeta.body);
       if (dismissedWhatsNew !== currentVersion) {
-        set({
-          whatsNew: {
-            version: currentVersion,
-            body: sanitizeReleaseNotes(matchingMeta.body),
-            date: matchingMeta.date,
-          },
-          whatsNewVisible: true,
-        });
+        if (cleanNotes) {
+          set({
+            whatsNew: {
+              version: currentVersion,
+              body: cleanNotes,
+              date: matchingMeta.date,
+            },
+            whatsNewVisible: false,
+            releaseNotesModal: {
+              version: currentVersion,
+              body: cleanNotes,
+              date: matchingMeta.date,
+              source: 'whats-new',
+            },
+          });
+        } else {
+          // Never pop up an empty modal when release notes are absent or placeholders.
+          writeWhatsNewDismissedVersion(currentVersion);
+        }
       }
       clearPendingReleaseMetadata();
     }
@@ -553,6 +576,20 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
       writeWhatsNewDismissedVersion(version);
     }
     set({ whatsNewVisible: false });
+  },
+
+  openReleaseNotesModal: (target) => {
+    set({ releaseNotesModal: target });
+  },
+
+  closeReleaseNotesModal: () => {
+    const current = get().releaseNotesModal;
+    if (current?.source === 'whats-new') {
+      writeWhatsNewDismissedVersion(current.version);
+      set({ releaseNotesModal: null, whatsNewVisible: false });
+      return;
+    }
+    set({ releaseNotesModal: null });
   },
 
   relaunchToUpdate: async () => {

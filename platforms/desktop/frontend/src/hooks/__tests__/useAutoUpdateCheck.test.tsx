@@ -71,6 +71,7 @@ function resetUpdaterStore() {
     hasAutoCheckedThisSession: false,
     whatsNew: null,
     whatsNewVisible: false,
+    releaseNotesModal: null,
   });
 }
 

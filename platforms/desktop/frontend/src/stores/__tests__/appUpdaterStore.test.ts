@@ -125,6 +125,7 @@ function resetUpdaterStore() {
     hasAutoCheckedThisSession: false,
     whatsNew: null,
     whatsNewVisible: false,
+    releaseNotesModal: null,
   });
 }
 
@@ -360,7 +361,34 @@ describe('appUpdaterStore', () => {
     expect(state.notificationVisible).toBe(true);
   });
 
-  it('shows What’s New info entry once after upgrading from an older version', async () => {
+  it('auto-opens Release Notes modal once after upgrading with real notes and keeps Notification Center clear', async () => {
+    window.localStorage.setItem('sona_updater_last_seen_version', '0.10.12');
+    window.localStorage.setItem(
+      'sona_updater_pending_notes',
+      JSON.stringify({
+        version: '0.10.13',
+        body: '### Features\n\n- **desktop:** add release notes modal',
+        date: '2026-12-24T00:00:00Z',
+      })
+    );
+
+    await useAppUpdaterStore.getState().hydratePendingAndWhatsNew();
+
+    const state = useAppUpdaterStore.getState();
+    expect(state.whatsNewVisible).toBe(false);
+    expect(state.releaseNotesModal).toEqual({
+      version: '0.10.13',
+      body: '### Features\n\n- **desktop:** add release notes modal',
+      date: '2026-12-24T00:00:00Z',
+      source: 'whats-new',
+    });
+
+    useAppUpdaterStore.getState().closeReleaseNotesModal();
+    expect(useAppUpdaterStore.getState().releaseNotesModal).toBeNull();
+    expect(window.localStorage.getItem('sona_updater_whats_new_dismissed')).toBe('0.10.13');
+  });
+
+  it('skips post-upgrade popup when cached release notes are placeholders or empty', async () => {
     window.localStorage.setItem('sona_updater_last_seen_version', '0.10.12');
     window.localStorage.setItem(
       'sona_updater_pending_notes',
@@ -373,12 +401,8 @@ describe('appUpdaterStore', () => {
 
     await useAppUpdaterStore.getState().hydratePendingAndWhatsNew();
 
-    expect(useAppUpdaterStore.getState().whatsNewVisible).toBe(true);
-    expect(useAppUpdaterStore.getState().whatsNew?.version).toBe('0.10.13');
-    expect(useAppUpdaterStore.getState().whatsNew?.body).toBeNull();
-
-    useAppUpdaterStore.getState().dismissWhatsNew();
     expect(useAppUpdaterStore.getState().whatsNewVisible).toBe(false);
+    expect(useAppUpdaterStore.getState().releaseNotesModal).toBeNull();
     expect(window.localStorage.getItem('sona_updater_whats_new_dismissed')).toBe('0.10.13');
   });
 

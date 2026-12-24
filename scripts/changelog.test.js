@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  extractVersionSection,
+  filterAndGroupCommits,
+  parseConventionalCommit,
+  renderChangelogSectionMarkdown,
+  truncateNotes,
+  upsertVersionSection,
+} from './changelog.js';
+import { validateMarkdown } from './markdown-rules.js';
+
+test('parseConventionalCommit parses scopes, breaking markers, and footers', () => {
+  assert.deepEqual(
+    parseConventionalCommit('feat(desktop): add release notes modal (#625)'),
+    {
+      type: 'feat',
+      scope: 'desktop',
+      description: 'add release notes modal (#625)',
+      breaking: false,
+      breakingNote: null,
+    },
+  );
+
+  assert.deepEqual(
+    parseConventionalCommit('refactor(core)!: drop legacy sync format'),
+    {
+      type: 'refactor',
+      scope: 'core',
+      description: 'drop legacy sync format',
+      breaking: true,
+      breakingNote: null,
+    },
+  );
+
+  assert.deepEqual(
+    parseConventionalCommit('fix(cli): update config flag (#630)', 'BREAKING CHANGE: rename --old to --new'),
+    {
+      type: 'fix',
+      scope: 'cli',
+      description: 'update config flag (#630)',
+      breaking: true,
+      breakingNote: 'rename --old to --new',
+    },
+  );
+
+  assert.equal(parseConventionalCommit('Merge branch main'), null);
+});
+
+test('filterAndGroupCommits includes only user-facing or breaking entries', () => {
+  const commits = [
+    { subject: 'chore(deps): bump dependencies (#621)' },
+    { subject: 'ci: tweak cache key' },
+    { subject: 'docs: refresh guide' },
+    { subject: 'test: add unit test' },
+    { subject: 'style: format css' },
+    { subject: 'refactor(ui): simplify card wrapper' },
+    { subject: 'feat(desktop): stream updates' },
+    { subject: 'feat(desktop): stream updates' },
+    { subject: 'fix(android): resolve crash (#618)' },
+    { subject: 'perf(asr): reduce buffer copies' },
+    { subject: 'refactor(sync)!: require v2 checkpoint format' },
+  ];
+
+  const grouped = filterAndGroupCommits(commits);
+  assert.deepEqual(grouped.groups['Breaking Changes'], [
+    '- **sync:** require v2 checkpoint format',
+  ]);
+  assert.deepEqual(grouped.groups.Features, ['- **desktop:** stream updates']);
+  assert.deepEqual(grouped.groups.Fixes, ['- **android:** resolve crash (#618)']);
+  assert.deepEqual(grouped.groups.Performance, ['- **asr:** reduce buffer copies']);
+  assert.deepEqual(grouped.rawBullets, []);
+
+  const markdown = renderChangelogSectionMarkdown(grouped);
+  assert.match(markdown, /^### Breaking Changes\n/u);
+  assert.match(markdown, /\n\n### Features\n/u);
+  assert.match(markdown, /\n\n### Fixes\n/u);
+  assert.match(markdown, /\n\n### Performance\n/u);
+  assert.deepEqual(validateMarkdown(markdown, 'CHANGELOG.md'), []);
+});
+
+test('filterAndGroupCommits supports raw fallback for nightly ranges', () => {
+  const commits = [
+    { subject: 'chore: update lockfile' },
+    { subject: 'docs: fix typo' },
+  ];
+  const withoutFallback = filterAndGroupCommits(commits);
+  assert.equal(renderChangelogSectionMarkdown(withoutFallback), '');
+
+  const withFallback = filterAndGroupCommits(commits, { fallbackRaw: true });
+  const markdown = renderChangelogSectionMarkdown(withFallback);
+  assert.equal(markdown, '### Other Changes\n\n- chore: update lockfile\n- docs: fix typo');
+});
+
+test('extractVersionSection supports date-free and dated headings', () => {
+  const content = `# Changelog
+
+## [Unreleased]
+
+## [0.10.13]
+
+### Features
+
+- **desktop:** add release notes modal
+
+## [0.10.12] - 2026-12-01
+
+### Fixes
+
+- **core:** fix empty segment
+`;
+
+  assert.equal(
+    extractVersionSection(content, '0.10.13'),
+    '### Features\n\n- **desktop:** add release notes modal',
+  );
+  assert.equal(
+    extractVersionSection(content, 'v0.10.12'),
+    '### Fixes\n\n- **core:** fix empty segment',
+  );
+  assert.equal(extractVersionSection(content, '0.9.0'), null);
+});
+
+test('upsertVersionSection inserts date-free headings and respects force flag', () => {
+  const initial = `# Changelog
+
+## [Unreleased]
+
+## [0.10.13]
+
+### Features
+
+- **desktop:** curated entry
+`;
+
+  const skipped = upsertVersionSection(initial, '0.10.13', '### Features\n\n- new entry');
+  assert.equal(skipped.updated, false);
+  assert.equal(skipped.content, initial);
+
+  const inserted = upsertVersionSection(initial, '0.10.14', '### Fixes\n\n- **core:** bugfix');
+  assert.equal(inserted.updated, true);
+  assert.match(inserted.content, /## \[Unreleased\]\n\n## \[0\.10\.14\]\n\n### Fixes\n\n- \*\*core:\*\* bugfix\n\n## \[0\.10\.13\]/u);
+  assert.doesNotMatch(inserted.content, /## \[0\.10\.14\] - \d{4}/u);
+  assert.deepEqual(validateMarkdown(inserted.content, 'CHANGELOG.md'), []);
+
+  const forced = upsertVersionSection(initial, '0.10.13', '### Fixes\n\n- replaced', {
+    force: true,
+  });
+  assert.equal(forced.updated, true);
+  assert.equal(extractVersionSection(forced.content, '0.10.13'), '### Fixes\n\n- replaced');
+});
+
+test('truncateNotes trims cleanly at line boundaries', () => {
+  const longText = ['### Features', '', ...Array.from({ length: 20 }, (_, i) => `- Item ${i + 1}: description`)].join('\n');
+  const truncated = truncateNotes(longText, 90);
+  assert.ok(truncated.length <= 90);
+  assert.ok(truncated.endsWith('\n\n...'));
+});

@@ -558,8 +558,38 @@ describe('NotificationCenter task center', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
     screen.getByText('Update 1.2.3');
-    screen.getByText('Release notes');
+    screen.getByRole('button', { name: 'Release notes' });
     screen.getByRole('button', { name: 'Install Update' });
+  });
+
+  it('opens ReleaseNotesModal from the update card and never renders a duplicate whats-new entry', () => {
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.4', {
+        body: '### Features\n\n- **desktop:** new viewer',
+      }) as any,
+      notificationVisible: true,
+      whatsNew: { version: '1.2.3', body: 'Old notes', date: null },
+      whatsNewVisible: true,
+      releaseNotesModal: null,
+    });
+
+    render(
+      <NotificationCenter onOpenRecoveryCenter={vi.fn()} onOpenAutomationSettings={vi.fn()} />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+
+    expect(screen.getByText('desktop: new viewer')).toBeDefined();
+    expect(screen.queryByText(/Updated to v1.2.3/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Release notes' }));
+    expect(useAppUpdaterStore.getState().releaseNotesModal).toEqual({
+      version: '1.2.4',
+      body: '### Features\n\n- **desktop:** new viewer',
+      date: null,
+      source: 'update',
+    });
   });
 
   it('shows cancel action and hides close action while an update is downloading', () => {

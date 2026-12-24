@@ -37,6 +37,7 @@ export type TaskCenterActionId =
   | 'installUpdate'
   | 'cancelUpdateDownload'
   | 'relaunchUpdate'
+  | 'viewReleaseNotes'
   | 'onboard'
   | 'openDiagnostics';
 
@@ -54,6 +55,7 @@ export interface TaskCenterUpdateActionInput {
   status: UpdateStatus;
   isBusy: boolean;
   isVerifying?: boolean;
+  hasReleaseNotes?: boolean;
 }
 
 type TaskCenterTranslate = (key: string, options?: Record<string, unknown>) => string;
@@ -83,6 +85,7 @@ export interface TaskCenterActionDependencies extends LedgerTaskCleanupPorts {
   cancelUpdateDownload?: () => Promise<void>;
   dismissUpdateNotification: () => void;
   relaunchToUpdate: () => Promise<void>;
+  viewReleaseNotes?: () => void;
   onOpenRecoveryCenter: () => void;
   onOpenAutomationSettings: () => void;
   onOpenDiagnostics?: () => void;
@@ -115,6 +118,7 @@ export interface UseTaskLedgerActionsInput {
     cancelDownload?: () => Promise<void>;
     dismissNotification: () => void;
     relaunchToUpdate: () => Promise<void>;
+    viewReleaseNotes?: () => void;
   };
   onboard: {
     reopen: () => void;
@@ -477,7 +481,7 @@ export function createTaskCenterActionRegistry(
       };
     },
 
-    getUpdateTaskActions: ({ status, isBusy, isVerifying }) => {
+    getUpdateTaskActions: ({ status, isBusy, isVerifying, hasReleaseNotes }) => {
       if (status === 'downloading') {
         const actions: TaskCenterAction[] = [];
         if (deps.cancelUpdateDownload && !isVerifying) {
@@ -492,6 +496,19 @@ export function createTaskCenterActionRegistry(
           row: actions,
           close: undefined,
         };
+      }
+
+      const rowActions: TaskCenterAction[] = [];
+      if (hasReleaseNotes && !isBusy && deps.viewReleaseNotes) {
+        rowActions.push({
+          id: 'viewReleaseNotes',
+          label: deps.t('settings.update_release_notes_btn', { defaultValue: 'Release notes' }),
+          variant: 'secondary',
+          run: () => {
+            deps.closePanel();
+            deps.viewReleaseNotes?.();
+          },
+        });
       }
 
       let rowAction: TaskCenterAction;
@@ -517,9 +534,10 @@ export function createTaskCenterActionRegistry(
           run: () => deps.installUpdate(),
         };
       }
+      rowActions.push(rowAction);
 
       return {
-        row: [rowAction],
+        row: rowActions,
         close: {
           id: 'close',
           label: deps.t('common.close'),
@@ -593,6 +611,7 @@ export function useTaskLedgerActions({
             : []) ?? [],
         dismissUpdateNotification: updater.dismissNotification,
         relaunchToUpdate: updater.relaunchToUpdate,
+        viewReleaseNotes: updater.viewReleaseNotes,
         onOpenRecoveryCenter,
         onOpenAutomationSettings,
         onOpenDiagnostics,
@@ -616,6 +635,7 @@ export function useTaskLedgerActions({
       updater.dismissNotification,
       updater.installUpdate,
       updater.relaunchToUpdate,
+      updater.viewReleaseNotes,
       onboard,
     ]
   );

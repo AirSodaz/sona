@@ -211,6 +211,31 @@ describe('SettingsAboutTab', () => {
     expect(useAppUpdaterStore.getState().status).toBe('available');
   });
 
+  it('shows plain-text release summary and opens ReleaseNotesModal from the update card', () => {
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: {
+        version: '1.2.4',
+        currentVersion: '0.9.8',
+        date: '2026-12-24T00:00:00Z',
+        body: '### Features\n\n- **desktop:** streaming updates\n- **android:** speaker review',
+      },
+      notificationVisible: true,
+    });
+
+    render(<SettingsAboutTab />);
+
+    expect(screen.getByText('desktop: streaming updates · android: speaker review')).toBeDefined();
+    screen.getByRole('button', { name: 'settings.update_release_notes_btn' }).click();
+
+    expect(useAppUpdaterStore.getState().releaseNotesModal).toEqual({
+      version: '1.2.4',
+      body: '### Features\n\n- **desktop:** streaming updates\n- **android:** speaker review',
+      date: '2026-12-24T00:00:00Z',
+      source: 'update',
+    });
+  });
+
   it('displays disabled update message and no check button when on dev channel', () => {
     vi.mocked(channelUtils.getAppBuildInfo).mockReturnValueOnce({
       semver: '0.9.8',

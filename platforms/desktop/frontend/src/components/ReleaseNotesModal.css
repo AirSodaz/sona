@@ -1,0 +1,122 @@
+.release-notes-modal-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.release-notes-modal-title {
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  color: var(--color-text-primary);
+  line-height: 1.3;
+}
+
+.release-notes-modal-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.release-notes-modal-scroll {
+  max-height: min(60vh, 460px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.release-notes-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+}
+
+.release-notes-heading {
+  margin: var(--spacing-xs) 0 0;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.release-notes-heading:first-child {
+  margin-top: 0;
+}
+
+.release-notes-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.release-notes-list-item {
+  color: var(--color-text-secondary);
+}
+
+.release-notes-paragraph {
+  margin: 0;
+  color: var(--color-text-secondary);
+}
+
+.release-notes-strong {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.release-notes-code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+}
+
+.release-notes-link {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--color-accent-primary);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-accent-primary) 40%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.release-notes-link:hover {
+  text-decoration-color: var(--color-accent-primary);
+}
+
+.release-notes-pr-link {
+  color: var(--color-text-muted);
+  text-decoration-color: transparent;
+}
+
+.release-notes-pr-link:hover {
+  color: var(--color-text-primary);
+  text-decoration-color: currentColor;
+}
+
+.release-notes-empty {
+  margin: var(--spacing-md) 0;
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.release-notes-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  width: 100%;
+}

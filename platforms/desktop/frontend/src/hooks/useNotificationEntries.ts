@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { speakerService } from '../services/speakerService';
-import { openLatestReleasePage } from '../stores/appUpdaterStore';
 import { useAutomationStore } from '../stores/automationStore';
 import { useBatchQueueStore } from '../stores/batchQueueStore';
 import { useConfigStore } from '../stores/configStore';
@@ -20,7 +19,7 @@ import { adaptModelDownloadsEntries } from './notifications/modelDownloadAdapter
 import { adaptOnboardingEntry } from './notifications/onboardingAdapter';
 import { adaptSpeakerDegradedEntry } from './notifications/speakerDiarizationAdapter';
 import { adaptTaskLedgerEntries } from './notifications/taskLedgerAdapter';
-import { adaptUpdateEntry, adaptWhatsNewEntry } from './notifications/updateAdapter';
+import { adaptUpdateEntry } from './notifications/updateAdapter';
 import { useAppUpdater } from './useAppUpdater';
 import { cleanupLedgerTaskSideEffects, useTaskLedgerActions } from './useTaskLedgerActions';
 
@@ -139,9 +138,7 @@ export function useNotificationEntries({
     cancelDownload: cancelUpdateDownload,
     dismissNotification: dismissUpdateNotification,
     relaunchToUpdate,
-    whatsNew,
-    whatsNewVisible,
-    dismissWhatsNew,
+    openReleaseNotesModal,
   } = useAppUpdater();
 
   // --- Onboarding handlers ---
@@ -171,6 +168,18 @@ export function useNotificationEntries({
   );
 
   // --- Action registry ---
+  const handleViewReleaseNotes = useCallback(() => {
+    if (!updateInfo) {
+      return;
+    }
+    openReleaseNotesModal({
+      version: updateInfo.version,
+      body: updateInfo.body ?? null,
+      date: updateInfo.date ?? null,
+      source: 'update',
+    });
+  }, [openReleaseNotesModal, updateInfo]);
+
   const taskActions = useTaskLedgerActions({
     t,
     onOpenRecoveryCenter,
@@ -182,6 +191,7 @@ export function useNotificationEntries({
       cancelDownload: cancelUpdateDownload,
       dismissNotification: dismissUpdateNotification,
       relaunchToUpdate,
+      viewReleaseNotes: handleViewReleaseNotes,
     },
     onboard: onboardActions,
   });
@@ -318,18 +328,6 @@ export function useNotificationEntries({
       result.push(updateEntry);
     }
 
-    // 2b. Post-update What's New entry
-    const whatsNewEntry = adaptWhatsNewEntry(
-      whatsNew,
-      whatsNewVisible,
-      t,
-      (version) => openLatestReleasePage(version),
-      dismissWhatsNew
-    );
-    if (whatsNewEntry) {
-      result.push(whatsNewEntry);
-    }
-
     // 3. Onboarding reminder entry
     const onboardingEntry = adaptOnboardingEntry(
       isOnboardingOpen,
@@ -407,9 +405,6 @@ export function useNotificationEntries({
     updateProgress,
     updateStatus,
     updateTotalBytes,
-    whatsNew,
-    whatsNewVisible,
-    dismissWhatsNew,
     closePanel,
     degradedCount,
     dismissSpeakerNotice,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractReleaseNotesSummary,
   formatDownloadBytes,
   getReleasePageUrlForVersion,
   isVersionUpgrade,
@@ -16,6 +17,23 @@ describe('updateMetadataStorage helpers', () => {
     expect(sanitizeReleaseNotes('Improved transcription accuracy.')).toBe(
       'Improved transcription accuracy.'
     );
+  });
+
+  it('extracts concise plain-text summaries without Markdown syntax', () => {
+    const markdown = [
+      '### Features',
+      '',
+      '- **desktop:** add `ReleaseNotesModal` viewer (#625)',
+      '- **android:** support [local diarization](https://example.com)',
+      '- Third item should be ignored',
+    ].join('\n');
+
+    expect(extractReleaseNotesSummary(markdown, 2, 160)).toBe(
+      'desktop: add ReleaseNotesModal viewer (#625) · android: support local diarization'
+    );
+    expect(extractReleaseNotesSummary('See release page for details')).toBeNull();
+    expect(extractReleaseNotesSummary('### Features\n\n')).toBeNull();
+    expect(extractReleaseNotesSummary(markdown, 2, 30)).toBe('desktop: add ReleaseNotesModa…');
   });
 
   it('formats byte counts cleanly', () => {

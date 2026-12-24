@@ -1,0 +1,565 @@
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_MAX_NOTES_LENGTH = 8192;
+const DEFAULT_RAW_FALLBACK_LIMIT = 20;
+
+const RECORD_SEP = '\x1e';
+const FIELD_SEP = '\x1f';
+
+const USER_FACING_TYPE_TO_SECTION = new Map([
+  ['feat', 'Features'],
+  ['fix', 'Fixes'],
+  ['perf', 'Performance'],
+]);
+
+const SECTION_ORDER = ['Breaking Changes', 'Features', 'Fixes', 'Performance'];
+
+/**
+ * Normalizes a version string (strips optional leading "v" and whitespace).
+ */
+export function normalizeVersion(version) {
+  return String(version ?? '').trim().replace(/^[vV]/u, '');
+}
+
+/**
+ * Parses a Conventional Commit subject and optional body.
+ * Returns null if the subject does not follow Conventional Commit syntax.
+ */
+export function parseConventionalCommit(subject, body = '') {
+  const cleanSubject = String(subject ?? '').trim();
+  const cleanBody = String(body ?? '');
+  if (!cleanSubject) {
+    return null;
+  }
+
+  const match = /^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s+(.+)$/u.exec(cleanSubject);
+  if (!match) {
+    return null;
+  }
+
+  const type = match[1].toLowerCase();
+  const scope = match[2] ? match[2].trim() : null;
+  const bang = Boolean(match[3]);
+  const description = match[4].trim();
+  const bodyBreaking = /^BREAKING[ -]CHANGE:\s*(.+)$/mu.exec(cleanBody);
+  const breaking = bang || Boolean(bodyBreaking);
+
+  if (!description) {
+    return null;
+  }
+
+  return {
+    type,
+    scope: scope || null,
+    description,
+    breaking,
+    breakingNote: bodyBreaking ? bodyBreaking[1].trim() : null,
+  };
+}
+
+function formatEntryBullet(entry) {
+  const text = entry.breakingNote || entry.description;
+  const prSuffixMatch = /\s+\(#(\d+)\)$/u.exec(entry.description);
+  const hasPrInText = /\(#\d+\)$/u.test(text);
+  const finalText = !hasPrInText && prSuffixMatch ? `${text} (#${prSuffixMatch[1]})` : text;
+  if (entry.scope) {
+    return `- **${entry.scope}:** ${finalText}`;
+  }
+  return `- ${finalText}`;
+}
+
+/**
+ * Filters Conventional Commits into user-facing changelog sections.
+ * Non-user-facing types (chore, ci, test, docs, style, refactor, build, revert)
+ * are ignored unless marked breaking.
+ */
+export function filterAndGroupCommits(commits, options = {}) {
+  const { fallbackRaw = false, rawLimit = DEFAULT_RAW_FALLBACK_LIMIT } = options;
+  const groups = {
+    'Breaking Changes': [],
+    Features: [],
+    Fixes: [],
+    Performance: [],
+  };
+  const seen = new Set();
+
+  for (const commit of commits) {
+    const subject = typeof commit === 'string' ? commit : commit?.subject;
+    const body = typeof commit === 'string' ? '' : (commit?.body ?? '');
+    const parsed = parseConventionalCommit(subject, body);
+    if (!parsed) {
+      continue;
+    }
+
+    let section = null;
+    if (parsed.breaking) {
+      section = 'Breaking Changes';
+    } else if (USER_FACING_TYPE_TO_SECTION.has(parsed.type)) {
+      section = USER_FACING_TYPE_TO_SECTION.get(parsed.type);
+    }
+
+    if (!section) {
+      continue;
+    }
+
+    const bullet = formatEntryBullet(parsed);
+    const dedupeKey = `${section}::${bullet.toLowerCase()}`;
+    if (seen.has(dedupeKey)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    groups[section].push(bullet);
+  }
+
+  const hasUserFacing = SECTION_ORDER.some((section) => groups[section].length > 0);
+  if (!hasUserFacing && fallbackRaw) {
+    const rawBullets = [];
+    for (const commit of commits) {
+      const subject = String(typeof commit === 'string' ? commit : (commit?.subject ?? '')).trim();
+      if (!subject) {
+        continue;
+      }
+      rawBullets.push(`- ${subject}`);
+      if (rawBullets.length >= rawLimit) {
+        break;
+      }
+    }
+    if (rawBullets.length > 0) {
+      return {
+        groups,
+        rawBullets,
+      };
+    }
+  }
+
+  return {
+    groups,
+    rawBullets: [],
+  };
+}
+
+/**
+ * Renders grouped changelog entries as clean Markdown passing markdown-rules.js.
+ */
+export function renderChangelogSectionMarkdown(grouped, options = {}) {
+  const { headingLevel = 3 } = options;
+  const prefix = '#'.repeat(headingLevel);
+  const blocks = [];
+
+  for (const section of SECTION_ORDER) {
+    const items = grouped.groups?.[section] ?? [];
+    if (items.length === 0) {
+      continue;
+    }
+    blocks.push(`${prefix} ${section}\n\n${items.join('\n')}`);
+  }
+
+  if (blocks.length === 0 && grouped.rawBullets?.length > 0) {
+    blocks.push(`${prefix} Other Changes\n\n${grouped.rawBullets.join('\n')}`);
+  }
+
+  return blocks.join('\n\n').trim();
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+/**
+ * Extracts the Markdown body of a specific version heading from CHANGELOG.md.
+ * Matches "## [X.Y.Z]", "## X.Y.Z", "## [vX.Y.Z]", with optional " - YYYY-MM-DD".
+ * Returns null if the section is missing or empty.
+ */
+export function extractVersionSection(changelogContent, version) {
+  const cleanVersion = normalizeVersion(version);
+  if (!cleanVersion) {
+    return null;
+  }
+
+  const lines = String(changelogContent ?? '').split(/\r?\n/u);
+  const headingPattern = new RegExp(
+    `^##\\s+\\[?v?${escapeRegExp(cleanVersion)}\\]?(?:\\s+-\\s+\\d{4}-\\d{2}-\\d{2})?\\s*$`,
+    'u',
+  );
+
+  let startIndex = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (headingPattern.test(lines[i])) {
+      startIndex = i + 1;
+      break;
+    }
+  }
+
+  if (startIndex === -1) {
+    return null;
+  }
+
+  const bodyLines = [];
+  for (let i = startIndex; i < lines.length; i += 1) {
+    if (/^##\s+/u.test(lines[i])) {
+      break;
+    }
+    bodyLines.push(lines[i]);
+  }
+
+  const trimmed = bodyLines.join('\n').trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+const DEFAULT_CHANGELOG_HEADER = `# Changelog
+
+User-facing changes for Sona. Entries are drafted from Conventional Commits via \`pnpm run changelog:draft\` and can be curated before tagging. Release dates are attached automatically by CI.
+
+## [Unreleased]
+`;
+
+/**
+ * Inserts or updates a date-free "## [X.Y.Z]" section in CHANGELOG.md below "## [Unreleased]".
+ * Preserves an existing curated section unless force is true.
+ */
+export function upsertVersionSection(changelogContent, version, sectionMarkdown, options = {}) {
+  const { force = false } = options;
+  const cleanVersion = normalizeVersion(version);
+  if (!cleanVersion) {
+    throw new Error('A semantic version is required to update CHANGELOG.md');
+  }
+
+  const base = String(changelogContent ?? '').trim().length > 0
+    ? String(changelogContent)
+    : DEFAULT_CHANGELOG_HEADER;
+
+  const existing = extractVersionSection(base, cleanVersion);
+  if (existing !== null && !force) {
+    return {
+      content: base,
+      updated: false,
+      reason: 'exists',
+    };
+  }
+
+  const normalizedSectionBody = String(sectionMarkdown ?? '').trim();
+  const blockBody = normalizedSectionBody.length > 0 ? `\n\n${normalizedSectionBody}\n` : '\n';
+  const renderedBlock = `## [${cleanVersion}]${blockBody}`;
+
+  const headingPattern = new RegExp(
+    `^##\\s+\\[?v?${escapeRegExp(cleanVersion)}\\]?(?:\\s+-\\s+\\d{4}-\\d{2}-\\d{2})?\\s*$`,
+    'mu',
+  );
+
+  // Replace existing section in place when force is enabled.
+  if (headingPattern.test(base)) {
+    const lines = base.split(/\r?\n/u);
+    const out = [];
+    let skipping = false;
+    let replaced = false;
+
+    for (const line of lines) {
+      if (!replaced && headingPattern.test(line)) {
+        out.push(renderedBlock.trimEnd());
+        skipping = true;
+        replaced = true;
+        continue;
+      }
+      if (skipping) {
+        if (/^##\s+/u.test(line)) {
+          out.push('');
+          out.push(line);
+          skipping = false;
+        }
+        continue;
+      }
+      out.push(line);
+    }
+
+    return {
+      content: `${out.join('\n').replace(/\n{3,}/gu, '\n\n').trimEnd()}\n`,
+      updated: true,
+      reason: 'replaced',
+    };
+  }
+
+  // Insert directly below "## [Unreleased]" (and any content before the next "## ").
+  const lines = base.split(/\r?\n/u);
+  const unreleasedIdx = lines.findIndex((line) => /^##\s+\[?Unreleased\]?\s*$/iu.test(line));
+  if (unreleasedIdx !== -1) {
+    let insertIdx = lines.length;
+    for (let i = unreleasedIdx + 1; i < lines.length; i += 1) {
+      if (/^##\s+/u.test(lines[i])) {
+        insertIdx = i;
+        break;
+      }
+    }
+    const before = lines.slice(0, insertIdx).join('\n').trimEnd();
+    const after = lines.slice(insertIdx).join('\n').trimStart();
+    const combined = after.length > 0
+      ? `${before}\n\n${renderedBlock}\n${after}`
+      : `${before}\n\n${renderedBlock}`;
+    return {
+      content: `${combined.replace(/\n{3,}/gu, '\n\n').trimEnd()}\n`,
+      updated: true,
+      reason: 'inserted',
+    };
+  }
+
+  // Insert after the top-level heading when no Unreleased section is present.
+  const firstH2Idx = lines.findIndex((line) => /^##\s+/u.test(line));
+  if (firstH2Idx !== -1) {
+    const before = lines.slice(0, firstH2Idx).join('\n').trimEnd();
+    const after = lines.slice(firstH2Idx).join('\n').trimStart();
+    return {
+      content: `${`${before}\n\n${renderedBlock}\n${after}`.replace(/\n{3,}/gu, '\n\n').trimEnd()}\n`,
+      updated: true,
+      reason: 'inserted',
+    };
+  }
+
+  return {
+    content: `${`${base.trimEnd()}\n\n${renderedBlock}`.replace(/\n{3,}/gu, '\n\n').trimEnd()}\n`,
+    updated: true,
+    reason: 'appended',
+  };
+}
+
+/**
+ * Truncates Markdown notes at a clean line boundary within maxLength characters.
+ */
+export function truncateNotes(markdown, maxLength = DEFAULT_MAX_NOTES_LENGTH) {
+  const clean = String(markdown ?? '').trim();
+  if (!clean || !Number.isFinite(maxLength) || maxLength <= 0 || clean.length <= maxLength) {
+    return clean;
+  }
+
+  const suffix = '\n\n...';
+  const budget = Math.max(0, maxLength - suffix.length);
+  const sliced = clean.slice(0, budget);
+  const lastNewline = sliced.lastIndexOf('\n');
+  const trimmed = (lastNewline > budget * 0.4 ? sliced.slice(0, lastNewline) : sliced).trimEnd();
+  return `${trimmed}${suffix}`.slice(0, maxLength);
+}
+
+function runGit(args, repoRoot) {
+  const result = spawnSync('git', args, {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result.status !== 0) {
+    return {
+      ok: false,
+      stdout: '',
+      stderr: (result.stderr || '').trim(),
+    };
+  }
+  return {
+    ok: true,
+    stdout: result.stdout ?? '',
+    stderr: (result.stderr || '').trim(),
+  };
+}
+
+export function findPreviousTag(repoRoot, options = {}) {
+  const { excludeVersion, toRef = 'HEAD' } = options;
+  const excludeTag = excludeVersion ? `v${normalizeVersion(excludeVersion)}` : null;
+
+  const res = runGit(['tag', '--merged', toRef, '--list', 'v*', '--sort=-v:refname'], repoRoot);
+  if (!res.ok) {
+    return null;
+  }
+  const tags = res.stdout
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  for (const tag of tags) {
+    if (excludeTag && tag === excludeTag) {
+      continue;
+    }
+    return tag;
+  }
+  return null;
+}
+
+export function readCommitsInRange(repoRoot, fromRef, toRef = 'HEAD') {
+  const range = fromRef ? `${fromRef}..${toRef}` : toRef;
+  const res = runGit(
+    ['log', '--no-merges', `--pretty=format:%H${FIELD_SEP}%s${FIELD_SEP}%b${RECORD_SEP}`, range],
+    repoRoot,
+  );
+  if (!res.ok) {
+    throw new Error(`git log failed for range "${range}": ${res.stderr || 'unknown error'}`);
+  }
+
+  return res.stdout
+    .split(RECORD_SEP)
+    .map((record) => record.trim())
+    .filter(Boolean)
+    .map((record) => {
+      const [hash = '', subject = '', body = ''] = record.split(FIELD_SEP);
+      return {
+        hash: hash.trim(),
+        subject: subject.trim(),
+        body: body.trim(),
+      };
+    });
+}
+
+function optionValue(args, name) {
+  const idx = args.indexOf(name);
+  if (idx === -1) {
+    return undefined;
+  }
+  const val = args[idx + 1];
+  if (!val || val.startsWith('--')) {
+    throw new Error(`${name} requires a value`);
+  }
+  return val;
+}
+
+function parseMaxLength(args) {
+  const raw = optionValue(args, '--max-length');
+  if (raw === undefined) {
+    return DEFAULT_MAX_NOTES_LENGTH;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Invalid --max-length value: "${raw}"`);
+  }
+  return parsed;
+}
+
+function writeOutput(outputPath, content) {
+  if (outputPath) {
+    fs.writeFileSync(path.resolve(outputPath), content, 'utf8');
+  } else if (content.length > 0) {
+    process.stdout.write(`${content}\n`);
+  }
+}
+
+export function generateDraftMarkdown(repoRoot, options = {}) {
+  const { version, fromRef, toRef = 'HEAD', fallbackRaw = false } = options;
+  const resolvedFrom = fromRef ?? findPreviousTag(repoRoot, { excludeVersion: version, toRef });
+  const commits = readCommitsInRange(repoRoot, resolvedFrom, toRef);
+  const grouped = filterAndGroupCommits(commits, { fallbackRaw });
+  return {
+    fromRef: resolvedFrom,
+    markdown: renderChangelogSectionMarkdown(grouped),
+  };
+}
+
+function runCli(argv = process.argv.slice(2)) {
+  const [command, ...args] = argv;
+  const repoRoot = path.resolve(optionValue(args, '--repo-root') ?? defaultRepoRoot);
+  const changelogFile = path.resolve(
+    repoRoot,
+    optionValue(args, '--file') ?? 'CHANGELOG.md',
+  );
+  const outputPath = optionValue(args, '--output');
+  const maxLength = parseMaxLength(args);
+
+  if (command === 'draft') {
+    const version = optionValue(args, '--version');
+    if (!version) {
+      throw new Error('draft requires --version <X.Y.Z>');
+    }
+    const fromRef = optionValue(args, '--from');
+    const toRef = optionValue(args, '--to') ?? 'HEAD';
+    const shouldWrite = args.includes('--write');
+    const force = args.includes('--force');
+
+    const { fromRef: resolvedFrom, markdown } = generateDraftMarkdown(repoRoot, {
+      version,
+      fromRef,
+      toRef,
+    });
+
+    if (shouldWrite) {
+      const existing = fs.existsSync(changelogFile)
+        ? fs.readFileSync(changelogFile, 'utf8')
+        : DEFAULT_CHANGELOG_HEADER;
+      const result = upsertVersionSection(existing, version, markdown, { force });
+      if (result.updated) {
+        fs.writeFileSync(changelogFile, result.content, 'utf8');
+        console.log(
+          `Updated ${path.relative(repoRoot, changelogFile)} for v${normalizeVersion(version)}`
+          + `${resolvedFrom ? ` (since ${resolvedFrom})` : ''}.`,
+        );
+      } else {
+        console.log(
+          `Skipped ${path.relative(repoRoot, changelogFile)}: section v${normalizeVersion(version)} already exists (pass --force to overwrite).`,
+        );
+      }
+      return;
+    }
+
+    const header = `## [${normalizeVersion(version)}]`;
+    const rendered = markdown ? `${header}\n\n${markdown}` : header;
+    writeOutput(outputPath, truncateNotes(rendered, maxLength));
+    return;
+  }
+
+  if (command === 'extract') {
+    const version = optionValue(args, '--version');
+    if (!version) {
+      throw new Error('extract requires --version <X.Y.Z>');
+    }
+    const fallbackGit = args.includes('--fallback-git');
+    const fromRef = optionValue(args, '--from');
+    const toRef = optionValue(args, '--to') ?? 'HEAD';
+
+    let extracted = null;
+    if (fs.existsSync(changelogFile)) {
+      const content = fs.readFileSync(changelogFile, 'utf8');
+      extracted = extractVersionSection(content, version);
+    }
+
+    if (extracted === null && fallbackGit) {
+      const draft = generateDraftMarkdown(repoRoot, {
+        version,
+        fromRef,
+        toRef,
+      });
+      extracted = draft.markdown || '';
+    }
+
+    if (extracted === null) {
+      throw new Error(`No section found for version "${normalizeVersion(version)}" in ${changelogFile}`);
+    }
+
+    writeOutput(outputPath, truncateNotes(extracted, maxLength));
+    return;
+  }
+
+  if (command === 'range') {
+    const fromRef = optionValue(args, '--from');
+    const toRef = optionValue(args, '--to') ?? 'HEAD';
+    const fallbackRaw = args.includes('--fallback-raw');
+    if (!fromRef) {
+      throw new Error('range requires --from <ref>');
+    }
+    const commits = readCommitsInRange(repoRoot, fromRef, toRef);
+    const grouped = filterAndGroupCommits(commits, { fallbackRaw });
+    const markdown = renderChangelogSectionMarkdown(grouped);
+    writeOutput(outputPath, truncateNotes(markdown, maxLength));
+    return;
+  }
+
+  throw new Error(
+    'Usage: node scripts/changelog.js <draft|extract|range> [options]',
+  );
+}
+
+const isDirectExecution = process.argv[1]
+  && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectExecution) {
+  try {
+    runCli();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

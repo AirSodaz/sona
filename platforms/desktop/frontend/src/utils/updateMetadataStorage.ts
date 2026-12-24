@@ -119,6 +119,56 @@ export function sanitizeReleaseNotes(body?: string | null): string | null {
   return trimmed;
 }
 
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extracts a concise plain-text preview from Markdown release notes for compact cards.
+ */
+export function extractReleaseNotesSummary(
+  body?: string | null,
+  maxItems = 2,
+  maxLength = 150
+): string | null {
+  const clean = sanitizeReleaseNotes(body);
+  if (!clean) return null;
+
+  const items: string[] = [];
+  for (const rawLine of clean.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^#{1,6}\s+/.test(line) || /^---+$/.test(line)) {
+      continue;
+    }
+    const bulletMatch = /^[-*+]\s+(.+)$/.exec(line);
+    const plain = stripInlineMarkdown(bulletMatch ? bulletMatch[1] : line);
+    if (!plain) {
+      continue;
+    }
+    items.push(plain);
+    if (items.length >= maxItems) {
+      break;
+    }
+  }
+
+  if (items.length === 0) {
+    return null;
+  }
+
+  const joined = items.join(' · ');
+  if (joined.length <= maxLength) {
+    return joined;
+  }
+  return `${joined.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+}
+
 export function formatReleaseDate(date?: string | null, locale?: string): string | null {
   if (!date) return null;
   const parsed = new Date(date);

@@ -3,6 +3,7 @@ import {
   type AppUpdateInfo,
   type CheckUpdateOptions,
   type InstallUpdateOptions,
+  type ReleaseNotesModalState,
   type UpdateStatus,
   useAppUpdaterStore,
 } from '../stores/appUpdaterStore';
@@ -28,6 +29,9 @@ interface UseAppUpdaterReturn {
   whatsNew: CachedReleaseMetadata | null;
   whatsNewVisible: boolean;
   dismissWhatsNew: () => void;
+  releaseNotesModal: ReleaseNotesModalState | null;
+  openReleaseNotesModal: (target: ReleaseNotesModalState) => void;
+  closeReleaseNotesModal: () => void;
 }
 
 export function useAppUpdater(): UseAppUpdaterReturn {
@@ -52,6 +56,9 @@ export function useAppUpdater(): UseAppUpdaterReturn {
       whatsNew: state.whatsNew,
       whatsNewVisible: state.whatsNewVisible,
       dismissWhatsNew: state.dismissWhatsNew,
+      releaseNotesModal: state.releaseNotesModal,
+      openReleaseNotesModal: state.openReleaseNotesModal,
+      closeReleaseNotesModal: state.closeReleaseNotesModal,
     }))
   );
 }

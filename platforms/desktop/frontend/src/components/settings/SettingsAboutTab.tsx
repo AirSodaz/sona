@@ -7,6 +7,7 @@ import { openLatestReleasePage } from '../../stores/appUpdaterStore';
 import { formatChannelBadgeLabel, getAppBuildInfo } from '../../utils/channel';
 import { logger } from '../../utils/logger';
 import {
+  extractReleaseNotesSummary,
   formatDownloadBytes,
   formatReleaseDate,
   sanitizeReleaseNotes,
@@ -42,6 +43,7 @@ export function SettingsAboutTab(): JSX.Element {
     lastCheckedAt,
     lastApplyError,
     relaunchToUpdate,
+    openReleaseNotesModal,
   } = useAppUpdater();
 
   useEffect(() => {
@@ -54,7 +56,8 @@ export function SettingsAboutTab(): JSX.Element {
   const channelLabel = formatChannelBadgeLabel(channel);
   const displayVersion = `v${buildInfo.displayVersion}`;
   const releaseDateLabel = formatReleaseDate(updateInfo?.date, i18n?.language);
-  const releaseSummary = sanitizeReleaseNotes(updateInfo?.body);
+  const fullReleaseNotes = sanitizeReleaseNotes(updateInfo?.body);
+  const releaseSummary = extractReleaseNotesSummary(updateInfo?.body, 2, 160);
   const lastCheckedLabel = lastCheckedAt
     ? formatReleaseDate(new Date(lastCheckedAt).toISOString(), i18n?.language)
     : null;
@@ -85,6 +88,24 @@ export function SettingsAboutTab(): JSX.Element {
   const renderReleaseLink = () => {
     if (!updateInfo) {
       return null;
+    }
+    if (fullReleaseNotes) {
+      return (
+        <button
+          type="button"
+          className="about-update-link"
+          onClick={() =>
+            openReleaseNotesModal({
+              version: updateInfo.version,
+              body: fullReleaseNotes,
+              date: updateInfo.date ?? null,
+              source: 'update',
+            })
+          }
+        >
+          <span>{t('settings.update_release_notes_btn', { defaultValue: 'Release notes' })}</span>
+        </button>
+      );
     }
     return (
       <button

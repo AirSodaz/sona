@@ -1,0 +1,91 @@
+# Changelog
+
+User-facing changes for Sona. Entries are drafted from Conventional Commits via `pnpm run changelog:draft` and can be curated before tagging. Release dates are attached automatically by CI.
+
+## [Unreleased]
+
+## [0.10.13]
+
+### Features
+
+- **desktop:** add CHANGELOG.md pipeline and in-app Release Notes modal (#622)
+- **desktop:** stream updates, add cancellation, recovery, tray sync, and redesign about card (#622)
+- **desktop:** unify update notifications, defer installer, and add auto-download (#622)
+- **android:** add local speaker diarization and voiceprint support (#618)
+- **retranscribe:** redesign re-transcription across desktop and android (#617)
+
+### Fixes
+
+- **desktop:** unify modal backdrop ownership, radius, and z-index tokens (#620)
+- **desktop:** disable edge overscroll bounce and tab fade animations (#619)
+
+## [0.10.12]
+
+### Features
+
+- **android:** align history audio cleanup with desktop and harden cleanup concurrency (#615)
+
+### Fixes
+
+- **downloads:** throttle progress IPC, add max-3 queue, and harden cancellation (#614)
+
+## [0.10.11]
+
+### Features
+
+- **network:** switch GitHub mirror to gh-proxy.org and expand ModelScope mirrors (#613)
+- **android:** switch to Lucide line icons, add prism empty state, and redesign diagnostics (#605)
+- **android:** align settings, option sheets, and fluid navigation dock with prism_ui (#604)
+- **android:** unify bottom sheet tags and prism_ui snap expansion (#601)
+- **desktop:** redesign API server status grid and Media Server assistant UI (#599)
+- **android:** redesign local speech models UI and download manager (#597)
+- **desktop:** enhance native Windows titlebar hit-testing and Linux system menu (#596)
+- **desktop:** replace font presets with fixed modern system font stacks (#595)
+- **desktop:** block text selection on UI chrome and whitelist content areas (#594)
+- **desktop:** integrate cross-platform title bar and modernize sync header button (#516)
+- **desktop:** improve transcript editor UX, shortcuts, search replace, and undo (#593)
+
+### Fixes
+
+- **desktop:** transparent project icon background and default MCP off (#612)
+- **desktop:** restore home tab labels to 新建 and 工具箱 (#611)
+- **desktop:** enable AVX-VNNI for ggml's Alder Lake target on clang-cl (#610)
+- **llama-cpp:** isolate GPU discovery and preserve CPU fallback (#609)
+- **desktop:** unify model download management across onboarding, settings, and backend (#603)
+- **desktop:** vertically center macOS traffic lights in integrated titlebar (#602)
+- **desktop:** polish titlebar menu dismiss, modal backdrop click, and sync dot (#598)
+
+## [0.10.10]
+
+### Features
+
+- **desktop:** unify streaming polish and translation scheduling (#590)
+- **android:** add speaker review and batch missing summaries (#588)
+- **android:** add library export, AI workspace edits, and audio cleanup (#587)
+- **android:** snapshot diff restore, atomic commits, multi-import, and project context (#585)
+- **history:** retain processed audio with bounded background I/O (#566)
+- **desktop:** unify translation picker and batch streaming (#564)
+
+### Fixes
+
+- **desktop:** prevent project center filter button from wrapping (#586)
+- **recording:** discard empty recording results across clients (#565)
+
+### Performance
+
+- **sync:** stream ordered checkpoint compression and replay paged checkpoints atomically (#584)
+- **backup:** transport immutable JSON documents and preflighted restore plan (#583)
+- **history:** stream workspace search matching and combine count/page scans (#582)
+- **sync:** optimize outbox ordering, scoped filtering, pull coalescing, and replay indexes (#581)
+- **backup:** stream history export/restore in order and compact archive JSON (#580)
+- **sync:** batch transcript edits, bound version scans, and stream baseline seeding (#579)
+- **llm,desktop:** bound prompt search, emit translation deltas, and move transcript pages (#578)
+- **transcription,asr:** borrow alignment slices, text units, and token storage (#577)
+- **sqlite,history:** skip out-of-scope sync, index outbox compaction, and decode typed rows (#576)
+- **asr:** plan batch segments as ranges and split long spans iteratively (#575)
+- **audio,sherpa:** bound slice decoding and assemble offline PCM snapshots in one pass (#574)
+- **vad:** use contiguous FFT stages and fused five-frame FSMN normalization (#573)
+- **onnx-nmt:** add incremental CPU KV-cache decoder and borrow logits (#572)
+- **onnx:** optimize NMT last-step projection and FSMN batch tensor (#571)
+- **backend:** optimize transcript diff, timing moves, and ONNX NMT hot paths (#568)
+- **desktop:** lazy-load window roots, dedupe aux state, and speed up script tests (#567)
