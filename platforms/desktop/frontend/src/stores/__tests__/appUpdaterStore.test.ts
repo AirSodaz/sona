@@ -21,7 +21,7 @@ const getAppBuildInfoMock = vi.fn(() => ({
   channel: 'stable',
   commitSha: 'abc',
   isDirty: false,
-  buildNumber: null,
+  buildNumber: null as string | null,
   buildTimestamp: '2026-12-24T00:00:00Z',
   displayVersion: '0.10.13',
   isUpdateSupported: true,
@@ -475,6 +475,56 @@ describe('appUpdaterStore', () => {
 
     expect(useAppUpdaterStore.getState().releaseNotesModal).toBeNull();
     expect(window.localStorage.getItem('sona_updater_whats_new_dismissed')).toBe('0.10.13');
+  });
+
+  it('triggers whats-new for same-base-version nightly upgrades and preserves compare metadata', async () => {
+    getAppReleaseChannelMock.mockReturnValue('nightly');
+    getAppBuildInfoMock.mockReturnValue({
+      semver: '0.10.13',
+      channel: 'nightly',
+      commitSha: '5555555',
+      isDirty: false,
+      buildNumber: '45',
+      buildTimestamp: '2026-12-25T00:00:00Z',
+      displayVersion: '0.10.13-nightly.45',
+      isUpdateSupported: true,
+    });
+
+    const rawNightlyNotes = [
+      '<!-- sona-nightly: from=4444444 to=5555555 to_build=45 -->',
+      '',
+      '### Features',
+      '',
+      '- **desktop:** nightly build improvement',
+      '',
+      '**Full Changelog**: https://github.com/AirSodaz/sona/compare/4444444...5555555',
+    ].join('\n');
+
+    window.localStorage.setItem('sona_updater_last_seen_version', '0.10.13-nightly.42');
+    window.localStorage.setItem('sona_updater_last_seen_commit', '1111111');
+    window.localStorage.setItem(
+      'sona_updater_pending_notes',
+      JSON.stringify({
+        version: '0.10.13-nightly.45',
+        body: rawNightlyNotes,
+        date: '2026-12-25T00:00:00Z',
+      })
+    );
+
+    await useAppUpdaterStore.getState().hydratePendingAndWhatsNew();
+
+    expect(useAppUpdaterStore.getState().releaseNotesModal).toEqual({
+      version: '0.10.13-nightly.45',
+      body: rawNightlyNotes,
+      date: '2026-12-25T00:00:00Z',
+      source: 'whats-new',
+      fromCommitSha: '1111111',
+      fromBuildNumber: '42',
+    });
+    expect(window.localStorage.getItem('sona_updater_last_seen_version')).toBe(
+      '0.10.13-nightly.45'
+    );
+    expect(window.localStorage.getItem('sona_updater_last_seen_commit')).toBe('5555555');
   });
 
   it('preserves downloaded state when manual check returns the same already-downloaded version', async () => {

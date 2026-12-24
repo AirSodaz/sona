@@ -8,6 +8,17 @@ vi.mock('../../services/tauri/platform/opener', () => ({
   openUrl: (...args: unknown[]) => openUrlMock(...args),
 }));
 
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (_key: string, options?: Record<string, unknown>) =>
+      (options?.defaultValue as string) ?? _key,
+  }),
+  initReactI18next: {
+    type: '3rdParty',
+    init: () => undefined,
+  },
+}));
+
 describe('ReleaseNotesContent', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -61,5 +72,36 @@ describe('ReleaseNotesContent', () => {
       <ReleaseNotesContent body="Nightly build from commit abc123" emptyText="Empty notes" />
     );
     expect(screen.getByText('Empty notes')).toBeDefined();
+  });
+
+  it('collapses Other Changes when primary sections exist and expands when sole section', () => {
+    const mixed = [
+      '<!-- sona-nightly: from=abc1234 to=def5678 to_build=45 -->',
+      '',
+      '### Features',
+      '',
+      '- **desktop:** polished release notes',
+      '',
+      '### Other Changes',
+      '',
+      '- chore: bump dependencies',
+      '',
+      '**Full Changelog**: https://github.com/AirSodaz/sona/compare/abc1234...def5678',
+    ].join('\n');
+
+    const { rerender } = render(<ReleaseNotesContent body={mixed} />);
+
+    expect(screen.queryByText(/sona-nightly/)).toBeNull();
+    expect(screen.queryByText(/Full Changelog/)).toBeNull();
+    expect(screen.queryByText('chore: bump dependencies')).toBeNull();
+
+    const toggle = screen.getByRole('button', { name: /Other Changes \(1\)/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('chore: bump dependencies')).toBeDefined();
+
+    rerender(<ReleaseNotesContent body={'### Other Changes\n\n- chore: update workflow'} />);
+    expect(screen.getByText('chore: update workflow')).toBeDefined();
   });
 });

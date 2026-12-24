@@ -28,6 +28,9 @@
   --color-brand-light: rgba(92, 77, 67, 0.08);
   --color-brand-glow: rgba(92, 77, 67, 0.14);
   --color-recording-glow: rgba(224, 62, 62, 0.2);
+  --color-info: #0b6e99;
+  --color-channel-ci: #2563eb;
+  --color-channel-dev: #d97706;
   --button-primary-bg: var(--color-accent-gradient);
   --button-primary-bg-hover: linear-gradient(135deg, #242424 0%, #4d4d4d 100%);
   --button-primary-bg-pressed: var(--color-accent-primary);
@@ -88,7 +91,6 @@
   --color-warning: #dfab01;
   --color-error: #e03e3e;
   --color-danger: #e03e3e;
-  --color-info: #0b6e99;
   --color-recording: #e03e3e;
   --color-danger-bg: rgba(224, 62, 62, 0.12);
   --color-danger-border: rgba(224, 62, 62, 0.25);
@@ -182,6 +184,9 @@
   --color-brand-light: rgba(196, 181, 168, 0.1);
   --color-brand-glow: rgba(196, 181, 168, 0.18);
   --color-recording-glow: rgba(224, 62, 62, 0.32);
+  --color-info: #4da3d4;
+  --color-channel-ci: #60a5fa;
+  --color-channel-dev: #fbbf24;
   --button-primary-bg: #d4d4d4;
   --button-primary-bg-hover: #eeeeee;
   --button-primary-bg-pressed: #bdbdbd;

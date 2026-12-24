@@ -1,4 +1,13 @@
-import type { JSX, ReactNode } from 'react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  GitCommitHorizontal,
+  Sparkles,
+  Wrench,
+  Zap,
+} from 'lucide-react';
+import { type JSX, type ReactNode, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { openUrl } from '../services/tauri/platform/opener';
 import { logger } from '../utils/logger';
 import { sanitizeReleaseNotes } from '../utils/updateMetadataStorage';
@@ -99,29 +108,78 @@ function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
-type MarkdownBlock =
-  | { type: 'heading'; text: string }
-  | { type: 'list'; items: string[] }
-  | { type: 'paragraph'; text: string };
+type ContentBlock = { type: 'list'; items: string[] } | { type: 'paragraph'; text: string };
 
-function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
-  const blocks: MarkdownBlock[] = [];
+type SectionKind = 'breaking' | 'features' | 'fixes' | 'performance' | 'other' | 'default';
+
+interface MarkdownSection {
+  heading: string | null;
+  kind: SectionKind;
+  itemCount: number;
+  blocks: ContentBlock[];
+}
+
+function classifyHeading(heading: string): SectionKind {
+  const lower = heading.trim().toLowerCase();
+  if (lower.includes('breaking')) return 'breaking';
+  if (lower.includes('feature')) return 'features';
+  if (lower.includes('fix')) return 'fixes';
+  if (lower.includes('perf')) return 'performance';
+  if (lower.includes('other')) return 'other';
+  return 'default';
+}
+
+function renderSectionIcon(kind: SectionKind): JSX.Element | null {
+  switch (kind) {
+    case 'breaking':
+      return <AlertTriangle size={13} aria-hidden="true" />;
+    case 'features':
+      return <Sparkles size={13} aria-hidden="true" />;
+    case 'fixes':
+      return <Wrench size={13} aria-hidden="true" />;
+    case 'performance':
+      return <Zap size={13} aria-hidden="true" />;
+    case 'other':
+      return <GitCommitHorizontal size={13} aria-hidden="true" />;
+    default:
+      return null;
+  }
+}
+
+function parseMarkdownSections(markdown: string): MarkdownSection[] {
+  const sections: MarkdownSection[] = [];
   const lines = markdown.split(/\r?\n/);
 
+  let current: MarkdownSection = {
+    heading: null,
+    kind: 'default',
+    itemCount: 0,
+    blocks: [],
+  };
   let listItems: string[] = [];
   let paragraphLines: string[] = [];
 
   const flushList = () => {
     if (listItems.length > 0) {
-      blocks.push({ type: 'list', items: listItems });
+      current.blocks.push({ type: 'list', items: listItems });
+      current.itemCount += listItems.length;
       listItems = [];
     }
   };
 
   const flushParagraph = () => {
     if (paragraphLines.length > 0) {
-      blocks.push({ type: 'paragraph', text: paragraphLines.join(' ') });
+      current.blocks.push({ type: 'paragraph', text: paragraphLines.join(' ') });
+      current.itemCount += 1;
       paragraphLines = [];
+    }
+  };
+
+  const commitCurrent = () => {
+    flushList();
+    flushParagraph();
+    if (current.heading !== null || current.blocks.length > 0) {
+      sections.push(current);
     }
   };
 
@@ -135,9 +193,14 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
 
     const headingMatch = /^#{1,6}\s+(.+)$/.exec(line);
     if (headingMatch) {
-      flushList();
-      flushParagraph();
-      blocks.push({ type: 'heading', text: headingMatch[1].trim() });
+      commitCurrent();
+      const text = headingMatch[1].trim();
+      current = {
+        heading: text,
+        kind: classifyHeading(text),
+        itemCount: 0,
+        blocks: [],
+      };
       continue;
     }
 
@@ -158,10 +221,9 @@ function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     paragraphLines.push(line);
   }
 
-  flushList();
-  flushParagraph();
+  commitCurrent();
 
-  return blocks;
+  return sections;
 }
 
 export interface ReleaseNotesContentProps {
@@ -171,52 +233,117 @@ export interface ReleaseNotesContentProps {
 
 /**
  * Zero-dependency, CSP-safe renderer for Sona's changelog Markdown subset.
- * Supports headings, bullet lists, bold text, inline code, safe https:// links,
- * and auto-linked (#PR) references without using dangerouslySetInnerHTML.
+ * Supports grouped semantic sections, collapsible "Other Changes" when primary
+ * sections exist, bullet lists, bold text, inline code, safe https:// links,
+ * and auto-linked (#PR) pills without using dangerouslySetInnerHTML.
  */
 export function ReleaseNotesContent({
   body,
   emptyText = 'No release notes are available for this version.',
 }: ReleaseNotesContentProps): JSX.Element {
+  const { t } = useTranslation();
+  const [expandedOtherKeys, setExpandedOtherKeys] = useState<Record<string, boolean>>({});
+
   const clean = sanitizeReleaseNotes(body);
   if (!clean) {
     return <p className="release-notes-empty">{emptyText}</p>;
   }
 
-  const blocks = parseMarkdownBlocks(clean);
-  if (blocks.length === 0) {
+  const sections = parseMarkdownSections(clean);
+  if (sections.length === 0) {
     return <p className="release-notes-empty">{emptyText}</p>;
   }
 
+  const hasPrimarySection = sections.some(
+    (section) => section.kind !== 'other' && section.kind !== 'default'
+  );
+
+  const toggleOtherSection = (sectionKey: string) => {
+    setExpandedOtherKeys((prev) => ({
+      ...prev,
+      [sectionKey]: !prev[sectionKey],
+    }));
+  };
+
   return (
     <div className="release-notes-content">
-      {blocks.map((block, blockIndex) => {
-        const key = `block-${blockIndex}`;
-        if (block.type === 'heading') {
-          return (
-            <h4 key={key} className="release-notes-heading">
-              {renderInlineMarkdown(block.text, key)}
-            </h4>
-          );
-        }
-        if (block.type === 'list') {
-          return (
-            <ul key={key} className="release-notes-list">
-              {block.items.map((item, itemIndex) => {
-                const itemKey = `${key}-item-${itemIndex}`;
+      {sections.map((section, sectionIndex) => {
+        const sectionKey = `section-${sectionIndex}`;
+        const isCollapsibleOther =
+          section.kind === 'other' && hasPrimarySection && section.blocks.length > 0;
+        const isExpanded = !isCollapsibleOther || Boolean(expandedOtherKeys[sectionKey]);
+        const icon = renderSectionIcon(section.kind);
+
+        const blocksContent = isExpanded
+          ? section.blocks.map((block, blockIndex) => {
+              const blockKey = `${sectionKey}-block-${blockIndex}`;
+              if (block.type === 'list') {
                 return (
-                  <li key={itemKey} className="release-notes-list-item">
-                    {renderInlineMarkdown(item, itemKey)}
-                  </li>
+                  <ul key={blockKey} className="release-notes-list">
+                    {block.items.map((item, itemIndex) => {
+                      const itemKey = `${blockKey}-item-${itemIndex}`;
+                      return (
+                        <li key={itemKey} className="release-notes-list-item">
+                          {renderInlineMarkdown(item, itemKey)}
+                        </li>
+                      );
+                    })}
+                  </ul>
                 );
-              })}
-            </ul>
-          );
-        }
+              }
+              return (
+                <p key={blockKey} className="release-notes-paragraph">
+                  {renderInlineMarkdown(block.text, blockKey)}
+                </p>
+              );
+            })
+          : null;
+
         return (
-          <p key={key} className="release-notes-paragraph">
-            {renderInlineMarkdown(block.text, key)}
-          </p>
+          <section
+            key={sectionKey}
+            className={`release-notes-section release-notes-section-${section.kind}`}
+          >
+            {section.heading ? (
+              isCollapsibleOther ? (
+                <button
+                  type="button"
+                  className="release-notes-section-toggle"
+                  onClick={() => toggleOtherSection(sectionKey)}
+                  aria-expanded={isExpanded}
+                >
+                  <span className="release-notes-heading-row">
+                    {icon ? (
+                      <span className={`release-notes-section-icon is-${section.kind}`}>
+                        {icon}
+                      </span>
+                    ) : null}
+                    <h4 className="release-notes-heading">
+                      {t('settings.update_other_changes_toggle', {
+                        count: section.itemCount,
+                        defaultValue: `${section.heading} (${section.itemCount})`,
+                      })}
+                    </h4>
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    className={`release-notes-toggle-chevron${isExpanded ? ' is-expanded' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              ) : (
+                <div className="release-notes-heading-row">
+                  {icon ? (
+                    <span className={`release-notes-section-icon is-${section.kind}`}>{icon}</span>
+                  ) : null}
+                  <h4 className="release-notes-heading">
+                    {renderInlineMarkdown(section.heading, `${sectionKey}-heading`)}
+                  </h4>
+                </div>
+              )
+            ) : null}
+            {blocksContent}
+          </section>
         );
       })}
     </div>

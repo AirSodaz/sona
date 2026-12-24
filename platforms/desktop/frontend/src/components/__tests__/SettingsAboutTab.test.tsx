@@ -211,7 +211,7 @@ describe('SettingsAboutTab', () => {
     expect(useAppUpdaterStore.getState().status).toBe('available');
   });
 
-  it('shows plain-text release summary and opens ReleaseNotesModal from the update card', () => {
+  it('hides inline release summary on the update card and opens ReleaseNotesModal on click', () => {
     useAppUpdaterStore.setState({
       status: 'available',
       updateInfo: {
@@ -225,7 +225,8 @@ describe('SettingsAboutTab', () => {
 
     render(<SettingsAboutTab />);
 
-    expect(screen.getByText('desktop: streaming updates · android: speaker review')).toBeDefined();
+    expect(screen.queryByText('desktop: streaming updates')).toBeNull();
+    expect(screen.queryByText('android: speaker review')).toBeNull();
     screen.getByRole('button', { name: 'settings.update_release_notes_btn' }).click();
 
     expect(useAppUpdaterStore.getState().releaseNotesModal).toEqual({
@@ -234,6 +235,28 @@ describe('SettingsAboutTab', () => {
       date: '2026-12-24T00:00:00Z',
       source: 'update',
     });
+  });
+
+  it('uses distinct idle card title and warning icon when previous apply failed', () => {
+    const { rerender, container } = render(<SettingsAboutTab />);
+
+    expect(screen.getByText('settings.update_card_title')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'settings.about_check_updates' })).toBeDefined();
+
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      lastApplyError: 'Disk full',
+      updateInfo: {
+        version: '1.2.5',
+        currentVersion: '0.9.8',
+        date: null,
+        body: null,
+      },
+    });
+    rerender(<SettingsAboutTab />);
+
+    expect(container.querySelector('.about-update-card.is-warning')).not.toBeNull();
+    expect(container.querySelector('.about-card-icon.is-warning')).not.toBeNull();
   });
 
   it('displays disabled update message and no check button when on dev channel', () => {

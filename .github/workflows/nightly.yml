@@ -126,19 +126,45 @@ jobs:
       - name: Generate changelog since last nightly
         env:
           LAST_SHA: ${{ needs.check-commits.outputs.last_sha }}
+          BUILD_NUMBER: ${{ github.run_number }}
         run: |
           : > changelog.md
+          : > updater_notes.md
           FALLBACK_NOTE=""
+          SHORT_HEAD=$(echo "${{ github.sha }}" | cut -c1-7)
+          SHORT_LAST=""
+          COMPARE_URL=""
+
           if [ -n "$LAST_SHA" ] && git cat-file -e "${LAST_SHA}^{commit}" 2>/dev/null; then
+            SHORT_LAST=$(echo "$LAST_SHA" | cut -c1-7)
+            if [ "$SHORT_LAST" != "$SHORT_HEAD" ]; then
+              COMPARE_URL="https://github.com/${{ github.repository }}/compare/${SHORT_LAST}...${SHORT_HEAD}"
+            fi
             node scripts/changelog.js range \
               --from "$LAST_SHA" \
               --to "${{ github.sha }}" \
               --fallback-raw \
-              --max-length 8192 \
+              --max-length 7600 \
               --output changelog.md
           else
             FALLBACK_NOTE="(first nightly build, or previous nightly commit no longer reachable)"
           fi
+
+          {
+            if [ -n "$SHORT_LAST" ]; then
+              echo "<!-- sona-nightly: from=${SHORT_LAST} to=${SHORT_HEAD} to_build=${BUILD_NUMBER} -->"
+            else
+              echo "<!-- sona-nightly: to=${SHORT_HEAD} to_build=${BUILD_NUMBER} -->"
+            fi
+            if [ -s changelog.md ]; then
+              echo ""
+              cat changelog.md
+            fi
+            if [ -n "$COMPARE_URL" ]; then
+              echo ""
+              echo "**Full Changelog**: ${COMPARE_URL}"
+            fi
+          } > updater_notes.md
 
           {
             echo "Automated nightly build from commit \`${{ github.sha }}\`, built ${{ needs.prepare.outputs.build_date }} UTC."
@@ -155,6 +181,10 @@ jobs:
               echo ""
               echo "$FALLBACK_NOTE"
               echo ""
+            fi
+            if [ -n "$COMPARE_URL" ]; then
+              echo ""
+              echo "**Full Changelog**: ${COMPARE_URL}"
             fi
           } > nightly_release_body.md
 
@@ -224,7 +254,7 @@ jobs:
 
           jq -n \
             --arg version "$VERSION" \
-            --rawfile raw_notes changelog.md \
+            --rawfile raw_notes updater_notes.md \
             --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg dl "$DOWNLOAD_BASE" \
             --arg mac_a64_sig "$MACOS_AARCH64_SIG" \

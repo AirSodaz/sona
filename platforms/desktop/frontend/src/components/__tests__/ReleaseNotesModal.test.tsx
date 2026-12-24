@@ -11,14 +11,20 @@ vi.mock('../../services/tauri/platform/opener', () => ({
   openUrl: (...args: unknown[]) => openUrlMock(...args),
 }));
 
-vi.mock('../../utils/channel', () => ({
-  getAppBuildInfo: () => ({
+const { mockBuildInfo } = vi.hoisted(() => ({
+  mockBuildInfo: {
     semver: '0.10.13',
-    channel: 'stable',
+    channel: 'stable' as 'stable' | 'nightly',
+    commitSha: '1111111',
+    buildNumber: null as string | null,
     displayVersion: '0.10.13',
     isUpdateSupported: true,
-  }),
-  getAppReleaseChannel: () => 'stable',
+  },
+}));
+
+vi.mock('../../utils/channel', () => ({
+  getAppBuildInfo: () => ({ ...mockBuildInfo }),
+  getAppReleaseChannel: () => mockBuildInfo.channel,
   formatChannelBadgeLabel: (channel: string) => (channel === 'nightly' ? 'Nightly' : 'Stable'),
 }));
 
@@ -47,6 +53,11 @@ describe('ReleaseNotesModal', () => {
     vi.clearAllMocks();
     window.localStorage.clear();
     openUrlMock.mockResolvedValue(undefined);
+    mockBuildInfo.semver = '0.10.13';
+    mockBuildInfo.channel = 'stable';
+    mockBuildInfo.commitSha = '1111111';
+    mockBuildInfo.buildNumber = null;
+    mockBuildInfo.displayVersion = '0.10.13';
     useAppUpdaterStore.setState({
       status: 'idle',
       isRelaunching: false,
@@ -100,5 +111,43 @@ describe('ReleaseNotesModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Install Update' }));
     expect(useAppUpdaterStore.getState().releaseNotesModal).toBeNull();
     expect(installUpdateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows skipped nightly banner and opens exact GitHub compare URL', () => {
+    mockBuildInfo.channel = 'nightly';
+    mockBuildInfo.commitSha = '1111111';
+    mockBuildInfo.buildNumber = '42';
+    mockBuildInfo.displayVersion = '0.10.13-nightly.42';
+
+    useAppUpdaterStore.setState({
+      status: 'available',
+      releaseNotesModal: {
+        version: '0.10.13-nightly.45',
+        body: [
+          '<!-- sona-nightly: from=4444444 to=5555555 to_build=45 -->',
+          '',
+          '### Features',
+          '',
+          '- **desktop:** nightly build improvements',
+          '',
+          '**Full Changelog**: https://github.com/AirSodaz/sona/compare/4444444...5555555',
+        ].join('\n'),
+        date: '2026-12-25T00:00:00Z',
+        source: 'update',
+      },
+    });
+
+    render(<ReleaseNotesModal />);
+
+    expect(screen.queryByText('Nightly')).toBeNull();
+    expect(screen.getByRole('note')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View full comparison' }));
+    expect(openUrlMock).toHaveBeenCalledWith(
+      'https://github.com/AirSodaz/sona/compare/1111111...5555555'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compare changes on GitHub' }));
+    expect(openUrlMock).toHaveBeenCalledTimes(2);
   });
 });

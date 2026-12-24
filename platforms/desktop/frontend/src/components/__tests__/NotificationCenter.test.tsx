@@ -578,7 +578,9 @@ describe('NotificationCenter task center', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
-    expect(screen.getByText('desktop: new viewer')).toBeDefined();
+    expect(screen.getByText('A new version of Sona is available.')).toBeDefined();
+    expect(screen.queryByText('desktop: new viewer')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'task_center.expand' })).toBeNull();
     expect(screen.queryByText(/Updated to v1.2.3/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Release notes' }));

@@ -41,6 +41,7 @@ function makeDeps(
     addBatchFiles: vi.fn(),
     retryLlmTask: vi.fn().mockResolvedValue(undefined),
     installUpdate: vi.fn().mockResolvedValue(undefined),
+    cancelUpdateDownload: vi.fn().mockResolvedValue(undefined),
     dismissUpdateNotification: vi.fn(),
     relaunchToUpdate: vi.fn().mockResolvedValue(undefined),
     onOpenRecoveryCenter: vi.fn(),
@@ -194,11 +195,25 @@ describe('createTaskCenterActionRegistry', () => {
     expect(deps.installUpdate).toHaveBeenCalled();
     expect(deps.dismissUpdateNotification).toHaveBeenCalled();
 
-    const busy = registry.getUpdateTaskActions({ status: 'downloading', isBusy: true });
-    expect(busy.row).toMatchObject([
-      { id: 'installUpdate', label: 'Downloading update...', disabled: true },
+    const downloading = registry.getUpdateTaskActions({ status: 'downloading', isBusy: true });
+    expect(downloading.row).toMatchObject([{ id: 'cancelUpdateDownload', label: 'Cancel' }]);
+    expect(downloading.close).toBeUndefined();
+    await getAction(downloading.row, 'cancelUpdateDownload').run();
+    expect(deps.cancelUpdateDownload).toHaveBeenCalled();
+
+    const verifying = registry.getUpdateTaskActions({
+      status: 'downloading',
+      isBusy: true,
+      isVerifying: true,
+    });
+    expect(verifying.row).toEqual([]);
+    expect(verifying.close).toBeUndefined();
+
+    const installing = registry.getUpdateTaskActions({ status: 'installing', isBusy: true });
+    expect(installing.row).toMatchObject([
+      { id: 'installUpdate', label: 'Installing update...', disabled: true },
     ]);
-    expect(busy.close).toMatchObject({ id: 'close', disabled: true });
+    expect(installing.close).toMatchObject({ id: 'close', disabled: true });
 
     const downloaded = registry.getUpdateTaskActions({ status: 'downloaded', isBusy: false });
     expect(downloaded.row.map((action) => action.id)).toEqual(['relaunchUpdate']);

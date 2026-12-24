@@ -19,14 +19,18 @@ import { buildErrorDialogViewModel, extractErrorMessage } from '../utils/errorUt
 import { logger } from '../utils/logger';
 import {
   clearPendingReleaseMetadata,
+  extractNightlyBuildNumber,
   getReleasePageUrlForVersion,
   isVersionUpgrade,
+  prepareReleaseNotesForStorage,
   readLastSeenAppVersion,
+  readLastSeenCommitSha,
   readLastUpdateCheckAt,
   readPendingReleaseMetadata,
   readWhatsNewDismissedVersion,
   sanitizeReleaseNotes,
   writeLastSeenAppVersion,
+  writeLastSeenCommitSha,
   writeLastUpdateCheckAt,
   writePendingReleaseMetadata,
   writeWhatsNewDismissedVersion,
@@ -84,6 +88,10 @@ export interface ReleaseNotesModalState {
   body: string | null;
   date: string | null;
   source: 'update' | 'whats-new';
+  /** Previous commit SHA prior to upgrading (used for nightly compare detection in whats-new). */
+  fromCommitSha?: string | null;
+  /** Previous nightly build number prior to upgrading (used for skipped-build detection). */
+  fromBuildNumber?: string | null;
 }
 
 interface AppUpdaterState {
@@ -113,9 +121,11 @@ interface AppUpdaterState {
   relaunchToUpdate: () => Promise<void>;
 }
 
-export async function openLatestReleasePage(version?: string | null) {
+export async function openLatestReleasePage(version?: string | null, overrideUrl?: string | null) {
   const channel = getAppReleaseChannel();
-  const url = getReleasePageUrlForVersion(version, channel);
+  const url = overrideUrl?.startsWith('https://')
+    ? overrideUrl
+    : getReleasePageUrlForVersion(version, channel);
   try {
     await openUrl(url);
   } catch (openErr) {
@@ -165,28 +175,38 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
 
   hydratePendingAndWhatsNew: async () => {
     const buildInfo = getAppBuildInfo();
-    const currentVersion = buildInfo.semver;
+    const channel = buildInfo.channel;
+    const currentVersion = channel === 'nightly' ? buildInfo.displayVersion : buildInfo.semver;
     const lastSeenVersion = readLastSeenAppVersion();
+    const lastSeenCommitSha = readLastSeenCommitSha();
     const cachedMeta = readPendingReleaseMetadata();
     const dismissedWhatsNew = readWhatsNewDismissedVersion();
 
-    if (lastSeenVersion && isVersionUpgrade(lastSeenVersion, currentVersion)) {
+    if (lastSeenVersion && isVersionUpgrade(lastSeenVersion, currentVersion, channel)) {
+      const normalizedCurrent = currentVersion.replace(/^[vV]/, '');
       const matchingMeta =
-        cachedMeta &&
-        cachedMeta.version.replace(/^[vV]/, '') === currentVersion.replace(/^[vV]/, '')
+        cachedMeta && cachedMeta.version.replace(/^[vV]/, '') === normalizedCurrent
           ? cachedMeta
           : { version: currentVersion, body: null, date: null };
       const cleanNotes = sanitizeReleaseNotes(matchingMeta.body);
       if (dismissedWhatsNew !== currentVersion) {
         if (cleanNotes) {
-          set({
-            releaseNotesModal: {
-              version: currentVersion,
-              body: cleanNotes,
-              date: matchingMeta.date,
-              source: 'whats-new',
-            },
-          });
+          const modalState: ReleaseNotesModalState = {
+            version: currentVersion,
+            body: matchingMeta.body,
+            date: matchingMeta.date,
+            source: 'whats-new',
+          };
+          if (channel === 'nightly') {
+            if (lastSeenCommitSha) {
+              modalState.fromCommitSha = lastSeenCommitSha;
+            }
+            const prevBuild = extractNightlyBuildNumber(lastSeenVersion);
+            if (prevBuild) {
+              modalState.fromBuildNumber = prevBuild;
+            }
+          }
+          set({ releaseNotesModal: modalState });
         } else {
           // Never pop up an empty modal when release notes are absent or placeholders.
           writeWhatsNewDismissedVersion(currentVersion);
@@ -195,6 +215,9 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
       clearPendingReleaseMetadata();
     }
     writeLastSeenAppVersion(currentVersion);
+    if (buildInfo.commitSha && buildInfo.commitSha !== 'unknown') {
+      writeLastSeenCommitSha(buildInfo.commitSha);
+    }
 
     if (!isUpdateSupported(getAppReleaseChannel())) {
       return;
@@ -281,7 +304,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         };
         writePendingReleaseMetadata({
           version: update.version,
-          body: sanitizeReleaseNotes(update.body),
+          body: prepareReleaseNotesForStorage(update.body),
           date: update.date ?? null,
         });
 

@@ -1,3 +1,4 @@
+import { AlertCircle } from 'lucide-react';
 import { type JSX, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
@@ -7,7 +8,6 @@ import { openLatestReleasePage } from '../../stores/appUpdaterStore';
 import { formatChannelBadgeLabel, getAppBuildInfo } from '../../utils/channel';
 import { logger } from '../../utils/logger';
 import {
-  extractReleaseNotesSummary,
   formatCheckTimestamp,
   formatDownloadBytes,
   formatReleaseDate,
@@ -59,7 +59,6 @@ export function SettingsAboutTab(): JSX.Element {
   const displayVersion = `v${buildInfo.displayVersion}`;
   const releaseDateLabel = formatReleaseDate(updateInfo?.date, i18n?.language);
   const fullReleaseNotes = sanitizeReleaseNotes(updateInfo?.body);
-  const releaseSummary = extractReleaseNotesSummary(updateInfo?.body, 2, 160);
   const lastCheckedLabel = lastCheckedAt
     ? formatCheckTimestamp(lastCheckedAt, i18n?.language)
     : null;
@@ -99,7 +98,7 @@ export function SettingsAboutTab(): JSX.Element {
           onClick={() =>
             openReleaseNotesModal({
               version: updateInfo.version,
-              body: fullReleaseNotes,
+              body: updateInfo.body ?? fullReleaseNotes,
               date: updateInfo.date ?? null,
               source: 'update',
             })
@@ -122,6 +121,10 @@ export function SettingsAboutTab(): JSX.Element {
   };
 
   const renderUpdateCard = () => {
+    const updateCardTitle = t('settings.update_card_title', {
+      defaultValue: 'Software Updates',
+    });
+
     if (!buildInfo.isUpdateSupported) {
       return (
         <div className="about-update-card is-disabled">
@@ -130,7 +133,7 @@ export function SettingsAboutTab(): JSX.Element {
               <DownloadIcon />
             </div>
             <div className="about-card-content">
-              <div className="about-card-title">{t('settings.about_check_updates')}</div>
+              <div className="about-card-title">{updateCardTitle}</div>
               <div className="about-card-subtitle">
                 {t('settings.update_disabled_for_channel', {
                   channel: channelLabel,
@@ -207,7 +210,6 @@ export function SettingsAboutTab(): JSX.Element {
               </Button>
             </div>
           </div>
-          {releaseSummary ? <p className="about-update-summary">{releaseSummary}</p> : null}
         </div>
       );
     }
@@ -236,7 +238,7 @@ export function SettingsAboutTab(): JSX.Element {
             </div>
             <div className="about-card-content">
               <div className="about-card-title">{titleText}</div>
-              <div className="about-card-subtitle">{progressText}</div>
+              <div className="about-card-subtitle about-update-progress-text">{progressText}</div>
             </div>
             {status === 'downloading' && !isVerifying ? (
               <div className="about-update-action">
@@ -264,8 +266,8 @@ export function SettingsAboutTab(): JSX.Element {
       return (
         <div className={`about-update-card ${lastApplyError ? 'is-warning' : 'is-success'}`}>
           <div className="about-update-row">
-            <div className={`about-card-icon ${lastApplyError ? 'is-error' : 'is-success'}`}>
-              <CheckIcon />
+            <div className={`about-card-icon ${lastApplyError ? 'is-warning' : 'is-success'}`}>
+              {lastApplyError ? <AlertCircle /> : <CheckIcon />}
             </div>
             <div className="about-card-content">
               <div className="about-card-title">{t('settings.update_relaunch')}</div>
@@ -291,7 +293,6 @@ export function SettingsAboutTab(): JSX.Element {
               })}
             </div>
           ) : null}
-          {releaseSummary ? <p className="about-update-summary">{releaseSummary}</p> : null}
         </div>
       );
     }
@@ -303,7 +304,7 @@ export function SettingsAboutTab(): JSX.Element {
             <DownloadIcon />
           </div>
           <div className="about-card-content">
-            <div className="about-card-title">{t('settings.about_check_updates')}</div>
+            <div className="about-card-title">{updateCardTitle}</div>
             <div className="about-card-subtitle">{lastCheckedSubtitle}</div>
           </div>
           <div className="about-update-action">
@@ -400,6 +401,7 @@ export function SettingsAboutTab(): JSX.Element {
         </button>
 
         {/* Unified Update Card */}
+        <div className="about-section-divider" aria-hidden="true" />
         <div id="settings-about-check-updates" className="about-actions">
           {renderUpdateCard()}
         </div>

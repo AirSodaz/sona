@@ -1,11 +1,7 @@
 import { CheckIcon, DownloadIcon } from '../../components/Icons';
 import type { AppUpdateInfo, UpdateStatus } from '../../stores/appUpdaterStore';
 import type { NotificationEntry, NotificationPriority } from '../../types/notification';
-import {
-  extractReleaseNotesSummary,
-  formatDownloadBytes,
-  sanitizeReleaseNotes,
-} from '../../utils/updateMetadataStorage';
+import { formatDownloadBytes, sanitizeReleaseNotes } from '../../utils/updateMetadataStorage';
 import type { TaskCenterActionRegistry } from '../useTaskLedgerActions';
 import { NOTIFICATION_PINNED_RANK, type TFunction } from './adapterUtils';
 
@@ -47,8 +43,7 @@ export function adaptUpdateEntry(
     hasReleaseNotes,
   });
 
-  const summary = extractReleaseNotesSummary(updateInfo.body, 2, 140);
-  const body = status === 'available' ? (summary ?? t('settings.update_desc_default')) : null;
+  const body = status === 'available' ? t('settings.update_desc_default') : null;
 
   let progressIndeterminate = false;
   let progressLabel: string | undefined;
@@ -99,7 +94,6 @@ export function adaptUpdateEntry(
     icon: <DownloadIcon />,
     title: t('settings.update_available', { version: updateInfo.version }),
     body,
-    bodyClassName: 'notification-center-update-body',
     detail,
     timestamp: 0,
     pinnedRank: NOTIFICATION_PINNED_RANK.UPDATE,

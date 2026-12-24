@@ -345,7 +345,7 @@ describe('Notification Adapters Evaluation', () => {
   });
 
   describe('adaptUpdateEntry', () => {
-    it('adapts available update with plain-text summary and flags hasReleaseNotes', () => {
+    it('adapts available update with default description and flags hasReleaseNotes without inline summary', () => {
       const registry = {
         ...mockActionRegistry,
         getUpdateTaskActions: vi.fn(() => ({ row: [], close: undefined })),
@@ -365,8 +365,8 @@ describe('Notification Adapters Evaluation', () => {
       );
 
       expect(entry).not.toBeNull();
-      expect(entry?.body).toBe('desktop: New notification collapse · Performance fixes');
-      expect(entry?.bodyClassName).toBe('notification-center-update-body');
+      expect(entry?.body).toBe('settings.update_desc_default');
+      expect(entry?.bodyClassName).toBeUndefined();
       expect(entry?.detail).toBeUndefined();
       expect(registry.getUpdateTaskActions).toHaveBeenCalledWith(
         expect.objectContaining({ hasReleaseNotes: true })
