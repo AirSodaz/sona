@@ -1177,6 +1177,7 @@
     <string name="speaker_scope_edit">Edit scope</string>
     <string name="speaker_scope_global">Global</string>
     <string name="speaker_scope_project">Project</string>
+    <string name="speaker_scope_no_projects">No projects yet. Create a project first or use Global scope.</string>
     <string name="speaker_segmentation_model_label">Speaker segmentation model</string>
     <string name="speaker_sensitivity_balanced">Balanced</string>
     <string name="speaker_sensitivity_hint">Permissive merges similar voices; strict differentiates close voices.</string>

@@ -86,6 +86,7 @@ internal fun LocalSpeakerSettingsSection(
     modifier: Modifier = Modifier,
     validationByModelId: Map<String, Boolean> = emptyMap(),
     validatingModelIds: Set<String> = emptySet(),
+    deletingModelIds: Set<String> = emptySet(),
     onValidateSpeakerModel: (String) -> Unit = {},
 ) {
     var scenario by rememberSaveable { mutableStateOf(SpeakerScenario.BATCH) }
@@ -194,12 +195,14 @@ internal fun LocalSpeakerSettingsSection(
                     onClick = { pickerKind = SpeakerModelKind.EMBEDDING },
                 )
 
-                TwoLineItemDivider()
-                SingleLineSettingRow(
-                    headline = stringResource(R.string.speaker_segmentation_model_label),
-                    trailingValue = segmentationLabel,
-                    onClick = { pickerKind = SpeakerModelKind.SEGMENTATION },
-                )
+                if (scenario == SpeakerScenario.BATCH) {
+                    TwoLineItemDivider()
+                    SingleLineSettingRow(
+                        headline = stringResource(R.string.speaker_segmentation_model_label),
+                        trailingValue = segmentationLabel,
+                        onClick = { pickerKind = SpeakerModelKind.SEGMENTATION },
+                    )
+                }
 
                 TwoLineItemDivider()
                 Column(
@@ -269,6 +272,7 @@ internal fun LocalSpeakerSettingsSection(
             onDismiss = { pickerKind = null },
             validationByModelId = validationByModelId,
             validatingModelIds = validatingModelIds,
+            deletingModelIds = deletingModelIds,
             onValidateModel = onValidateSpeakerModel,
         )
     }
@@ -304,6 +308,7 @@ internal fun SpeakerModelPickerSheet(
     onDismiss: () -> Unit,
     validationByModelId: Map<String, Boolean> = emptyMap(),
     validatingModelIds: Set<String> = emptySet(),
+    deletingModelIds: Set<String> = emptySet(),
     onValidateModel: (String) -> Unit = {},
 ) {
     SonaSnapSheet(
@@ -414,6 +419,8 @@ internal fun SpeakerModelPickerSheet(
                                 }
                                 installed != null -> {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val isValidating = item.id in validatingModelIds
+                                        val isDeleting = item.id in deletingModelIds
                                         if (isSelected) {
                                             Icon(
                                                 Lucide.CircleCheck,
@@ -423,6 +430,7 @@ internal fun SpeakerModelPickerSheet(
                                             )
                                         } else {
                                             FilledTonalButton(
+                                                enabled = !isDeleting,
                                                 onClick = {
                                                     onSelectModel(item.id)
                                                     dismissWithAnimation()
@@ -431,10 +439,9 @@ internal fun SpeakerModelPickerSheet(
                                                 Text(stringResource(R.string.speaker_model_use))
                                             }
                                         }
-                                        val isValidating = item.id in validatingModelIds
                                         IconButton(
                                             onClick = { onValidateModel(item.id) },
-                                            enabled = !isValidating,
+                                            enabled = !isValidating && !isDeleting,
                                         ) {
                                             if (isValidating) {
                                                 CircularProgressIndicator(
@@ -448,12 +455,22 @@ internal fun SpeakerModelPickerSheet(
                                                 )
                                             }
                                         }
-                                        IconButton(onClick = { onRequestDeleteModel(item.id) }) {
-                                            Icon(
-                                                Lucide.Trash2,
-                                                contentDescription = stringResource(R.string.action_delete),
-                                                tint = MaterialTheme.colorScheme.error,
-                                            )
+                                        IconButton(
+                                            onClick = { onRequestDeleteModel(item.id) },
+                                            enabled = !isDeleting && !isValidating,
+                                        ) {
+                                            if (isDeleting) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Lucide.Trash2,
+                                                    contentDescription = stringResource(R.string.action_delete),
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                )
+                                            }
                                         }
                                     }
                                 }

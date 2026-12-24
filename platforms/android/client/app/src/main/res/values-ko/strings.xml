@@ -1154,6 +1154,7 @@
     <string name="speaker_scope_edit">범위 편집</string>
     <string name="speaker_scope_global">전역</string>
     <string name="speaker_scope_project">프로젝트</string>
+    <string name="speaker_scope_no_projects">프로젝트가 없습니다. 먼저 프로젝트를 만들거나 전역을 선택하세요.</string>
     <string name="speaker_segmentation_model_label">화자 분할 모델</string>
     <string name="speaker_sensitivity_balanced">균형</string>
     <string name="speaker_sensitivity_hint">관대함은 비슷한 목소리를 합치고, 엄격함은 비슷한 목소리를 세밀하게 구분합니다.</string>

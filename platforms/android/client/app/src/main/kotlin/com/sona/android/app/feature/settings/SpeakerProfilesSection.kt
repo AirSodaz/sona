@@ -506,18 +506,26 @@ private fun ScopeSelector(
             )
         }
         if (scope == "project") {
-            projects.forEach { project ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleProject(project.id) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = project.id in selectedProjectIds,
-                        onCheckedChange = { onToggleProject(project.id) },
-                    )
-                    Text(project.name, style = MaterialTheme.typography.bodyMedium)
+            if (projects.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.speaker_scope_no_projects),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                projects.forEach { project ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleProject(project.id) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = project.id in selectedProjectIds,
+                            onCheckedChange = { onToggleProject(project.id) },
+                        )
+                        Text(project.name, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
         }

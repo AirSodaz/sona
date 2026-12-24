@@ -7,6 +7,7 @@ use crate::{
     FfiSpeakerChangeV1, FfiSpeakerFilterV1, FfiSpeakerProfileChoiceV1, FfiSpeakerReviewV1,
     FfiTranscriptSegment, SonaCoreBindingError, SonaCoreBindingResult,
 };
+#[cfg(test)]
 use sona_core::config::AppConfigStore;
 use sona_core::transcription::speaker::{
     SpeakerProcessingConfig, SpeakerProfile, SpeakerProfileSample,
@@ -426,15 +427,9 @@ fn delete_speaker_profile_sample_file_v1_sync(
         .ok()
         .and_then(|context| {
             let store = sona_sqlite::SqliteConfigStore::new(context.sqlite().database());
-            store.load_state().ok().flatten()
+            store.load_speaker_profiles().ok()
         })
-        .and_then(|state| {
-            state
-                .library
-                .speaker_profiles
-                .into_iter()
-                .find(|p| p.id == safe_profile_id)
-        })
+        .and_then(|profiles| profiles.into_iter().find(|p| p.id == safe_profile_id))
         .and_then(|profile| profile.samples.into_iter().find(|s| s.id == safe_sample_id))
         .and_then(|sample| {
             let trimmed = sample.file_path.trim();
@@ -917,5 +912,43 @@ mod tests {
                 .unwrap(),
             "strict"
         );
+
+        // Existing profile created_at is preserved on subsequent saves.
+        let read_created_at = || -> i64 {
+            ctx.sqlite()
+                .database()
+                .with_connection(|conn| {
+                    conn.query_row(
+                        "SELECT created_at FROM speaker_profiles WHERE id = 'p2'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(Into::into)
+                })
+                .unwrap()
+        };
+        ctx.sqlite()
+            .database()
+            .with_connection(|conn| {
+                conn.execute(
+                    "UPDATE speaker_profiles SET created_at = 123456 WHERE id = 'p2'",
+                    [],
+                )
+                .map_err(Into::into)
+            })
+            .unwrap();
+        rt.block_on(save_speaker_profiles_v1(
+            path.clone(),
+            vec![FfiSpeakerProfileV1 {
+                id: "p2".into(),
+                name: "Bob Renamed".into(),
+                enabled: true,
+                scope: "global".into(),
+                project_ids: vec![],
+                samples: vec![],
+            }],
+        ))
+        .unwrap();
+        assert_eq!(read_created_at(), 123456);
     }
 }

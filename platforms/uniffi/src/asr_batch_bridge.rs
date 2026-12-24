@@ -237,7 +237,7 @@ pub(crate) async fn transcribe_local_asr_batch(
     request: FfiLocalAsrBatchRequest,
 ) -> SonaCoreBindingResult<FfiLocalAsrBatchResult> {
     let speaker_config = match request.speaker_processing.clone() {
-        Some(sp) => tokio::task::spawn_blocking(move || {
+        Some(sp) => match tokio::task::spawn_blocking(move || {
             let cfg = crate::speaker_bridge::load_speaker_processing_config(
                 sp.speaker_segmentation_model_path,
                 sp.speaker_embedding_model_path,
@@ -256,8 +256,13 @@ pub(crate) async fn transcribe_local_asr_batch(
             (has_seg && has_emb).then_some(cfg)
         })
         .await
-        .ok()
-        .flatten(),
+        {
+            Ok(config) => config,
+            Err(error) => {
+                log::warn!("[LocalBatchASR] failed to load speaker processing config: {error}");
+                None
+            }
+        },
         None => None,
     };
     let mut plan = build_local_batch_plan(request)?;
@@ -425,7 +430,7 @@ pub(crate) async fn transcribe_online_asr_batch_with_config(
 ) -> SonaCoreBindingResult<FfiOnlineAsrBatchResult> {
     let audio_path = request.audio_path.trim().to_string();
     let speaker_config = match request.speaker_processing.clone() {
-        Some(sp) => tokio::task::spawn_blocking(move || {
+        Some(sp) => match tokio::task::spawn_blocking(move || {
             crate::speaker_bridge::load_speaker_processing_config(
                 sp.speaker_segmentation_model_path,
                 sp.speaker_embedding_model_path,
@@ -435,8 +440,13 @@ pub(crate) async fn transcribe_online_asr_batch_with_config(
             )
         })
         .await
-        .ok()
-        .flatten(),
+        {
+            Ok(config) => config,
+            Err(error) => {
+                log::warn!("[OnlineBatchASR] failed to load speaker processing config: {error}");
+                None
+            }
+        },
         None => None,
     };
     let core_request = build_dynamic_core_request(&request)?;

@@ -90,6 +90,22 @@ class UniffiOnlineBatchTranscriptionAdapterTest {
         )
     }
 
+    @Test
+    fun `throwing speaker warning callback does not discard completed transcription`() = runTest {
+        val bindings = FakeOnlineBatchBindings(speakerWarning = "embedding failed")
+        val adapter = UniffiOnlineBatchTranscriptionAdapter(
+            bindings = bindings,
+            onSpeakerWarning = { throw IllegalStateException("logger failed") },
+        )
+
+        val result = adapter.transcribe(
+            request(OnlineAsrProviderIds.GROQ_WHISPER, OnlineBatchCredential("secret")),
+        )
+
+        assertEquals(1, result.segments.size)
+        assertEquals("groq_batch_complete", result.stage)
+    }
+
     private fun request(
         providerId: String,
         credential: OnlineBatchCredential,
@@ -100,7 +116,9 @@ class UniffiOnlineBatchTranscriptionAdapterTest {
         language = "auto",
     )
 
-    private class FakeOnlineBatchBindings : UniffiOnlineBatchBindings {
+    private class FakeOnlineBatchBindings(
+        private val speakerWarning: String? = null,
+    ) : UniffiOnlineBatchBindings {
         val requests = mutableListOf<UniffiOnlineBatchRequest>()
 
         override suspend fun transcribe(request: UniffiOnlineBatchRequest): UniffiOnlineBatchResult {
@@ -110,6 +128,7 @@ class UniffiOnlineBatchTranscriptionAdapterTest {
                 audioDurationMillis = 1_500.0,
                 bufferedSamples = 24_000u,
                 stage = "groq_batch_complete",
+                speakerWarning = speakerWarning,
             )
         }
     }

@@ -297,6 +297,7 @@ internal fun OnlineModelsSettingsPane(
                             onDismiss = { embPickerOpen = false },
                             validationByModelId = recognitionState.validationByModelId,
                             validatingModelIds = recognitionState.validatingModelIds,
+                            deletingModelIds = recognitionState.deletingModelIds,
                             onValidateModel = onValidateSpeakerModel,
                         )
                     }
@@ -325,7 +326,7 @@ internal fun OnlineModelsSettingsPane(
         val modelName = recognitionState.speakerCatalogModels.firstOrNull { it.id == modelId }?.name
             ?: recognitionState.catalogModels.firstOrNull { it.id == modelId }?.displayName
             ?: modelId
-        var pendingConfirm by remember { mutableStateOf(false) }
+        var pendingConfirm by remember(modelId) { mutableStateOf(false) }
         SonaSnapSheet(
             onDismissRequest = {
                 if (pendingConfirm) {

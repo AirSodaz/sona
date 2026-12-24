@@ -34,7 +34,13 @@ class UniffiOnlineBatchTranscriptionAdapter internal constructor(
                 speakerProcessing = request.speakerProcessing?.toFfi(appDataDir),
             ),
         )
-        result.speakerWarning?.takeIf { it.isNotBlank() }?.let(onSpeakerWarning)
+        result.speakerWarning?.takeIf { it.isNotBlank() }?.let { warning ->
+            try {
+                onSpeakerWarning(warning)
+            } catch (_: Exception) {
+                // Warning callback must not discard a completed transcription.
+            }
+        }
         return OnlineBatchTranscriptionResult(
             segments = result.segments.map(FfiTranscriptSegment::toApplication),
             audioDurationMillis = result.audioDurationMillis,

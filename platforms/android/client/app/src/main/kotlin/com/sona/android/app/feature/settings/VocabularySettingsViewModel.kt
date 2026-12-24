@@ -546,6 +546,9 @@ class VocabularySettingsViewModel(
             val sample = port.importSample(profileId, sourceLocator, sourceName)
             try {
                 port.update { current ->
+                    if (current.none { it.id == profileId }) {
+                        throw IllegalStateException("Speaker profile no longer exists")
+                    }
                     current.map { profile ->
                         if (profile.id == profileId) {
                             profile.copy(samples = profile.samples + sample)

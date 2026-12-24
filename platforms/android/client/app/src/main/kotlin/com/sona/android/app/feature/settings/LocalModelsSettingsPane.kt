@@ -341,7 +341,7 @@ internal fun LocalModelsSettingsPane(
     }
 
     state.pendingMeteredDownloadModelId?.let { modelId ->
-        val modelName = catalogById[modelId]?.displayName ?: modelId
+        val modelName = downloadCatalogById[modelId]?.displayName ?: modelId
         var pendingConfirm by remember { mutableStateOf(false) }
         SonaSnapSheet(
             onDismissRequest = {
@@ -505,6 +505,7 @@ internal fun LocalModelsSettingsPane(
                     onOpenSpeakerProfiles = onOpenSpeakerProfiles,
                     validationByModelId = state.validationByModelId,
                     validatingModelIds = state.validatingModelIds,
+                    deletingModelIds = state.deletingModelIds,
                     onValidateSpeakerModel = onValidateSpeakerModel,
                 )
             }

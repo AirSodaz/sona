@@ -1154,6 +1154,7 @@
     <string name="speaker_scope_edit">スコープを編集</string>
     <string name="speaker_scope_global">グローバル</string>
     <string name="speaker_scope_project">プロジェクト</string>
+    <string name="speaker_scope_no_projects">プロジェクトがありません。先にプロジェクトを作成するか、グローバルを選択してください。</string>
     <string name="speaker_segmentation_model_label">話者分割モデル</string>
     <string name="speaker_sensitivity_balanced">バランス</string>
     <string name="speaker_sensitivity_hint">緩めは似た声をまとめやすく、厳格は近い声を細かく区別します。</string>

@@ -1154,6 +1154,7 @@
     <string name="speaker_scope_edit">編輯作用域</string>
     <string name="speaker_scope_global">全域</string>
     <string name="speaker_scope_project">專案</string>
+    <string name="speaker_scope_no_projects">尚無專案，請先建立專案或選擇全域作用域。</string>
     <string name="speaker_segmentation_model_label">說話人分割模型</string>
     <string name="speaker_sensitivity_balanced">均衡</string>
     <string name="speaker_sensitivity_hint">寬鬆傾向合併相近聲音；嚴格會更細緻區分相似音色。</string>
