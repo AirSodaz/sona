@@ -110,6 +110,9 @@ import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.recording.LocalAsrModel
+import com.sona.android.application.speaker.SpeakerDiarizationSensitivity
+import com.sona.android.application.speaker.SpeakerModelKind
+import com.sona.android.application.speaker.SpeakerScenario
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.Lucide
@@ -158,6 +161,12 @@ internal fun LocalModelsSettingsPane(
     onClearDownloadError: (String?) -> Unit = {},
     onConfirmMeteredDownload: () -> Unit = {},
     onDismissMeteredDownloadDialogs: () -> Unit = {},
+    onToggleSpeakerScenarioEnabled: (SpeakerScenario, Boolean) -> Unit = { _, _ -> },
+    onSelectSpeakerModel: (SpeakerScenario, SpeakerModelKind, String) -> Unit = { _, _, _ -> },
+    onValidateSpeakerModel: (String) -> Unit = {},
+    onDeleteSpeakerModel: (String) -> Unit = {},
+    onSelectSpeakerSensitivity: (SpeakerDiarizationSensitivity) -> Unit = {},
+    onOpenSpeakerProfiles: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -204,6 +213,22 @@ internal fun LocalModelsSettingsPane(
 
     val catalogById = remember(state.catalogModels) {
         state.catalogModels.associateBy { it.id }
+    }
+    val downloadCatalogById = remember(state.catalogModels, state.speakerCatalogModels) {
+        catalogById + state.speakerCatalogModels.associate { speaker ->
+            speaker.id to LocalAsrCatalogModel(
+                id = speaker.id,
+                displayName = speaker.name,
+                modelType = speaker.kind.modelType,
+                sizeLabel = speaker.sizeLabel,
+                estimatedSizeBytes = speaker.estimatedSizeBytes,
+                isRecommended = speaker.isRecommended,
+                supportedModes = emptySet(),
+            )
+        }
+    }
+    val speakerCatalogIds = remember(state.speakerCatalogModels) {
+        state.speakerCatalogModels.mapTo(mutableSetOf()) { it.id }
     }
     val installedById = remember(state.installedModels) {
         state.installedModels.associateBy { it.id }
@@ -288,7 +313,7 @@ internal fun LocalModelsSettingsPane(
     if (queueSheetOpen) {
         LocalModelDownloadQueueSheet(
             downloadManager = state.downloadManager,
-            catalogById = catalogById,
+            catalogById = downloadCatalogById,
             onPauseDownload = onPauseDownload,
             onPauseAll = onPauseAllDownloads,
             onResumeDownload = onResumeDownload,
@@ -316,7 +341,7 @@ internal fun LocalModelsSettingsPane(
     }
 
     state.pendingMeteredDownloadModelId?.let { modelId ->
-        val modelName = catalogById[modelId]?.displayName ?: modelId
+        val modelName = downloadCatalogById[modelId]?.displayName ?: modelId
         var pendingConfirm by remember { mutableStateOf(false) }
         SonaSnapSheet(
             onDismissRequest = {
@@ -425,8 +450,12 @@ internal fun LocalModelsSettingsPane(
             ) {
                 DownloadTasksGroup(
                     downloadManager = state.downloadManager,
-                    catalogById = catalogById,
-                    onOpenDetail = { activeDetailModelId = it },
+                    catalogById = downloadCatalogById,
+                    onOpenDetail = { modelId ->
+                        if (modelId !in speakerCatalogIds) {
+                            activeDetailModelId = modelId
+                        }
+                    },
                     onOpenQueue = { queueSheetOpen = true },
                     onPauseDownload = onPauseDownload,
                     onResumeDownload = onResumeDownload,
@@ -458,6 +487,27 @@ internal fun LocalModelsSettingsPane(
                         }
                     }
                 }
+            }
+
+            if (state.speakerCatalogModels.isNotEmpty() || state.installedSpeakerModels.isNotEmpty()) {
+                LocalSpeakerSettingsSection(
+                    config = state.speakerConfig,
+                    catalogModels = state.speakerCatalogModels,
+                    installedModels = state.installedSpeakerModels,
+                    profileCount = state.speakerProfileCount,
+                    downloadManager = state.downloadManager,
+                    onToggleScenarioEnabled = onToggleSpeakerScenarioEnabled,
+                    onSelectSpeakerModel = onSelectSpeakerModel,
+                    onDownloadSpeakerModel = handleDownload,
+                    onPauseDownload = onPauseDownload,
+                    onDeleteSpeakerModel = onDeleteSpeakerModel,
+                    onSelectSensitivity = onSelectSpeakerSensitivity,
+                    onOpenSpeakerProfiles = onOpenSpeakerProfiles,
+                    validationByModelId = state.validationByModelId,
+                    validatingModelIds = state.validatingModelIds,
+                    deletingModelIds = state.deletingModelIds,
+                    onValidateSpeakerModel = onValidateSpeakerModel,
+                )
             }
 
             Column {

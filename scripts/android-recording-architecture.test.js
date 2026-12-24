@@ -407,7 +407,7 @@ test('Android recording composition preserves foreground-service, permission, an
   assert.doesNotMatch(container, /AndroidStreamingCredentialRepository/u);
   assert.match(container, /appContext\.filesDir\.absolutePath/u);
   assert.match(container, /UniffiStreamingProviderCatalogAdapter\(/u);
-  assert.match(container, /UniffiStreamingTranscriptionAdapter\(\)/u);
+  assert.match(container, /UniffiStreamingTranscriptionAdapter\([\s\S]*speakerProfiles\s*=\s*speakerProfileAdapter/u);
   assert.match(container, /UniffiRecordingHistoryAdapter\(appDataDir,/u);
   assert.match(container, /createLiveRecording\(scope: CoroutineScope\): LiveRecordingController/u);
   assert.match(container, /internal val recordingGateway = RecordingForegroundGateway/u);

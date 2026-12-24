@@ -11,6 +11,7 @@ data class SpeakerReviewUiState(
     val filter: SpeakerFilter,
     val review: SpeakerReview? = null,
     val failed: Boolean = false,
+    val enrollmentError: Boolean = false,
 ) {
     fun accepts(change: SpeakerChange): Boolean {
         val snapshot = review ?: return false

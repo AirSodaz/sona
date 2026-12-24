@@ -5,6 +5,9 @@ import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
+import com.sona.android.application.recording.LocalAsrDeviceCapabilities
+import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
+import com.sona.android.application.recording.LocalAsrDeviceTier
 import com.sona.android.application.recording.LocalAsrDownloadCancelHandle
 import com.sona.android.application.recording.LocalAsrDownloadErrorKind
 import com.sona.android.application.recording.LocalAsrDownloadException
@@ -16,6 +19,10 @@ import com.sona.android.application.recording.LocalAsrModelValidation
 import com.sona.android.application.recording.LocalSherpaConfig
 import com.sona.android.application.recording.RecognitionSettings
 import com.sona.android.application.recording.RecognitionSettingsPort
+import com.sona.android.application.settings.MirrorPreferences
+import com.sona.android.application.speaker.InstalledSpeakerModel
+import com.sona.android.application.speaker.SpeakerModelKind
+import com.sona.android.application.speaker.SpeakerModelStoragePort
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -182,6 +189,107 @@ class ModelDownloadCoordinatorTest {
             ),
         )
     }
+
+    @Test
+    fun `speaker model pause uses speaker cancel handle and prechecks storage`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            var asrCancelCalled = false
+            var speakerCancelCalled = false
+            val speakerCancelled = CompletableDeferred<Unit>()
+            val asrPort = QueueFakeRecognitionPort(
+                onCreateCancel = { LocalAsrDownloadCancelHandle { asrCancelCalled = true } },
+                onDownload = { _, _, _ -> error("ASR download should not run for speaker model") },
+            )
+            val speakerPort = object : SpeakerModelStoragePort {
+                override suspend fun listInstalledModels(): List<InstalledSpeakerModel> = emptyList()
+                override fun createDownloadCancelHandle(): LocalAsrDownloadCancelHandle =
+                    LocalAsrDownloadCancelHandle {
+                        speakerCancelCalled = true
+                        speakerCancelled.complete(Unit)
+                    }
+
+                override suspend fun downloadModel(
+                    modelId: String,
+                    mirrorPreferences: MirrorPreferences,
+                    cancelHandle: LocalAsrDownloadCancelHandle?,
+                    progress: LocalAsrDownloadProgressListener,
+                ): InstalledSpeakerModel {
+                    progress.onProgress(LocalAsrDownloadProgress(modelId, LocalAsrDownloadStage.DOWNLOADING, 100, 1000))
+                    speakerCancelled.await()
+                    throw LocalAsrDownloadException(LocalAsrDownloadErrorKind.CANCELLED, "Cancelled")
+                }
+
+                override suspend fun inspectInterruptedDownloads(
+                    modelIds: List<String>,
+                ): Map<String, InterruptedLocalAsrDownload> = emptyMap()
+
+                override suspend fun discardInterruptedDownload(modelId: String): Boolean = false
+                override suspend fun validateModel(modelId: String): Boolean = false
+                override suspend fun deleteModel(modelId: String) = Unit
+            }
+
+            val coordinatorScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + mainDispatcherRule.dispatcher,
+            )
+            val coordinator = ModelDownloadCoordinator(
+                settingsPort = asrPort,
+                scope = coordinatorScope,
+                speakerModelStorage = speakerPort,
+                deviceCapabilities = object : LocalAsrDeviceCapabilitiesPort {
+                    override suspend fun detect(): LocalAsrDeviceCapabilities = LocalAsrDeviceCapabilities(
+                        supported = true,
+                        tier = LocalAsrDeviceTier.STANDARD,
+                        cpuCores = 8,
+                        totalMemoryBytes = 8L * 1_024 * 1_024 * 1_024,
+                        availableStorageBytes = 10L * 1_024 * 1_024 * 1_024,
+                        primaryAbi = "arm64-v8a",
+                        recommendedThreads = 4,
+                    )
+                },
+            )
+            val speakerCatalog = LocalAsrCatalogModel(
+                id = "sherpa-onnx-pyannote-segmentation-3-0",
+                displayName = "Pyannote 3.0",
+                modelType = SpeakerModelKind.SEGMENTATION.modelType,
+                sizeLabel = "~6 MB",
+                estimatedSizeBytes = 6L * 1_024 * 1_024,
+                isRecommended = true,
+            )
+
+            coordinator.enqueue(speakerCatalog)
+            advanceUntilIdle()
+            coordinator.pause(speakerCatalog.id)
+            advanceUntilIdle()
+
+            assertFalse(asrCancelCalled)
+            assertTrue(speakerCancelCalled)
+            assertNull(coordinator.state.value.activeTask)
+            assertTrue(speakerCatalog.id in coordinator.state.value.pausedByModelId)
+
+            val lowStorageCoordinator = ModelDownloadCoordinator(
+                settingsPort = asrPort,
+                scope = coordinatorScope,
+                speakerModelStorage = speakerPort,
+                deviceCapabilities = object : LocalAsrDeviceCapabilitiesPort {
+                    override suspend fun detect(): LocalAsrDeviceCapabilities = LocalAsrDeviceCapabilities(
+                        supported = true,
+                        tier = LocalAsrDeviceTier.STANDARD,
+                        cpuCores = 8,
+                        totalMemoryBytes = 8L * 1_024 * 1_024 * 1_024,
+                        availableStorageBytes = 1_024L,
+                        primaryAbi = "arm64-v8a",
+                        recommendedThreads = 4,
+                    )
+                },
+            )
+            lowStorageCoordinator.enqueue(speakerCatalog)
+            advanceUntilIdle()
+            assertEquals(
+                LocalAsrDownloadErrorKind.INSUFFICIENT_STORAGE,
+                lowStorageCoordinator.state.value.failedByModelId[speakerCatalog.id]?.kind,
+            )
+            coordinatorScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
 
     private fun catalog(id: String) = LocalAsrCatalogModel(
         id = id,

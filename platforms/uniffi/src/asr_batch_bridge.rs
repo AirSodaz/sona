@@ -8,10 +8,9 @@ use serde_json::Value;
 use sona_core::export::ExportFormat;
 use sona_core::models::config::ModelFileConfig;
 use sona_core::ports::asr::{
-    AsrEngineConfig, AsrMode, AsrTranscriptionRequest, BatchTranscriberPort,
-    GROQ_WHISPER_PROVIDER_ID, MISTRAL_VOXTRAL_PROVIDER_ID, OnlineAsrProviderRequest,
-    OnlineBatchTranscriptionOutput, OnlineBatchTranscriptionRequest, VOLCENGINE_DOUBAO_PROVIDER_ID,
-    find_online_asr_provider,
+    AsrEngineConfig, AsrMode, AsrTranscriptionRequest, GROQ_WHISPER_PROVIDER_ID,
+    MISTRAL_VOXTRAL_PROVIDER_ID, OnlineAsrProviderRequest, OnlineBatchTranscriptionOutput,
+    OnlineBatchTranscriptionRequest, VOLCENGINE_DOUBAO_PROVIDER_ID, find_online_asr_provider,
 };
 use sona_core::transcription::postprocess::{
     TranscriptNormalizationOptions, TranscriptPostprocessOptions, TranscriptPostprocessor,
@@ -87,6 +86,20 @@ pub struct FfiOnlineAsrBatchRequest {
     pub language: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSpeakerProcessingConfig {
+    #[uniffi(default = None)]
+    pub speaker_segmentation_model_path: Option<String>,
+    #[uniffi(default = None)]
+    pub speaker_embedding_model_path: Option<String>,
+    #[uniffi(default = None)]
+    pub sensitivity: Option<String>,
+    #[uniffi(default = None)]
+    pub app_data_dir: Option<String>,
+    #[uniffi(default = None)]
+    pub project_id: Option<String>,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiOnlineAsrDynamicBatchRequest {
     pub audio_path: String,
@@ -96,6 +109,8 @@ pub struct FfiOnlineAsrDynamicBatchRequest {
     pub language: String,
     pub enable_itn: bool,
     pub hotwords: Option<String>,
+    #[uniffi(default = None)]
+    pub speaker_processing: Option<FfiSpeakerProcessingConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -104,6 +119,8 @@ pub struct FfiOnlineAsrBatchResult {
     pub audio_duration_ms: f64,
     pub buffered_samples: u64,
     pub stage: String,
+    #[uniffi(default = None)]
+    pub speaker_warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -139,11 +156,15 @@ pub struct FfiLocalAsrBatchRequest {
     pub enable_itn: bool,
     pub hotwords: Option<String>,
     pub gpu_acceleration: Option<String>,
+    #[uniffi(default = None)]
+    pub speaker_processing: Option<FfiSpeakerProcessingConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FfiLocalAsrBatchResult {
     pub segments: Vec<FfiTranscriptSegment>,
+    #[uniffi(default = None)]
+    pub speaker_warning: Option<String>,
 }
 
 impl From<FfiLocalAsrModelFiles> for ModelFileConfig {
@@ -215,17 +236,48 @@ pub(crate) fn build_local_batch_plan(
 pub(crate) async fn transcribe_local_asr_batch(
     request: FfiLocalAsrBatchRequest,
 ) -> SonaCoreBindingResult<FfiLocalAsrBatchResult> {
-    let plan = build_local_batch_plan(request)?;
-    sona_sherpa_onnx::batch::LocalBatchAsrAdapter::new(
+    let speaker_config = match request.speaker_processing.clone() {
+        Some(sp) => match tokio::task::spawn_blocking(move || {
+            let cfg = crate::speaker_bridge::load_speaker_processing_config(
+                sp.speaker_segmentation_model_path,
+                sp.speaker_embedding_model_path,
+                sp.sensitivity,
+                sp.app_data_dir,
+                sp.project_id,
+            )?;
+            let has_seg = cfg
+                .speaker_segmentation_model_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+            let has_emb = cfg
+                .speaker_embedding_model_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+            (has_seg && has_emb).then_some(cfg)
+        })
+        .await
+        {
+            Ok(config) => config,
+            Err(error) => {
+                log::warn!("[LocalBatchASR] failed to load speaker processing config: {error}");
+                None
+            }
+        },
+        None => None,
+    };
+    let mut plan = build_local_batch_plan(request)?;
+    plan.speaker_processing = speaker_config;
+    let (segments, speaker_warning) = sona_sherpa_onnx::batch::LocalBatchAsrAdapter::new(
         sona_vad::built_in_engines(),
         sona_punct::built_in_engines(),
     )
-    .transcribe(plan)
-    .await
-    .map(|segments| FfiLocalAsrBatchResult {
+    .transcribe_with_speaker_warning(plan)
+    .await?;
+
+    Ok(FfiLocalAsrBatchResult {
         segments: segments.iter().map(transcript_segment_to_ffi).collect(),
+        speaker_warning,
     })
-    .map_err(Into::into)
 }
 
 pub(crate) fn merge_online_provider_config(
@@ -301,6 +353,7 @@ pub(crate) fn build_core_request(
         language: request.language.clone(),
         enable_itn: false,
         hotwords: None,
+        speaker_processing: None,
     })
 }
 
@@ -357,6 +410,7 @@ pub(crate) fn output_to_ffi(output: OnlineBatchTranscriptionOutput) -> FfiOnline
         buffered_samples: u64::try_from(output.buffered_samples)
             .expect("usize fits u64 on supported UniFFI targets"),
         stage: output.stage,
+        speaker_warning: None,
     }
 }
 
@@ -374,12 +428,62 @@ pub(crate) async fn transcribe_online_asr_batch(
 pub(crate) async fn transcribe_online_asr_batch_with_config(
     request: FfiOnlineAsrDynamicBatchRequest,
 ) -> SonaCoreBindingResult<FfiOnlineAsrBatchResult> {
-    let request = build_dynamic_core_request(&request)?;
-    sona_online_asr::OnlineAsrAdapter
-        .transcribe_batch(request)
+    let audio_path = request.audio_path.trim().to_string();
+    let speaker_config = match request.speaker_processing.clone() {
+        Some(sp) => match tokio::task::spawn_blocking(move || {
+            crate::speaker_bridge::load_speaker_processing_config(
+                sp.speaker_segmentation_model_path,
+                sp.speaker_embedding_model_path,
+                sp.sensitivity,
+                sp.app_data_dir,
+                sp.project_id,
+            )
+        })
         .await
-        .map(output_to_ffi)
-        .map_err(Into::into)
+        {
+            Ok(config) => config,
+            Err(error) => {
+                log::warn!("[OnlineBatchASR] failed to load speaker processing config: {error}");
+                None
+            }
+        },
+        None => None,
+    };
+    let core_request = build_dynamic_core_request(&request)?;
+    let mut output = sona_online_asr::OnlineAsrAdapter
+        .transcribe_batch(core_request)
+        .await?;
+    let mut speaker_warning = None;
+    if let Some(sp_config) = speaker_config.as_ref()
+        && sp_config
+            .speaker_embedding_model_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+        && output.segments.iter().any(|seg| seg.speaker.is_some())
+        && !sona_core::history::is_network_url(&audio_path)
+    {
+        match sona_sherpa_onnx::speaker_processing::match_cloud_speaker_segments_from_file(
+            std::path::Path::new(&audio_path),
+            output.segments.clone(),
+            Some(sp_config),
+        )
+        .await
+        {
+            Ok(matched) => {
+                output.segments = matched;
+            }
+            Err(error) => {
+                let message = sona_core::runtime::logging::sanitize_log_text(&error.to_string());
+                log::warn!(
+                    "[OnlineBatchASR] cloud speaker voiceprint match degraded gracefully: {message}"
+                );
+                speaker_warning = Some(message);
+            }
+        }
+    }
+    let mut mapped = output_to_ffi(output);
+    mapped.speaker_warning = speaker_warning;
+    Ok(mapped)
 }
 
 fn compile_text_replacement_postprocessor(
@@ -554,6 +658,7 @@ mod tests {
             language: "en".to_string(),
             enable_itn: true,
             hotwords: Some("Sona\nDeepSeek".to_string()),
+            speaker_processing: None,
         };
         let core = build_dynamic_core_request(&req).expect("dynamic batch request");
         assert!(core.request.enable_itn);
@@ -613,6 +718,7 @@ mod tests {
             enable_itn: true,
             hotwords: Some("Sona".to_string()),
             gpu_acceleration: Some("cpu".to_string()),
+            speaker_processing: None,
         })
         .expect("local batch plan");
 
@@ -641,6 +747,7 @@ mod tests {
             enable_itn: true,
             hotwords: None,
             gpu_acceleration: None,
+            speaker_processing: None,
         })
         .expect_err("blank audio path must fail");
 

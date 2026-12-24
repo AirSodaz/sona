@@ -22,8 +22,9 @@ use sona_core::models::preset_models::{
 use sona_core::network::{MirrorPreferences, global_network_proxy_config};
 use sona_core::runtime::gpu::resolve_gpu_acceleration as core_resolve_gpu_acceleration;
 use sona_model_downloads::{
-    DownloadError, ModelDownloadStage, download_model_with_options, installed_model_is_complete,
-    installed_model_is_valid, parse_download_mirror, remove_model_install_path,
+    DeleteModelResult, DownloadError, ModelDownloadStage, delete_installed_model,
+    download_model_with_options, installed_model_is_complete, installed_model_is_valid,
+    parse_download_mirror, remove_model_install_path,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -31,6 +32,15 @@ pub enum FfiModelDownloadStage {
     Downloading,
     Verifying,
     Installing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiInstalledSpeakerModel {
+    pub id: String,
+    pub name: String,
+    pub model_type: String,
+    pub install_path: String,
+    pub size_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -384,6 +394,146 @@ pub(crate) fn delete_local_asr_model(
     let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
     require_recognition_model(&resolved)?;
     remove_model_install_path(&resolved.install_path).map_err(map_download_error)
+}
+
+fn is_speaker_model(model: &sona_core::models::preset_models::PresetModel) -> bool {
+    matches!(
+        model.model_type.as_str(),
+        "speaker-segmentation" | "speaker-embedding"
+    )
+}
+
+fn require_speaker_model(
+    resolved: &sona_core::models::downloads::ResolvedModelDownload,
+) -> SonaCoreBindingResult<()> {
+    if is_speaker_model(&resolved.model) {
+        Ok(())
+    } else {
+        Err(invalid_model_input("Model is not a speaker model"))
+    }
+}
+
+fn installed_speaker_model_to_ffi(
+    resolved: &sona_core::models::downloads::ResolvedModelDownload,
+) -> FfiInstalledSpeakerModel {
+    FfiInstalledSpeakerModel {
+        id: resolved.model.id.clone(),
+        name: resolved.model.name.clone(),
+        model_type: resolved.model.model_type.clone(),
+        install_path: resolved.install_path.to_string_lossy().into_owned(),
+        size_bytes: installed_size_bytes(&resolved.install_path),
+    }
+}
+
+pub(crate) fn list_installed_speaker_models(
+    models_dir: String,
+) -> SonaCoreBindingResult<Vec<FfiInstalledSpeakerModel>> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let models_dir = Path::new(&models_dir);
+    Ok(core_preset_models()
+        .iter()
+        .filter(|model| is_speaker_model(model))
+        .filter_map(|model| {
+            let resolved = core_resolve_model_download(&model.id, models_dir).ok()?;
+            model_install_is_complete(&resolved).then(|| installed_speaker_model_to_ffi(&resolved))
+        })
+        .collect())
+}
+
+pub(crate) async fn download_speaker_model_with_cancel(
+    model_id: String,
+    models_dir: String,
+    mirror_preferences: FfiMirrorPreferences,
+    cancel_handle: Arc<FfiDownloadCancelHandle>,
+    observer: Arc<dyn FfiModelDownloadObserver>,
+) -> SonaCoreBindingResult<FfiInstalledSpeakerModel> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let mirror_prefs = mirror_preferences_from_ffi(mirror_preferences)
+        .map_err(|reason| invalid_model_input(&reason))?;
+    if cancel_handle.is_cancelled() {
+        return Err(map_download_error(DownloadError::Cancelled));
+    }
+    let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
+    require_speaker_model(&resolved)?;
+
+    ensure_downloaded(&model_id, &resolved, &mirror_prefs, cancel_handle, observer).await?;
+
+    if !model_install_is_complete(&resolved) {
+        return Err(SonaCoreBindingError::ModelDownload {
+            code: "invalid_install".to_string(),
+            reason: format!("Speaker model installation is incomplete: {model_id}"),
+        });
+    }
+
+    Ok(installed_speaker_model_to_ffi(&resolved))
+}
+
+pub(crate) fn inspect_interrupted_speaker_downloads(
+    models_dir: String,
+    model_ids: Vec<String>,
+) -> SonaCoreBindingResult<Vec<FfiInterruptedDownloadInfo>> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let dir = Path::new(&models_dir);
+    let mut results = Vec::new();
+    for model_id in model_ids {
+        let Ok(resolved) = core_resolve_model_download(&model_id, dir) else {
+            continue;
+        };
+        if !is_speaker_model(&resolved.model) || model_install_is_complete(&resolved) {
+            continue;
+        }
+        if let Some(info) = inspect_interrupted_download(dir, &model_id) {
+            results.push(mapper::interrupted_download_info_to_ffi(info));
+        }
+    }
+    Ok(results)
+}
+
+pub(crate) fn discard_interrupted_speaker_download(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
+    require_speaker_model(&resolved)?;
+    clean_interrupted_download(Path::new(&models_dir), &model_id)
+        .map_err(|error| map_download_error(DownloadError::Io(error)))
+}
+
+pub(crate) async fn validate_speaker_model(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
+    require_speaker_model(&resolved)?;
+    model_install_is_valid(&resolved)
+        .await
+        .map_err(map_download_error)
+}
+
+pub(crate) fn delete_speaker_model(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<()> {
+    if models_dir.trim().is_empty() {
+        return Err(invalid_model_input("Models directory must not be blank"));
+    }
+    let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
+    require_speaker_model(&resolved)?;
+    match delete_installed_model(Path::new(&models_dir), &model_id).map_err(map_download_error)? {
+        DeleteModelResult::Deleted(_) | DeleteModelResult::NotInstalled(_) => Ok(()),
+    }
 }
 
 fn validate_model_arguments(models_dir: &str, num_threads: u32) -> SonaCoreBindingResult<()> {
@@ -759,5 +909,64 @@ mod tests {
         assert!(!handle.is_cancelled());
         handle.cancel();
         assert!(handle.is_cancelled());
+    }
+
+    #[test]
+    fn speaker_model_list_delete_and_type_guard() {
+        const SEG_ID: &str = "sherpa-onnx-pyannote-segmentation-3-0";
+        const EMB_ID: &str = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx";
+
+        let temp = tempfile::tempdir().unwrap();
+        let models_dir = temp.path().join("models");
+        let seg = core_resolve_model_download(SEG_ID, &models_dir).unwrap();
+        let emb = core_resolve_model_download(EMB_ID, &models_dir).unwrap();
+
+        std::fs::create_dir_all(seg.install_path.parent().unwrap()).unwrap();
+        std::fs::write(&seg.install_path, b"seg-bytes").unwrap();
+        std::fs::create_dir_all(emb.install_path.parent().unwrap()).unwrap();
+        std::fs::write(&emb.install_path, b"emb-bytes").unwrap();
+
+        let installed =
+            list_installed_speaker_models(models_dir.to_string_lossy().into_owned()).unwrap();
+        let ids: Vec<&str> = installed.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&SEG_ID));
+        assert!(ids.contains(&EMB_ID));
+
+        assert!(
+            delete_speaker_model(
+                SENSEVOICE_ID.to_string(),
+                models_dir.to_string_lossy().into_owned(),
+            )
+            .is_err()
+        );
+
+        // Also clean up staging/temp/sidecar alongside install path
+        let mut staging = seg.install_path.as_os_str().to_os_string();
+        staging.push(".installing");
+        let staging_path = PathBuf::from(staging);
+        std::fs::create_dir_all(&staging_path).unwrap();
+        std::fs::write(staging_path.join("part"), b"partial").unwrap();
+
+        delete_speaker_model(
+            SEG_ID.to_string(),
+            models_dir.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(!seg.install_path.exists());
+        assert!(!staging_path.exists());
+        assert!(emb.install_path.exists());
+
+        // Leftover directory at single-file segmentation install path is not treated as installed
+        std::fs::create_dir_all(&seg.install_path).unwrap();
+        let installed_after =
+            list_installed_speaker_models(models_dir.to_string_lossy().into_owned()).unwrap();
+        assert!(!installed_after.iter().any(|m| m.id == SEG_ID));
+        let valid = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(validate_speaker_model(
+                SEG_ID.to_string(),
+                models_dir.to_string_lossy().into_owned(),
+            ));
+        assert!(!valid.unwrap());
     }
 }

@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
+import com.sona.android.application.speaker.SpeakerProfilePort
+import com.sona.android.application.speaker.SpeakerProfileRecord
+import java.util.UUID
 import com.sona.android.application.vocabulary.DEFAULT_POLISH_PRESET_ID
 import com.sona.android.application.vocabulary.DEFAULT_SUMMARY_TEMPLATE_ID
 import com.sona.android.application.vocabulary.DEFAULT_TRANSLATION_LANGUAGE
@@ -28,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,7 +53,14 @@ data class VisualDictionaryTerm(
     val term: DictionaryTerm,
 )
 
+enum class VocabularySubTab {
+    DICTIONARY,
+    SPEAKERS,
+}
+
 data class VocabularySettingsUiState(
+    val activeSubTab: VocabularySubTab = VocabularySubTab.DICTIONARY,
+    val speakerProfiles: List<SpeakerProfileRecord> = emptyList(),
     val settings: VocabularySettingsSnapshot = VocabularySettingsSnapshot(),
     val projects: List<ProjectRecord> = emptyList(),
     val parsedDictionary: ParsedYamlDictionary = ParsedYamlDictionary(),
@@ -145,6 +156,13 @@ data class VocabularySettingsActions(
     val onDeleteSummaryCustomTemplate: (String) -> Unit = {},
     val onRefreshProjects: () -> Unit = {},
     val onDismissError: () -> Unit = {},
+    val onSelectSubTab: (VocabularySubTab) -> Unit = {},
+    val onCreateSpeakerProfile: (name: String, scope: String, projectIds: List<String>) -> Unit = { _, _, _ -> },
+    val onToggleSpeakerProfileEnabled: (profileId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    val onUpdateSpeakerProfileScope: (profileId: String, scope: String, projectIds: List<String>) -> Unit = { _, _, _ -> },
+    val onDeleteSpeakerProfile: (profileId: String) -> Unit = {},
+    val onImportSpeakerSample: (profileId: String, sourceLocator: String, sourceName: String?) -> Unit = { _, _, _ -> },
+    val onDeleteSpeakerSample: (profileId: String, sampleId: String) -> Unit = { _, _ -> },
 )
 
 class VocabularySettingsViewModel(
@@ -152,6 +170,7 @@ class VocabularySettingsViewModel(
     private val projectWorkspace: ProjectWorkspacePort? = null,
     deferInitialLoad: Boolean = false,
     private val parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val speakerProfiles: SpeakerProfilePort? = null,
 ) : ViewModel() {
 
     private val mutableState = MutableStateFlow(VocabularySettingsUiState())
@@ -169,6 +188,16 @@ class VocabularySettingsViewModel(
         if (started) return
         started = true
         refreshProjectsInternal()
+        speakerProfiles?.let { port ->
+            viewModelScope.launch {
+                runCatching { port.load() }
+            }
+            viewModelScope.launch {
+                port.profiles.collect { list ->
+                    mutableState.update { it.copy(speakerProfiles = list) }
+                }
+            }
+        }
         viewModelScope.launch {
             vocabularyConfig.settings.collect { settings ->
                 val refs = mutableState.value.knownProjectRefs
@@ -214,6 +243,13 @@ class VocabularySettingsViewModel(
         onDeleteSummaryCustomTemplate = ::deleteSummaryCustomTemplate,
         onRefreshProjects = ::refreshProjects,
         onDismissError = ::dismissError,
+        onSelectSubTab = ::selectSubTab,
+        onCreateSpeakerProfile = ::createSpeakerProfile,
+        onToggleSpeakerProfileEnabled = ::toggleSpeakerProfileEnabled,
+        onUpdateSpeakerProfileScope = ::updateSpeakerProfileScope,
+        onDeleteSpeakerProfile = ::deleteSpeakerProfile,
+        onImportSpeakerSample = ::importSpeakerSample,
+        onDeleteSpeakerSample = ::deleteSpeakerSample,
     )
 
     fun dismissError() {
@@ -442,6 +478,116 @@ class VocabularySettingsViewModel(
         mutate { vocabularyConfig.upsertSummaryCustomTemplate(template) }
     }
 
+    fun selectSubTab(tab: VocabularySubTab) {
+        mutableState.update { it.copy(activeSubTab = tab) }
+        if (tab == VocabularySubTab.SPEAKERS) {
+            viewModelScope.launch {
+                runCatching { speakerProfiles?.refreshFromStore() }
+            }
+        }
+    }
+
+    fun createSpeakerProfile(name: String, scope: String, projectIds: List<String>) {
+        val port = speakerProfiles ?: return
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        mutate {
+            val record = SpeakerProfileRecord(
+                id = UUID.randomUUID().toString(),
+                name = trimmed,
+                enabled = true,
+                scope = if (scope == "project") "project" else "global",
+                projectIds = if (scope == "project") projectIds.distinct() else emptyList(),
+            )
+            port.update { current -> current + record }
+        }
+    }
+
+    fun toggleSpeakerProfileEnabled(profileId: String, enabled: Boolean) {
+        val port = speakerProfiles ?: return
+        mutate {
+            port.update { current ->
+                current.map { profile ->
+                    if (profile.id == profileId) profile.copy(enabled = enabled) else profile
+                }
+            }
+        }
+    }
+
+    fun updateSpeakerProfileScope(profileId: String, scope: String, projectIds: List<String>) {
+        val port = speakerProfiles ?: return
+        mutate {
+            val normalizedScope = if (scope == "project") "project" else "global"
+            port.update { current ->
+                current.map { profile ->
+                    if (profile.id == profileId) {
+                        profile.copy(
+                            scope = normalizedScope,
+                            projectIds = if (normalizedScope == "project") projectIds.distinct() else emptyList(),
+                        )
+                    } else {
+                        profile
+                    }
+                }
+            }
+        }
+    }
+
+    fun deleteSpeakerProfile(profileId: String) {
+        val port = speakerProfiles ?: return
+        mutate {
+            port.update { current -> current.filterNot { it.id == profileId } }
+        }
+    }
+
+    fun importSpeakerSample(profileId: String, sourceLocator: String, sourceName: String?) {
+        val port = speakerProfiles ?: return
+        mutate {
+            val sample = port.importSample(profileId, sourceLocator, sourceName)
+            try {
+                port.update { current ->
+                    if (current.none { it.id == profileId }) {
+                        throw IllegalStateException("Speaker profile no longer exists")
+                    }
+                    current.map { profile ->
+                        if (profile.id == profileId) {
+                            profile.copy(samples = profile.samples + sample)
+                        } else {
+                            profile
+                        }
+                    }
+                }
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    runCatching { port.deleteSampleFile(profileId, sample.id) }
+                }
+                throw error
+            }
+        }
+    }
+
+    fun deleteSpeakerSample(profileId: String, sampleId: String) {
+        val port = speakerProfiles ?: return
+        mutate {
+            port.update { current ->
+                current.map { profile ->
+                    if (profile.id == profileId) {
+                        profile.copy(samples = profile.samples.filterNot { it.id == sampleId })
+                    } else {
+                        profile
+                    }
+                }
+            }
+            try {
+                port.deleteSampleFile(profileId, sampleId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // DB record is already removed; avoid surfacing a false failure that leaves state out of sync.
+            }
+        }
+    }
+
     fun deleteSummaryCustomTemplate(id: String) {
         mutate { vocabularyConfig.deleteSummaryCustomTemplate(id) }
     }
@@ -475,6 +621,7 @@ class VocabularySettingsViewModel(
             projectWorkspace: ProjectWorkspacePort? = null,
             deferInitialLoad: Boolean = false,
             parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
+            speakerProfiles: SpeakerProfilePort? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -483,6 +630,7 @@ class VocabularySettingsViewModel(
                     projectWorkspace = projectWorkspace,
                     deferInitialLoad = deferInitialLoad,
                     parseDispatcher = parseDispatcher,
+                    speakerProfiles = speakerProfiles,
                 ) as T
         }
     }

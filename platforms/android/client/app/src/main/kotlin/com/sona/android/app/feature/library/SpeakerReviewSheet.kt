@@ -45,6 +45,7 @@ import com.sona.android.application.library.SpeakerFilter
 import com.sona.android.application.library.SpeakerGroup
 import com.sona.android.application.library.SpeakerReview
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.speaker.SPEAKER_PROFILE_SAMPLE_MIN_DURATION_SECONDS
 
 @Composable
 internal fun SpeakerReviewSheet(
@@ -57,6 +58,8 @@ internal fun SpeakerReviewSheet(
     onPlay: ((Long) -> Unit)?,
     onPause: () -> Unit,
     onDismiss: () -> Unit,
+    onDismissEnrollmentError: () -> Unit = {},
+    onEnrollVoiceprint: ((segment: TranscriptSegment, existingProfileId: String?, newProfileName: String?) -> Unit)? = null,
 ) {
     val target = panel.target
     val review = panel.review
@@ -73,6 +76,22 @@ internal fun SpeakerReviewSheet(
         if (failed || panel.failed) {
             Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
             TextButton(onClick = { onLoad(panel.filter) }, enabled = !busy) { Text(stringResource(R.string.action_retry)) }
+        }
+        if (panel.enrollmentError) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    stringResource(R.string.speaker_enroll_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDismissEnrollmentError) {
+                    Text(stringResource(R.string.action_dismiss))
+                }
+            }
         }
         if (review == null) {
             if (!panel.failed) CircularProgressIndicator()
@@ -96,7 +115,7 @@ internal fun SpeakerReviewSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (target != null) item {
-                SegmentSpeakerActions(target, review, canApply, onChange)
+                SegmentSpeakerActions(target, review, canApply, onChange, onEnrollVoiceprint)
             }
             if (target == null && review.groups.isEmpty()) item {
                 val empty = review.counts[SpeakerFilter.ALL] == 0
@@ -153,12 +172,19 @@ private fun SegmentSpeakerActions(
     review: SpeakerReview,
     enabled: Boolean,
     onChange: (SpeakerChange) -> Unit,
+    onEnrollVoiceprint: ((segment: TranscriptSegment, existingProfileId: String?, newProfileName: String?) -> Unit)? = null,
 ) {
     var naming by remember { mutableStateOf(false) }
+    var enrolling by remember { mutableStateOf(false) }
     Column {
         Text(listOfNotNull(target.speaker?.label, target.text).joinToString(" · "), maxLines = 3, overflow = TextOverflow.Ellipsis)
         FilledTonalButton(enabled = enabled, onClick = { naming = true }) { Text(stringResource(R.string.speaker_create)) }
         SpeakerProfilePicker(review, enabled) { onChange(SpeakerChange.AssignSegmentProfile(target.id, it)) }
+        if (onEnrollVoiceprint != null && target.endSeconds > target.startSeconds) {
+            TextButton(enabled = enabled, onClick = { enrolling = true }) {
+                Text(stringResource(R.string.speaker_enroll_voiceprint))
+            }
+        }
         if (target.speaker != null || target.speakerAttribution != null) {
             TextButton(enabled = enabled, onClick = { onChange(SpeakerChange.Clear(target.id)) }) {
                 Text(stringResource(R.string.speaker_clear))
@@ -166,6 +192,77 @@ private fun SegmentSpeakerActions(
         }
     }
     if (naming) SpeakerLabelDialog("", { naming = false }) { onChange(SpeakerChange.NewGroup(target.id, it)) }
+    if (enrolling && onEnrollVoiceprint != null) {
+        EnrollVoiceprintDialog(
+            segment = target,
+            review = review,
+            onDismiss = { enrolling = false },
+            onEnroll = { profileId, newName ->
+                enrolling = false
+                onEnrollVoiceprint(target, profileId, newName)
+            },
+        )
+    }
+}
+
+@Composable
+private fun EnrollVoiceprintDialog(
+    segment: TranscriptSegment,
+    review: SpeakerReview,
+    onDismiss: () -> Unit,
+    onEnroll: (existingProfileId: String?, newProfileName: String?) -> Unit,
+) {
+    var newName by remember { mutableStateOf("") }
+    val duration = (segment.endSeconds - segment.startSeconds).toFloat().coerceAtLeast(0f)
+    val isShort = duration < SPEAKER_PROFILE_SAMPLE_MIN_DURATION_SECONDS
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.speaker_enroll_voiceprint)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isShort) {
+                    Text(
+                        text = stringResource(R.string.speaker_enroll_short_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (review.profiles.isNotEmpty()) {
+                    LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                        items(review.profiles, key = { it.id }) { profile ->
+                            TextButton(
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { onEnroll(profile.id, null) },
+                            ) {
+                                Text(profile.name)
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.speaker_enroll_new_profile_name)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = newName.isNotBlank(),
+                onClick = { onEnroll(null, newName.trim()) },
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

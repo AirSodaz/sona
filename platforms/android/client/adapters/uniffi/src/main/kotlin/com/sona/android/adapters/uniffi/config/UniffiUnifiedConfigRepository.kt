@@ -421,11 +421,48 @@ data class AndroidDeviceDto(
     }
 }
 
+data class LocalModelsDeviceDto(
+    val liveSpeakerSegmentationModelPath: String = "",
+    val liveSpeakerEmbeddingModelPath: String = "",
+    val liveSpeakerDiarizationEnabled: Boolean = false,
+    val batchSpeakerSegmentationModelPath: String = "",
+    val batchSpeakerEmbeddingModelPath: String = "",
+    val batchSpeakerDiarizationEnabled: Boolean = false,
+    val speakerDiarizationSensitivity: String = "balanced",
+) {
+    fun toJsonObject(): JsonObject = buildJsonObject {
+        put("liveSpeakerSegmentationModelPath", liveSpeakerSegmentationModelPath)
+        put("liveSpeakerEmbeddingModelPath", liveSpeakerEmbeddingModelPath)
+        put("liveSpeakerDiarizationEnabled", liveSpeakerDiarizationEnabled)
+        put("batchSpeakerSegmentationModelPath", batchSpeakerSegmentationModelPath)
+        put("batchSpeakerEmbeddingModelPath", batchSpeakerEmbeddingModelPath)
+        put("batchSpeakerDiarizationEnabled", batchSpeakerDiarizationEnabled)
+        put("speakerDiarizationSensitivity", speakerDiarizationSensitivity)
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JsonObject?): LocalModelsDeviceDto {
+            if (obj == null) return LocalModelsDeviceDto()
+            return LocalModelsDeviceDto(
+                liveSpeakerSegmentationModelPath = obj["liveSpeakerSegmentationModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                liveSpeakerEmbeddingModelPath = obj["liveSpeakerEmbeddingModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                liveSpeakerDiarizationEnabled = obj["liveSpeakerDiarizationEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                batchSpeakerSegmentationModelPath = obj["batchSpeakerSegmentationModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                batchSpeakerEmbeddingModelPath = obj["batchSpeakerEmbeddingModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                batchSpeakerDiarizationEnabled = obj["batchSpeakerDiarizationEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                speakerDiarizationSensitivity = obj["speakerDiarizationSensitivity"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() } ?: "balanced",
+            )
+        }
+    }
+}
+
 data class DeviceConfigDto(
     val general: GeneralDeviceDto = GeneralDeviceDto(),
     val network: NetworkDeviceDto = NetworkDeviceDto(),
     val transcription: TranscriptionDeviceDto = TranscriptionDeviceDto(),
     val engineSelections: EngineSelectionsDeviceDto = EngineSelectionsDeviceDto(),
+    val localModels: LocalModelsDeviceDto = LocalModelsDeviceDto(),
     val android: AndroidDeviceDto = AndroidDeviceDto(),
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
@@ -433,6 +470,7 @@ data class DeviceConfigDto(
         put("network", network.toJsonObject())
         put("transcription", transcription.toJsonObject())
         put("engineSelections", engineSelections.toJsonObject())
+        put("localModels", localModels.toJsonObject())
         put("android", android.toJsonObject())
     }
 
@@ -442,6 +480,7 @@ data class DeviceConfigDto(
             network = NetworkDeviceDto.fromJsonObject(obj["network"] as? JsonObject),
             transcription = TranscriptionDeviceDto.fromJsonObject(obj["transcription"] as? JsonObject),
             engineSelections = EngineSelectionsDeviceDto.fromJsonObject(obj["engineSelections"] as? JsonObject),
+            localModels = LocalModelsDeviceDto.fromJsonObject(obj["localModels"] as? JsonObject),
             android = AndroidDeviceDto.fromJsonObject(obj["android"] as? JsonObject),
         )
     }

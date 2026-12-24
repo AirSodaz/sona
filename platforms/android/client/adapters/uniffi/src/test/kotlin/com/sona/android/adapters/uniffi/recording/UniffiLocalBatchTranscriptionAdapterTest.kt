@@ -14,9 +14,12 @@ class UniffiLocalBatchTranscriptionAdapterTest {
     @Test
     fun `maps the complete local model configuration into the generated request`() = runTest {
         lateinit var captured: FfiLocalAsrBatchRequest
-        val adapter = UniffiLocalBatchTranscriptionAdapter { request ->
+        val adapter = UniffiLocalBatchTranscriptionAdapter(
+            appDataDir = "",
+            onSpeakerWarning = {},
+        ) { request ->
             captured = request
-            FfiLocalAsrBatchResult(emptyList())
+            FfiLocalAsrBatchResult(emptyList(), speakerWarning = null)
         }
 
         val result = adapter.transcribe(

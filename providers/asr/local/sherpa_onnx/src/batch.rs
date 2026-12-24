@@ -785,6 +785,22 @@ impl LocalBatchAsrAdapter {
         self.aligner_engines = aligner_engines;
         self
     }
+
+    /// Transcribes a batch plan in a single decode pass and degrades speaker
+    /// diarization errors into a sanitized warning instead of failing the job.
+    pub async fn transcribe_with_speaker_warning(
+        &self,
+        plan: BatchTranscribePlan,
+    ) -> Result<(Vec<TranscriptSegment>, Option<String>), AsrPortError> {
+        let job = BatchTranscriptionJob::from_plan(
+            plan,
+            &self.vad_engines,
+            &self.punctuation_engines,
+            &self.aligner_engines,
+        )?;
+        job.transcribe_with_speaker_warning(Arc::new(NoopBatchTranscriptionObserver))
+            .await
+    }
 }
 
 #[async_trait]
@@ -897,9 +913,25 @@ impl BatchTranscriptionJob {
         self,
         observer: Arc<dyn BatchTranscriptionObserver>,
     ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
+        let (segments, _) = self.transcribe_inner(observer, true).await?;
+        Ok(segments)
+    }
+
+    async fn transcribe_with_speaker_warning(
+        self,
+        observer: Arc<dyn BatchTranscriptionObserver>,
+    ) -> Result<(Vec<TranscriptSegment>, Option<String>), AsrPortError> {
+        self.transcribe_inner(observer, false).await
+    }
+
+    async fn transcribe_inner(
+        self,
+        observer: Arc<dyn BatchTranscriptionObserver>,
+        fail_on_speaker_error: bool,
+    ) -> Result<(Vec<TranscriptSegment>, Option<String>), AsrPortError> {
         if sona_core::history::is_network_url(&self.input_path.to_string_lossy()) {
             let stream_job: crate::stream_transcriber::StreamTranscriptionJob = self.into();
-            return stream_job.transcribe(observer).await;
+            return Ok((stream_job.transcribe(observer).await?, None));
         }
 
         let is_same_model = self
@@ -943,8 +975,14 @@ impl BatchTranscriptionJob {
         )
         .await?;
 
-        self.transcribe_with_recognizer(recognizer.recognizer, aligner, punctuation, observer)
-            .await
+        self.transcribe_with_recognizer(
+            recognizer.recognizer,
+            aligner,
+            punctuation,
+            observer,
+            fail_on_speaker_error,
+        )
+        .await
     }
 
     async fn transcribe_with_recognizer(
@@ -953,7 +991,8 @@ impl BatchTranscriptionJob {
         aligner: Option<Arc<dyn SegmentAlignerPort>>,
         punctuation: Option<Arc<dyn PunctuationModel>>,
         observer: Arc<dyn BatchTranscriptionObserver>,
-    ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
+        fail_on_speaker_error: bool,
+    ) -> Result<(Vec<TranscriptSegment>, Option<String>), AsrPortError> {
         let raw_samples = extract_and_resample_audio_with_options(
             &self.input_path,
             16000,
@@ -1028,11 +1067,23 @@ impl BatchTranscriptionJob {
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
-        let segments = crate::speaker_processing::annotate_segments_with_speakers(
-            &samples,
-            &segments,
-            self.speaker_processing.as_ref(),
-        )?;
+        let (segments, speaker_warning) =
+            match crate::speaker_processing::annotate_segments_with_speakers(
+                &samples,
+                &segments,
+                self.speaker_processing.as_ref(),
+            ) {
+                Ok(annotated) => (annotated, None),
+                Err(error) if !fail_on_speaker_error => {
+                    let message =
+                        sona_core::runtime::logging::sanitize_log_text(&error.to_string());
+                    log::warn!(
+                        "[LocalBatchASR] speaker diarization degraded gracefully: {message}"
+                    );
+                    (segments, Some(message))
+                }
+                Err(error) => return Err(error),
+            };
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
@@ -1053,7 +1104,7 @@ impl BatchTranscriptionJob {
             }
         }
         observer.on_progress(98.0);
-        Ok(segments)
+        Ok((segments, speaker_warning))
     }
 }
 

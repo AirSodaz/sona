@@ -6,7 +6,9 @@ import com.sona.android.application.recording.StreamingTranscriptionEvent
 import com.sona.android.application.recording.StreamingTranscriptionPort
 import com.sona.android.application.recording.StreamingTranscriptionRequest
 import com.sona.android.application.recording.StreamingTranscriptionSession
+import com.sona.android.application.speaker.SpeakerProfilePort
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -18,8 +20,14 @@ import uniffi.sona_uniffi_bind.FfiAsrTranscriptUpdateEvent
 
 class UniffiStreamingTranscriptionAdapter internal constructor(
     private val bindings: UniffiStreamingBindings,
+    private val speakerProfiles: SpeakerProfilePort? = null,
 ) : StreamingTranscriptionPort {
-    constructor() : this(GeneratedUniffiStreamingBindings)
+    constructor(
+        speakerProfiles: SpeakerProfilePort? = null,
+    ) : this(
+        bindings = GeneratedUniffiStreamingBindings,
+        speakerProfiles = speakerProfiles,
+    )
 
     override suspend fun open(
         request: StreamingTranscriptionRequest,
@@ -33,8 +41,20 @@ class UniffiStreamingTranscriptionAdapter internal constructor(
                 )
                 buildOnlineStreamingRequestJson(request, providerRequest)
             }
-            is StreamingEngineConfig.LocalSherpa ->
-                buildLocalStreamingRequestJson(request, engine)
+            is StreamingEngineConfig.LocalSherpa -> {
+                val profiles = if (request.speakerProcessing != null && speakerProfiles != null) {
+                    try {
+                        speakerProfiles.load()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+                buildLocalStreamingRequestJson(request, engine, profiles)
+            }
         }
         val events = Channel<StreamingTranscriptionEvent>(Channel.UNLIMITED)
         val observer = StreamingObserver(request.recordingId, events)

@@ -5,6 +5,9 @@ import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
 import com.sona.android.application.recording.TranscriptSegment
+import com.sona.android.application.speaker.SpeakerProfilePort
+import com.sona.android.application.speaker.SpeakerProfileRecord
+import com.sona.android.application.speaker.SpeakerProfileSample
 import com.sona.android.application.vocabulary.DictionaryScopeTarget
 import com.sona.android.application.vocabulary.DictionaryTermInput
 import com.sona.android.application.vocabulary.DictionaryTermTarget
@@ -94,6 +97,49 @@ class VocabularySettingsViewModelTest {
             assertEquals("ja", settings.translationLanguage)
             assertEquals("tpl-1", settings.summaryTemplateId)
             assertFalse(settings.summaryEnabled)
+        }
+
+    @Test
+    fun `importSpeakerSample deletes orphaned sample file when profile disappears`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val deleted = mutableListOf<Pair<String, String>>()
+            val speakerPort = object : SpeakerProfilePort {
+                private val state = MutableStateFlow<List<SpeakerProfileRecord>>(emptyList())
+                override val profiles: Flow<List<SpeakerProfileRecord>> = state
+                override suspend fun load(): List<SpeakerProfileRecord> = state.value
+                override suspend fun save(profiles: List<SpeakerProfileRecord>) {
+                    state.value = profiles
+                }
+                override suspend fun importSample(
+                    profileId: String,
+                    sourceLocator: String,
+                    sourceName: String?,
+                ): SpeakerProfileSample = SpeakerProfileSample("s1", "/tmp/s1.wav", "clip.wav", 6.0f)
+
+                override suspend fun enrollSampleFromRecording(
+                    profileId: String,
+                    sourceAudioPath: String,
+                    startSeconds: Double,
+                    endSeconds: Double,
+                    sourceName: String?,
+                ): SpeakerProfileSample = error("unused")
+
+                override suspend fun deleteSampleFile(profileId: String, sampleId: String) {
+                    deleted += profileId to sampleId
+                }
+            }
+            val vm = VocabularySettingsViewModel(
+                FakeVocabularyConfigPort(),
+                parseDispatcher = mainDispatcherRule.dispatcher,
+                speakerProfiles = speakerPort,
+            )
+            advanceUntilIdle()
+
+            vm.importSpeakerSample("deleted-profile", "content://audio/1", "clip.wav")
+            advanceUntilIdle()
+
+            assertEquals(listOf("deleted-profile" to "s1"), deleted)
+            assertTrue(vm.state.value.errorMessage != null)
         }
 }
 

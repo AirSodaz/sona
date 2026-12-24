@@ -54,6 +54,7 @@ import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.recording.AudioTranscriptionOptions
 import com.sona.android.application.recording.LanguageMode
 import com.sona.android.application.recording.RetranscriptionModelOption
+import com.sona.android.application.recording.SpeakerDiarizationUnavailableReason
 import com.sona.android.application.recording.coerceRetranscriptionLanguage
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -64,6 +65,7 @@ internal fun RetranscriptionSheet(
     onConfigureRecognition: () -> Unit,
     onConfirmRetranscription: (AudioImportEngine?, AudioTranscriptionOptions) -> Unit,
     onDismissRetranscription: () -> Unit,
+    onConfigureLocalSpeakerModels: () -> Unit = onConfigureRecognition,
 ) {
     val request = state.retranscriptionRequest?.takeIf { it.detailId == detailId } ?: return
     val plan = request.plan
@@ -291,7 +293,7 @@ internal fun RetranscriptionSheet(
                     }
                 }
 
-                if (selectedModel != null && (selectedModel.supportsItn || selectedModel.supportsSpeakerDiarization)) {
+                if (selectedModel != null && (selectedModel.supportsItn || selectedModel.supportsSpeakerDiarization || selectedModel.speakerDiarizationUnavailableReason != null)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier
@@ -344,6 +346,33 @@ internal fun RetranscriptionSheet(
                                         },
                                     )
                                 }
+                            } else if (selectedModel.speakerDiarizationUnavailableReason == SpeakerDiarizationUnavailableReason.LOCAL_MODELS_MISSING) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.retranscribe_local_speaker_models_missing),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            onDismissRetranscription()
+                                            onConfigureLocalSpeakerModels()
+                                        },
+                                    ) {
+                                        Text(stringResource(R.string.retranscribe_open_settings))
+                                    }
+                                }
+                            } else if (selectedModel.speakerDiarizationUnavailableReason == SpeakerDiarizationUnavailableReason.STATUS_UNAVAILABLE) {
+                                Text(
+                                    text = stringResource(R.string.retranscribe_local_speaker_status_unavailable),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }

@@ -4,6 +4,7 @@ import com.sona.android.app.feature.settings.ModelDownloadNotificationPort
 import com.sona.android.app.feature.settings.ModelDownloadNotificationStage
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
+import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
 import com.sona.android.application.recording.LocalAsrDownloadCancelHandle
 import com.sona.android.application.recording.LocalAsrDownloadErrorKind
 import com.sona.android.application.recording.LocalAsrDownloadException
@@ -11,6 +12,10 @@ import com.sona.android.application.recording.LocalAsrDownloadProgress
 import com.sona.android.application.recording.LocalAsrDownloadProgressListener
 import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.recording.RecognitionSettingsPort
+import com.sona.android.application.settings.GeneralSettings
+import com.sona.android.application.settings.GeneralSettingsPort
+import com.sona.android.application.speaker.SpeakerModelKind
+import com.sona.android.application.speaker.SpeakerModelStoragePort
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -93,6 +98,9 @@ class ModelDownloadCoordinator(
     private val notificationPort: ModelDownloadNotificationPort? = null,
     private val serviceController: ModelDownloadServiceController = NoOpModelDownloadServiceController,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val speakerModelStorage: SpeakerModelStoragePort? = null,
+    private val generalSettings: GeneralSettingsPort? = null,
+    private val deviceCapabilities: LocalAsrDeviceCapabilitiesPort? = null,
 ) {
     private val lock = Mutex()
     private val pendingQueue = ArrayDeque<LocalAsrCatalogModel>()
@@ -178,7 +186,10 @@ class ModelDownloadCoordinator(
         scope.launch {
             val isActive = lock.withLock { activeModel?.id == modelId }
             if (isActive) return@launch
-            runCatching { settingsPort.discardInterruptedDownload(modelId) }
+            val discarded = runCatching { settingsPort.discardInterruptedDownload(modelId) }.getOrDefault(false)
+            if (!discarded && speakerModelStorage != null) {
+                runCatching { speakerModelStorage.discardInterruptedDownload(modelId) }
+            }
             mutableState.update { current ->
                 current.copy(
                     pausedByModelId = current.pausedByModelId - modelId,
@@ -195,11 +206,22 @@ class ModelDownloadCoordinator(
         }
     }
 
-    fun refreshInterruptedDownloads(modelIds: List<String>) {
-        if (modelIds.isEmpty()) return
+    fun refreshInterruptedDownloads(modelIds: List<String>, speakerModelIds: List<String> = emptyList()) {
+        if (modelIds.isEmpty() && speakerModelIds.isEmpty()) return
         scope.launch {
-            val inspected = runCatching { settingsPort.inspectInterruptedDownloads(modelIds) }
-                .getOrDefault(emptyMap())
+            val inspectedAsr = if (modelIds.isNotEmpty()) {
+                runCatching { settingsPort.inspectInterruptedDownloads(modelIds) }
+                    .getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+            val inspectedSpeaker = if (speakerModelIds.isNotEmpty() && speakerModelStorage != null) {
+                runCatching { speakerModelStorage.inspectInterruptedDownloads(speakerModelIds) }
+                    .getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+            val inspected = inspectedAsr + inspectedSpeaker
             val activeId = lock.withLock { activeModel?.id }
             mutableState.update { current ->
                 val filtered = if (activeId != null) inspected - activeId else inspected
@@ -225,7 +247,12 @@ class ModelDownloadCoordinator(
             serviceController.stopIfIdle()
             return
         }
-        val cancelHandle = settingsPort.createDownloadCancelHandle()
+        val isSpeakerModel = SpeakerModelKind.fromModelType(next.modelType) != null
+        val cancelHandle = if (isSpeakerModel && speakerModelStorage != null) {
+            speakerModelStorage.createDownloadCancelHandle()
+        } else {
+            settingsPort.createDownloadCancelHandle()
+        }
         activeModel = next
         activeCancelHandle = cancelHandle
         pausingModelId = null
@@ -268,30 +295,56 @@ class ModelDownloadCoordinator(
         var outcomePaused = false
         var failure: ModelDownloadFailure? = null
 
+        val isSpeakerModel = SpeakerModelKind.fromModelType(model.modelType) != null
         try {
-            settingsPort.downloadLocalModel(
-                model = model,
-                cancelHandle = cancelHandle,
-                progress = LocalAsrDownloadProgressListener { progress ->
-                    val componentKind = classifyComponent(progress)
-                    val metrics = estimator.sample(progress)
-                    mutableState.update { current ->
-                        if (current.activeTask?.modelId != model.id) {
-                            current
-                        } else {
-                            current.copy(
-                                activeTask = current.activeTask.copy(
-                                    progress = progress,
-                                    speedBytesPerSec = metrics.speedBytesPerSec,
-                                    etaSeconds = metrics.etaSeconds,
-                                    componentKind = componentKind,
-                                ),
-                            )
-                        }
+            val progressListener = LocalAsrDownloadProgressListener { progress ->
+                val componentKind = classifyComponent(progress)
+                val metrics = estimator.sample(progress)
+                mutableState.update { current ->
+                    if (current.activeTask?.modelId != model.id) {
+                        current
+                    } else {
+                        current.copy(
+                            activeTask = current.activeTask.copy(
+                                progress = progress,
+                                speedBytesPerSec = metrics.speedBytesPerSec,
+                                etaSeconds = metrics.etaSeconds,
+                                componentKind = componentKind,
+                            ),
+                        )
                     }
-                    notificationPort?.update(model, progress, ModelDownloadNotificationStage.PROGRESS)
-                },
-            )
+                }
+                notificationPort?.update(model, progress, ModelDownloadNotificationStage.PROGRESS)
+            }
+            if (isSpeakerModel && speakerModelStorage != null) {
+                deviceCapabilities?.detect()?.let { capabilities ->
+                    if (!capabilities.supported) {
+                        throw LocalAsrDownloadException(
+                            kind = LocalAsrDownloadErrorKind.DEVICE_UNSUPPORTED,
+                            message = "This device does not support local recognition.",
+                        )
+                    }
+                    if (!hasSpeakerDownloadStorage(capabilities.availableStorageBytes, model.estimatedSizeBytes)) {
+                        throw LocalAsrDownloadException(
+                            kind = LocalAsrDownloadErrorKind.INSUFFICIENT_STORAGE,
+                            message = "Not enough storage for this model.",
+                        )
+                    }
+                }
+                val mirrorPreferences = (generalSettings?.load() ?: GeneralSettings()).mirrorPreferences
+                speakerModelStorage.downloadModel(
+                    modelId = model.id,
+                    mirrorPreferences = mirrorPreferences,
+                    cancelHandle = cancelHandle,
+                    progress = progressListener,
+                )
+            } else {
+                settingsPort.downloadLocalModel(
+                    model = model,
+                    cancelHandle = cancelHandle,
+                    progress = progressListener,
+                )
+            }
             notificationPort?.update(model, null, ModelDownloadNotificationStage.COMPLETED)
         } catch (error: CancellationException) {
             outcomePaused = true
@@ -326,7 +379,13 @@ class ModelDownloadCoordinator(
             }
         } finally {
             val interruptedInfo = if (outcomePaused || failure != null) {
-                runCatching { settingsPort.inspectInterruptedDownloads(listOf(model.id))[model.id] }
+                runCatching {
+                    if (isSpeakerModel && speakerModelStorage != null) {
+                        speakerModelStorage.inspectInterruptedDownloads(listOf(model.id))[model.id]
+                    } else {
+                        settingsPort.inspectInterruptedDownloads(listOf(model.id))[model.id]
+                    }
+                }
                     .getOrNull()
                     ?: if (outcomePaused) {
                         val lastProgress = mutableState.value.activeTask
@@ -477,4 +536,13 @@ private fun classifyGenericException(error: Throwable): LocalAsrDownloadErrorKin
             LocalAsrDownloadErrorKind.NETWORK
         else -> LocalAsrDownloadErrorKind.UNKNOWN
     }
+}
+
+private const val SPEAKER_MODEL_STORAGE_MARGIN_BYTES = 128L * 1024L * 1024L
+
+private fun hasSpeakerDownloadStorage(availableBytes: Long, estimatedSizeBytes: Long): Boolean {
+    if (estimatedSizeBytes <= 0) return true
+    if (estimatedSizeBytes > (Long.MAX_VALUE - SPEAKER_MODEL_STORAGE_MARGIN_BYTES) / 2) return false
+    val requiredBytes = estimatedSizeBytes * 2 + SPEAKER_MODEL_STORAGE_MARGIN_BYTES
+    return availableBytes >= requiredBytes
 }

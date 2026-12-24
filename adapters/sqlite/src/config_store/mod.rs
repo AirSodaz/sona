@@ -457,20 +457,30 @@ pub(crate) fn record_library_sync(
         )?;
     }
 
+    record_speaker_profiles_sync(
+        tx,
+        &previous.speaker_profiles,
+        &current.speaker_profiles,
+        now_ms,
+        prev_scope,
+    )
+}
+
+fn record_speaker_profiles_sync(
+    tx: &Transaction<'_>,
+    previous: &[sona_core::config::SpeakerProfileRecord],
+    current: &[sona_core::config::SpeakerProfileRecord],
+    now_ms: u64,
+    prev_scope: Option<&SyncScopeConfig>,
+) -> Result<(), DatabaseError> {
     record_removed_ids(
         tx,
         SyncEntityKind::SpeakerProfile,
-        previous
-            .speaker_profiles
-            .iter()
-            .map(|record| record.id.as_str()),
-        current
-            .speaker_profiles
-            .iter()
-            .map(|record| record.id.as_str()),
+        previous.iter().map(|record| record.id.as_str()),
+        current.iter().map(|record| record.id.as_str()),
         now_ms,
     )?;
-    for (sort_order, record) in current.speaker_profiles.iter().enumerate() {
+    for (sort_order, record) in current.iter().enumerate() {
         record_fields(
             tx,
             SyncEntityKind::SpeakerProfile,
@@ -727,6 +737,48 @@ where
 
     fn service(&self) -> AppConfigRepositoryService<'_> {
         AppConfigRepositoryService::new(&self.store, self.clock.as_ref())
+    }
+}
+
+impl<D> SqliteConfigStore<D>
+where
+    D: DatabasePort,
+{
+    pub fn replace_speaker_profiles(
+        &self,
+        profiles: &[sona_core::config::SpeakerProfileRecord],
+        updated_at: i64,
+    ) -> Result<Vec<String>, ConfigError> {
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_rw_transaction(|tx| {
+                let previous = library::load_speaker_profiles_in_tx(tx)?;
+                let previous_ids = previous.iter().map(|record| record.id.clone()).collect();
+                library::replace_speaker_profiles(tx, profiles, updated_at)?;
+                record_speaker_profiles_sync(
+                    tx,
+                    &previous,
+                    profiles,
+                    updated_at.max(0) as u64,
+                    None,
+                )?;
+                Ok(previous_ids)
+            })
+            .map_err(|error| ConfigError::Repository(error.to_string()))
+    }
+
+    pub fn load_speaker_profiles(
+        &self,
+    ) -> Result<Vec<sona_core::config::SpeakerProfileRecord>, ConfigError> {
+        self.get_db()
+            .map_err(|error| ConfigError::Repository(error.to_string()))?
+            .with_connection(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                let profiles = library::load_speaker_profiles_in_tx(&tx)?;
+                tx.commit()?;
+                Ok(profiles)
+            })
+            .map_err(|error| ConfigError::Repository(error.to_string()))
     }
 }
 

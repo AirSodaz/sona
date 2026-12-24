@@ -70,6 +70,11 @@ import com.sona.android.application.recording.RecognitionSettingsPort
 import com.sona.android.application.recording.RecordingProject
 import com.sona.android.application.recording.RetranscriptionModelOption
 import com.sona.android.application.recording.buildRetranscriptionModelOptions
+import com.sona.android.application.speaker.SpeakerModelStoragePort
+import com.sona.android.application.speaker.SpeakerProfilePort
+import com.sona.android.application.speaker.SpeakerProfileRecord
+import com.sona.android.application.speaker.SpeakerSettingsPort
+import com.sona.android.application.speaker.isLocalBatchSpeakerReady
 import com.sona.android.application.recording.RetranscriptionPlan
 import com.sona.android.application.recording.RetranscriptionResult
 import com.sona.android.application.recording.ScheduleAudioImport
@@ -90,6 +95,7 @@ import com.sona.android.application.vocabulary.findTranslationLanguage
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,6 +113,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private const val SEARCH_DEBOUNCE_MS = 220L
 
@@ -267,6 +274,9 @@ class LibraryViewModel(
     private val onlineAsrCatalog: OnlineAsrCatalogPort? = null,
     private val onlineAsrConfig: OnlineAsrConfigPort? = null,
     private val localModelCatalog: LocalAsrModelCatalogPort? = null,
+    private val speakerSettings: SpeakerSettingsPort? = null,
+    private val speakerModels: SpeakerModelStoragePort? = null,
+    private val speakerProfiles: SpeakerProfilePort? = null,
 ) : ViewModel() {
     private val libraryExport = LibraryExport(library, exporter, files)
     private val mutableState = MutableStateFlow(LibraryUiState())
@@ -545,6 +555,25 @@ class LibraryViewModel(
                     } catch (_: Exception) {
                         emptyList()
                     }.associateBy { it.id }
+                    var localSpeakerStatusUnavailable = false
+                    val speakerConfig = try {
+                        speakerSettings?.load()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        localSpeakerStatusUnavailable = true
+                        null
+                    }
+                    val installedSpeakers = try {
+                        speakerModels?.listInstalledModels().orEmpty()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        localSpeakerStatusUnavailable = true
+                        emptyList()
+                    }
+                    val localSpeakerReady = speakerConfig != null &&
+                        isLocalBatchSpeakerReady(speakerConfig, installedSpeakers)
                     buildRetranscriptionModelOptions(
                         settings = settings,
                         credentials = credentials,
@@ -554,6 +583,9 @@ class LibraryViewModel(
                             catalogModels[modelId]?.let { it.languages to it.languageMode }
                                 ?: (emptyList<String>() to LanguageMode.AUTO)
                         },
+                        localSpeakerReady = localSpeakerReady,
+                        defaultLocalSpeakerEnabled = localSpeakerReady && (speakerConfig?.batchEnabled == true),
+                        localSpeakerStatusUnavailable = localSpeakerStatusUnavailable,
                     )
                 } else {
                     emptyList()
@@ -620,6 +652,94 @@ class LibraryViewModel(
                     result.queued == 0 && it.detail === current.detail -> it.copy(operationError = true)
                     else -> it
                 }
+            }
+        }
+    }
+
+    fun dismissSpeakerEnrollmentError() = mutableState.update { state ->
+        state.copy(speakerReview = state.speakerReview?.copy(enrollmentError = false))
+    }
+
+    fun enrollSpeakerSampleFromSegment(
+        segment: TranscriptSegment,
+        existingProfileId: String?,
+        newProfileName: String?,
+    ) {
+        val port = speakerProfiles ?: return
+        val media = mediaSources ?: return
+        val ready = state.value.detail as? LibraryDetailUiState.Ready ?: return
+        if (segment.endSeconds <= segment.startSeconds) return
+        if (mutableState.value.operationInProgress) return
+        mutableState.update { state ->
+            state.copy(
+                operationInProgress = true,
+                speakerReview = state.speakerReview?.copy(enrollmentError = false),
+            )
+        }
+        viewModelScope.launch {
+            var enrolledProfileId: String? = null
+            var enrolledSampleId: String? = null
+            try {
+                val audioPath = media.resolve(ready.historyId)?.nativePath
+                    ?: throw IllegalStateException("No retained audio available")
+                val targetProfile = if (!existingProfileId.isNullOrBlank()) {
+                    port.load().firstOrNull { it.id == existingProfileId }
+                        ?: throw IllegalStateException("Speaker profile not found")
+                } else {
+                    val trimmedName = newProfileName?.trim().orEmpty()
+                    if (trimmedName.isEmpty()) throw IllegalArgumentException("Profile name required")
+                    SpeakerProfileRecord(
+                        id = UUID.randomUUID().toString(),
+                        name = trimmedName,
+                        enabled = true,
+                        scope = "global",
+                    )
+                }
+                val sample = port.enrollSampleFromRecording(
+                    profileId = targetProfile.id,
+                    sourceAudioPath = audioPath,
+                    startSeconds = segment.startSeconds,
+                    endSeconds = segment.endSeconds,
+                    sourceName = segment.text.take(40).ifBlank { null },
+                )
+                enrolledProfileId = targetProfile.id
+                enrolledSampleId = sample.id
+                port.update { currentProfiles ->
+                    if (currentProfiles.any { it.id == targetProfile.id }) {
+                        currentProfiles.map { profile ->
+                            if (profile.id == targetProfile.id) {
+                                profile.copy(samples = profile.samples + sample)
+                            } else {
+                                profile
+                            }
+                        }
+                    } else if (existingProfileId.isNullOrBlank()) {
+                        currentProfiles + targetProfile.copy(samples = listOf(sample))
+                    } else {
+                        throw IllegalStateException("Speaker profile no longer exists")
+                    }
+                }
+                enrolledProfileId = null
+                enrolledSampleId = null
+                state.value.speakerReview?.let { loadSpeakerReview(it) }
+            } catch (error: CancellationException) {
+                if (enrolledProfileId != null && enrolledSampleId != null) {
+                    withContext(NonCancellable) {
+                        runCatching { port.deleteSampleFile(enrolledProfileId, enrolledSampleId) }
+                    }
+                }
+                throw error
+            } catch (_: Exception) {
+                if (enrolledProfileId != null && enrolledSampleId != null) {
+                    withContext(NonCancellable) {
+                        runCatching { port.deleteSampleFile(enrolledProfileId, enrolledSampleId) }
+                    }
+                }
+                mutableState.update { state ->
+                    state.copy(speakerReview = state.speakerReview?.copy(enrollmentError = true))
+                }
+            } finally {
+                mutableState.update { it.copy(operationInProgress = false) }
             }
         }
     }
@@ -1992,6 +2112,9 @@ class LibraryViewModel(
             onlineAsrCatalog: OnlineAsrCatalogPort? = null,
             onlineAsrConfig: OnlineAsrConfigPort? = null,
             localModelCatalog: LocalAsrModelCatalogPort? = null,
+            speakerSettings: SpeakerSettingsPort? = null,
+            speakerModels: SpeakerModelStoragePort? = null,
+            speakerProfiles: SpeakerProfilePort? = null,
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -2019,6 +2142,9 @@ class LibraryViewModel(
                         onlineAsrCatalog,
                         onlineAsrConfig,
                         localModelCatalog,
+                        speakerSettings,
+                        speakerModels,
+                        speakerProfiles,
                     ) as T
                 }
             }

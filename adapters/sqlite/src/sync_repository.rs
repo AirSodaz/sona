@@ -3952,6 +3952,11 @@ fn apply_domain_field(
             apply_vocabulary_rule_field(transaction, entity_id, field, value)
         }
         SyncEntityKind::SpeakerProfile => {
+            if !is_safe_speaker_profile_id(entity_id) {
+                return Err(DatabaseError::Internal(
+                    "Sync speaker profile id is invalid.".to_string(),
+                ));
+            }
             apply_simple_record_field(
                 transaction,
                 "speaker_profiles",
@@ -4348,6 +4353,14 @@ fn portable_setting_entity_key(entity_id: &str) -> Option<&str> {
 fn retired_setting_entity_key(entity_id: &str) -> Option<&str> {
     let setting_key = entity_id.strip_prefix("app-config::")?;
     retired_setting_key(setting_key).then_some(setting_key)
+}
+
+fn is_safe_speaker_profile_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn apply_simple_record_field(

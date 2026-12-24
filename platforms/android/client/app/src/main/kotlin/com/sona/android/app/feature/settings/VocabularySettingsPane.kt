@@ -134,6 +134,35 @@ internal fun VocabularySettingsPane(
                 SettingsErrorBanner(message = message, onDismiss = actions.onDismissError)
             }
 
+            LiquidSegmentedControl(
+                items = VocabularySubTab.entries,
+                selectedItem = state.activeSubTab,
+                onItemSelected = actions.onSelectSubTab,
+                labelProvider = { tab ->
+                    stringResource(
+                        if (tab == VocabularySubTab.SPEAKERS) {
+                            R.string.speaker_profiles_heading
+                        } else {
+                            R.string.vocabulary_dictionary_header
+                        },
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (state.activeSubTab == VocabularySubTab.SPEAKERS) {
+                SpeakerProfilesSection(
+                    profiles = state.speakerProfiles,
+                    projects = state.projects,
+                    busy = state.saving,
+                    onCreateProfile = actions.onCreateSpeakerProfile,
+                    onToggleProfileEnabled = actions.onToggleSpeakerProfileEnabled,
+                    onUpdateProfileScope = actions.onUpdateSpeakerProfileScope,
+                    onDeleteProfile = actions.onDeleteSpeakerProfile,
+                    onImportSample = actions.onImportSpeakerSample,
+                    onDeleteSample = actions.onDeleteSpeakerSample,
+                )
+            } else {
             // Section 1: Unified Dictionary
             Column(modifier = Modifier.fillMaxWidth()) {
                 SettingsCategoryHeader(title = stringResource(R.string.vocabulary_dictionary_header))
@@ -294,6 +323,7 @@ internal fun VocabularySettingsPane(
                         enabled = settings.summaryEnabled,
                     )
                 }
+            }
             }
         }
     }

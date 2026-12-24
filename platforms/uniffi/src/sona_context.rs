@@ -987,6 +987,66 @@ impl SonaContext {
         speaker_bridge::apply_speaker_change_v1(self.source(), project_id, segments, change)
     }
 
+    pub async fn list_speaker_profiles_v1(
+        &self,
+    ) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileV1>> {
+        speaker_bridge::list_speaker_profiles_v1(self.source()).await
+    }
+
+    pub async fn save_speaker_profiles_v1(
+        &self,
+        profiles: Vec<FfiSpeakerProfileV1>,
+    ) -> SonaCoreBindingResult<()> {
+        speaker_bridge::save_speaker_profiles_v1(self.app_data_dir(), profiles).await
+    }
+
+    pub async fn import_speaker_profile_sample_v1(
+        &self,
+        profile_id: String,
+        source_path: String,
+        source_name: Option<String>,
+    ) -> SonaCoreBindingResult<FfiSpeakerProfileSampleV1> {
+        speaker_bridge::import_speaker_profile_sample_v1(
+            self.app_data_dir(),
+            profile_id,
+            source_path,
+            source_name,
+        )
+        .await
+    }
+
+    pub async fn enroll_speaker_profile_sample_from_audio_v1(
+        &self,
+        profile_id: String,
+        source_audio_path: String,
+        start_seconds: f64,
+        end_seconds: f64,
+        source_name: Option<String>,
+    ) -> SonaCoreBindingResult<FfiSpeakerProfileSampleV1> {
+        speaker_bridge::enroll_speaker_profile_sample_from_audio_v1(
+            self.app_data_dir(),
+            profile_id,
+            source_audio_path,
+            start_seconds,
+            end_seconds,
+            source_name,
+        )
+        .await
+    }
+
+    pub async fn delete_speaker_profile_sample_file_v1(
+        &self,
+        profile_id: String,
+        sample_id: String,
+    ) -> SonaCoreBindingResult<()> {
+        speaker_bridge::delete_speaker_profile_sample_file_v1(
+            self.app_data_dir(),
+            profile_id,
+            sample_id,
+        )
+        .await
+    }
+
     pub async fn commit_history_transcript_edit_v1(
         &self,
         request: FfiHistoryCommitTranscriptEditRequestV1,

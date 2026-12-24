@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rusqlite::Transaction;
 use sona_core::config::{
     AppConfigLibrary, HotwordRuleRecord, HotwordSetRecord, PolishKeywordSetRecord,
@@ -390,6 +392,30 @@ fn load_hotword_rules(
         .map_err(DatabaseError::QueryError)
 }
 
+pub(crate) fn load_speaker_profiles_in_tx(
+    tx: &Transaction<'_>,
+) -> Result<Vec<SpeakerProfileRecord>, DatabaseError> {
+    load_speaker_profiles(tx)
+}
+
+pub(crate) fn replace_speaker_profiles(
+    tx: &Transaction<'_>,
+    profiles: &[SpeakerProfileRecord],
+    updated_at: i64,
+) -> Result<(), DatabaseError> {
+    let existing_created_at = {
+        let mut statement = tx.prepare_cached("SELECT id, created_at FROM speaker_profiles")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(DatabaseError::QueryError)?
+    };
+    tx.execute("DELETE FROM speaker_profile_samples", [])?;
+    tx.execute("DELETE FROM speaker_profiles", [])?;
+    save_speaker_profiles_with_created_at(tx, profiles, updated_at, Some(&existing_created_at))
+}
+
 fn load_speaker_profiles(tx: &Transaction<'_>) -> Result<Vec<SpeakerProfileRecord>, DatabaseError> {
     let mut statement = tx.prepare_cached(
         "SELECT id, name, enabled, scope, project_ids
@@ -453,6 +479,15 @@ fn save_speaker_profiles(
     profiles: &[SpeakerProfileRecord],
     updated_at: i64,
 ) -> Result<(), DatabaseError> {
+    save_speaker_profiles_with_created_at(tx, profiles, updated_at, None)
+}
+
+fn save_speaker_profiles_with_created_at(
+    tx: &Transaction<'_>,
+    profiles: &[SpeakerProfileRecord],
+    updated_at: i64,
+    existing_created_at: Option<&HashMap<String, i64>>,
+) -> Result<(), DatabaseError> {
     let mut profile_statement = tx.prepare_cached(
         "INSERT INTO speaker_profiles (
             id, name, enabled, scope, project_ids, sort_order, created_at, updated_at
@@ -466,6 +501,9 @@ fn save_speaker_profiles(
     for (sort_order, profile) in profiles.iter().enumerate() {
         let project_ids_json =
             serde_json::to_string(&profile.project_ids).unwrap_or_else(|_| "[]".to_string());
+        let created_at = existing_created_at
+            .and_then(|map| map.get(&profile.id).copied())
+            .unwrap_or(updated_at);
         profile_statement.execute(rusqlite::params![
             profile.id,
             profile.name,
@@ -473,7 +511,7 @@ fn save_speaker_profiles(
             profile.scope,
             project_ids_json,
             sort_order as i64,
-            updated_at,
+            created_at,
             updated_at,
         ])?;
         for (sample_order, sample) in profile.samples.iter().enumerate() {

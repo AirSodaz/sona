@@ -874,9 +874,10 @@ impl PresetModel {
 
     /// Pure completeness rule for a resolved install path.
     ///
-    /// Callers supply filesystem facts so Core stays free of I/O. Archive presets
-    /// are complete when any install path exists; non-archive presets require a
-    /// non-empty regular file.
+    /// Callers supply filesystem facts so Core stays free of I/O. Archive and
+    /// multi-file directory presets are complete when any install path exists;
+    /// single-file presets (including presets without an explicit `filename`
+    /// that download to `models_dir/<id>`) require a non-empty regular file.
     pub fn install_path_is_complete(
         &self,
         path_exists: bool,
@@ -886,7 +887,7 @@ impl PresetModel {
         if !path_exists {
             return false;
         }
-        if self.is_archive() || self.filename.is_none() {
+        if self.is_archive() || (self.is_multi_file() && self.filename.is_none()) {
             return true;
         }
         is_file && file_len > 0
