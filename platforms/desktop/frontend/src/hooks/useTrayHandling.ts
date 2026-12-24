@@ -24,6 +24,8 @@ export function useTrayHandling(
 ) {
   const { t, i18n } = useTranslation();
   const isCaptionMode = useTranscriptRuntimeStore((state) => state.isCaptionMode);
+  const updateStatus = useAppUpdaterStore((state) => state.status);
+  const updateVersion = useAppUpdaterStore((state) => state.updateInfo?.version ?? null);
 
   const callbacksRef = useRef({ setIsSettingsOpen, setSettingsInitialTab });
   callbacksRef.current = { setIsSettingsOpen, setSettingsInitialTab };
@@ -34,10 +36,17 @@ export function useTrayHandling(
   useEffect(() => {
     if (!i18n.language) return;
     const seq = ++trayUpdateSeqRef.current;
+    const updatesText =
+      updateStatus === 'downloaded' && updateVersion
+        ? t('tray.restart_to_update', {
+            version: updateVersion,
+            defaultValue: `Restart to update (v${updateVersion})`,
+          })
+        : t('tray.check_updates');
     const request = {
       showText: t('tray.show'),
       settingsText: t('tray.settings'),
-      updatesText: t('tray.check_updates'),
+      updatesText,
       quitText: t('tray.quit'),
       captionText: t('tray.live_caption'),
       captionChecked: isCaptionMode,
@@ -58,7 +67,7 @@ export function useTrayHandling(
       .catch((err) => {
         logger.warn('Failed to update tray menu language:', err);
       });
-  }, [i18n.language, t, isCaptionMode]);
+  }, [i18n.language, t, isCaptionMode, updateStatus, updateVersion]);
 
   useEffect(() => {
     let isMounted = true;
@@ -84,9 +93,14 @@ export function useTrayHandling(
 
         const unlistenCheckUpdates = await listen(TauriEvent.tray.checkUpdates, () => {
           if (!isMounted) return;
+          const updater = useAppUpdaterStore.getState();
+          if (updater.status === 'downloaded') {
+            void updater.relaunchToUpdate();
+            return;
+          }
           callbacksRef.current.setSettingsInitialTab('about');
           callbacksRef.current.setIsSettingsOpen(true);
-          void useAppUpdaterStore.getState().checkUpdate(true);
+          void updater.checkUpdate(true);
         });
         if (isMounted) unlistenFunctions.push(unlistenCheckUpdates);
         else unlistenCheckUpdates();

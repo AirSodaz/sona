@@ -54,6 +54,114 @@ pub fn decode_signature(sig_str: &str) -> Result<minisign_verify::Signature, Dow
     ))
 }
 
+pub const PENDING_UPDATE_METADATA_FILE: &str = "metadata.json";
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUpdateMetadata {
+    pub version: String,
+    pub package_file: String,
+    pub signature: String,
+    #[serde(default)]
+    pub pub_date: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub last_apply_error: Option<String>,
+    pub raw_json: serde_json::Value,
+}
+
+pub fn sanitize_version_for_filename(version: &str) -> String {
+    let sanitized: String = version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        "update".to_string()
+    } else {
+        sanitized
+    }
+}
+
+pub fn pending_update_metadata_path(dir: &Path) -> PathBuf {
+    dir.join(PENDING_UPDATE_METADATA_FILE)
+}
+
+pub fn cleanup_pending_updates_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let res = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(err) = res {
+            log::warn!(
+                "[Updater] Failed to remove stale staged file {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+pub fn read_pending_update_metadata(dir: &Path) -> Option<PendingUpdateMetadata> {
+    let raw = std::fs::read_to_string(pending_update_metadata_path(dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn write_pending_update_metadata(
+    dir: &Path,
+    metadata: &PendingUpdateMetadata,
+) -> Result<PathBuf, DownloadError> {
+    std::fs::create_dir_all(dir).map_err(DownloadError::Io)?;
+    let target = pending_update_metadata_path(dir);
+    let tmp = dir.join(format!("{PENDING_UPDATE_METADATA_FILE}.tmp"));
+    let json = serde_json::to_vec_pretty(metadata)
+        .map_err(|e| DownloadError::Validation(format!("Failed to serialize metadata: {e}")))?;
+
+    if let Err(err) = std::fs::write(&tmp, json) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(DownloadError::Io(err));
+    }
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(DownloadError::Io(err));
+    }
+    Ok(target)
+}
+
+pub fn record_pending_update_error(dir: &Path, error: String) {
+    let Some(mut metadata) = read_pending_update_metadata(dir) else {
+        return;
+    };
+    metadata.last_apply_error = Some(error);
+    if let Err(err) = write_pending_update_metadata(dir, &metadata) {
+        log::warn!("[Updater] Failed to persist pending update error: {err}");
+    }
+}
+
+pub fn verify_update_package_file(
+    path: &Path,
+    expected_signature: &str,
+    updater_pubkey: Option<&str>,
+) -> Result<(), DownloadError> {
+    let data = std::fs::read(path).map_err(DownloadError::Io)?;
+    verify_update_signature(
+        &data,
+        expected_signature,
+        updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY),
+    )
+}
+
 pub fn verify_update_signature(
     data: &[u8],
     signature_str: &str,
@@ -203,6 +311,32 @@ pub async fn download_update_package_with_preferences(
     cancel_notify: Arc<Notify>,
     on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
 ) -> Result<(), DownloadError> {
+    download_update_package_with_callbacks(
+        client,
+        asset_url,
+        target_file,
+        expected_signature,
+        updater_pubkey,
+        mirror_prefs,
+        cancel_notify,
+        on_progress,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_update_package_with_callbacks(
+    client: &DownloadClient,
+    asset_url: &str,
+    target_file: &Path,
+    expected_signature: &str,
+    updater_pubkey: Option<&str>,
+    mirror_prefs: &MirrorPreferences,
+    cancel_notify: Arc<Notify>,
+    on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
+    on_verifying: Option<Box<dyn FnMut() + Send>>,
+) -> Result<(), DownloadError> {
     let temp_path = temporary_download_path(target_file);
     if let Some(parent) = target_file.parent() {
         tokio::fs::create_dir_all(parent)
@@ -213,6 +347,7 @@ pub async fn download_update_package_with_preferences(
     let candidates = download_candidates_for_preferences(asset_url, mirror_prefs, None);
     let source = detect_download_source(asset_url);
     let progress_holder = on_progress.map(|cb| Arc::new(std::sync::Mutex::new(cb)));
+    let mut verifying_cb = on_verifying;
     let expected_sig = expected_signature.to_string();
     let pubkey = updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY).to_string();
 
@@ -230,7 +365,11 @@ pub async fn download_update_package_with_preferences(
                 lock(current, total);
             }
         },
-        || {},
+        || {
+            if let Some(cb) = verifying_cb.as_mut() {
+                cb();
+            }
+        },
         |path| {
             let path = path.to_path_buf();
             let sig = expected_sig.clone();
@@ -589,6 +728,46 @@ mod tests {
     use super::*;
     use sona_core::runtime::app_update::AppPlatformAsset;
     use std::collections::HashMap;
+
+    #[test]
+    fn sanitize_version_replaces_unsafe_characters() {
+        assert_eq!(sanitize_version_for_filename("0.10.14"), "0.10.14");
+        assert_eq!(
+            sanitize_version_for_filename("1.2.3/..\\beta:1"),
+            "1.2.3_.._beta_1"
+        );
+        assert_eq!(sanitize_version_for_filename(""), "update");
+    }
+
+    #[test]
+    fn pending_update_metadata_roundtrip_error_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("1.0.0.pkg");
+        std::fs::write(&pkg, b"payload").unwrap();
+
+        let metadata = PendingUpdateMetadata {
+            version: "1.0.0".to_string(),
+            package_file: "1.0.0.pkg".to_string(),
+            signature: "sig".to_string(),
+            pub_date: Some("2026-12-24T00:00:00Z".to_string()),
+            body: Some("Notes".to_string()),
+            last_apply_error: None,
+            raw_json: serde_json::json!({ "version": "1.0.0" }),
+        };
+        write_pending_update_metadata(dir.path(), &metadata).unwrap();
+        assert_eq!(read_pending_update_metadata(dir.path()), Some(metadata));
+
+        record_pending_update_error(dir.path(), "permission denied".to_string());
+        let updated = read_pending_update_metadata(dir.path()).unwrap();
+        assert_eq!(
+            updated.last_apply_error.as_deref(),
+            Some("permission denied")
+        );
+
+        cleanup_pending_updates_dir(dir.path());
+        assert!(!pkg.exists());
+        assert!(read_pending_update_metadata(dir.path()).is_none());
+    }
 
     #[test]
     fn test_default_updater_pubkey_decodes() {

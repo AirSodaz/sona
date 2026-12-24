@@ -6,9 +6,13 @@ pub mod mirror;
 mod models;
 
 pub use app_update::{
-    check_app_update, check_app_update_with_version, check_app_update_with_version_and_preferences,
-    download_update_package, download_update_package_with_preferences, fetch_updater_manifest,
-    fetch_updater_manifest_with_preferences, install_update_package, verify_update_signature,
+    PENDING_UPDATE_METADATA_FILE, PendingUpdateMetadata, check_app_update,
+    check_app_update_with_version, check_app_update_with_version_and_preferences,
+    cleanup_pending_updates_dir, download_update_package, download_update_package_with_callbacks,
+    download_update_package_with_preferences, fetch_updater_manifest,
+    fetch_updater_manifest_with_preferences, install_update_package, pending_update_metadata_path,
+    read_pending_update_metadata, record_pending_update_error, sanitize_version_for_filename,
+    verify_update_package_file, verify_update_signature, write_pending_update_metadata,
 };
 pub use cuda_addon::{
     CompatibleCudaAddonRelease, CudaAddonReleaseError, default_cuda_addon_download_url,

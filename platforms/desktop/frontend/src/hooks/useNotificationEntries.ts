@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { speakerService } from '../services/speakerService';
+import { openLatestReleasePage } from '../stores/appUpdaterStore';
 import { useAutomationStore } from '../stores/automationStore';
 import { useBatchQueueStore } from '../stores/batchQueueStore';
 import { useConfigStore } from '../stores/configStore';
@@ -19,7 +20,7 @@ import { adaptModelDownloadsEntries } from './notifications/modelDownloadAdapter
 import { adaptOnboardingEntry } from './notifications/onboardingAdapter';
 import { adaptSpeakerDegradedEntry } from './notifications/speakerDiarizationAdapter';
 import { adaptTaskLedgerEntries } from './notifications/taskLedgerAdapter';
-import { adaptUpdateEntry } from './notifications/updateAdapter';
+import { adaptUpdateEntry, adaptWhatsNewEntry } from './notifications/updateAdapter';
 import { useAppUpdater } from './useAppUpdater';
 import { cleanupLedgerTaskSideEffects, useTaskLedgerActions } from './useTaskLedgerActions';
 
@@ -129,10 +130,18 @@ export function useNotificationEntries({
     status: updateStatus,
     updateInfo,
     progress: updateProgress,
+    downloadedBytes: updateDownloadedBytes,
+    totalBytes: updateTotalBytes,
+    isVerifying: updateIsVerifying,
+    lastApplyError: updateLastApplyError,
     notificationVisible,
     installUpdate,
+    cancelDownload: cancelUpdateDownload,
     dismissNotification: dismissUpdateNotification,
     relaunchToUpdate,
+    whatsNew,
+    whatsNewVisible,
+    dismissWhatsNew,
   } = useAppUpdater();
 
   // --- Onboarding handlers ---
@@ -170,6 +179,7 @@ export function useNotificationEntries({
     closePanel,
     updater: {
       installUpdate,
+      cancelDownload: cancelUpdateDownload,
       dismissNotification: dismissUpdateNotification,
       relaunchToUpdate,
     },
@@ -296,10 +306,28 @@ export function useNotificationEntries({
       updateProgress,
       notificationVisible,
       t,
-      taskActions
+      taskActions,
+      {
+        downloadedBytes: updateDownloadedBytes,
+        totalBytes: updateTotalBytes,
+        isVerifying: updateIsVerifying,
+        lastApplyError: updateLastApplyError,
+      }
     );
     if (updateEntry) {
       result.push(updateEntry);
+    }
+
+    // 2b. Post-update What's New entry
+    const whatsNewEntry = adaptWhatsNewEntry(
+      whatsNew,
+      whatsNewVisible,
+      t,
+      (version) => openLatestReleasePage(version),
+      dismissWhatsNew
+    );
+    if (whatsNewEntry) {
+      result.push(whatsNewEntry);
     }
 
     // 3. Onboarding reminder entry
@@ -372,9 +400,16 @@ export function useNotificationEntries({
     t,
     taskActions,
     tasks,
+    updateDownloadedBytes,
     updateInfo,
+    updateIsVerifying,
+    updateLastApplyError,
     updateProgress,
     updateStatus,
+    updateTotalBytes,
+    whatsNew,
+    whatsNewVisible,
+    dismissWhatsNew,
     closePanel,
     degradedCount,
     dismissSpeakerNotice,

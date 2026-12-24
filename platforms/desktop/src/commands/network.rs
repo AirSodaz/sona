@@ -11,11 +11,13 @@ use sona_core::network::{
     resolve_download_candidates, sanitize_proxy_error_text, should_bypass_url,
 };
 use sona_core::runtime::app_update::{
-    DEFAULT_UPDATER_PUBKEY, UpdateChannel, updater_endpoint_for_channel,
+    DEFAULT_UPDATER_PUBKEY, UpdateChannel, compare_versions, updater_endpoint_for_channel,
 };
 use sona_model_downloads::{
-    DownloadClient, download_bytes_from_candidates, reorder_candidates_for_preferences,
-    verify_update_signature,
+    DownloadClient, DownloadError, PendingUpdateMetadata, cleanup_pending_updates_dir,
+    download_update_package_with_callbacks, read_pending_update_metadata,
+    record_pending_update_error, reorder_candidates_for_preferences, sanitize_version_for_filename,
+    verify_update_package_file, write_pending_update_metadata,
 };
 
 use crate::platform::network::{
@@ -24,17 +26,40 @@ use crate::platform::network::{
 };
 use crate::services::DesktopServices;
 
+#[derive(Clone)]
 struct StagedAppUpdate {
     update: tauri_plugin_updater::Update,
+    staging_dir: PathBuf,
     package_path: PathBuf,
     version: String,
+    date: Option<String>,
+    body: Option<String>,
+    last_apply_error: Option<String>,
 }
 
 #[derive(Default)]
 pub struct PendingAppUpdateState {
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
     staged: Mutex<Option<StagedAppUpdate>>,
+    active_download_cancel: Mutex<Option<Arc<tokio::sync::Notify>>>,
     applying: AtomicBool,
+}
+
+struct ActiveDownloadCancelGuard<'a> {
+    state: &'a PendingAppUpdateState,
+    token: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for ActiveDownloadCancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.active_download_cancel.lock()
+            && guard
+                .as_ref()
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.token))
+        {
+            *guard = None;
+        }
+    }
 }
 
 impl PendingAppUpdateState {
@@ -48,6 +73,32 @@ impl PendingAppUpdateState {
         self.pending.lock().ok().and_then(|guard| guard.clone())
     }
 
+    fn register_cancel_token(&self) -> (Arc<tokio::sync::Notify>, ActiveDownloadCancelGuard<'_>) {
+        let token = Arc::new(tokio::sync::Notify::new());
+        if let Ok(mut guard) = self.active_download_cancel.lock() {
+            *guard = Some(token.clone());
+        }
+        let guard = ActiveDownloadCancelGuard {
+            state: self,
+            token: token.clone(),
+        };
+        (token, guard)
+    }
+
+    fn cancel_active_download(&self) -> bool {
+        let token = self
+            .active_download_cancel
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        if let Some(notify) = token {
+            notify.notify_waiters();
+            true
+        } else {
+            false
+        }
+    }
+
     fn staged_version(&self) -> Option<String> {
         self.staged
             .lock()
@@ -56,40 +107,79 @@ impl PendingAppUpdateState {
     }
 
     fn set_staged(&self, next: Option<StagedAppUpdate>) {
-        let old_path = self.staged.lock().ok().and_then(|mut guard| {
+        let old_dir = self.staged.lock().ok().and_then(|mut guard| {
             let previous = std::mem::replace(&mut *guard, next);
-            previous.map(|s| s.package_path)
+            previous.map(|s| s.staging_dir)
         });
-        let current_path = self
-            .staged
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|s| s.package_path.clone()));
-        if let Some(path) = old_path
-            && current_path.as_deref() != Some(path.as_path())
-        {
-            let _ = std::fs::remove_file(path);
+        let has_current = self.staged.lock().ok().is_some_and(|guard| guard.is_some());
+        if !has_current && let Some(dir) = old_dir {
+            cleanup_pending_updates_dir(&dir);
         }
         self.applying.store(false, Ordering::SeqCst);
     }
 
-    fn clear_staged(&self) {
+    fn clear_staged(&self, fallback_dir: Option<&Path>) {
         self.set_staged(None);
+        if let Some(dir) = fallback_dir {
+            cleanup_pending_updates_dir(dir);
+        }
     }
 
-    fn staged_snapshot(&self) -> Option<(tauri_plugin_updater::Update, PathBuf)> {
-        self.staged.lock().ok().and_then(|guard| {
-            guard
-                .as_ref()
-                .map(|s| (s.update.clone(), s.package_path.clone()))
-        })
+    fn staged_snapshot(&self) -> Option<StagedAppUpdate> {
+        self.staged.lock().ok().and_then(|guard| guard.clone())
     }
+
+    fn record_apply_error(&self, error: &str) {
+        if let Ok(mut guard) = self.staged.lock()
+            && let Some(staged) = guard.as_mut()
+        {
+            staged.last_apply_error = Some(error.to_string());
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateCheckDto {
+    pub available: bool,
+    pub current_version: String,
+    pub version: Option<String>,
+    pub date: Option<String>,
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingAppUpdateDto {
+    pub version: String,
+    pub current_version: String,
+    pub date: Option<String>,
+    pub body: Option<String>,
+    pub install_deferred: bool,
+    pub last_apply_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateDownloadResult {
     pub install_deferred: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "event", content = "data")]
+pub enum AppUpdateDownloadEvent {
+    #[serde(rename_all = "camelCase")]
+    Started {
+        content_length: Option<u64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Progress {
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Verifying,
+    Finished,
 }
 
 const PENDING_UPDATE_DIR_NAME: &str = "pending-update";
@@ -112,79 +202,33 @@ pub fn should_defer_update_install() -> bool {
     }
 }
 
-fn sanitize_version_for_filename(version: &str) -> String {
-    let sanitized: String = version
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if sanitized.is_empty() {
-        "update".to_string()
-    } else {
-        sanitized
-    }
+pub fn should_apply_on_exit() -> bool {
+    cfg!(target_os = "windows")
 }
 
-fn cleanup_stale_pending_updates_in(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let res = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        if let Err(err) = res {
-            log::warn!(
-                "[Updater] Failed to remove stale staged file {}: {err}",
-                path.display()
-            );
-        }
-    }
+fn pending_updates_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_cache_dir()
+        .map(|dir| dir.join(PENDING_UPDATE_DIR_NAME))
+        .map_err(|e| e.to_string())
 }
 
-pub fn cleanup_stale_pending_updates(app: &tauri::AppHandle) {
-    match app.path().app_cache_dir() {
-        Ok(cache_dir) => {
-            cleanup_stale_pending_updates_in(&cache_dir.join(PENDING_UPDATE_DIR_NAME));
-        }
-        Err(err) => {
-            log::warn!("[Updater] Failed to resolve cache dir for cleanup: {err}");
-        }
+fn safe_package_path(dir: &Path, package_file: &str) -> Option<PathBuf> {
+    let candidate = Path::new(package_file);
+    if candidate.is_absolute()
+        || candidate.components().count() != 1
+        || candidate.file_name().and_then(|n| n.to_str()) != Some(package_file)
+    {
+        return None;
     }
-}
-
-fn write_staged_package(dir: &Path, version: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create staging dir: {e}"))?;
-    cleanup_stale_pending_updates_in(dir);
-
-    let file_name = format!("{}.pkg", sanitize_version_for_filename(version));
-    let target_path = dir.join(&file_name);
-    let tmp_path = dir.join(format!("{file_name}.tmp"));
-
-    if let Err(err) = std::fs::write(&tmp_path, bytes) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Failed to write staged update package: {err}"));
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, &target_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("Failed to finalize staged update package: {err}"));
-    }
-    Ok(target_path)
+    Some(dir.join(candidate))
 }
 
 fn apply_staged_update_inner(
     pending: &PendingAppUpdateState,
     restart_after_install: bool,
 ) -> Result<bool, String> {
-    let Some((update, package_path)) = pending.staged_snapshot() else {
+    let Some(staged) = pending.staged_snapshot() else {
         return Ok(false);
     };
 
@@ -196,32 +240,41 @@ fn apply_staged_update_inner(
         return Ok(false);
     }
 
-    let bytes = match std::fs::read(&package_path) {
+    let bytes = match std::fs::read(&staged.package_path) {
         Ok(data) => data,
         Err(err) => {
-            pending.applying.store(false, Ordering::SeqCst);
-            return Err(format!(
+            let msg = format!(
                 "Failed to read staged update package {}: {err}",
-                package_path.display()
-            ));
+                staged.package_path.display()
+            );
+            record_pending_update_error(&staged.staging_dir, msg.clone());
+            pending.record_apply_error(&msg);
+            pending.applying.store(false, Ordering::SeqCst);
+            return Err(msg);
         }
     };
 
-    if let Err(err) = update
+    if let Err(err) = staged
+        .update
         .restart_after_install(restart_after_install)
         .install(&bytes)
     {
+        let msg = err.to_string();
+        record_pending_update_error(&staged.staging_dir, msg.clone());
+        pending.record_apply_error(&msg);
         pending.applying.store(false, Ordering::SeqCst);
-        return Err(err.to_string());
+        return Err(msg);
     }
 
     // Reached on platforms where install() returns without exiting (e.g. Linux deb/rpm).
-    let _ = std::fs::remove_file(&package_path);
-    pending.clear_staged();
+    pending.clear_staged(Some(&staged.staging_dir));
     Ok(true)
 }
 
 pub fn apply_staged_update_on_exit(app: &tauri::AppHandle) {
+    if !should_apply_on_exit() {
+        return;
+    }
     let Some(pending) = app.try_state::<PendingAppUpdateState>() else {
         return;
     };
@@ -230,32 +283,73 @@ pub fn apply_staged_update_on_exit(app: &tauri::AppHandle) {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppUpdateCheckDto {
-    pub available: bool,
-    pub current_version: String,
-    pub version: Option<String>,
-    pub date: Option<String>,
-    pub body: Option<String>,
-}
+pub fn restore_or_cleanup_pending_update(app: &tauri::AppHandle) {
+    let Ok(dir) = pending_updates_dir(app) else {
+        return;
+    };
+    let Some(metadata) = read_pending_update_metadata(&dir) else {
+        cleanup_pending_updates_dir(&dir);
+        return;
+    };
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "event", content = "data")]
-pub enum AppUpdateDownloadEvent {
-    #[serde(rename_all = "camelCase")]
-    Started {
-        content_length: Option<u64>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Progress {
-        chunk_length: usize,
-    },
-    Finished,
-}
+    let Ok(channel) = current_update_channel() else {
+        cleanup_pending_updates_dir(&dir);
+        return;
+    };
+    let current_version = app.package_info().version.to_string();
+    if !compare_versions(&current_version, &metadata.version, channel).is_upgrade() {
+        cleanup_pending_updates_dir(&dir);
+        return;
+    }
 
-const MAX_UPDATE_PACKAGE_BYTES: usize = 512 * 1024 * 1024;
-const MAX_UPDATE_PREALLOC_BYTES: usize = 64 * 1024 * 1024;
+    let Some(package_path) = safe_package_path(&dir, &metadata.package_file) else {
+        cleanup_pending_updates_dir(&dir);
+        return;
+    };
+    if !package_path.is_file() {
+        cleanup_pending_updates_dir(&dir);
+        return;
+    }
+
+    if let Err(err) = verify_update_package_file(&package_path, &metadata.signature, None) {
+        log::warn!("[Updater] Removing invalid staged update package: {err}");
+        cleanup_pending_updates_dir(&dir);
+        return;
+    }
+
+    let updater = match app.updater_builder().build() {
+        Ok(updater) => updater,
+        Err(err) => {
+            log::warn!("[Updater] Failed to build updater for staged recovery: {err}");
+            return;
+        }
+    };
+
+    let restored = match updater.restore_update(metadata.raw_json.clone()) {
+        Ok(Some(update)) => update,
+        Ok(None) => {
+            cleanup_pending_updates_dir(&dir);
+            return;
+        }
+        Err(err) => {
+            log::warn!("[Updater] Failed to restore staged update metadata: {err}");
+            cleanup_pending_updates_dir(&dir);
+            return;
+        }
+    };
+
+    if let Some(pending) = app.try_state::<PendingAppUpdateState>() {
+        pending.set_staged(Some(StagedAppUpdate {
+            update: restored,
+            staging_dir: dir,
+            package_path,
+            version: metadata.version,
+            date: metadata.pub_date,
+            body: metadata.body,
+            last_apply_error: metadata.last_apply_error,
+        }));
+    }
+}
 
 fn current_update_channel() -> Result<UpdateChannel, String> {
     let channel = option_env!("SONA_BUILD_CHANNEL")
@@ -310,6 +404,27 @@ pub async fn test_network_proxy(
 }
 
 #[tauri::command]
+pub fn get_pending_app_update(
+    app: tauri::AppHandle,
+    pending: State<'_, PendingAppUpdateState>,
+) -> Option<PendingAppUpdateDto> {
+    let staged = pending.staged_snapshot()?;
+    Some(PendingAppUpdateDto {
+        version: staged.version,
+        current_version: app.package_info().version.to_string(),
+        date: staged.date,
+        body: staged.body,
+        install_deferred: true,
+        last_apply_error: staged.last_apply_error,
+    })
+}
+
+#[tauri::command]
+pub fn cancel_app_update_download(pending: State<'_, PendingAppUpdateState>) -> bool {
+    pending.cancel_active_download()
+}
+
+#[tauri::command]
 pub async fn check_app_update_with_network(
     app: tauri::AppHandle,
     services: State<'_, DesktopServices>,
@@ -353,7 +468,6 @@ pub async fn check_app_update_with_network(
     {
         ResolvedProxyPlan::System => {}
         ResolvedProxyPlan::Env => {
-            // `UpdaterBuilder` only accepts a single proxy URL rather than per-request `Proxy::custom`.
             let env_proxy = candidate_urls
                 .iter()
                 .find_map(|url| env_proxy_url_for_reqwest(url.as_str()));
@@ -399,6 +513,7 @@ pub async fn check_app_update_with_network(
         .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
     let current_version = app.package_info().version.to_string();
 
+    let staging_dir = pending_updates_dir(&app).ok();
     if let Some(found) = update {
         let dto = AppUpdateCheckDto {
             available: true,
@@ -408,13 +523,13 @@ pub async fn check_app_update_with_network(
             body: found.body.clone(),
         };
         if pending.staged_version().as_deref() != Some(found.version.as_str()) {
-            pending.clear_staged();
+            pending.clear_staged(staging_dir.as_deref());
         }
         pending.set(Some(found));
         Ok(dto)
     } else {
         pending.set(None);
-        pending.clear_staged();
+        pending.clear_staged(staging_dir.as_deref());
         Ok(AppUpdateCheckDto {
             available: false,
             current_version,
@@ -441,63 +556,118 @@ pub async fn download_and_install_app_update(
 
     let (mirror_prefs, proxy_cfg) =
         resolve_updater_network_options(&services, github_mirror, github_custom_mirror_url, proxy);
-
-    let candidates = resolve_download_candidates(update.download_url.as_str(), &mirror_prefs, None);
-    let source = detect_download_source(update.download_url.as_str());
     let client = DownloadClient::from_proxy_config(&proxy_cfg)
         .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
 
-    let bytes = download_bytes_from_candidates(
+    let staging_dir = pending_updates_dir(&app)?;
+    pending.clear_staged(Some(&staging_dir));
+    let package_file = format!("{}.pkg", sanitize_version_for_filename(&update.version));
+    let target_file = staging_dir.join(&package_file);
+
+    let (cancel_notify, _cancel_guard) = pending.register_cancel_token();
+    let started = Arc::new(AtomicBool::new(false));
+    let progress_channel = on_event.clone();
+    let verifying_channel = on_event.clone();
+
+    let download_result = download_update_package_with_callbacks(
         &client,
-        source,
+        update.download_url.as_str(),
+        &target_file,
+        &update.signature,
+        Some(DEFAULT_UPDATER_PUBKEY),
         &mirror_prefs,
-        &candidates,
-        MAX_UPDATE_PACKAGE_BYTES,
-        MAX_UPDATE_PREALLOC_BYTES,
-        Arc::new(tokio::sync::Notify::new()),
-        |content_length| {
-            let _ = on_event.send(AppUpdateDownloadEvent::Started { content_length });
-        },
-        |chunk_length| {
-            let _ = on_event.send(AppUpdateDownloadEvent::Progress { chunk_length });
-        },
-        |buffer| verify_update_signature(buffer, &update.signature, DEFAULT_UPDATER_PUBKEY),
+        cancel_notify,
+        Some(Box::new(move |downloaded_bytes, total_bytes| {
+            let total = (total_bytes > 0).then_some(total_bytes);
+            if !started.swap(true, Ordering::SeqCst) {
+                let _ = progress_channel.send(AppUpdateDownloadEvent::Started {
+                    content_length: total,
+                });
+            }
+            let _ = progress_channel.send(AppUpdateDownloadEvent::Progress {
+                downloaded_bytes,
+                total_bytes: total,
+            });
+        })),
+        Some(Box::new(move || {
+            let _ = verifying_channel.send(AppUpdateDownloadEvent::Verifying);
+        })),
     )
-    .await
-    .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
+    .await;
+
+    match download_result {
+        Ok(()) => {}
+        Err(DownloadError::Cancelled) => {
+            cleanup_pending_updates_dir(&staging_dir);
+            return Ok(AppUpdateDownloadResult {
+                install_deferred: false,
+                cancelled: true,
+            });
+        }
+        Err(err) => {
+            cleanup_pending_updates_dir(&staging_dir);
+            return Err(sanitize_proxy_error_text(&err.to_string(), &proxy_cfg));
+        }
+    }
 
     if should_defer_update_install() {
-        update.verify(&bytes).map_err(|e| e.to_string())?;
-        let staging_dir = app
-            .path()
-            .app_cache_dir()
-            .map_err(|e| e.to_string())?
-            .join(PENDING_UPDATE_DIR_NAME);
-        let version = update.version.clone();
-        let package_path = tokio::task::spawn_blocking(move || {
-            write_staged_package(&staging_dir, &version, &bytes)
+        let pkg_for_verify = target_file.clone();
+        let update_for_verify = update.clone();
+        let metadata = PendingUpdateMetadata {
+            version: update.version.clone(),
+            package_file,
+            signature: update.signature.clone(),
+            pub_date: update.date.map(|d| d.to_string()),
+            body: update.body.clone(),
+            last_apply_error: None,
+            raw_json: update.raw_json.clone(),
+        };
+        let dir_for_meta = staging_dir.clone();
+        let metadata_for_write = metadata.clone();
+
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let bytes = std::fs::read(&pkg_for_verify).map_err(|e| e.to_string())?;
+            update_for_verify
+                .verify(&bytes)
+                .map_err(|e| e.to_string())?;
+            write_pending_update_metadata(&dir_for_meta, &metadata_for_write)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         })
         .await
-        .map_err(|e| format!("Failed to join staging task: {e}"))??;
+        .map_err(|e| format!("Failed to join staging verification task: {e}"))??;
 
-        let version = update.version.clone();
         pending.set_staged(Some(StagedAppUpdate {
             update,
-            package_path,
-            version,
+            staging_dir,
+            package_path: target_file,
+            version: metadata.version,
+            date: metadata.pub_date,
+            body: metadata.body,
+            last_apply_error: None,
         }));
         let _ = on_event.send(AppUpdateDownloadEvent::Finished);
         return Ok(AppUpdateDownloadResult {
             install_deferred: true,
+            cancelled: false,
         });
     }
 
     let _ = on_event.send(AppUpdateDownloadEvent::Finished);
-    tokio::task::spawn_blocking(move || update.install(&bytes).map_err(|e| e.to_string()))
-        .await
-        .map_err(|e| format!("Failed to join update install task: {e}"))??;
+    let pkg_for_install = target_file;
+    let dir_for_cleanup = staging_dir;
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&pkg_for_install).map_err(|e| e.to_string())?;
+        let res = update.install(&bytes).map_err(|e| e.to_string());
+        cleanup_pending_updates_dir(&dir_for_cleanup);
+        res
+    })
+    .await
+    .map_err(|e| format!("Failed to join update install task: {e}"))??;
+
     Ok(AppUpdateDownloadResult {
         install_deferred: false,
+        cancelled: false,
     })
 }
 
@@ -521,28 +691,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_version_replaces_unsafe_characters() {
-        assert_eq!(sanitize_version_for_filename("0.10.14"), "0.10.14");
-        assert_eq!(
-            sanitize_version_for_filename("1.2.3/..\\beta:1"),
-            "1.2.3_.._beta_1"
-        );
-        assert_eq!(sanitize_version_for_filename(""), "update");
+    fn safe_package_path_rejects_traversal_and_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(safe_package_path(dir.path(), "1.0.0.pkg").is_some());
+        assert!(safe_package_path(dir.path(), "../evil.pkg").is_none());
+        assert!(safe_package_path(dir.path(), "sub/1.0.0.pkg").is_none());
+        assert!(safe_package_path(dir.path(), "").is_none());
     }
 
     #[test]
-    fn write_and_cleanup_staged_package_replaces_previous_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let stale = dir.path().join("0.9.0.pkg");
-        std::fs::write(&stale, b"old").unwrap();
+    fn cancel_active_download_notifies_waiter_and_clears_on_drop() {
+        let state = PendingAppUpdateState::default();
+        assert!(!state.cancel_active_download());
 
-        let written = write_staged_package(dir.path(), "1.0.0", b"new-payload").unwrap();
-        assert!(!stale.exists());
-        assert!(written.exists());
-        assert_eq!(std::fs::read(&written).unwrap(), b"new-payload");
+        {
+            let (_token, _guard) = state.register_cancel_token();
+            assert!(state.cancel_active_download());
+        }
 
-        cleanup_stale_pending_updates_in(dir.path());
-        assert!(!written.exists());
+        assert!(!state.cancel_active_download());
     }
 
     #[test]
@@ -560,13 +727,20 @@ mod tests {
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
         );
-        state.clear_staged();
+        state.clear_staged(None);
         assert!(!state.applying.load(Ordering::SeqCst));
     }
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn defers_update_install_on_windows() {
+    fn defers_update_install_and_applies_on_exit_on_windows() {
         assert!(should_defer_update_install());
+        assert!(should_apply_on_exit());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn does_not_apply_deb_or_rpm_on_exit() {
+        assert!(!should_apply_on_exit());
     }
 }

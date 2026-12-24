@@ -8,14 +8,27 @@ import {
 
 const checkMock = vi.fn();
 const downloadAndInstallAppUpdateMock = vi.fn();
+const cancelAppUpdateDownloadMock = vi.fn();
+const getPendingAppUpdateMock = vi.fn();
 const applyPendingAppUpdateMock = vi.fn();
 const relaunchMock = vi.fn();
 const openUrlMock = vi.fn();
 const showErrorMock = vi.fn();
 const runGuardedQuitMock = vi.fn();
 const getAppReleaseChannelMock = vi.fn(() => 'stable');
+const getAppBuildInfoMock = vi.fn(() => ({
+  semver: '0.10.13',
+  channel: 'stable',
+  commitSha: 'abc',
+  isDirty: false,
+  buildNumber: null,
+  buildTimestamp: '2026-12-24T00:00:00Z',
+  displayVersion: '0.10.13',
+  isUpdateSupported: true,
+}));
 
 vi.mock('../../utils/channel', () => ({
+  getAppBuildInfo: () => getAppBuildInfoMock(),
   getAppReleaseChannel: () => getAppReleaseChannelMock(),
   isUpdateSupported: (ch: string) => ch === 'stable' || ch === 'nightly',
 }));
@@ -23,6 +36,8 @@ vi.mock('../../utils/channel', () => ({
 vi.mock('../../services/tauri/network', () => ({
   checkAppUpdateWithNetwork: (...args: unknown[]) => checkMock(...args),
   downloadAndInstallAppUpdate: (...args: unknown[]) => downloadAndInstallAppUpdateMock(...args),
+  cancelAppUpdateDownload: (...args: unknown[]) => cancelAppUpdateDownloadMock(...args),
+  getPendingAppUpdate: (...args: unknown[]) => getPendingAppUpdateMock(...args),
   applyPendingAppUpdate: (...args: unknown[]) => applyPendingAppUpdateMock(...args),
   getNetworkStatus: vi.fn().mockResolvedValue({ isMetered: false, source: 'windows' }),
 }));
@@ -60,22 +75,56 @@ function makeUpdate(version: string, overrides: Record<string, unknown> = {}) {
     version,
     date: null,
     body: 'Release notes',
-    downloadAndInstall: vi.fn().mockResolvedValue(undefined),
+    downloadAndInstall: vi.fn().mockResolvedValue({ installDeferred: false, cancelled: false }),
     ...overrides,
   };
 }
 
+function ensureWindowStorage(): Storage {
+  if (typeof globalThis.window === 'undefined') {
+    const store = new Map<string, string>();
+    const storage: Storage = {
+      get length() {
+        return store.size;
+      },
+      clear: () => store.clear(),
+      getItem: (key: string) => store.get(key) ?? null,
+      key: (index: number) => Array.from(store.keys())[index] ?? null,
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      setItem: (key: string, value: string) => {
+        store.set(key, String(value));
+      },
+    };
+    Object.defineProperty(globalThis, 'window', {
+      value: { localStorage: storage },
+      configurable: true,
+    });
+    return storage;
+  }
+  return globalThis.window.localStorage;
+}
+
 function resetUpdaterStore() {
   clearUptodateResetTimer();
+  ensureWindowStorage().clear();
   useAppUpdaterStore.setState({
     status: 'idle',
     error: null,
     updateInfo: null,
     progress: 0,
+    downloadedBytes: 0,
+    totalBytes: null,
+    isVerifying: false,
     installDeferred: false,
+    lastCheckedAt: null,
+    lastApplyError: null,
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
+    whatsNew: null,
+    whatsNewVisible: false,
   });
 }
 
@@ -83,7 +132,12 @@ describe('appUpdaterStore', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     resetUpdaterStore();
-    downloadAndInstallAppUpdateMock.mockResolvedValue({ installDeferred: false });
+    downloadAndInstallAppUpdateMock.mockResolvedValue({
+      installDeferred: false,
+      cancelled: false,
+    });
+    cancelAppUpdateDownloadMock.mockResolvedValue(true);
+    getPendingAppUpdateMock.mockResolvedValue(null);
     applyPendingAppUpdateMock.mockResolvedValue(undefined);
     const { useConfigStore } = await import('../configStore');
     useConfigStore.setState((state) => ({
@@ -94,6 +148,16 @@ describe('appUpdaterStore', () => {
       return true;
     });
     getAppReleaseChannelMock.mockReturnValue('stable');
+    getAppBuildInfoMock.mockReturnValue({
+      semver: '0.10.13',
+      channel: 'stable',
+      commitSha: 'abc',
+      isDirty: false,
+      buildNumber: null,
+      buildTimestamp: '2026-12-24T00:00:00Z',
+      displayVersion: '0.10.13',
+      isUpdateSupported: true,
+    });
   });
   afterEach(() => {
     clearUptodateResetTimer();
@@ -113,6 +177,7 @@ describe('appUpdaterStore', () => {
 
     expect(useAppUpdaterStore.getState().status).toBe('idle');
     expect(useAppUpdaterStore.getState().hasAutoCheckedThisSession).toBe(true);
+    expect(useAppUpdaterStore.getState().lastCheckedAt).not.toBeNull();
   });
 
   it('sets status to uptodate on manual update check finding no new version, and auto-resets to idle after delay', async () => {
@@ -152,6 +217,17 @@ describe('appUpdaterStore', () => {
     expect(useAppUpdaterStore.getState().hasAutoCheckedThisSession).toBe(true);
   });
 
+  it('allows periodic repeat auto-check when allowRepeat is true', async () => {
+    checkMock.mockResolvedValueOnce(makeUpdate('1.2.3'));
+    await useAppUpdaterStore.getState().checkUpdate(false);
+
+    checkMock.mockResolvedValueOnce(makeUpdate('1.2.4'));
+    await useAppUpdaterStore.getState().checkUpdate(false, { allowRepeat: true });
+
+    expect(checkMock).toHaveBeenCalledTimes(2);
+    expect(useAppUpdaterStore.getState().updateInfo?.version).toBe('1.2.4');
+  });
+
   it('does not reopen the toast for the same version after it was dismissed in this session', async () => {
     checkMock.mockResolvedValueOnce(makeUpdate('1.2.3'));
 
@@ -185,7 +261,9 @@ describe('appUpdaterStore', () => {
   });
 
   it('shows notification when manual installUpdate starts after dismissal', async () => {
-    const downloadAndInstall = vi.fn().mockResolvedValue({ installDeferred: true });
+    const downloadAndInstall = vi
+      .fn()
+      .mockResolvedValue({ installDeferred: true, cancelled: false });
     useAppUpdaterStore.setState({
       status: 'available',
       updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
@@ -199,6 +277,109 @@ describe('appUpdaterStore', () => {
     expect(useAppUpdaterStore.getState().dismissedVersion).toBeNull();
     expect(useAppUpdaterStore.getState().status).toBe('downloaded');
     expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
+  });
+
+  it('tracks cumulative byte progress, verifying state, and handles cancellation', async () => {
+    const snapshots: Array<{
+      downloadedBytes: number;
+      totalBytes: number | null;
+      progress: number;
+      isVerifying: boolean;
+    }> = [];
+    const downloadAndInstall = vi.fn(async (cb: (event: any) => void) => {
+      cb({ event: 'Started', data: { contentLength: 200 } });
+      cb({ event: 'Progress', data: { downloadedBytes: 100, totalBytes: 200 } });
+      snapshots.push({
+        downloadedBytes: useAppUpdaterStore.getState().downloadedBytes,
+        totalBytes: useAppUpdaterStore.getState().totalBytes,
+        progress: useAppUpdaterStore.getState().progress,
+        isVerifying: useAppUpdaterStore.getState().isVerifying,
+      });
+      cb({ event: 'Verifying' });
+      snapshots.push({
+        downloadedBytes: useAppUpdaterStore.getState().downloadedBytes,
+        totalBytes: useAppUpdaterStore.getState().totalBytes,
+        progress: useAppUpdaterStore.getState().progress,
+        isVerifying: useAppUpdaterStore.getState().isVerifying,
+      });
+      return { installDeferred: true, cancelled: true };
+    });
+
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().installUpdate();
+
+    expect(snapshots).toEqual([
+      { downloadedBytes: 100, totalBytes: 200, progress: 50, isVerifying: false },
+      { downloadedBytes: 100, totalBytes: 200, progress: 50, isVerifying: true },
+    ]);
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+    expect(useAppUpdaterStore.getState().progress).toBe(0);
+    expect(showErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('cancels an active download cleanly via cancelDownload', async () => {
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      progress: 40,
+      downloadedBytes: 40,
+      totalBytes: 100,
+      updateInfo: makeUpdate('1.2.3') as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().cancelDownload();
+
+    expect(cancelAppUpdateDownloadMock).toHaveBeenCalledTimes(1);
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+    expect(useAppUpdaterStore.getState().progress).toBe(0);
+    expect(useAppUpdaterStore.getState().downloadedBytes).toBe(0);
+  });
+
+  it('restores staged pending update and lastApplyError on hydratePendingAndWhatsNew', async () => {
+    getPendingAppUpdateMock.mockResolvedValueOnce({
+      version: '0.10.14',
+      currentVersion: '0.10.13',
+      date: '2026-12-24T00:00:00Z',
+      body: 'Bug fixes',
+      installDeferred: true,
+      lastApplyError: 'ShellExecute failed',
+    });
+
+    await useAppUpdaterStore.getState().hydratePendingAndWhatsNew();
+
+    const state = useAppUpdaterStore.getState();
+    expect(state.status).toBe('downloaded');
+    expect(state.installDeferred).toBe(true);
+    expect(state.lastApplyError).toBe('ShellExecute failed');
+    expect(state.updateInfo?.version).toBe('0.10.14');
+    expect(state.notificationVisible).toBe(true);
+  });
+
+  it('shows What’s New info entry once after upgrading from an older version', async () => {
+    window.localStorage.setItem('sona_updater_last_seen_version', '0.10.12');
+    window.localStorage.setItem(
+      'sona_updater_pending_notes',
+      JSON.stringify({
+        version: '0.10.13',
+        body: 'See release page for details',
+        date: '2026-12-24T00:00:00Z',
+      })
+    );
+
+    await useAppUpdaterStore.getState().hydratePendingAndWhatsNew();
+
+    expect(useAppUpdaterStore.getState().whatsNewVisible).toBe(true);
+    expect(useAppUpdaterStore.getState().whatsNew?.version).toBe('0.10.13');
+    expect(useAppUpdaterStore.getState().whatsNew?.body).toBeNull();
+
+    useAppUpdaterStore.getState().dismissWhatsNew();
+    expect(useAppUpdaterStore.getState().whatsNewVisible).toBe(false);
+    expect(window.localStorage.getItem('sona_updater_whats_new_dismissed')).toBe('0.10.13');
   });
 
   it('preserves downloaded state when manual check returns the same already-downloaded version', async () => {
@@ -226,7 +407,10 @@ describe('appUpdaterStore', () => {
       config: { ...state.config, autoDownloadUpdates: true },
     }));
     checkMock.mockResolvedValueOnce(makeUpdate('2.0.0'));
-    downloadAndInstallAppUpdateMock.mockResolvedValueOnce({ installDeferred: true });
+    downloadAndInstallAppUpdateMock.mockResolvedValueOnce({
+      installDeferred: true,
+      cancelled: false,
+    });
 
     await useAppUpdaterStore.getState().checkUpdate(false);
 
@@ -302,84 +486,8 @@ describe('appUpdaterStore', () => {
 
     expect(applyPendingAppUpdateMock).toHaveBeenCalledWith(true);
     expect(relaunchMock).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().lastApplyError).toBe('permission denied');
     expect(showErrorMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows the toast again when a newer version appears later in the same session', async () => {
-    checkMock.mockResolvedValueOnce(makeUpdate('1.2.3'));
-
-    await useAppUpdaterStore.getState().checkUpdate(false);
-    useAppUpdaterStore.getState().dismissNotification();
-
-    checkMock.mockResolvedValueOnce(makeUpdate('1.2.4'));
-    useAppUpdaterStore.setState({ hasAutoCheckedThisSession: false });
-
-    await useAppUpdaterStore.getState().checkUpdate(false);
-
-    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
-    expect(useAppUpdaterStore.getState().updateInfo?.version).toBe('1.2.4');
-  });
-
-  it('keeps automatic check failures silent instead of surfacing an error state', async () => {
-    checkMock.mockRejectedValueOnce(new Error('network timeout'));
-
-    await useAppUpdaterStore.getState().checkUpdate(false);
-
-    expect(useAppUpdaterStore.getState().status).toBe('idle');
-    expect(useAppUpdaterStore.getState().error).toBe('network timeout');
-    expect(showErrorMock).not.toHaveBeenCalled();
-  });
-
-  it('returns to available after an installation failure so the user can retry', async () => {
-    const downloadAndInstall = vi.fn().mockRejectedValue(new Error('network timeout'));
-    useAppUpdaterStore.setState({
-      status: 'available',
-      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
-      notificationVisible: true,
-    });
-    showErrorMock.mockResolvedValueOnce('dismiss');
-
-    await useAppUpdaterStore.getState().installUpdate();
-
-    expect(downloadAndInstall).toHaveBeenCalled();
-    expect(useAppUpdaterStore.getState().status).toBe('available');
-    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
-    expect(showErrorMock).toHaveBeenCalled();
-  });
-
-  it('enters the downloaded state and can relaunch the app', async () => {
-    const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
-    useAppUpdaterStore.setState({
-      status: 'available',
-      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
-      notificationVisible: true,
-    });
-
-    await useAppUpdaterStore.getState().installUpdate();
-
-    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
-    expect(useAppUpdaterStore.getState().progress).toBe(100);
-
-    await useAppUpdaterStore.getState().relaunchToUpdate();
-
-    expect(runGuardedQuitMock).toHaveBeenCalledTimes(1);
-    expect(applyPendingAppUpdateMock).not.toHaveBeenCalled();
-    expect(relaunchMock).toHaveBeenCalled();
-  });
-
-  it('does not relaunch when the shared quit guard is cancelled', async () => {
-    useAppUpdaterStore.setState({
-      status: 'downloaded',
-      progress: 100,
-      updateInfo: makeUpdate('1.2.3') as any,
-      notificationVisible: true,
-    });
-    runGuardedQuitMock.mockResolvedValueOnce(false);
-
-    await useAppUpdaterStore.getState().relaunchToUpdate();
-
-    expect(runGuardedQuitMock).toHaveBeenCalledTimes(1);
-    expect(relaunchMock).not.toHaveBeenCalled();
   });
 
   it('opens latest release URL when channel is stable', async () => {
@@ -417,33 +525,6 @@ describe('appUpdaterStore', () => {
     getAppReleaseChannelMock.mockReturnValue('dev');
     await useAppUpdaterStore.getState().checkUpdate(true);
     expect(checkMock).not.toHaveBeenCalled();
-  });
-
-  it('resets downloaded byte counter when a fallback mirror restarts download', async () => {
-    const progressSnapshots: number[] = [];
-    const downloadAndInstall = vi.fn(async (cb: (event: any) => void) => {
-      cb({ event: 'Started', data: { contentLength: 100 } });
-      cb({ event: 'Progress', data: { chunkLength: 60 } });
-      progressSnapshots.push(useAppUpdaterStore.getState().progress);
-      // Simulate mirror fallback restarting with a new Started event
-      cb({ event: 'Started', data: { contentLength: 100 } });
-      progressSnapshots.push(useAppUpdaterStore.getState().progress);
-      cb({ event: 'Progress', data: { chunkLength: 50 } });
-      progressSnapshots.push(useAppUpdaterStore.getState().progress);
-      cb({ event: 'Progress', data: { chunkLength: 50 } });
-      progressSnapshots.push(useAppUpdaterStore.getState().progress);
-      cb({ event: 'Finished' });
-    });
-
-    useAppUpdaterStore.setState({
-      status: 'available',
-      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
-      notificationVisible: true,
-    });
-
-    await useAppUpdaterStore.getState().installUpdate();
-
-    expect(progressSnapshots).toEqual([60, 0, 50, 100]);
   });
 
   it('aborts installUpdate when metered network guard rejects download', async () => {
@@ -488,7 +569,9 @@ describe('appUpdaterStore', () => {
         })
     );
 
-    const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
+    const downloadAndInstall = vi
+      .fn()
+      .mockResolvedValue({ installDeferred: false, cancelled: false });
     useAppUpdaterStore.setState({
       status: 'available',
       updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,

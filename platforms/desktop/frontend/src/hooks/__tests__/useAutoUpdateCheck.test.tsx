@@ -2,7 +2,7 @@ import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAppUpdaterStore } from '../../stores/appUpdaterStore';
 import { useConfigStore } from '../../stores/configStore';
-import { useAutoUpdateCheck } from '../useAutoUpdateCheck';
+import { AUTO_UPDATE_CHECK_INTERVAL_MS, useAutoUpdateCheck } from '../useAutoUpdateCheck';
 
 const checkMock = vi.fn();
 const downloadAndInstallMock = vi.fn();
@@ -11,6 +11,8 @@ const runGuardedQuitMock = vi.fn();
 vi.mock('../../services/tauri/network', () => ({
   checkAppUpdateWithNetwork: (...args: unknown[]) => checkMock(...args),
   downloadAndInstallAppUpdate: (...args: unknown[]) => downloadAndInstallMock(...args),
+  cancelAppUpdateDownload: vi.fn().mockResolvedValue(true),
+  getPendingAppUpdate: vi.fn().mockResolvedValue(null),
   applyPendingAppUpdate: vi.fn().mockResolvedValue(undefined),
   getNetworkStatus: vi.fn().mockResolvedValue({ isMetered: false, source: 'windows' }),
 }));
@@ -58,10 +60,17 @@ function resetUpdaterStore() {
     error: null,
     updateInfo: null,
     progress: 0,
+    downloadedBytes: 0,
+    totalBytes: null,
+    isVerifying: false,
     installDeferred: false,
+    lastCheckedAt: null,
+    lastApplyError: null,
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
+    whatsNew: null,
+    whatsNewVisible: false,
   });
 }
 
@@ -130,5 +139,31 @@ describe('useAutoUpdateCheck', () => {
     expect(downloadAndInstallMock).toHaveBeenCalledTimes(1);
     expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
     expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+  });
+
+  it('re-checks periodically every 6 hours while running', async () => {
+    checkMock.mockResolvedValue(makeUpdate('1.2.3'));
+
+    renderHook(() => useAutoUpdateCheck(true));
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(checkMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_CHECK_INTERVAL_MS);
+    expect(checkMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('triggers a catch-up check on online event when last check is stale', async () => {
+    checkMock.mockResolvedValue(makeUpdate('1.2.3'));
+    useAppUpdaterStore.setState({
+      hasAutoCheckedThisSession: true,
+      lastCheckedAt: Date.now() - AUTO_UPDATE_CHECK_INTERVAL_MS - 1000,
+    });
+
+    renderHook(() => useAutoUpdateCheck(true));
+    window.dispatchEvent(new Event('online'));
+    await Promise.resolve();
+
+    expect(checkMock).toHaveBeenCalledTimes(1);
   });
 });

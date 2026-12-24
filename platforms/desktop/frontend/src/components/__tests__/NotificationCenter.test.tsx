@@ -562,7 +562,7 @@ describe('NotificationCenter task center', () => {
     screen.getByRole('button', { name: 'Install Update' });
   });
 
-  it('disables update actions while an update is downloading', () => {
+  it('shows cancel action and hides close action while an update is downloading', () => {
     useAppUpdaterStore.setState({
       status: 'downloading',
       updateInfo: makeUpdate('1.2.3') as any,
@@ -576,13 +576,12 @@ describe('NotificationCenter task center', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
-    const downloadingButton = screen.getByRole('button', {
-      name: 'Downloading update...',
+    const cancelButton = screen.getByRole('button', {
+      name: 'Cancel',
     }) as HTMLButtonElement;
-    const closeButton = screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement;
 
-    expect(downloadingButton.disabled).toBe(true);
-    expect(closeButton.disabled).toBe(true);
+    expect(cancelButton.disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
   });
 
   it('does not render legacy automation session notifications in the task center', async () => {

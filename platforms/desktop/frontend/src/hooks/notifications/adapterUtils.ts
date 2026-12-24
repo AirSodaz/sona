@@ -9,6 +9,7 @@ export type TFunction = (key: string, options?: Record<string, unknown>) => stri
 export const NOTIFICATION_PINNED_RANK = {
   ONBOARDING: 4,
   UPDATE: 3,
+  WHATS_NEW: 2,
   SPEAKER_DEGRADED: 1,
   DEFAULT: 0,
 } as const;

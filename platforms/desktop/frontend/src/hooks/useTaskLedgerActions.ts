@@ -35,6 +35,7 @@ export type TaskCenterActionId =
   | 'clear'
   | 'close'
   | 'installUpdate'
+  | 'cancelUpdateDownload'
   | 'relaunchUpdate'
   | 'onboard'
   | 'openDiagnostics';
@@ -52,6 +53,7 @@ export interface TaskCenterResolvedActions {
 export interface TaskCenterUpdateActionInput {
   status: UpdateStatus;
   isBusy: boolean;
+  isVerifying?: boolean;
 }
 
 type TaskCenterTranslate = (key: string, options?: Record<string, unknown>) => string;
@@ -78,6 +80,7 @@ export interface TaskCenterActionDependencies extends LedgerTaskCleanupPorts {
   addBatchFiles: (filePaths: string[], options?: BatchAddOptions) => void;
   retryLlmTask: (task: TaskLedgerRecord) => Promise<void>;
   installUpdate: () => Promise<void>;
+  cancelUpdateDownload?: () => Promise<void>;
   dismissUpdateNotification: () => void;
   relaunchToUpdate: () => Promise<void>;
   onOpenRecoveryCenter: () => void;
@@ -109,6 +112,7 @@ export interface UseTaskLedgerActionsInput {
   closePanel: () => void;
   updater: {
     installUpdate: () => Promise<void>;
+    cancelDownload?: () => Promise<void>;
     dismissNotification: () => void;
     relaunchToUpdate: () => Promise<void>;
   };
@@ -473,7 +477,23 @@ export function createTaskCenterActionRegistry(
       };
     },
 
-    getUpdateTaskActions: ({ status, isBusy }) => {
+    getUpdateTaskActions: ({ status, isBusy, isVerifying }) => {
+      if (status === 'downloading') {
+        const actions: TaskCenterAction[] = [];
+        if (deps.cancelUpdateDownload && !isVerifying) {
+          actions.push({
+            id: 'cancelUpdateDownload',
+            label: deps.t('common.cancel', { defaultValue: 'Cancel' }),
+            variant: 'soft',
+            run: () => deps.cancelUpdateDownload?.(),
+          });
+        }
+        return {
+          row: actions,
+          close: undefined,
+        };
+      }
+
       let rowAction: TaskCenterAction;
       if (status === 'downloaded') {
         rowAction = {
@@ -485,11 +505,9 @@ export function createTaskCenterActionRegistry(
         };
       } else {
         const label =
-          status === 'downloading'
-            ? deps.t('settings.update_downloading')
-            : status === 'installing'
-              ? deps.t('settings.update_installing')
-              : deps.t('settings.update_btn_install');
+          status === 'installing'
+            ? deps.t('settings.update_installing')
+            : deps.t('settings.update_btn_install');
 
         rowAction = {
           id: 'installUpdate',
@@ -567,6 +585,7 @@ export function useTaskLedgerActions({
         addBatchFiles,
         retryLlmTask: retryLlmTaskFromLedger,
         installUpdate: updater.installUpdate,
+        cancelUpdateDownload: updater.cancelDownload,
         cancelBatchTask,
         getBatchQueueItems: () =>
           (typeof useBatchQueueStore.getState === 'function'
@@ -593,6 +612,7 @@ export function useTaskLedgerActions({
       requestTaskCancel,
       resumeRecoveryItem,
       t,
+      updater.cancelDownload,
       updater.dismissNotification,
       updater.installUpdate,
       updater.relaunchToUpdate,

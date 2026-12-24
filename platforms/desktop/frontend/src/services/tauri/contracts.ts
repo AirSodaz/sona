@@ -1131,7 +1131,23 @@ type ManualTauriCommandContractMap = {
     };
     result: {
       installDeferred: boolean;
+      cancelled: boolean;
     };
+  };
+  [TauriCommand.network.cancelAppUpdateDownload]: {
+    args: undefined;
+    result: boolean;
+  };
+  [TauriCommand.network.getPendingAppUpdate]: {
+    args: undefined;
+    result: {
+      version: string;
+      currentVersion: string;
+      date?: string | null;
+      body?: string | null;
+      installDeferred: boolean;
+      lastApplyError?: string | null;
+    } | null;
   };
   [TauriCommand.network.applyPendingAppUpdate]: {
     args: {
