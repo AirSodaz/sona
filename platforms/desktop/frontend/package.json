@@ -1,7 +1,7 @@
 {
   "name": "sona-desktop-frontend",
   "private": true,
-  "version": "0.10.12",
+  "version": "0.10.13",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -38,7 +38,7 @@
     "i18next-browser-languagedetector": "^8.3.2",
     "jsqr": "^1.4.0",
     "lexical": "^0.54.0",
-    "lucide-react": "^1.95.0",
+    "lucide-react": "^1.96.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -49,7 +49,7 @@
     "zustand": "^5.1.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
+    "@biomejs/biome": "^2.6.12",
     "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2.13.1",
     "@testing-library/dom": "^10.4.2",
@@ -58,7 +58,7 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "babel-plugin-react-compiler": "^1.0.0",
     "jsdom": "^31.3.0",
     "typescript": "^7.1.2",
