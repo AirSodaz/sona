@@ -414,7 +414,7 @@ export function findPreviousTag(repoRoot, options = {}) {
 export function readCommitsInRange(repoRoot, fromRef, toRef = 'HEAD') {
   const range = fromRef ? `${fromRef}..${toRef}` : toRef;
   const res = runGit(
-    ['log', '--no-merges', `--pretty=format:%H${FIELD_SEP}%s${FIELD_SEP}%b${RECORD_SEP}`, '--', range],
+    ['log', '--no-merges', `--pretty=format:%H${FIELD_SEP}%s${FIELD_SEP}%b${RECORD_SEP}`, range, '--'],
     repoRoot,
   );
   if (!res.ok) {

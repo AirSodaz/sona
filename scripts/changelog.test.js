@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   extractVersionSection,
   filterAndGroupCommits,
+  generateDraftMarkdown,
   parseConventionalCommit,
+  readCommitsInRange,
   renderChangelogSectionMarkdown,
   truncateNotes,
   upsertVersionSection,
@@ -158,4 +164,50 @@ test('truncateNotes trims cleanly at line boundaries', () => {
   const truncated = truncateNotes(longText, 90);
   assert.ok(truncated.length <= 90);
   assert.ok(truncated.endsWith('\n\n...'));
+});
+
+test('readCommitsInRange and generateDraftMarkdown read real git ranges', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-changelog-test-'));
+  const git = (args) => {
+    const res = spawnSync('git', args, {
+      cwd: tmpDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+
+  try {
+    git(['init']);
+    fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'v1\n', 'utf8');
+    git(['add', 'file.txt']);
+    git(['commit', '-m', 'feat(core): initial release (#1)']);
+    git(['tag', 'v0.1.0']);
+
+    fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'v2\n', 'utf8');
+    git(['add', 'file.txt']);
+    git(['commit', '-m', 'fix(desktop): harden updater races (#2)']);
+
+    fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'v3\n', 'utf8');
+    git(['add', 'file.txt']);
+    git(['commit', '-m', 'chore: update lockfile']);
+
+    const commits = readCommitsInRange(tmpDir, 'v0.1.0', 'HEAD');
+    assert.equal(commits.length, 2);
+    assert.equal(commits[0].subject, 'chore: update lockfile');
+    assert.equal(commits[1].subject, 'fix(desktop): harden updater races (#2)');
+
+    const draft = generateDraftMarkdown(tmpDir, { version: '0.1.1', toRef: 'HEAD' });
+    assert.equal(draft.fromRef, 'v0.1.0');
+    assert.equal(draft.markdown, '### Fixes\n\n- **desktop:** harden updater races (#2)');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

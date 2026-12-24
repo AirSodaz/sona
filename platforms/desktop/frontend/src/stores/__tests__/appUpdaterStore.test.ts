@@ -683,4 +683,99 @@ describe('appUpdaterStore', () => {
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(downloadAndInstall).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores checkUpdate while installUpdate is awaiting metered network confirmation', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    const { useConfigStore } = await import('../configStore');
+    const { useDialogStore } = await import('../dialogStore');
+
+    let resolveConfirm!: (value: boolean) => void;
+    vi.mocked(getNetworkStatus).mockResolvedValue({ isMetered: true, source: 'windows' });
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, meteredDownloadPolicy: 'ask' },
+    }));
+    const confirmSpy = vi.spyOn(useDialogStore.getState(), 'confirm').mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveConfirm = resolve;
+        })
+    );
+
+    const downloadAndInstall = vi
+      .fn()
+      .mockResolvedValue({ installDeferred: true, cancelled: false });
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    const installPromise = useAppUpdaterStore.getState().installUpdate();
+    await vi.waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+
+    await useAppUpdaterStore.getState().checkUpdate(true);
+    expect(checkMock).not.toHaveBeenCalled();
+
+    resolveConfirm(true);
+    await installPromise;
+    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
+    confirmSpy.mockRestore();
+  });
+
+  it('keeps downloaded state when cancelDownload races with backend returning cancelled: false', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    vi.mocked(getNetworkStatus).mockResolvedValueOnce({ isMetered: false, source: 'windows' });
+
+    let resolveDownload!: (value: { installDeferred: boolean; cancelled: boolean }) => void;
+    const downloadAndInstall = vi.fn(
+      () =>
+        new Promise<{ installDeferred: boolean; cancelled: boolean }>((resolve) => {
+          resolveDownload = resolve;
+        })
+    );
+    cancelAppUpdateDownloadMock.mockResolvedValueOnce(true);
+
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    const installPromise = useAppUpdaterStore.getState().installUpdate();
+    await vi.waitFor(() => expect(useAppUpdaterStore.getState().status).toBe('downloading'));
+
+    const cancelPromise = useAppUpdaterStore.getState().cancelDownload();
+    await vi.waitFor(() => expect(cancelAppUpdateDownloadMock).toHaveBeenCalledTimes(1));
+
+    resolveDownload({ installDeferred: true, cancelled: false });
+    await Promise.all([installPromise, cancelPromise]);
+
+    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
+    expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
+  });
+
+  it('re-reads autoDownloadUpdates after checkAppUpdateWithNetwork resolves', async () => {
+    const { useConfigStore } = await import('../configStore');
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, autoDownloadUpdates: true },
+    }));
+
+    let resolveCheck!: (value: ReturnType<typeof makeUpdate>) => void;
+    checkMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCheck = resolve;
+        })
+    );
+
+    const checkPromise = useAppUpdaterStore.getState().checkUpdate(false);
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, autoDownloadUpdates: false },
+    }));
+    resolveCheck(makeUpdate('1.2.3'));
+    await checkPromise;
+
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+    expect(downloadAndInstallAppUpdateMock).not.toHaveBeenCalled();
+  });
 });

@@ -9,10 +9,12 @@ use sona_core::runtime::app_update::{
 };
 
 use crate::downloads::{
-    DownloadClient, DownloadError, publish_download_file, remove_download_file,
-    temporary_download_path,
+    DownloadCancellation, DownloadClient, DownloadError, bridge_notify_to_cancellation,
+    publish_download_file, remove_download_file, temporary_download_path,
 };
-use crate::failover::{download_file_from_candidates, fetch_parsed_from_candidates};
+use crate::failover::{
+    download_file_from_candidates_with_cancellation, fetch_parsed_from_candidates,
+};
 use crate::mirror::{
     DownloadMirror, MirrorPreferences, detect_download_source, download_candidates_for_preferences,
 };
@@ -147,19 +149,6 @@ pub fn record_pending_update_error(dir: &Path, error: String) {
     if let Err(err) = write_pending_update_metadata(dir, &metadata) {
         log::warn!("[Updater] Failed to persist pending update error: {err}");
     }
-}
-
-pub fn verify_update_package_file(
-    path: &Path,
-    expected_signature: &str,
-    updater_pubkey: Option<&str>,
-) -> Result<(), DownloadError> {
-    let data = std::fs::read(path).map_err(DownloadError::Io)?;
-    verify_update_signature(
-        &data,
-        expected_signature,
-        updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY),
-    )
 }
 
 pub fn verify_update_signature(
@@ -375,6 +364,35 @@ where
     V: Fn(&Path) -> Fut,
     Fut: std::future::Future<Output = Result<(), DownloadError>>,
 {
+    let (cancel, _bridge_guard) = bridge_notify_to_cancellation(cancel_notify);
+    download_update_package_with_verifier_and_cancellation(
+        client,
+        asset_url,
+        target_file,
+        mirror_prefs,
+        cancel,
+        on_progress,
+        on_verifying,
+        verify,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_update_package_with_verifier_and_cancellation<V, Fut>(
+    client: &DownloadClient,
+    asset_url: &str,
+    target_file: &Path,
+    mirror_prefs: &MirrorPreferences,
+    cancel: DownloadCancellation,
+    on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
+    on_verifying: Option<Box<dyn FnMut() + Send>>,
+    verify: V,
+) -> Result<(), DownloadError>
+where
+    V: Fn(&Path) -> Fut,
+    Fut: std::future::Future<Output = Result<(), DownloadError>>,
+{
     let temp_path = temporary_download_path(target_file);
     if let Some(parent) = target_file.parent() {
         tokio::fs::create_dir_all(parent)
@@ -387,13 +405,13 @@ where
     let progress_holder = on_progress.map(|cb| Arc::new(std::sync::Mutex::new(cb)));
     let mut verifying_cb = on_verifying;
 
-    let result = download_file_from_candidates(
+    let result = download_file_from_candidates_with_cancellation(
         client,
         source,
         mirror_prefs,
         &candidates,
         &temp_path,
-        cancel_notify,
+        cancel,
         move |current, total| {
             if let Some(holder) = progress_holder.as_ref()
                 && let Ok(mut lock) = holder.lock()

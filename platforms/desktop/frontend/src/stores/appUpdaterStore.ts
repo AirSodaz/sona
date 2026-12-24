@@ -235,6 +235,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     const state = get();
 
     if (
+      installInFlight ||
       state.status === 'checking' ||
       state.status === 'downloading' ||
       state.status === 'installing'
@@ -319,7 +320,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
           notificationVisible: shouldShowNotification,
         });
 
-        const autoDownloadEnabled = cfg.autoDownloadUpdates ?? true;
+        const autoDownloadEnabled = useConfigStore.getState().config.autoDownloadUpdates ?? true;
         if (!manual && autoDownloadEnabled && dismissedVersion !== update.version) {
           void get().installUpdate({ silent: true });
         }
@@ -483,7 +484,8 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
           });
         }
 
-        if (result?.cancelled || cancelRequested) {
+        const didCancel = result ? Boolean(result.cancelled) : cancelRequested;
+        if (didCancel) {
           set((state) => ({
             status: state.updateInfo ? 'available' : 'idle',
             error: null,
@@ -561,7 +563,10 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     const inFlight = activeInstallPromise;
     if (inFlight) {
       await inFlight.catch(() => undefined);
+      // Let installUpdate apply the authoritative backend outcome.
+      return;
     }
+    cancelRequested = false;
     set((state) => ({
       status: state.updateInfo ? 'available' : 'idle',
       error: null,

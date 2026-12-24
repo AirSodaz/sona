@@ -14,10 +14,10 @@ use sona_core::runtime::app_update::{
     UpdateChannel, compare_versions, updater_endpoint_for_channel,
 };
 use sona_model_downloads::{
-    DownloadClient, DownloadError, PendingUpdateMetadata, cleanup_pending_updates_dir,
-    download_update_package_with_verifier, read_pending_update_metadata,
-    record_pending_update_error, reorder_candidates_for_preferences, sanitize_version_for_filename,
-    write_pending_update_metadata,
+    DownloadCancellation, DownloadClient, DownloadError, PendingUpdateMetadata,
+    cleanup_pending_updates_dir, download_update_package_with_verifier_and_cancellation,
+    read_pending_update_metadata, record_pending_update_error, reorder_candidates_for_preferences,
+    sanitize_version_for_filename, write_pending_update_metadata,
 };
 
 use crate::platform::network::{
@@ -38,7 +38,7 @@ struct StagedAppUpdate {
 }
 
 struct ActiveDownloadState {
-    token: Arc<tokio::sync::Notify>,
+    cancel: DownloadCancellation,
     cancellable: Arc<AtomicBool>,
 }
 
@@ -53,17 +53,24 @@ pub struct PendingAppUpdateState {
 
 struct ActiveDownloadGuard<'a> {
     state: &'a PendingAppUpdateState,
-    token: Arc<tokio::sync::Notify>,
+    cancel: DownloadCancellation,
 }
 
 impl ActiveDownloadGuard<'_> {
-    fn mark_uncancellable(&self) {
-        if let Ok(guard) = self.state.active_download.lock()
-            && let Some(active) = guard.as_ref()
-            && Arc::ptr_eq(&active.token, &self.token)
-        {
-            active.cancellable.store(false, Ordering::SeqCst);
+    /// Atomically cuts off cancellation and returns `true` only if the download
+    /// was not already cancelled.
+    fn try_mark_uncancellable(&self) -> bool {
+        let Ok(guard) = self.state.active_download.lock() else {
+            return false;
+        };
+        let Some(active) = guard.as_ref() else {
+            return false;
+        };
+        if !active.cancel.ptr_eq(&self.cancel) {
+            return false;
         }
+        active.cancellable.store(false, Ordering::SeqCst);
+        !active.cancel.is_cancelled()
     }
 }
 
@@ -72,7 +79,7 @@ impl Drop for ActiveDownloadGuard<'_> {
         if let Ok(mut guard) = self.state.active_download.lock()
             && guard
                 .as_ref()
-                .is_some_and(|existing| Arc::ptr_eq(&existing.token, &self.token))
+                .is_some_and(|existing| existing.cancel.ptr_eq(&self.cancel))
         {
             *guard = None;
         }
@@ -98,6 +105,10 @@ impl PendingAppUpdateState {
         self.pending.lock().ok().and_then(|guard| guard.clone())
     }
 
+    fn is_busy(&self) -> bool {
+        self.downloading.load(Ordering::SeqCst) || self.applying.load(Ordering::SeqCst)
+    }
+
     fn try_begin_download(&self) -> Result<(ActiveDownloadState, ActiveDownloadGuard<'_>), String> {
         if self
             .downloading
@@ -106,37 +117,41 @@ impl PendingAppUpdateState {
         {
             return Err("An update download is already in progress.".to_string());
         }
+        if self.applying.load(Ordering::SeqCst) {
+            self.downloading.store(false, Ordering::SeqCst);
+            return Err("An update installation is already in progress.".to_string());
+        }
         let state = ActiveDownloadState {
-            token: Arc::new(tokio::sync::Notify::new()),
+            cancel: DownloadCancellation::new(),
             cancellable: Arc::new(AtomicBool::new(true)),
         };
         if let Ok(mut guard) = self.active_download.lock() {
             *guard = Some(ActiveDownloadState {
-                token: state.token.clone(),
+                cancel: state.cancel.clone(),
                 cancellable: state.cancellable.clone(),
             });
         }
         let guard = ActiveDownloadGuard {
             state: self,
-            token: state.token.clone(),
+            cancel: state.cancel.clone(),
         };
         Ok((state, guard))
     }
 
     fn cancel_active_download(&self) -> bool {
-        let notify = self.active_download.lock().ok().and_then(|guard| {
-            let active = guard.as_ref()?;
-            if !active.cancellable.swap(false, Ordering::SeqCst) {
-                return None;
-            }
-            Some(active.token.clone())
-        });
-        if let Some(notify) = notify {
-            notify.notify_waiters();
-            true
-        } else {
-            false
+        let Ok(guard) = self.active_download.lock() else {
+            return false;
+        };
+        let Some(active) = guard.as_ref() else {
+            return false;
+        };
+        if !active.cancellable.swap(false, Ordering::SeqCst) {
+            return false;
         }
+        // Cancel while holding the lock so cancellation and try_mark_uncancellable()
+        // are strictly ordered without a TOCTOU window.
+        active.cancel.cancel();
+        true
     }
 
     fn staged_version(&self) -> Option<String> {
@@ -147,15 +162,14 @@ impl PendingAppUpdateState {
     }
 
     fn set_staged(&self, next: Option<StagedAppUpdate>) {
+        let has_current = next.is_some();
         let old_dir = self.staged.lock().ok().and_then(|mut guard| {
             let previous = std::mem::replace(&mut *guard, next);
             previous.map(|s| s.staging_dir)
         });
-        let has_current = self.staged.lock().ok().is_some_and(|guard| guard.is_some());
         if !has_current && let Some(dir) = old_dir {
             cleanup_pending_updates_dir(&dir);
         }
-        self.applying.store(false, Ordering::SeqCst);
     }
 
     fn clear_staged(&self, fallback_dir: Option<&Path>) {
@@ -264,10 +278,6 @@ fn apply_staged_update_inner(
     pending: &PendingAppUpdateState,
     restart_after_install: bool,
 ) -> Result<ApplyOutcome, String> {
-    let Some(staged) = pending.staged_snapshot() else {
-        return Ok(ApplyOutcome::NotStaged);
-    };
-
     if pending
         .applying
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -275,6 +285,16 @@ fn apply_staged_update_inner(
     {
         return Ok(ApplyOutcome::AlreadyApplying);
     }
+
+    if pending.downloading.load(Ordering::SeqCst) {
+        pending.applying.store(false, Ordering::SeqCst);
+        return Ok(ApplyOutcome::NotStaged);
+    }
+
+    let Some(staged) = pending.staged_snapshot() else {
+        pending.applying.store(false, Ordering::SeqCst);
+        return Ok(ApplyOutcome::NotStaged);
+    };
 
     let bytes = match std::fs::read(&staged.package_path) {
         Ok(data) => data,
@@ -304,6 +324,7 @@ fn apply_staged_update_inner(
 
     // Reached on platforms where install() returns without exiting (e.g. macOS, Linux).
     pending.clear_staged(Some(&staged.staging_dir));
+    pending.applying.store(false, Ordering::SeqCst);
     Ok(ApplyOutcome::Applied)
 }
 
@@ -479,6 +500,10 @@ pub async fn check_app_update_with_network(
     github_custom_mirror_url: Option<String>,
     proxy: Option<NetworkProxyConfig>,
 ) -> Result<AppUpdateCheckDto, String> {
+    if pending.is_busy() {
+        return Err("An update download or installation is already in progress.".to_string());
+    }
+
     let (mirror_prefs, proxy_cfg) =
         resolve_updater_network_options(&services, github_mirror, github_custom_mirror_url, proxy);
 
@@ -559,6 +584,10 @@ pub async fn check_app_update_with_network(
         .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
     let current_version = app.package_info().version.to_string();
 
+    if pending.is_busy() {
+        return Err("An update download or installation is already in progress.".to_string());
+    }
+
     let staging_dir = pending_updates_dir(&app).ok();
     if let Some(found) = update {
         let dto = AppUpdateCheckDto {
@@ -596,11 +625,10 @@ pub async fn download_and_install_app_update(
     github_custom_mirror_url: Option<String>,
     proxy: Option<NetworkProxyConfig>,
 ) -> Result<AppUpdateDownloadResult, String> {
+    let (active_download, download_guard) = pending.try_begin_download()?;
     let update = pending.get().ok_or_else(|| {
         "No pending update available. Please check for updates first.".to_string()
     })?;
-
-    let (active_download, download_guard) = pending.try_begin_download()?;
 
     let (mirror_prefs, proxy_cfg) =
         resolve_updater_network_options(&services, github_mirror, github_custom_mirror_url, proxy);
@@ -616,14 +644,15 @@ pub async fn download_and_install_app_update(
     let progress_channel = on_event.clone();
     let verifying_channel = on_event.clone();
     let cancellable_for_verify = active_download.cancellable.clone();
+    let cancel_for_verify = active_download.cancel.clone();
     let update_for_verify = update.clone();
 
-    let download_result = download_update_package_with_verifier(
+    let download_result = download_update_package_with_verifier_and_cancellation(
         &client,
         update.download_url.as_str(),
         &target_file,
         &mirror_prefs,
-        active_download.token,
+        active_download.cancel,
         Some(Box::new(move |downloaded_bytes, total_bytes| {
             let total = (total_bytes > 0).then_some(total_bytes);
             if !started.swap(true, Ordering::SeqCst) {
@@ -637,7 +666,11 @@ pub async fn download_and_install_app_update(
             });
         })),
         Some(Box::new(move || {
-            cancellable_for_verify.store(false, Ordering::SeqCst);
+            if !cancellable_for_verify.swap(false, Ordering::SeqCst)
+                || cancel_for_verify.is_cancelled()
+            {
+                return;
+            }
             let _ = verifying_channel.send(AppUpdateDownloadEvent::Verifying);
         })),
         move |path| {
@@ -661,8 +694,14 @@ pub async fn download_and_install_app_update(
 
     match download_result {
         Ok(()) => {
-            // Cut off cancellation atomically before persisting staged metadata.
-            download_guard.mark_uncancellable();
+            // Atomically cut off cancellation and verify no cancel raced ahead of staging.
+            if !download_guard.try_mark_uncancellable() {
+                cleanup_pending_updates_dir(&staging_dir);
+                return Ok(AppUpdateDownloadResult {
+                    install_deferred: false,
+                    cancelled: true,
+                });
+            }
         }
         Err(DownloadError::Cancelled) => {
             cleanup_pending_updates_dir(&staging_dir);
@@ -752,20 +791,42 @@ mod tests {
         assert!(!state.cancel_active_download());
 
         {
-            let (_active, guard) = state.try_begin_download().expect("first download succeeds");
+            let (active, guard) = state.try_begin_download().expect("first download succeeds");
             assert!(state.try_begin_download().is_err());
 
-            guard.mark_uncancellable();
+            assert!(guard.try_mark_uncancellable());
             assert!(!state.cancel_active_download());
+            assert!(!active.cancel.is_cancelled());
         }
 
         // Dropping the guard releases both the download slot and token.
-        let (_active, _guard) = state
+        let (active, guard) = state
             .try_begin_download()
             .expect("download can start again after drop");
         assert!(state.cancel_active_download());
+        assert!(active.cancel.is_cancelled());
+        assert!(!guard.try_mark_uncancellable());
         // Already cancelled once.
         assert!(!state.cancel_active_download());
+    }
+
+    #[test]
+    fn download_and_apply_are_mutually_exclusive() {
+        let state = PendingAppUpdateState::default();
+        state.applying.store(true, Ordering::SeqCst);
+        assert!(state.is_busy());
+        assert!(state.try_begin_download().is_err());
+        state.set_staged(None);
+        assert!(state.applying.load(Ordering::SeqCst));
+
+        state.applying.store(false, Ordering::SeqCst);
+        let (_active, _guard) = state.try_begin_download().expect("download succeeds");
+        assert!(state.is_busy());
+        assert_eq!(
+            apply_staged_update_inner(&state, false).unwrap(),
+            ApplyOutcome::NotStaged
+        );
+        assert!(!state.applying.load(Ordering::SeqCst));
     }
 
     #[test]
