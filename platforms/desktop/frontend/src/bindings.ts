@@ -164,6 +164,7 @@ export type AppConfig_Deserialize = {
 	autoStart?: boolean | null,
 	silentStart?: boolean | null,
 	autoCheckUpdates?: boolean | null,
+	autoDownloadUpdates?: boolean | null,
 	logLevel?: AppLogLevel | null,
 	projectsViewMode?: ProjectsViewMode | null,
 	liveRecordShortcut?: string | null,
@@ -337,6 +338,7 @@ export type AppConfig_Serialize = {
 	autoStart?: boolean,
 	silentStart?: boolean,
 	autoCheckUpdates?: boolean,
+	autoDownloadUpdates?: boolean,
 	logLevel?: AppLogLevel,
 	projectsViewMode?: ProjectsViewMode,
 	liveRecordShortcut?: string,
@@ -1974,6 +1976,7 @@ export type GeneralDeviceConfig_Deserialize = {
 	appLanguage?: AppLanguagePreference,
 	theme?: AppTheme_Deserialize,
 	autoCheckUpdates?: boolean,
+	autoDownloadUpdates?: boolean,
 	logLevel?: AppLogLevel,
 };
 
@@ -1981,6 +1984,7 @@ export type GeneralDeviceConfig_Serialize = {
 	appLanguage: AppLanguagePreference,
 	theme: AppTheme_Serialize,
 	autoCheckUpdates: boolean,
+	autoDownloadUpdates: boolean,
 	logLevel: AppLogLevel,
 };
 
@@ -1990,6 +1994,7 @@ export type GeneralDevicePatch_Deserialize = {
 	appLanguage?: AppLanguagePreference | null,
 	theme?: AppTheme_Deserialize | null,
 	autoCheckUpdates?: boolean | null,
+	autoDownloadUpdates?: boolean | null,
 	logLevel?: AppLogLevel | null,
 };
 
@@ -1997,6 +2002,7 @@ export type GeneralDevicePatch_Serialize = {
 	appLanguage?: AppLanguagePreference | null,
 	theme?: AppTheme_Serialize | null,
 	autoCheckUpdates?: boolean | null,
+	autoDownloadUpdates?: boolean | null,
 	logLevel?: AppLogLevel | null,
 };
 

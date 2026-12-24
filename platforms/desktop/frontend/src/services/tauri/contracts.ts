@@ -1129,6 +1129,14 @@ type ManualTauriCommandContractMap = {
       githubCustomMirrorUrl?: string;
       proxy?: NetworkProxyConfig;
     };
+    result: {
+      installDeferred: boolean;
+    };
+  };
+  [TauriCommand.network.applyPendingAppUpdate]: {
+    args: {
+      restartAfterInstall: boolean;
+    };
     result: undefined;
   };
 };

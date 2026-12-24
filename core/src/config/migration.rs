@@ -979,6 +979,10 @@ fn upgrade_config(parsed: Value, default_rule_set_name: &str) -> Value {
             json!(bool_at(&parsed, "autoCheckUpdates").unwrap_or(true)),
         ),
         (
+            "autoDownloadUpdates",
+            json!(bool_at(&parsed, "autoDownloadUpdates").unwrap_or(true)),
+        ),
+        (
             "logLevel",
             json!(normalize_log_level(parsed.get("logLevel"))),
         ),
@@ -1269,6 +1273,7 @@ fn sanitize_typed_config_fields(config: &mut Value) {
     for key in [
         "minimizeToTrayOnExit",
         "autoCheckUpdates",
+        "autoDownloadUpdates",
         "muteDuringRecording",
         "keepMicrophoneActive",
         "ffmpegEnabled",

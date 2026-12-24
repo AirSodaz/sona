@@ -1,6 +1,8 @@
 use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::State;
+use tauri::{Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
 use sona_core::network::{
@@ -22,9 +24,17 @@ use crate::platform::network::{
 };
 use crate::services::DesktopServices;
 
+struct StagedAppUpdate {
+    update: tauri_plugin_updater::Update,
+    package_path: PathBuf,
+    version: String,
+}
+
 #[derive(Default)]
 pub struct PendingAppUpdateState {
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
+    staged: Mutex<Option<StagedAppUpdate>>,
+    applying: AtomicBool,
 }
 
 impl PendingAppUpdateState {
@@ -36,6 +46,187 @@ impl PendingAppUpdateState {
 
     fn get(&self) -> Option<tauri_plugin_updater::Update> {
         self.pending.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    fn staged_version(&self) -> Option<String> {
+        self.staged
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|s| s.version.clone()))
+    }
+
+    fn set_staged(&self, next: Option<StagedAppUpdate>) {
+        let old_path = self.staged.lock().ok().and_then(|mut guard| {
+            let previous = std::mem::replace(&mut *guard, next);
+            previous.map(|s| s.package_path)
+        });
+        let current_path = self
+            .staged
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|s| s.package_path.clone()));
+        if let Some(path) = old_path
+            && current_path.as_deref() != Some(path.as_path())
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        self.applying.store(false, Ordering::SeqCst);
+    }
+
+    fn clear_staged(&self) {
+        self.set_staged(None);
+    }
+
+    fn staged_snapshot(&self) -> Option<(tauri_plugin_updater::Update, PathBuf)> {
+        self.staged.lock().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .map(|s| (s.update.clone(), s.package_path.clone()))
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateDownloadResult {
+    pub install_deferred: bool,
+}
+
+const PENDING_UPDATE_DIR_NAME: &str = "pending-update";
+
+pub fn should_defer_update_install() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        matches!(
+            tauri::utils::platform::bundle_type(),
+            Some(tauri::utils::platform::BundleType::Deb | tauri::utils::platform::BundleType::Rpm)
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+fn sanitize_version_for_filename(version: &str) -> String {
+    let sanitized: String = version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        "update".to_string()
+    } else {
+        sanitized
+    }
+}
+
+fn cleanup_stale_pending_updates_in(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let res = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(err) = res {
+            log::warn!(
+                "[Updater] Failed to remove stale staged file {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+pub fn cleanup_stale_pending_updates(app: &tauri::AppHandle) {
+    match app.path().app_cache_dir() {
+        Ok(cache_dir) => {
+            cleanup_stale_pending_updates_in(&cache_dir.join(PENDING_UPDATE_DIR_NAME));
+        }
+        Err(err) => {
+            log::warn!("[Updater] Failed to resolve cache dir for cleanup: {err}");
+        }
+    }
+}
+
+fn write_staged_package(dir: &Path, version: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create staging dir: {e}"))?;
+    cleanup_stale_pending_updates_in(dir);
+
+    let file_name = format!("{}.pkg", sanitize_version_for_filename(version));
+    let target_path = dir.join(&file_name);
+    let tmp_path = dir.join(format!("{file_name}.tmp"));
+
+    if let Err(err) = std::fs::write(&tmp_path, bytes) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write staged update package: {err}"));
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, &target_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize staged update package: {err}"));
+    }
+    Ok(target_path)
+}
+
+fn apply_staged_update_inner(
+    pending: &PendingAppUpdateState,
+    restart_after_install: bool,
+) -> Result<bool, String> {
+    let Some((update, package_path)) = pending.staged_snapshot() else {
+        return Ok(false);
+    };
+
+    if pending
+        .applying
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(false);
+    }
+
+    let bytes = match std::fs::read(&package_path) {
+        Ok(data) => data,
+        Err(err) => {
+            pending.applying.store(false, Ordering::SeqCst);
+            return Err(format!(
+                "Failed to read staged update package {}: {err}",
+                package_path.display()
+            ));
+        }
+    };
+
+    if let Err(err) = update
+        .restart_after_install(restart_after_install)
+        .install(&bytes)
+    {
+        pending.applying.store(false, Ordering::SeqCst);
+        return Err(err.to_string());
+    }
+
+    // Reached on platforms where install() returns without exiting (e.g. Linux deb/rpm).
+    let _ = std::fs::remove_file(&package_path);
+    pending.clear_staged();
+    Ok(true)
+}
+
+pub fn apply_staged_update_on_exit(app: &tauri::AppHandle) {
+    let Some(pending) = app.try_state::<PendingAppUpdateState>() else {
+        return;
+    };
+    if let Err(err) = apply_staged_update_inner(&pending, false) {
+        log::error!("[Updater] Failed to apply staged update on exit: {err}");
     }
 }
 
@@ -216,10 +407,14 @@ pub async fn check_app_update_with_network(
             date: found.date.map(|d| d.to_string()),
             body: found.body.clone(),
         };
+        if pending.staged_version().as_deref() != Some(found.version.as_str()) {
+            pending.clear_staged();
+        }
         pending.set(Some(found));
         Ok(dto)
     } else {
         pending.set(None);
+        pending.clear_staged();
         Ok(AppUpdateCheckDto {
             available: false,
             current_version,
@@ -232,13 +427,14 @@ pub async fn check_app_update_with_network(
 
 #[tauri::command]
 pub async fn download_and_install_app_update(
+    app: tauri::AppHandle,
     services: State<'_, DesktopServices>,
     pending: State<'_, PendingAppUpdateState>,
     on_event: tauri::ipc::Channel<AppUpdateDownloadEvent>,
     github_mirror: Option<String>,
     github_custom_mirror_url: Option<String>,
     proxy: Option<NetworkProxyConfig>,
-) -> Result<(), String> {
+) -> Result<AppUpdateDownloadResult, String> {
     let update = pending.get().ok_or_else(|| {
         "No pending update available. Please check for updates first.".to_string()
     })?;
@@ -270,6 +466,107 @@ pub async fn download_and_install_app_update(
     .await
     .map_err(|e| sanitize_proxy_error_text(&e.to_string(), &proxy_cfg))?;
 
+    if should_defer_update_install() {
+        update.verify(&bytes).map_err(|e| e.to_string())?;
+        let staging_dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| e.to_string())?
+            .join(PENDING_UPDATE_DIR_NAME);
+        let version = update.version.clone();
+        let package_path = tokio::task::spawn_blocking(move || {
+            write_staged_package(&staging_dir, &version, &bytes)
+        })
+        .await
+        .map_err(|e| format!("Failed to join staging task: {e}"))??;
+
+        let version = update.version.clone();
+        pending.set_staged(Some(StagedAppUpdate {
+            update,
+            package_path,
+            version,
+        }));
+        let _ = on_event.send(AppUpdateDownloadEvent::Finished);
+        return Ok(AppUpdateDownloadResult {
+            install_deferred: true,
+        });
+    }
+
     let _ = on_event.send(AppUpdateDownloadEvent::Finished);
-    update.install(&bytes).map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || update.install(&bytes).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| format!("Failed to join update install task: {e}"))??;
+    Ok(AppUpdateDownloadResult {
+        install_deferred: false,
+    })
+}
+
+#[tauri::command]
+pub async fn apply_pending_app_update(
+    app: tauri::AppHandle,
+    restart_after_install: bool,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let Some(pending) = app.try_state::<PendingAppUpdateState>() else {
+            return Ok(());
+        };
+        apply_staged_update_inner(&pending, restart_after_install).map(|_| ())
+    })
+    .await
+    .map_err(|e| format!("Failed to join staged update install task: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_version_replaces_unsafe_characters() {
+        assert_eq!(sanitize_version_for_filename("0.10.14"), "0.10.14");
+        assert_eq!(
+            sanitize_version_for_filename("1.2.3/..\\beta:1"),
+            "1.2.3_.._beta_1"
+        );
+        assert_eq!(sanitize_version_for_filename(""), "update");
+    }
+
+    #[test]
+    fn write_and_cleanup_staged_package_replaces_previous_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("0.9.0.pkg");
+        std::fs::write(&stale, b"old").unwrap();
+
+        let written = write_staged_package(dir.path(), "1.0.0", b"new-payload").unwrap();
+        assert!(!stale.exists());
+        assert!(written.exists());
+        assert_eq!(std::fs::read(&written).unwrap(), b"new-payload");
+
+        cleanup_stale_pending_updates_in(dir.path());
+        assert!(!written.exists());
+    }
+
+    #[test]
+    fn applying_flag_prevents_concurrent_staged_apply() {
+        let state = PendingAppUpdateState::default();
+        assert!(
+            state
+                .applying
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        );
+        assert!(
+            state
+                .applying
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        );
+        state.clear_staged();
+        assert!(!state.applying.load(Ordering::SeqCst));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn defers_update_install_on_windows() {
+        assert!(should_defer_update_install());
+    }
 }

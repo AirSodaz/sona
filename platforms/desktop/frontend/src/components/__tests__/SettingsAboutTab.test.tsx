@@ -206,7 +206,8 @@ describe('SettingsAboutTab', () => {
       screen.getByText('settings.update_available:1.2.3');
     });
 
-    expect(useAppUpdaterStore.getState().notificationVisible).toBe(false);
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+    expect(useAppUpdaterStore.getState().dismissedVersion).toBeNull();
     expect(useAppUpdaterStore.getState().status).toBe('available');
   });
 

@@ -453,6 +453,7 @@ pub struct GeneralDeviceConfig {
     pub app_language: AppLanguagePreference,
     pub theme: AppTheme,
     pub auto_check_updates: bool,
+    pub auto_download_updates: bool,
     pub log_level: AppLogLevel,
 }
 
@@ -462,6 +463,7 @@ impl Default for GeneralDeviceConfig {
             app_language: AppLanguagePreference::Auto,
             theme: AppTheme::Auto,
             auto_check_updates: true,
+            auto_download_updates: true,
             log_level: AppLogLevel::Info,
         }
     }
@@ -904,6 +906,8 @@ pub struct GeneralDevicePatch {
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub auto_check_updates: PatchField<bool>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub auto_download_updates: PatchField<bool>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub log_level: PatchField<AppLogLevel>,
 }
 
@@ -1284,6 +1288,9 @@ impl DeviceConfig {
             general
                 .auto_check_updates
                 .apply_with_default(&mut candidate.general.auto_check_updates, || true);
+            general
+                .auto_download_updates
+                .apply_with_default(&mut candidate.general.auto_download_updates, || true);
             general
                 .log_level
                 .apply_with_default(&mut candidate.general.log_level, || AppLogLevel::Info);
@@ -2192,6 +2199,9 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
     }
     if let Some(v) = typed.auto_check_updates {
         device.general.auto_check_updates = v;
+    }
+    if let Some(v) = typed.auto_download_updates {
+        device.general.auto_download_updates = v;
     }
     if let Some(v) = typed.log_level {
         device.general.log_level = v;

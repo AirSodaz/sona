@@ -4,8 +4,11 @@ import { confirmDownloadOnMeteredNetwork } from '../services/networkDownloadGuar
 import { runGuardedQuit } from '../services/quitGuard';
 import {
   type AppUpdateDownloadEvent,
+  type AppUpdateDownloadResult,
+  applyPendingAppUpdate,
   checkAppUpdateWithNetwork,
   downloadAndInstallAppUpdate,
+  getNetworkStatus,
 } from '../services/tauri/network';
 import { openUrl } from '../services/tauri/platform/opener';
 import { relaunch } from '../services/tauri/platform/process';
@@ -21,7 +24,13 @@ export interface AppUpdateInfo {
   date?: string | null;
   body?: string | null;
   /** Optional mock hook retained for unit tests. */
-  downloadAndInstall?: (cb: (event: AppUpdateDownloadEvent) => void) => Promise<void>;
+  downloadAndInstall?: (
+    cb: (event: AppUpdateDownloadEvent) => void
+  ) => Promise<AppUpdateDownloadResult | undefined>;
+}
+
+export interface InstallUpdateOptions {
+  silent?: boolean;
 }
 
 export type UpdateStatus =
@@ -50,12 +59,13 @@ interface AppUpdaterState {
   error: string | null;
   updateInfo: AppUpdateInfo | null;
   progress: number;
+  installDeferred: boolean;
   dismissedVersion: string | null;
   notificationVisible: boolean;
   hasAutoCheckedThisSession: boolean;
   checkUpdate: (manual?: boolean) => Promise<void>;
   resetStatus: () => void;
-  installUpdate: () => Promise<void>;
+  installUpdate: (options?: InstallUpdateOptions) => Promise<void>;
   dismissNotification: () => void;
   relaunchToUpdate: () => Promise<void>;
 }
@@ -94,6 +104,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
   error: null,
   updateInfo: null,
   progress: 0,
+  installDeferred: false,
   dismissedVersion: null,
   notificationVisible: false,
   hasAutoCheckedThisSession: false,
@@ -112,7 +123,11 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
 
     const state = get();
 
-    if (state.status === 'checking') {
+    if (
+      state.status === 'checking' ||
+      state.status === 'downloading' ||
+      state.status === 'installing'
+    ) {
       return;
     }
 
@@ -125,11 +140,12 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     const previousStatus = state.status;
     const previousUpdateInfo = state.updateInfo;
     const previousNotificationVisible = state.notificationVisible;
+    const previousInstallDeferred = state.installDeferred;
 
     set({
       status: 'checking',
       error: null,
-      progress: 0,
+      progress: previousStatus === 'downloaded' ? 100 : 0,
       hasAutoCheckedThisSession: manual ? state.hasAutoCheckedThisSession : true,
     });
     try {
@@ -149,15 +165,37 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
           body: result.body ?? null,
         };
         const dismissedVersion = get().dismissedVersion;
+        const alreadyDownloadedSameVersion =
+          previousStatus === 'downloaded' && previousUpdateInfo?.version === update.version;
+        const shouldShowNotification = manual ? true : dismissedVersion !== update.version;
+
+        if (alreadyDownloadedSameVersion) {
+          set({
+            updateInfo: { ...previousUpdateInfo, ...update },
+            status: 'downloaded',
+            error: null,
+            progress: 100,
+            installDeferred: previousInstallDeferred,
+            dismissedVersion: manual ? null : dismissedVersion,
+            notificationVisible: shouldShowNotification,
+          });
+          return;
+        }
+
         set({
           updateInfo: update,
           status: 'available',
           error: null,
           progress: 0,
-          notificationVisible: manual
-            ? previousNotificationVisible
-            : dismissedVersion !== update.version,
+          installDeferred: false,
+          dismissedVersion: manual ? null : dismissedVersion,
+          notificationVisible: shouldShowNotification,
         });
+
+        const autoDownloadEnabled = cfg.autoDownloadUpdates ?? true;
+        if (!manual && autoDownloadEnabled && dismissedVersion !== update.version) {
+          void get().installUpdate({ silent: true });
+        }
         return;
       }
 
@@ -166,6 +204,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         status: manual ? 'uptodate' : 'idle',
         error: null,
         progress: 0,
+        installDeferred: false,
         notificationVisible: false,
       });
 
@@ -180,50 +219,75 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     } catch (error) {
       logger.error('Update check failed:', error);
       const errorMessage = extractErrorMessage(error);
-
-      if (manual) {
-        set({
-          updateInfo: previousUpdateInfo,
-          status: previousUpdateInfo ? 'available' : 'idle',
-          error: errorMessage,
-          progress: 0,
-          notificationVisible: previousNotificationVisible,
-        });
-        await showUpdateError(error);
-        return;
-      }
+      const fallbackStatus: UpdateStatus =
+        previousStatus === 'downloaded' && previousUpdateInfo
+          ? 'downloaded'
+          : previousUpdateInfo
+            ? 'available'
+            : manual
+              ? 'idle'
+              : previousStatus;
 
       set({
         updateInfo: previousUpdateInfo,
-        status: previousUpdateInfo ? 'available' : previousStatus,
+        status: fallbackStatus,
         error: errorMessage,
-        progress: previousStatus === 'downloaded' ? 100 : 0,
+        progress: fallbackStatus === 'downloaded' ? 100 : 0,
+        installDeferred: fallbackStatus === 'downloaded' ? previousInstallDeferred : false,
         notificationVisible: previousNotificationVisible,
       });
+
+      if (manual) {
+        await showUpdateError(error);
+      }
     }
   },
 
-  installUpdate: async () => {
+  installUpdate: async (options: InstallUpdateOptions = {}) => {
+    const silent = options.silent ?? false;
     const { updateInfo, status } = get();
 
-    if (!updateInfo || installInFlight || status === 'downloading' || status === 'installing') {
+    if (
+      !updateInfo ||
+      installInFlight ||
+      status === 'downloading' ||
+      status === 'installing' ||
+      status === 'downloaded'
+    ) {
       return;
     }
 
     installInFlight = true;
     try {
-      const allowed = await confirmDownloadOnMeteredNetwork({
-        itemLabel: `Sona v${updateInfo.version}`,
-      });
-      if (!allowed) {
-        return;
+      if (silent) {
+        let isMetered = false;
+        try {
+          const networkStatus = await getNetworkStatus();
+          isMetered = Boolean(networkStatus?.isMetered);
+        } catch {
+          isMetered = false;
+        }
+        if (isMetered) {
+          logger.info('[Updater] Skipping background auto-download on metered network');
+          return;
+        }
+      } else {
+        const allowed = await confirmDownloadOnMeteredNetwork({
+          itemLabel: `Sona v${updateInfo.version}`,
+        });
+        if (!allowed) {
+          return;
+        }
       }
 
-      set({
+      set((state) => ({
         status: 'downloading',
         error: null,
         progress: 0,
-      });
+        installDeferred: false,
+        dismissedVersion: silent ? state.dismissedVersion : null,
+        notificationVisible: true,
+      }));
 
       let downloaded = 0;
       let contentLength = 0;
@@ -251,22 +315,26 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         });
       };
 
+      let installDeferred = false;
       if (updateInfo.downloadAndInstall) {
-        await updateInfo.downloadAndInstall(handleEvent);
+        const mockResult = await updateInfo.downloadAndInstall(handleEvent);
+        installDeferred = Boolean(mockResult?.installDeferred);
       } else {
         const cfg = useConfigStore.getState().config;
         const mirrorPrefs = resolveMirrorPreferencesFromConfig(cfg);
-        await downloadAndInstallAppUpdate(handleEvent, {
+        const result = await downloadAndInstallAppUpdate(handleEvent, {
           githubMirror: mirrorPrefs.githubMirror,
           githubCustomMirrorUrl: mirrorPrefs.githubCustomMirrorUrl ?? undefined,
           proxy: cfg.networkProxy,
         });
+        installDeferred = Boolean(result?.installDeferred);
       }
 
       set({
         status: 'downloaded',
         error: null,
         progress: 100,
+        installDeferred,
       });
     } catch (error) {
       logger.error('Update installation failed:', error);
@@ -274,8 +342,11 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         status: state.updateInfo ? 'available' : 'idle',
         error: extractErrorMessage(error),
         progress: 0,
+        installDeferred: false,
       }));
-      await showUpdateError(error);
+      if (!silent) {
+        await showUpdateError(error);
+      }
     } finally {
       installInFlight = false;
     }
@@ -292,6 +363,9 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
   relaunchToUpdate: async () => {
     try {
       await runGuardedQuit(async () => {
+        if (get().installDeferred) {
+          await applyPendingAppUpdate(true);
+        }
         await relaunch();
       });
     } catch (error) {

@@ -173,6 +173,7 @@ pub fn init(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     app.manage(emby_state);
     app.manage(desktop_services);
+    crate::commands::network::cleanup_stale_pending_updates(app.handle());
     crate::app::window::create_main_window(app.handle(), start_silently)?;
     let listener_app_handle = app_handle_for_listener.clone();
     app.listen_any("asr-config-updated", move |_event| {

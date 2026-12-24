@@ -6,6 +6,9 @@ import { createTauriChannel, invokeTauri } from './invoke';
 export type NetworkStatusSnapshot = TauriCommandResult<typeof TauriCommand.network.getStatus>;
 export type ProxyTestResult = TauriCommandResult<typeof TauriCommand.network.testProxy>;
 export type AppUpdateCheckDto = TauriCommandResult<typeof TauriCommand.network.checkAppUpdate>;
+export type AppUpdateDownloadResult = TauriCommandResult<
+  typeof TauriCommand.network.downloadAndInstallAppUpdate
+>;
 
 export type AppUpdateDownloadEvent =
   | { event: 'Started'; data: { contentLength?: number | null } }
@@ -35,10 +38,16 @@ export async function downloadAndInstallAppUpdate(
     TauriCommandArgs<typeof TauriCommand.network.downloadAndInstallAppUpdate>,
     'onEvent'
   > = {}
-): Promise<void> {
+): Promise<AppUpdateDownloadResult> {
   const channel = createTauriChannel<AppUpdateDownloadEvent>(onEvent);
   return invokeTauri(TauriCommand.network.downloadAndInstallAppUpdate, {
     ...options,
     onEvent: channel,
+  });
+}
+
+export async function applyPendingAppUpdate(restartAfterInstall: boolean): Promise<void> {
+  return invokeTauri(TauriCommand.network.applyPendingAppUpdate, {
+    restartAfterInstall,
   });
 }

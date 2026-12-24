@@ -7,6 +7,8 @@ import {
 } from '../appUpdaterStore';
 
 const checkMock = vi.fn();
+const downloadAndInstallAppUpdateMock = vi.fn();
+const applyPendingAppUpdateMock = vi.fn();
 const relaunchMock = vi.fn();
 const openUrlMock = vi.fn();
 const showErrorMock = vi.fn();
@@ -20,7 +22,8 @@ vi.mock('../../utils/channel', () => ({
 
 vi.mock('../../services/tauri/network', () => ({
   checkAppUpdateWithNetwork: (...args: unknown[]) => checkMock(...args),
-  downloadAndInstallAppUpdate: vi.fn().mockResolvedValue(undefined),
+  downloadAndInstallAppUpdate: (...args: unknown[]) => downloadAndInstallAppUpdateMock(...args),
+  applyPendingAppUpdate: (...args: unknown[]) => applyPendingAppUpdateMock(...args),
   getNetworkStatus: vi.fn().mockResolvedValue({ isMetered: false, source: 'windows' }),
 }));
 
@@ -69,6 +72,7 @@ function resetUpdaterStore() {
     error: null,
     updateInfo: null,
     progress: 0,
+    installDeferred: false,
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
@@ -76,9 +80,15 @@ function resetUpdaterStore() {
 }
 
 describe('appUpdaterStore', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     resetUpdaterStore();
+    downloadAndInstallAppUpdateMock.mockResolvedValue({ installDeferred: false });
+    applyPendingAppUpdateMock.mockResolvedValue(undefined);
+    const { useConfigStore } = await import('../configStore');
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, autoDownloadUpdates: false },
+    }));
     runGuardedQuitMock.mockImplementation(async (onExit: () => Promise<void>) => {
       await onExit();
       return true;
@@ -158,7 +168,7 @@ describe('appUpdaterStore', () => {
     expect(useAppUpdaterStore.getState().status).toBe('available');
   });
 
-  it('keeps manual checks usable after the toast was dismissed', async () => {
+  it('shows notification again when manual check finds an update even if previously dismissed', async () => {
     checkMock.mockResolvedValueOnce(makeUpdate('1.2.3'));
 
     await useAppUpdaterStore.getState().checkUpdate(false);
@@ -169,8 +179,130 @@ describe('appUpdaterStore', () => {
     await useAppUpdaterStore.getState().checkUpdate(true);
 
     expect(useAppUpdaterStore.getState().status).toBe('available');
-    expect(useAppUpdaterStore.getState().notificationVisible).toBe(false);
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+    expect(useAppUpdaterStore.getState().dismissedVersion).toBeNull();
     expect(useAppUpdaterStore.getState().updateInfo?.version).toBe('1.2.3');
+  });
+
+  it('shows notification when manual installUpdate starts after dismissal', async () => {
+    const downloadAndInstall = vi.fn().mockResolvedValue({ installDeferred: true });
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('1.2.3', { downloadAndInstall }) as any,
+      dismissedVersion: '1.2.3',
+      notificationVisible: false,
+    });
+
+    await useAppUpdaterStore.getState().installUpdate();
+
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+    expect(useAppUpdaterStore.getState().dismissedVersion).toBeNull();
+    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
+    expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
+  });
+
+  it('preserves downloaded state when manual check returns the same already-downloaded version', async () => {
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      progress: 100,
+      installDeferred: true,
+      updateInfo: makeUpdate('1.2.3') as any,
+      dismissedVersion: '1.2.3',
+      notificationVisible: false,
+    });
+    checkMock.mockResolvedValueOnce(makeUpdate('1.2.3'));
+
+    await useAppUpdaterStore.getState().checkUpdate(true);
+
+    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
+    expect(useAppUpdaterStore.getState().progress).toBe(100);
+    expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+  });
+
+  it('automatically downloads updates silently when autoDownloadUpdates is enabled', async () => {
+    const { useConfigStore } = await import('../configStore');
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, autoDownloadUpdates: true },
+    }));
+    checkMock.mockResolvedValueOnce(makeUpdate('2.0.0'));
+    downloadAndInstallAppUpdateMock.mockResolvedValueOnce({ installDeferred: true });
+
+    await useAppUpdaterStore.getState().checkUpdate(false);
+
+    await vi.waitFor(() => expect(useAppUpdaterStore.getState().status).toBe('downloaded'));
+    expect(downloadAndInstallAppUpdateMock).toHaveBeenCalledTimes(1);
+    expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+  });
+
+  it('skips silent auto-download on metered networks without showing a dialog', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    const { useConfigStore } = await import('../configStore');
+    const { useDialogStore } = await import('../dialogStore');
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, autoDownloadUpdates: true, meteredDownloadPolicy: 'ask' },
+    }));
+    vi.mocked(getNetworkStatus).mockResolvedValueOnce({ isMetered: true, source: 'windows' });
+    const confirmSpy = vi.spyOn(useDialogStore.getState(), 'confirm');
+    checkMock.mockResolvedValueOnce(makeUpdate('2.0.1'));
+
+    await useAppUpdaterStore.getState().checkUpdate(false);
+
+    await Promise.resolve();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(downloadAndInstallAppUpdateMock).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+  });
+
+  it('falls back silently to available when silent auto-download fails', async () => {
+    const { useConfigStore } = await import('../configStore');
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, autoDownloadUpdates: true },
+    }));
+    checkMock.mockResolvedValueOnce(makeUpdate('2.0.2'));
+    downloadAndInstallAppUpdateMock.mockRejectedValueOnce(new Error('network reset'));
+
+    await useAppUpdaterStore.getState().checkUpdate(false);
+
+    await vi.waitFor(() => expect(useAppUpdaterStore.getState().error).toBe('network reset'));
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+    expect(showErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('applies staged update before relaunch when installDeferred is true', async () => {
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      progress: 100,
+      installDeferred: true,
+      updateInfo: makeUpdate('1.2.3') as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().relaunchToUpdate();
+
+    expect(applyPendingAppUpdateMock).toHaveBeenCalledWith(true);
+    expect(relaunchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not relaunch if applying the staged update fails', async () => {
+    applyPendingAppUpdateMock.mockRejectedValueOnce(new Error('permission denied'));
+    showErrorMock.mockResolvedValueOnce('dismiss');
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      progress: 100,
+      installDeferred: true,
+      updateInfo: makeUpdate('1.2.3') as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().relaunchToUpdate();
+
+    expect(applyPendingAppUpdateMock).toHaveBeenCalledWith(true);
+    expect(relaunchMock).not.toHaveBeenCalled();
+    expect(showErrorMock).toHaveBeenCalledTimes(1);
   });
 
   it('shows the toast again when a newer version appears later in the same session', async () => {
@@ -231,6 +363,7 @@ describe('appUpdaterStore', () => {
     await useAppUpdaterStore.getState().relaunchToUpdate();
 
     expect(runGuardedQuitMock).toHaveBeenCalledTimes(1);
+    expect(applyPendingAppUpdateMock).not.toHaveBeenCalled();
     expect(relaunchMock).toHaveBeenCalled();
   });
 

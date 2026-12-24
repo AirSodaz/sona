@@ -99,7 +99,7 @@ export function SettingsAboutTab(): JSX.Element {
               <DownloadIcon className="w-5 h-5 text-primary" />
               <span>{t('settings.update_available', { version: updateInfo?.version })}</span>
             </div>
-            <Button tier="primary" onClick={installUpdate}>
+            <Button tier="primary" onClick={() => void installUpdate()}>
               {t('settings.update_btn_install')}
             </Button>
           </div>

@@ -26,6 +26,7 @@ pub fn default_config() -> Value {
         ("font", json!("system")),
         ("minimizeToTrayOnExit", json!(true)),
         ("autoCheckUpdates", json!(true)),
+        ("autoDownloadUpdates", json!(true)),
         ("logLevel", json!("info")),
         ("liveRecordShortcut", json!("Ctrl + Space")),
         ("microphoneId", json!("default")),

@@ -56,7 +56,13 @@ const TEXT_PROCESSING_KEYS = [
   'polishScenario',
 ] as const;
 
-const GENERAL_DEVICE_KEYS = ['appLanguage', 'theme', 'autoCheckUpdates', 'logLevel'] as const;
+const GENERAL_DEVICE_KEYS = [
+  'appLanguage',
+  'theme',
+  'autoCheckUpdates',
+  'autoDownloadUpdates',
+  'logLevel',
+] as const;
 
 const NETWORK_DEVICE_KEYS = [
   'networkProxy',
