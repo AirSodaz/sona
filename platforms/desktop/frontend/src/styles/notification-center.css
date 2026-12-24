@@ -27,7 +27,7 @@
   padding: 0 3px;
   border-radius: 999px;
   background: var(--color-info);
-  color: #fff;
+  color: var(--color-info-text, #fff);
   font-size: 0.58rem;
   font-weight: 700;
   letter-spacing: 0.01em;

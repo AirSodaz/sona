@@ -1,3 +1,4 @@
+import { render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { TaskLedgerRecord } from '../../../types/taskLedger';
 import { adaptOnboardingEntry } from '../onboardingAdapter';
@@ -371,6 +372,37 @@ describe('Notification Adapters Evaluation', () => {
       expect(registry.getUpdateTaskActions).toHaveBeenCalledWith(
         expect.objectContaining({ hasReleaseNotes: true })
       );
+    });
+
+    it('reports byte progress, indeterminate verifying state, and warning badge on apply failure', () => {
+      const registry = {
+        ...mockActionRegistry,
+        getUpdateTaskActions: vi.fn(() => ({ row: [], close: undefined })),
+      };
+      const update = { version: '1.2.0', currentVersion: '1.1.0', body: null, date: null } as any;
+
+      const downloading = adaptUpdateEntry('downloading', update, 50, true, mockT, registry, {
+        downloadedBytes: 5 * 1024 * 1024,
+        totalBytes: 10 * 1024 * 1024,
+      });
+      expect(downloading?.progress).toBe(50);
+      expect(downloading?.progressIndeterminate).toBe(false);
+      expect(downloading?.progressLabel).toBe('5.0 MB / 10.0 MB (50%)');
+
+      const verifying = adaptUpdateEntry('downloading', update, 100, true, mockT, registry, {
+        isVerifying: true,
+      });
+      expect(verifying?.progressIndeterminate).toBe(true);
+      expect(verifying?.progressLabel).toBe('Verifying package...');
+
+      const failedApply = adaptUpdateEntry('downloaded', update, 100, true, mockT, registry, {
+        lastApplyError: 'Permission denied',
+      });
+      expect(failedApply?.tone).toBe('warning');
+      expect(failedApply?.detail).toBe('Previous install attempt failed: Permission denied');
+      const { container } = render(<div>{failedApply?.support}</div>);
+      expect(container.querySelector('.update-status.warning')).not.toBeNull();
+      expect(container.querySelector('.update-status.success')).toBeNull();
     });
   });
 });

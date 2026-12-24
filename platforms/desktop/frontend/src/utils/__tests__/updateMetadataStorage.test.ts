@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearPendingReleaseMetadata,
   extractReleaseNotesSummary,
   extractReleaseNotesSummaryItems,
   formatCheckTimestamp,
@@ -8,8 +9,18 @@ import {
   isVersionUpgrade,
   parseReleaseNotesMetadata,
   prepareReleaseNotesForStorage,
+  readLastSeenAppVersion,
+  readLastSeenCommitSha,
+  readLastUpdateCheckAt,
+  readPendingReleaseMetadata,
+  readWhatsNewDismissedVersion,
   resolveReleaseCompareInfo,
   sanitizeReleaseNotes,
+  writeLastSeenAppVersion,
+  writeLastSeenCommitSha,
+  writeLastUpdateCheckAt,
+  writePendingReleaseMetadata,
+  writeWhatsNewDismissedVersion,
 } from '../updateMetadataStorage';
 
 describe('updateMetadataStorage helpers', () => {
@@ -181,5 +192,128 @@ describe('updateMetadataStorage helpers', () => {
 
     const onlyOther = '### Other Changes\n\n- chore: refresh lockfile';
     expect(extractReleaseNotesSummaryItems(onlyOther, 2, 100)).toEqual(['chore: refresh lockfile']);
+  });
+
+  it('prefers matching fromSha over CI build-number gaps when detecting skipped nightly builds', () => {
+    const raw = [
+      '<!-- sona-nightly: from=4444444 to=5555555 to_build=47 -->',
+      '',
+      '### Fixes',
+      '',
+      '- **desktop:** recover from failed CI run',
+    ].join('\n');
+
+    const result = resolveReleaseCompareInfo({
+      channel: 'nightly',
+      targetVersion: '0.10.13-nightly.47',
+      body: raw,
+      baselineCommitSha: '4444444',
+      baselineBuildNumber: '44',
+    });
+
+    expect(result.isSkipped).toBe(false);
+    expect(result.isCompareUrl).toBe(true);
+    expect(result.url).toBe('https://github.com/AirSodaz/sona/compare/4444444...5555555');
+  });
+
+  it('does not split UTF-16 surrogate pairs when truncating summary items', () => {
+    const withEmoji = '- a\u{1F600}b';
+    const [item] = extractReleaseNotesSummaryItems(withEmoji, 1, 3);
+    expect(item).toBe('a…');
+    expect(item).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
+  describe('localStorage helpers', () => {
+    const createMemoryStorage = (): Storage => {
+      const store = new Map<string, string>();
+      return {
+        get length() {
+          return store.size;
+        },
+        clear: () => store.clear(),
+        getItem: (key: string) => store.get(key) ?? null,
+        key: (index: number) => Array.from(store.keys())[index] ?? null,
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+        setItem: (key: string, value: string) => {
+          store.set(key, String(value));
+        },
+      };
+    };
+
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+    const stubWindowStorage = (storage: Storage) => {
+      Object.defineProperty(globalThis, 'window', {
+        value: { localStorage: storage },
+        configurable: true,
+        writable: true,
+      });
+    };
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      if (originalWindow) {
+        Object.defineProperty(globalThis, 'window', originalWindow);
+      } else {
+        delete (globalThis as { window?: unknown }).window;
+      }
+    });
+
+    it('round-trips metadata, versions, timestamps, commits, and dismissed versions', () => {
+      stubWindowStorage(createMemoryStorage());
+
+      writeLastUpdateCheckAt(12345);
+      expect(readLastUpdateCheckAt()).toBe(12345);
+
+      writeLastSeenAppVersion('0.10.14');
+      expect(readLastSeenAppVersion()).toBe('0.10.14');
+
+      writeLastSeenCommitSha('abc1234');
+      expect(readLastSeenCommitSha()).toBe('abc1234');
+      writeLastSeenCommitSha('unknown');
+      expect(readLastSeenCommitSha()).toBe('abc1234');
+
+      writePendingReleaseMetadata({ version: '0.10.15', body: 'Notes', date: '2026-12-24' });
+      expect(readPendingReleaseMetadata()).toEqual({
+        version: '0.10.15',
+        body: 'Notes',
+        date: '2026-12-24',
+      });
+      clearPendingReleaseMetadata();
+      expect(readPendingReleaseMetadata()).toBeNull();
+
+      writeWhatsNewDismissedVersion('0.10.14');
+      expect(readWhatsNewDismissedVersion()).toBe('0.10.14');
+    });
+
+    it('returns null for corrupt JSON and catches throwing getItem/setItem safely', () => {
+      const storage = createMemoryStorage();
+      storage.setItem('sona_updater_pending_notes', '{not-json');
+      stubWindowStorage(storage);
+      expect(readPendingReleaseMetadata()).toBeNull();
+
+      storage.getItem = () => {
+        throw new Error('storage blocked');
+      };
+      storage.setItem = () => {
+        throw new Error('quota exceeded');
+      };
+
+      expect(() => writeLastUpdateCheckAt(99)).not.toThrow();
+      expect(() => writeLastSeenAppVersion('1.0.0')).not.toThrow();
+      expect(() => writeLastSeenCommitSha('deadbeef')).not.toThrow();
+      expect(() =>
+        writePendingReleaseMetadata({ version: '1.0.0', body: 'ok', date: null })
+      ).not.toThrow();
+      expect(() => writeWhatsNewDismissedVersion('1.0.0')).not.toThrow();
+
+      expect(readLastUpdateCheckAt()).toBeNull();
+      expect(readLastSeenAppVersion()).toBeNull();
+      expect(readLastSeenCommitSha()).toBeNull();
+      expect(readPendingReleaseMetadata()).toBeNull();
+      expect(readWhatsNewDismissedVersion()).toBeNull();
+    });
   });
 });

@@ -130,8 +130,11 @@ function resetUpdaterStore() {
 
 describe('appUpdaterStore', () => {
   beforeEach(async () => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+    vi.restoreAllMocks();
     resetUpdaterStore();
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    vi.mocked(getNetworkStatus).mockResolvedValue({ isMetered: false, source: 'windows' });
     downloadAndInstallAppUpdateMock.mockResolvedValue({
       installDeferred: false,
       cancelled: false,
@@ -141,7 +144,7 @@ describe('appUpdaterStore', () => {
     applyPendingAppUpdateMock.mockResolvedValue(undefined);
     const { useConfigStore } = await import('../configStore');
     useConfigStore.setState((state) => ({
-      config: { ...state.config, autoDownloadUpdates: false },
+      config: { ...state.config, autoDownloadUpdates: false, meteredDownloadPolicy: 'ask' },
     }));
     runGuardedQuitMock.mockImplementation(async (onExit: () => Promise<void>) => {
       await onExit();
@@ -827,5 +830,91 @@ describe('appUpdaterStore', () => {
 
     expect(useAppUpdaterStore.getState().status).toBe('available');
     expect(downloadAndInstallAppUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it('blocks installUpdate while an update check is in flight', async () => {
+    useAppUpdaterStore.setState({
+      status: 'checking',
+      updateInfo: makeUpdate('1.2.3') as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().installUpdate();
+
+    expect(downloadAndInstallAppUpdateMock).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().status).toBe('checking');
+  });
+
+  it('discards stale check result if download or relaunch starts before check resolves', async () => {
+    let resolveCheck!: (value: ReturnType<typeof makeUpdate>) => void;
+    checkMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCheck = resolve;
+        })
+    );
+
+    const checkPromise = useAppUpdaterStore.getState().checkUpdate(true);
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      progress: 40,
+      updateInfo: makeUpdate('1.2.3') as any,
+    });
+
+    resolveCheck({
+      available: false,
+      currentVersion: '0.6.0',
+      version: null,
+      date: null,
+      body: null,
+    } as any);
+    await checkPromise;
+
+    expect(useAppUpdaterStore.getState().status).toBe('downloading');
+    expect(useAppUpdaterStore.getState().progress).toBe(40);
+    expect(useAppUpdaterStore.getState().updateInfo?.version).toBe('1.2.3');
+  });
+
+  it('honors meteredDownloadPolicy allow during silent auto-download', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    const { useConfigStore } = await import('../configStore');
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, autoDownloadUpdates: true, meteredDownloadPolicy: 'allow' },
+    }));
+    vi.mocked(getNetworkStatus).mockResolvedValue({ isMetered: true, source: 'windows' });
+    checkMock.mockResolvedValueOnce(makeUpdate('2.0.3'));
+    downloadAndInstallAppUpdateMock.mockResolvedValueOnce({
+      installDeferred: true,
+      cancelled: false,
+    });
+
+    await useAppUpdaterStore.getState().checkUpdate(false);
+
+    await vi.waitFor(() => expect(useAppUpdaterStore.getState().status).toBe('downloaded'));
+    expect(downloadAndInstallAppUpdateMock).toHaveBeenCalledTimes(1);
+    expect(getNetworkStatus).not.toHaveBeenCalled();
+  });
+
+  it('captures installDeferred before quit guard prompt and blocks concurrent checks during relaunch', async () => {
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      installDeferred: true,
+      updateInfo: makeUpdate('1.2.3') as any,
+    });
+
+    runGuardedQuitMock.mockImplementationOnce(async (onExit: () => Promise<void>) => {
+      // Attempt a concurrent check while quit prompt is open.
+      await useAppUpdaterStore.getState().checkUpdate(true);
+      // Simulate external mutation clearing installDeferred before callback executes.
+      useAppUpdaterStore.setState({ installDeferred: false });
+      await onExit();
+      return true;
+    });
+
+    await useAppUpdaterStore.getState().relaunchToUpdate();
+
+    expect(checkMock).not.toHaveBeenCalled();
+    expect(applyPendingAppUpdateMock).toHaveBeenCalledWith(true);
+    expect(relaunchMock).toHaveBeenCalledTimes(1);
   });
 });

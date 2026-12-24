@@ -221,15 +221,14 @@ export function SettingsAboutTab(): JSX.Element {
         : status === 'downloading'
           ? t('settings.update_downloading')
           : t('settings.update_installing');
-      const progressText = isVerifying
-        ? t('settings.update_verifying', { defaultValue: 'Verifying package...' })
-        : status === 'installing'
-          ? t('settings.update_installing')
+      const progressText =
+        isVerifying || status === 'installing'
+          ? null
           : totalBytes && totalBytes > 0
             ? `${formatDownloadBytes(downloadedBytes)} / ${formatDownloadBytes(totalBytes)} (${progress}%)`
             : downloadedBytes > 0
               ? formatDownloadBytes(downloadedBytes)
-              : t('settings.update_downloading');
+              : null;
       return (
         <div className="about-update-card is-accent">
           <div className="about-update-row">
@@ -238,7 +237,9 @@ export function SettingsAboutTab(): JSX.Element {
             </div>
             <div className="about-card-content">
               <div className="about-card-title">{titleText}</div>
-              <div className="about-card-subtitle about-update-progress-text">{progressText}</div>
+              {progressText ? (
+                <div className="about-card-subtitle about-update-progress-text">{progressText}</div>
+              ) : null}
             </div>
             {status === 'downloading' && !isVerifying ? (
               <div className="about-update-action">

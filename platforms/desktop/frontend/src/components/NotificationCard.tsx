@@ -253,7 +253,23 @@ export function NotificationCard({
                   (entry.progress != null ? `${Math.round(entry.progress)}%` : '')}
               </span>
             </div>
-            <div className="progress-bar">
+            <div
+              className="progress-bar"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={
+                entry.progressIndeterminate
+                  ? undefined
+                  : Math.max(0, Math.min(Math.round(entry.progress ?? 0), 100))
+              }
+              aria-valuetext={
+                entry.progressLabel ??
+                (entry.progress != null && !entry.progressIndeterminate
+                  ? `${Math.round(entry.progress)}%`
+                  : undefined)
+              }
+            >
               <div
                 className={
                   entry.progressIndeterminate

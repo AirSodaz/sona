@@ -181,6 +181,10 @@
   letter-spacing: -0.01em;
 }
 
+.release-notes-heading-wrapper {
+  margin: 0;
+}
+
 .release-notes-section-toggle {
   display: flex;
   align-items: center;
@@ -193,6 +197,7 @@
   background: transparent;
   cursor: pointer;
   color: inherit;
+  font: inherit;
   text-align: left;
   transition: background-color var(--transition-fast);
 }

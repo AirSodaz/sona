@@ -164,23 +164,37 @@ test('truncateNotes trims cleanly at line boundaries', () => {
   const truncated = truncateNotes(longText, 90);
   assert.ok(truncated.length <= 90);
   assert.ok(truncated.endsWith('\n\n...'));
+
+  const singleLongLine = `### Features ${'word '.repeat(20)}`;
+  const truncatedLine = truncateNotes(singleLongLine, 30);
+  assert.ok(truncatedLine.length <= 30);
+  assert.ok(truncatedLine.endsWith('\n\n...'));
+
+  const tiny = truncateNotes('### Features\n- hello world', 1);
+  assert.equal(tiny, '#');
+  assert.ok(!tiny.includes('\n'));
 });
 
 test('readCommitsInRange and generateDraftMarkdown read real git ranges', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-changelog-test-'));
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
+  );
   const git = (args) => {
     const res = spawnSync('git', args, {
       cwd: tmpDir,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...cleanEnv,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
         GIT_AUTHOR_NAME: 'Test',
         GIT_AUTHOR_EMAIL: 'test@example.com',
         GIT_COMMITTER_NAME: 'Test',
         GIT_COMMITTER_EMAIL: 'test@example.com',
       },
     });
-    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.error?.message ?? res.stderr}`);
     return res.stdout.trim();
   };
 
@@ -188,16 +202,16 @@ test('readCommitsInRange and generateDraftMarkdown read real git ranges', () => 
     git(['init']);
     fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'v1\n', 'utf8');
     git(['add', 'file.txt']);
-    git(['commit', '-m', 'feat(core): initial release (#1)']);
+    git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'feat(core): initial release (#1)']);
     git(['tag', 'v0.1.0']);
 
     fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'v2\n', 'utf8');
     git(['add', 'file.txt']);
-    git(['commit', '-m', 'fix(desktop): harden updater races (#2)']);
+    git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'fix(desktop): harden updater races (#2)']);
 
     fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'v3\n', 'utf8');
     git(['add', 'file.txt']);
-    git(['commit', '-m', 'chore: update lockfile']);
+    git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'chore: update lockfile']);
 
     const commits = readCommitsInRange(tmpDir, 'v0.1.0', 'HEAD');
     assert.equal(commits.length, 2);

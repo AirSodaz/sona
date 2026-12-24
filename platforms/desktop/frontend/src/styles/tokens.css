@@ -29,6 +29,7 @@
   --color-brand-glow: rgba(92, 77, 67, 0.14);
   --color-recording-glow: rgba(224, 62, 62, 0.2);
   --color-info: #0b6e99;
+  --color-info-text: #ffffff;
   --color-channel-ci: #2563eb;
   --color-channel-dev: #d97706;
   --button-primary-bg: var(--color-accent-gradient);
@@ -185,6 +186,7 @@
   --color-brand-glow: rgba(196, 181, 168, 0.18);
   --color-recording-glow: rgba(224, 62, 62, 0.32);
   --color-info: #4da3d4;
+  --color-info-text: #191919;
   --color-channel-ci: #60a5fa;
   --color-channel-dev: #fbbf24;
   --button-primary-bg: #d4d4d4;

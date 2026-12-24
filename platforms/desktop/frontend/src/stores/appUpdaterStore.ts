@@ -75,6 +75,7 @@ let relaunchInFlight = false;
 let cancelRequested = false;
 let activeInstallPromise: Promise<void> | null = null;
 let activeInstallSeq = 0;
+let activeCheckSeq = 0;
 
 export function clearUptodateResetTimer(): void {
   if (uptodateResetTimer !== null) {
@@ -259,9 +260,11 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
 
     if (
       installInFlight ||
+      relaunchInFlight ||
       state.status === 'checking' ||
       state.status === 'downloading' ||
-      state.status === 'installing'
+      state.status === 'installing' ||
+      (!manual && state.status === 'downloaded')
     ) {
       return;
     }
@@ -272,6 +275,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
 
     clearUptodateResetTimer();
 
+    const runCheckSeq = ++activeCheckSeq;
     const previousStatus = state.status;
     const previousUpdateInfo = state.updateInfo;
     const previousNotificationVisible = state.notificationVisible;
@@ -292,6 +296,16 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         githubCustomMirrorUrl: mirrorPrefs.githubCustomMirrorUrl ?? undefined,
         proxy: cfg.networkProxy,
       });
+      const current = get();
+      if (
+        runCheckSeq !== activeCheckSeq ||
+        installInFlight ||
+        relaunchInFlight ||
+        current.status === 'downloading' ||
+        current.status === 'installing'
+      ) {
+        return;
+      }
       const checkedAt = Date.now();
       writeLastUpdateCheckAt(checkedAt);
 
@@ -373,6 +387,16 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         }, UPTODATE_RESET_DELAY_MS);
       }
     } catch (error) {
+      const current = get();
+      if (
+        runCheckSeq !== activeCheckSeq ||
+        installInFlight ||
+        relaunchInFlight ||
+        current.status === 'downloading' ||
+        current.status === 'installing'
+      ) {
+        return;
+      }
       logger.error('Update check failed:', error);
       const errorMessage = extractErrorMessage(error);
       const fallbackStatus: UpdateStatus =
@@ -407,6 +431,8 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     if (
       !updateInfo ||
       installInFlight ||
+      relaunchInFlight ||
+      status === 'checking' ||
       status === 'downloading' ||
       status === 'installing' ||
       status === 'downloaded'
@@ -420,16 +446,19 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     const runPromise = (async () => {
       try {
         if (silent) {
-          let isMetered = false;
-          try {
-            const networkStatus = await getNetworkStatus();
-            isMetered = Boolean(networkStatus?.isMetered);
-          } catch {
-            isMetered = false;
-          }
-          if (isMetered) {
-            logger.info('[Updater] Skipping background auto-download on metered network');
-            return;
+          const policy = useConfigStore.getState?.()?.config?.meteredDownloadPolicy ?? 'ask';
+          if (policy !== 'allow') {
+            let isMetered = false;
+            try {
+              const networkStatus = await getNetworkStatus();
+              isMetered = Boolean(networkStatus?.isMetered);
+            } catch {
+              isMetered = false;
+            }
+            if (isMetered) {
+              logger.info('[Updater] Skipping background auto-download on metered network');
+              return;
+            }
           }
         } else {
           const allowed = await confirmDownloadOnMeteredNetwork({
@@ -625,13 +654,14 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     if (relaunchInFlight) {
       return;
     }
+    const shouldApplyDeferred = get().installDeferred;
     relaunchInFlight = true;
     set({ isRelaunching: true });
     try {
       await runGuardedQuit(async () => {
         // Clear previous error only after user confirms quitting and install actually begins.
         set({ lastApplyError: null });
-        if (get().installDeferred) {
+        if (shouldApplyDeferred) {
           await applyPendingAppUpdate(true);
         }
         await relaunch();

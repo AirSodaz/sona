@@ -13,7 +13,7 @@ use crate::downloads::{
     publish_download_file, remove_download_file, temporary_download_path,
 };
 use crate::failover::{
-    download_file_from_candidates_with_cancellation, fetch_parsed_from_candidates,
+    download_file_from_candidates_with_max_bytes_and_cancellation, fetch_parsed_from_candidates,
 };
 use crate::mirror::{
     DownloadMirror, MirrorPreferences, detect_download_source, download_candidates_for_preferences,
@@ -56,6 +56,7 @@ pub fn decode_signature(sig_str: &str) -> Result<minisign_verify::Signature, Dow
     ))
 }
 
+pub const MAX_UPDATE_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 pub const PENDING_UPDATE_METADATA_FILE: &str = "metadata.json";
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -405,13 +406,14 @@ where
     let progress_holder = on_progress.map(|cb| Arc::new(std::sync::Mutex::new(cb)));
     let mut verifying_cb = on_verifying;
 
-    let result = download_file_from_candidates_with_cancellation(
+    let result = download_file_from_candidates_with_max_bytes_and_cancellation(
         client,
         source,
         mirror_prefs,
         &candidates,
         &temp_path,
         cancel,
+        Some(MAX_UPDATE_PACKAGE_BYTES),
         move |current, total| {
             if let Some(holder) = progress_holder.as_ref()
                 && let Ok(mut lock) = holder.lock()

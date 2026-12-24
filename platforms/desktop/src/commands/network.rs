@@ -14,10 +14,11 @@ use sona_core::runtime::app_update::{
     UpdateChannel, compare_versions, updater_endpoint_for_channel,
 };
 use sona_model_downloads::{
-    DownloadCancellation, DownloadClient, DownloadError, PendingUpdateMetadata,
-    cleanup_pending_updates_dir, download_update_package_with_verifier_and_cancellation,
-    read_pending_update_metadata, record_pending_update_error, reorder_candidates_for_preferences,
-    sanitize_version_for_filename, write_pending_update_metadata,
+    DownloadCancellation, DownloadClient, DownloadError, MAX_UPDATE_PACKAGE_BYTES,
+    PendingUpdateMetadata, cleanup_pending_updates_dir,
+    download_update_package_with_verifier_and_cancellation, read_pending_update_metadata,
+    record_pending_update_error, reorder_candidates_for_preferences, sanitize_version_for_filename,
+    write_pending_update_metadata,
 };
 
 use crate::platform::network::{
@@ -49,6 +50,7 @@ pub struct PendingAppUpdateState {
     active_download: Mutex<Option<ActiveDownloadState>>,
     downloading: AtomicBool,
     applying: AtomicBool,
+    restart_requested: AtomicBool,
 }
 
 struct ActiveDownloadGuard<'a> {
@@ -190,6 +192,14 @@ impl PendingAppUpdateState {
             staged.last_apply_error = Some(error.to_string());
         }
     }
+
+    pub fn mark_restart_requested(&self) {
+        self.restart_requested.store(true, Ordering::SeqCst);
+    }
+
+    fn is_restart_requested(&self) -> bool {
+        self.restart_requested.load(Ordering::SeqCst)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -242,18 +252,22 @@ pub fn should_defer_update_install() -> bool {
     true
 }
 
-pub fn should_apply_on_exit() -> bool {
+fn should_apply_on_exit_for_bundle(_bundle_type: Option<tauri::utils::config::BundleType>) -> bool {
     #[cfg(target_os = "linux")]
     {
         !matches!(
-            tauri::utils::platform::bundle_type(),
-            Some(tauri::utils::platform::BundleType::Deb | tauri::utils::platform::BundleType::Rpm)
+            _bundle_type,
+            Some(tauri::utils::config::BundleType::Deb | tauri::utils::config::BundleType::Rpm)
         )
     }
     #[cfg(not(target_os = "linux"))]
     {
         true
     }
+}
+
+pub fn should_apply_on_exit() -> bool {
+    should_apply_on_exit_for_bundle(tauri::utils::platform::bundle_type())
 }
 
 fn pending_updates_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -272,6 +286,27 @@ fn safe_package_path(dir: &Path, package_file: &str) -> Option<PathBuf> {
         return None;
     }
     Some(dir.join(candidate))
+}
+
+fn read_bounded_update_package(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path).map_err(|err| {
+        format!(
+            "Failed to read staged update package {}: {err}",
+            path.display()
+        )
+    })?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "Staged update package {} exceeds maximum allowed size of {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    std::fs::read(path).map_err(|err| {
+        format!(
+            "Failed to read staged update package {}: {err}",
+            path.display()
+        )
+    })
 }
 
 fn apply_staged_update_inner(
@@ -296,13 +331,9 @@ fn apply_staged_update_inner(
         return Ok(ApplyOutcome::NotStaged);
     };
 
-    let bytes = match std::fs::read(&staged.package_path) {
+    let bytes = match read_bounded_update_package(&staged.package_path, MAX_UPDATE_PACKAGE_BYTES) {
         Ok(data) => data,
-        Err(err) => {
-            let msg = format!(
-                "Failed to read staged update package {}: {err}",
-                staged.package_path.display()
-            );
+        Err(msg) => {
             record_pending_update_error(&staged.staging_dir, msg.clone());
             pending.record_apply_error(&msg);
             pending.applying.store(false, Ordering::SeqCst);
@@ -335,7 +366,8 @@ pub fn apply_staged_update_on_exit(app: &tauri::AppHandle) {
     let Some(pending) = app.try_state::<PendingAppUpdateState>() else {
         return;
     };
-    if let Err(err) = apply_staged_update_inner(&pending, false) {
+    let restart_after_install = pending.is_restart_requested();
+    if let Err(err) = apply_staged_update_inner(&pending, restart_after_install) {
         log::error!("[Updater] Failed to apply staged update on exit: {err}");
     }
 }
@@ -389,10 +421,10 @@ pub fn restore_or_cleanup_pending_update(app: &tauri::AppHandle) {
         }
     };
 
-    let bytes = match std::fs::read(&package_path) {
+    let bytes = match read_bounded_update_package(&package_path, MAX_UPDATE_PACKAGE_BYTES) {
         Ok(data) => data,
         Err(err) => {
-            log::warn!("[Updater] Removing unreadable staged update package: {err}");
+            log::warn!("[Updater] Removing unreadable or oversized staged update package: {err}");
             cleanup_pending_updates_dir(&dir);
             return;
         }
@@ -727,13 +759,18 @@ pub async fn download_and_install_app_update(
     };
     let dir_for_meta = staging_dir.clone();
     let metadata_for_write = metadata.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
+    let write_result = tokio::task::spawn_blocking(move || -> Result<(), String> {
         write_pending_update_metadata(&dir_for_meta, &metadata_for_write)
             .map(|_| ())
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Failed to join staging metadata task: {e}"))??;
+    .map_err(|e| format!("Failed to join staging metadata task: {e}"))
+    .and_then(|res| res);
+    if let Err(err) = write_result {
+        cleanup_pending_updates_dir(&staging_dir);
+        return Err(err);
+    }
 
     pending.set_staged(Some(StagedAppUpdate {
         update,
@@ -849,6 +886,22 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn does_not_apply_deb_or_rpm_on_exit() {
-        assert!(!should_apply_on_exit());
+        use tauri::utils::config::BundleType;
+        assert!(!should_apply_on_exit_for_bundle(Some(BundleType::Deb)));
+        assert!(!should_apply_on_exit_for_bundle(Some(BundleType::Rpm)));
+        assert!(should_apply_on_exit_for_bundle(Some(BundleType::AppImage)));
+        assert!(should_apply_on_exit_for_bundle(None));
+    }
+
+    #[test]
+    fn read_bounded_update_package_rejects_oversized_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("1.0.0.pkg");
+        std::fs::write(&pkg, b"0123456789").unwrap();
+        assert_eq!(
+            read_bounded_update_package(&pkg, 10).unwrap(),
+            b"0123456789"
+        );
+        assert!(read_bounded_update_package(&pkg, 9).is_err());
     }
 }

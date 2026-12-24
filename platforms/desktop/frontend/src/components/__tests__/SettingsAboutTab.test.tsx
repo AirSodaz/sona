@@ -100,9 +100,17 @@ function resetUpdaterStore() {
     error: null,
     updateInfo: null,
     progress: 0,
+    downloadedBytes: 0,
+    totalBytes: null,
+    isVerifying: false,
+    installDeferred: false,
+    lastCheckedAt: null,
+    lastApplyError: null,
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
+    isRelaunching: false,
+    releaseNotesModal: null,
   });
 }
 describe('SettingsAboutTab', () => {
@@ -257,6 +265,26 @@ describe('SettingsAboutTab', () => {
 
     expect(container.querySelector('.about-update-card.is-warning')).not.toBeNull();
     expect(container.querySelector('.about-card-icon.is-warning')).not.toBeNull();
+  });
+
+  it('does not duplicate title text as subtitle during verifying and installing states', () => {
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      isVerifying: true,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+    const { rerender, container } = render(<SettingsAboutTab />);
+    expect(screen.getAllByText('settings.update_verifying')).toHaveLength(1);
+    expect(container.querySelector('.about-update-progress-text')).toBeNull();
+
+    useAppUpdaterStore.setState({
+      status: 'installing',
+      isVerifying: false,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+    rerender(<SettingsAboutTab />);
+    expect(screen.getAllByText('settings.update_installing')).toHaveLength(1);
+    expect(container.querySelector('.about-update-progress-text')).toBeNull();
   });
 
   it('displays disabled update message and no check button when on dev channel', () => {

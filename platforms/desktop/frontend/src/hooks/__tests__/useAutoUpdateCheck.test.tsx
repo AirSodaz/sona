@@ -166,4 +166,34 @@ describe('useAutoUpdateCheck', () => {
 
     expect(checkMock).toHaveBeenCalledTimes(1);
   });
+
+  it('skips startup, periodic, online, and visibility checks when an update is already downloaded', async () => {
+    checkMock.mockResolvedValue(makeUpdate('1.2.3'));
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      installDeferred: true,
+      progress: 100,
+      hasAutoCheckedThisSession: false,
+      lastCheckedAt: Date.now() - AUTO_UPDATE_CHECK_INTERVAL_MS - 1000,
+      updateInfo: makeUpdate('1.2.3') as any,
+      notificationVisible: true,
+    });
+
+    renderHook(() => useAutoUpdateCheck(true));
+
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_CHECK_INTERVAL_MS);
+    window.dispatchEvent(new Event('online'));
+    Object.defineProperty(document, 'visibilityState', {
+      value: 'visible',
+      configurable: true,
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+
+    expect(checkMock).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
+    expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+  });
 });

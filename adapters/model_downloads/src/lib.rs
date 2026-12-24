@@ -6,8 +6,8 @@ pub mod mirror;
 mod models;
 
 pub use app_update::{
-    PENDING_UPDATE_METADATA_FILE, PendingUpdateMetadata, check_app_update,
-    check_app_update_with_version, check_app_update_with_version_and_preferences,
+    MAX_UPDATE_PACKAGE_BYTES, PENDING_UPDATE_METADATA_FILE, PendingUpdateMetadata,
+    check_app_update, check_app_update_with_version, check_app_update_with_version_and_preferences,
     cleanup_pending_updates_dir, download_update_package, download_update_package_with_callbacks,
     download_update_package_with_preferences, download_update_package_with_verifier,
     download_update_package_with_verifier_and_cancellation, fetch_updater_manifest,

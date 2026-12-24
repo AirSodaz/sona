@@ -1,3 +1,4 @@
+import { AlertTriangle } from 'lucide-react';
 import { CheckIcon, DownloadIcon } from '../../components/Icons';
 import type { AppUpdateInfo, UpdateStatus } from '../../stores/appUpdaterStore';
 import type { NotificationEntry, NotificationPriority } from '../../types/notification';
@@ -68,9 +69,15 @@ export function adaptUpdateEntry(
   }
 
   // "Ready to relaunch" status badge
+  const hasApplyError = status === 'downloaded' && Boolean(extra.lastApplyError);
   let statusBadge: React.ReactNode | undefined;
   if (status === 'downloaded') {
-    statusBadge = (
+    statusBadge = hasApplyError ? (
+      <div className="update-status warning notification-center-update-status">
+        <AlertTriangle size={14} aria-hidden="true" />
+        <span>{t('settings.update_relaunch')}</span>
+      </div>
+    ) : (
       <div className="update-status success notification-center-update-status">
         <CheckIcon />
         <span>{t('settings.update_relaunch')}</span>
@@ -78,19 +85,18 @@ export function adaptUpdateEntry(
     );
   }
 
-  const detail =
-    status === 'downloaded' && extra.lastApplyError
-      ? t('settings.update_apply_failed_hint', {
-          error: extra.lastApplyError,
-          defaultValue: `Previous install attempt failed: ${extra.lastApplyError}`,
-        })
-      : undefined;
+  const detail = hasApplyError
+    ? t('settings.update_apply_failed_hint', {
+        error: extra.lastApplyError,
+        defaultValue: `Previous install attempt failed: ${extra.lastApplyError}`,
+      })
+    : undefined;
 
   return {
     id: 'update',
     source: 'update',
     priority,
-    tone: status === 'downloaded' && extra.lastApplyError ? 'warning' : 'accent',
+    tone: hasApplyError ? 'warning' : 'accent',
     icon: <DownloadIcon />,
     title: t('settings.update_available', { version: updateInfo.version }),
     body,

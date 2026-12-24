@@ -352,6 +352,8 @@ export function upsertVersionSection(changelogContent, version, sectionMarkdown,
   };
 }
 
+const TRUNCATE_SUFFIX = '\n\n...';
+
 /**
  * Truncates Markdown notes at a clean line boundary within maxLength characters.
  */
@@ -361,12 +363,21 @@ export function truncateNotes(markdown, maxLength = DEFAULT_MAX_NOTES_LENGTH) {
     return clean;
   }
 
-  const suffix = '\n\n...';
-  const budget = Math.max(0, maxLength - suffix.length);
+  if (maxLength <= TRUNCATE_SUFFIX.length) {
+    return clean.slice(0, maxLength).trimEnd();
+  }
+
+  const budget = maxLength - TRUNCATE_SUFFIX.length;
   const sliced = clean.slice(0, budget);
   const lastNewline = sliced.lastIndexOf('\n');
-  const trimmed = (lastNewline > budget * 0.4 ? sliced.slice(0, lastNewline) : sliced).trimEnd();
-  return `${trimmed}${suffix}`.slice(0, maxLength);
+  let trimmed;
+  if (lastNewline > 0) {
+    trimmed = sliced.slice(0, lastNewline).trimEnd();
+  } else {
+    const lastSpace = sliced.lastIndexOf(' ');
+    trimmed = (lastSpace > budget * 0.4 ? sliced.slice(0, lastSpace) : sliced).trimEnd();
+  }
+  return trimmed ? `${trimmed}${TRUNCATE_SUFFIX}` : clean.slice(0, budget).trimEnd() + TRUNCATE_SUFFIX;
 }
 
 function runGit(args, repoRoot) {
@@ -375,6 +386,13 @@ function runGit(args, repoRoot) {
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
   });
+  if (result.error) {
+    return {
+      ok: false,
+      stdout: '',
+      stderr: result.error.message,
+    };
+  }
   if (result.status !== 0) {
     return {
       ok: false,
@@ -453,8 +471,10 @@ function parseMaxLength(args) {
     return DEFAULT_MAX_NOTES_LENGTH;
   }
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new Error(`Invalid --max-length value: "${raw}"`);
+  if (!Number.isFinite(parsed) || parsed <= TRUNCATE_SUFFIX.length) {
+    throw new Error(
+      `Invalid --max-length value: "${raw}" (must be greater than ${TRUNCATE_SUFFIX.length})`,
+    );
   }
   return parsed;
 }

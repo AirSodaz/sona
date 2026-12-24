@@ -567,6 +567,7 @@ describe('NotificationCenter task center', () => {
       status: 'available',
       updateInfo: makeUpdate('1.2.4', {
         body: '### Features\n\n- **desktop:** new viewer',
+        date: '2026-10-08',
       }) as any,
       notificationVisible: true,
       releaseNotesModal: null,
@@ -579,7 +580,8 @@ describe('NotificationCenter task center', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
     expect(screen.getByText('A new version of Sona is available.')).toBeDefined();
-    expect(screen.queryByText('desktop: new viewer')).toBeNull();
+    expect(screen.queryByText(/new viewer/)).toBeNull();
+    expect(screen.queryByText(/### Features/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'task_center.expand' })).toBeNull();
     expect(screen.queryByText(/Updated to v1.2.3/)).toBeNull();
 
@@ -587,20 +589,23 @@ describe('NotificationCenter task center', () => {
     expect(useAppUpdaterStore.getState().releaseNotesModal).toEqual({
       version: '1.2.4',
       body: '### Features\n\n- **desktop:** new viewer',
-      date: null,
+      date: '2026-10-08',
       source: 'update',
     });
   });
 
-  it('shows cancel action and hides close action while an update is downloading', () => {
+  it('shows cancel action, progressbar aria attributes, and byte progress while downloading', () => {
     useAppUpdaterStore.setState({
       status: 'downloading',
       updateInfo: makeUpdate('1.2.3') as any,
-      progress: 35,
+      progress: 50,
+      downloadedBytes: 5 * 1024 * 1024,
+      totalBytes: 10 * 1024 * 1024,
+      isVerifying: false,
       notificationVisible: true,
     });
 
-    render(
+    const { rerender } = render(
       <NotificationCenter onOpenRecoveryCenter={vi.fn()} onOpenAutomationSettings={vi.fn()} />
     );
 
@@ -612,6 +617,19 @@ describe('NotificationCenter task center', () => {
 
     expect(cancelButton.disabled).toBe(false);
     expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(screen.getByText('5.0 MB / 10.0 MB (50%)')).toBeDefined();
+    const progressbar = screen.getByRole('progressbar');
+    expect(progressbar.getAttribute('aria-valuenow')).toBe('50');
+    expect(progressbar.getAttribute('aria-valuetext')).toBe('5.0 MB / 10.0 MB (50%)');
+
+    useAppUpdaterStore.setState({ isVerifying: true });
+    rerender(
+      <NotificationCenter onOpenRecoveryCenter={vi.fn()} onOpenAutomationSettings={vi.fn()} />
+    );
+    const indeterminateBar = screen.getByRole('progressbar');
+    expect(indeterminateBar.getAttribute('aria-valuenow')).toBeNull();
+    expect(indeterminateBar.className).toBe('progress-bar');
+    expect(indeterminateBar.querySelector('.progress-bar-indeterminate')).not.toBeNull();
   });
 
   it('does not render legacy automation session notifications in the task center', async () => {

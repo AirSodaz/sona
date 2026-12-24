@@ -15,6 +15,10 @@
   color: var(--color-success);
 }
 
+.update-status.warning {
+  color: var(--color-warning);
+}
+
 .update-status.error {
   color: var(--color-error);
   flex-wrap: wrap;

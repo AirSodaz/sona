@@ -52,10 +52,14 @@ function getStorage(): Storage | null {
 }
 
 export function readLastUpdateCheckAt(): number | null {
-  const raw = getStorage()?.getItem(LAST_CHECK_AT_KEY);
-  if (!raw) return null;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  try {
+    const raw = getStorage()?.getItem(LAST_CHECK_AT_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 export function writeLastUpdateCheckAt(timestamp: number): void {
@@ -67,8 +71,12 @@ export function writeLastUpdateCheckAt(timestamp: number): void {
 }
 
 export function readLastSeenAppVersion(): string | null {
-  const raw = getStorage()?.getItem(LAST_SEEN_VERSION_KEY)?.trim();
-  return raw ? raw : null;
+  try {
+    const raw = getStorage()?.getItem(LAST_SEEN_VERSION_KEY)?.trim();
+    return raw ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 export function writeLastSeenAppVersion(version: string): void {
@@ -80,8 +88,12 @@ export function writeLastSeenAppVersion(version: string): void {
 }
 
 export function readLastSeenCommitSha(): string | null {
-  const raw = getStorage()?.getItem(LAST_SEEN_COMMIT_KEY)?.trim();
-  return raw ? raw : null;
+  try {
+    const raw = getStorage()?.getItem(LAST_SEEN_COMMIT_KEY)?.trim();
+    return raw ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 export function writeLastSeenCommitSha(commitSha: string): void {
@@ -95,9 +107,9 @@ export function writeLastSeenCommitSha(commitSha: string): void {
 }
 
 export function readPendingReleaseMetadata(): CachedReleaseMetadata | null {
-  const raw = getStorage()?.getItem(PENDING_NOTES_KEY);
-  if (!raw) return null;
   try {
+    const raw = getStorage()?.getItem(PENDING_NOTES_KEY);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CachedReleaseMetadata>;
     if (typeof parsed?.version !== 'string' || !parsed.version.trim()) {
       return null;
@@ -129,8 +141,12 @@ export function clearPendingReleaseMetadata(): void {
 }
 
 export function readWhatsNewDismissedVersion(): string | null {
-  const raw = getStorage()?.getItem(WHATS_NEW_DISMISSED_KEY)?.trim();
-  return raw ? raw : null;
+  try {
+    const raw = getStorage()?.getItem(WHATS_NEW_DISMISSED_KEY)?.trim();
+    return raw ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 export function writeWhatsNewDismissedVersion(version: string): void {
@@ -304,7 +320,16 @@ function truncateText(text: string, maxLength: number): string {
   if (text.length <= maxLength) {
     return text;
   }
-  return `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+  const end = Math.max(0, maxLength - 1);
+  let sliced = text.slice(0, end);
+  // Avoid splitting a UTF-16 surrogate pair at the truncation boundary.
+  if (sliced.length > 0) {
+    const lastCode = sliced.charCodeAt(sliced.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      sliced = sliced.slice(0, -1);
+    }
+  }
+  return `${sliced.trimEnd()}…`;
 }
 
 /**
@@ -477,14 +502,12 @@ export function resolveReleaseCompareInfo(input: {
     meta.toBuild ?? parsePositiveInt(extractNightlyBuildNumber(input.targetVersion));
 
   let isSkipped = false;
-  if (prevBuild !== null && targetBuild !== null && targetBuild - prevBuild > 1) {
-    isSkipped = true;
-  } else if (
-    prevSha &&
-    meta.fromSha &&
-    !shaMatches(prevSha, meta.fromSha) &&
-    (!meta.toSha || !shaMatches(prevSha, meta.toSha))
-  ) {
+  if (prevSha && meta.fromSha) {
+    // Prefer exact commit ancestry boundary over CI run-number gaps caused by failed builds.
+    if (!shaMatches(prevSha, meta.fromSha) && (!meta.toSha || !shaMatches(prevSha, meta.toSha))) {
+      isSkipped = true;
+    }
+  } else if (prevBuild !== null && targetBuild !== null && targetBuild - prevBuild > 1) {
     isSkipped = true;
   }
 

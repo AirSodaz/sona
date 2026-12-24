@@ -306,31 +306,33 @@ export function ReleaseNotesContent({
           >
             {section.heading ? (
               isCollapsibleOther ? (
-                <button
-                  type="button"
-                  className="release-notes-section-toggle"
-                  onClick={() => toggleOtherSection(sectionKey)}
-                  aria-expanded={isExpanded}
-                >
-                  <span className="release-notes-heading-row">
-                    {icon ? (
-                      <span className={`release-notes-section-icon is-${section.kind}`}>
-                        {icon}
+                <h4 className="release-notes-heading-wrapper">
+                  <button
+                    type="button"
+                    className="release-notes-section-toggle"
+                    onClick={() => toggleOtherSection(sectionKey)}
+                    aria-expanded={isExpanded}
+                  >
+                    <span className="release-notes-heading-row">
+                      {icon ? (
+                        <span className={`release-notes-section-icon is-${section.kind}`}>
+                          {icon}
+                        </span>
+                      ) : null}
+                      <span className="release-notes-heading">
+                        {t('settings.update_other_changes_toggle', {
+                          count: section.itemCount,
+                          defaultValue: `${section.heading} (${section.itemCount})`,
+                        })}
                       </span>
-                    ) : null}
-                    <h4 className="release-notes-heading">
-                      {t('settings.update_other_changes_toggle', {
-                        count: section.itemCount,
-                        defaultValue: `${section.heading} (${section.itemCount})`,
-                      })}
-                    </h4>
-                  </span>
-                  <ChevronDown
-                    size={14}
-                    className={`release-notes-toggle-chevron${isExpanded ? ' is-expanded' : ''}`}
-                    aria-hidden="true"
-                  />
-                </button>
+                    </span>
+                    <ChevronDown
+                      size={14}
+                      className={`release-notes-toggle-chevron${isExpanded ? ' is-expanded' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </h4>
               ) : (
                 <div className="release-notes-heading-row">
                   {icon ? (

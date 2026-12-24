@@ -106,6 +106,7 @@ function App(): React.JSX.Element | null {
     selectCreateBoundSessionId(state, activeBatchItemId)
   );
   const reopenOnboarding = useOnboardingStore((state) => state.reopen);
+  const isOnboardingOpen = useOnboardingStore((state) => state.isOpen);
 
   const { t } = useTranslation();
   const llmConfig = useLlmAssistantConfig();
@@ -477,7 +478,7 @@ function App(): React.JSX.Element | null {
           />
         </Suspense>
       ) : null}
-      {isReleaseNotesModalOpen ? (
+      {isReleaseNotesModalOpen && !isOnboardingOpen ? (
         <Suspense fallback={null}>
           <ReleaseNotesPanel />
         </Suspense>
