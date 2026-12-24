@@ -4,6 +4,7 @@ import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type DialogVariant, useDialogStore } from '../stores/dialogStore';
+import { lightTokens } from '../styles/tokens';
 import { logger } from '../utils/logger';
 import { Checkbox } from './Checkbox';
 import { SparklesIcon } from './Icons';
@@ -164,7 +165,7 @@ export function GlobalDialog(): React.JSX.Element | null {
       onClose={handleCancel}
       closeOnOverlayClick={type !== 'prompt'}
       size={options.type === 'prompt' ? 'md' : 'sm'}
-      overlayStyle={{ zIndex: 2200 }}
+      overlayStyle={{ zIndex: Number(lightTokens.zIndex.dialog) }}
       shellStyle={{ overflow: 'visible' }}
       bodyStyle={{ overflow: 'visible' }}
       autoFocus={false}

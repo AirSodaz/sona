@@ -83,6 +83,7 @@ describe('PanelModal', () => {
     expect(dialog.querySelector('.panel-modal-meta-row.test-meta')).toBeTruthy();
     expect(dialog.querySelector('.panel-modal-content.test-content')).toBeTruthy();
     expect(overlay?.classList.contains('panel-modal-origin-settings')).toBe(true);
+    expect(overlay?.getAttribute('data-modal-backdrop-owner')).toBe('true');
     expect(overlay?.classList.contains('settings-overlay')).toBe(false);
     expect(backButton.hasAttribute('title')).toBe(false);
     fireEvent.focus(backButton);

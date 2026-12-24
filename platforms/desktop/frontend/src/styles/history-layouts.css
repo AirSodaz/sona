@@ -76,7 +76,7 @@
   background: var(--color-bg-primary);
   color: var(--color-text-primary);
   padding: 8px;
-  z-index: 9999;
+  z-index: var(--z-welcome);
   transition: top 0.2s;
   font-weight: 500;
   border: 2px solid var(--color-accent-primary);

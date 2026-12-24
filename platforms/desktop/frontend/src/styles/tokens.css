@@ -129,6 +129,21 @@
   --transition-fast: 150ms ease-out;
   --transition-normal: 250ms ease-out;
   --transition-slow: 350ms ease-out;
+  --z-surface-popover: 1001;
+  --z-surface-popover-menu: 1002;
+  --z-notification: 1200;
+  --z-notification-menu: 1300;
+  --z-modal-settings: 2000;
+  --z-modal-panel: 2050;
+  --z-modal: 2100;
+  --z-dialog: 2200;
+  --z-dialog-error: 2250;
+  --z-floating-menu: 2500;
+  --z-floating-picker: 2600;
+  --z-welcome: 9999;
+  --z-window-resize: 10010;
+  --z-window-controls: 10020;
+  --z-tooltip: 10050;
 
   /* Compatibility & Shorthand Aliases */
   --bg-primary: var(--color-bg-primary);

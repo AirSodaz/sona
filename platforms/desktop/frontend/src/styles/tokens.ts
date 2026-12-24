@@ -148,6 +148,23 @@ export const themeTokens = {
     "shadowPanel": "var(--modal-shadow-panel)",
     "shellShadow": "var(--modal-shell-shadow)",
     "panelShellShadow": "var(--modal-panel-shell-shadow)"
+  },
+  "zIndex": {
+    "surfacePopover": "var(--z-surface-popover)",
+    "surfacePopoverMenu": "var(--z-surface-popover-menu)",
+    "notification": "var(--z-notification)",
+    "notificationMenu": "var(--z-notification-menu)",
+    "modalSettings": "var(--z-modal-settings)",
+    "modalPanel": "var(--z-modal-panel)",
+    "modal": "var(--z-modal)",
+    "dialog": "var(--z-dialog)",
+    "dialogError": "var(--z-dialog-error)",
+    "floatingMenu": "var(--z-floating-menu)",
+    "floatingPicker": "var(--z-floating-picker)",
+    "welcome": "var(--z-welcome)",
+    "windowResize": "var(--z-window-resize)",
+    "windowControls": "var(--z-window-controls)",
+    "tooltip": "var(--z-tooltip)"
   }
 } as const;
 
@@ -301,6 +318,23 @@ export const lightTokens = {
     "shadowPanel": "0 0 0 1px rgba(0, 0, 0, 0.06), 0 6px 12px -2px rgba(0, 0, 0, 0.08), 0 16px 32px -4px rgba(0, 0, 0, 0.12), 0 32px 64px -8px rgba(0, 0, 0, 0.16), 0 48px 96px -16px rgba(0, 0, 0, 0.20)",
     "shellShadow": "var(--modal-border-highlight), var(--modal-shadow)",
     "panelShellShadow": "var(--modal-border-highlight), var(--modal-shadow-panel)"
+  },
+  "zIndex": {
+    "surfacePopover": "1001",
+    "surfacePopoverMenu": "1002",
+    "notification": "1200",
+    "notificationMenu": "1300",
+    "modalSettings": "2000",
+    "modalPanel": "2050",
+    "modal": "2100",
+    "dialog": "2200",
+    "dialogError": "2250",
+    "floatingMenu": "2500",
+    "floatingPicker": "2600",
+    "welcome": "9999",
+    "windowResize": "10010",
+    "windowControls": "10020",
+    "tooltip": "10050"
   }
 } as const;
 
@@ -452,6 +486,23 @@ export const darkTokens = {
     "shadowPanel": "0 0 0 1px rgba(255, 255, 255, 0.08), 0 6px 12px -2px rgba(0, 0, 0, 0.45), 0 16px 32px -4px rgba(0, 0, 0, 0.55), 0 32px 64px -8px rgba(0, 0, 0, 0.65), 0 48px 96px -16px rgba(0, 0, 0, 0.78)",
     "shellShadow": "var(--modal-border-highlight), var(--modal-shadow)",
     "panelShellShadow": "var(--modal-border-highlight), var(--modal-shadow-panel)"
+  },
+  "zIndex": {
+    "surfacePopover": "1001",
+    "surfacePopoverMenu": "1002",
+    "notification": "1200",
+    "notificationMenu": "1300",
+    "modalSettings": "2000",
+    "modalPanel": "2050",
+    "modal": "2100",
+    "dialog": "2200",
+    "dialogError": "2250",
+    "floatingMenu": "2500",
+    "floatingPicker": "2600",
+    "welcome": "9999",
+    "windowResize": "10010",
+    "windowControls": "10020",
+    "tooltip": "10050"
   }
 } as const;
 

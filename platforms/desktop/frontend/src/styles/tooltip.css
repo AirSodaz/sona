@@ -6,7 +6,7 @@
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 10050;
+  z-index: var(--z-tooltip);
   pointer-events: none;
   padding: var(--spacing-xs) var(--spacing-sm);
   background: var(--color-bg-elevated);

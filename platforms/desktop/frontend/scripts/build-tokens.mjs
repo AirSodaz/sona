@@ -21,6 +21,7 @@ const prefixMap = {
   shadows: '--shadow-',
   transitions: '--transition-',
   modal: '--modal-',
+  zIndex: '--z-',
 };
 
 export function buildTokens(inputJsonPath = tokensJsonPath) {

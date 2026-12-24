@@ -12,7 +12,7 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xl);
   padding: var(--spacing-md);
-  z-index: 2000;
+  z-index: var(--z-notification-menu);
   animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   display: flex;
   flex-direction: column;
@@ -112,7 +112,7 @@
 .welcome-screen {
   position: fixed;
   inset: 0;
-  z-index: 9999;
+  z-index: var(--z-welcome);
   display: grid;
   grid-template-columns: minmax(280px, 38%) 1fr;
   background: var(--color-bg-primary);

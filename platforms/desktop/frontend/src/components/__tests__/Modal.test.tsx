@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MODAL_BACKDROP_OWNER_ATTR } from '../../hooks/useModalBackdropOwner';
 import { useDialogStore } from '../../stores/dialogStore';
 import { GlobalDialog } from '../GlobalDialog';
 import { Modal } from '../Modal';
+import { PanelModal } from '../PanelModal';
 
 vi.mock('react-i18next', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-i18next')>();
@@ -98,34 +100,54 @@ describe('Modal', () => {
     expect(useDialogStore.getState().isOpen).toBe(false);
   });
 
-  it('marks overlay with shared-modal-origin-settings when origin is settings', () => {
+  it('assigns backdrop ownership to the modal when opened over a PanelModal', () => {
     render(
-      <Modal isOpen onClose={vi.fn()} title="Settings Child Modal" origin="settings">
-        <div>Child content</div>
-      </Modal>
-    );
-
-    const overlay = document.querySelector('.shared-modal-overlay');
-    expect(overlay?.classList.contains('shared-modal-origin-settings')).toBe(true);
-  });
-
-  it('marks overlay as nested when another overlay already exists in DOM', () => {
-    const parentOverlay = document.createElement('div');
-    parentOverlay.className = 'settings-overlay';
-    document.body.appendChild(parentOverlay);
-
-    try {
-      render(
+      <>
+        <PanelModal isOpen onClose={vi.fn()} title="Base Panel" origin="settings">
+          <div>Panel content</div>
+        </PanelModal>
         <Modal isOpen onClose={vi.fn()} title="Nested Modal">
           <div>Nested content</div>
         </Modal>
-      );
+      </>
+    );
 
-      const modalOverlay = document.querySelector('.shared-modal-overlay');
-      expect(modalOverlay?.classList.contains('shared-modal-nested')).toBe(true);
-    } finally {
-      parentOverlay.remove();
-    }
+    const panelOverlay = document.querySelector('.panel-modal-overlay');
+    const modalOverlay = document.querySelector('.shared-modal-overlay');
+    expect(modalOverlay?.getAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe('true');
+    expect(panelOverlay?.hasAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe(false);
+  });
+
+  it('transfers backdrop ownership to GlobalDialog and restores it when closed', () => {
+    const resolve = vi.fn();
+    useDialogStore.setState({
+      isOpen: true,
+      options: {
+        message: 'Confirm action',
+        type: 'alert',
+      },
+      resolveRef: resolve,
+    });
+
+    render(
+      <>
+        <Modal isOpen onClose={vi.fn()} title="Base Modal">
+          <div>Base content</div>
+        </Modal>
+        <GlobalDialog />
+      </>
+    );
+
+    const globalOverlay = screen.getByRole('alertdialog').parentElement;
+    const baseOverlay = screen.getByRole('dialog').parentElement;
+    expect(globalOverlay?.getAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe('true');
+    expect(baseOverlay?.hasAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe(false);
+
+    act(() => {
+      useDialogStore.getState().close(true);
+    });
+
+    expect(baseOverlay?.getAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe('true');
   });
 
   it('does not focus the close button or open its tooltip when opening a modal', () => {
