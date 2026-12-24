@@ -110,7 +110,6 @@ import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.recording.AudioImportTask
 import com.sona.android.application.recording.AudioImportTaskStatus
-import com.sona.android.application.recording.CloudTranscriptionFailure
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.settings.ReadingPreferences
 import com.sona.android.application.settings.TranscriptDisplayMode
@@ -140,7 +139,6 @@ internal fun LibraryDetailScreen(
     historyId: String,
     item: HistoryItem?,
     detail: LibraryDetailUiState,
-    cloudTranscription: CloudTranscriptionUiState,
     transcriptionTask: AudioImportTask?,
     onDismissTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
@@ -156,7 +154,6 @@ internal fun LibraryDetailScreen(
     operationInProgress: Boolean,
     operationError: Boolean,
     onRetry: () -> Unit,
-    onTranscribeWithCloud: (HistoryItem) -> Unit,
     onTranscribeWithCurrentEngine: (HistoryItem) -> Unit,
     onUpdateTitle: (String) -> Unit,
     onUpdateProject: (String?) -> Unit,
@@ -454,7 +451,6 @@ internal fun LibraryDetailScreen(
             isTranscriptReady = resolvedDetail is LibraryDetailUiState.Ready && currentSegments.isNotEmpty(),
             operationInProgress = operationInProgress,
             editorDirty = editor.active,
-            cloudRunning = cloudTranscription is CloudTranscriptionUiState.Running,
             retranscribeRunning = retranscribing,
             canEditTranscript = canEditItem && !isEditingThis,
             onEditTranscript = {
@@ -505,7 +501,6 @@ internal fun LibraryDetailScreen(
             onReviewSpeakers = if (canApplyTranscriptChange && currentSegments.isNotEmpty()) { { onReviewSpeakers(null) } } else null,
             onPreviewReplacements = onPreviewReplacements.takeIf { canApplyTranscriptChange },
             onRetranscribeCurrent = { item?.let(onTranscribeWithCurrentEngine) },
-            onCloudTranscribe = { item?.let(onTranscribeWithCloud) },
             onDismiss = { moreActionsSheetVisible = false },
         )
     }
@@ -927,7 +922,6 @@ internal fun LibraryDetailScreen(
                                 onConfigure = onConfigureFileRecognition,
                             )
                         }
-                        CloudTranscriptionStatus(historyId = historyId, state = cloudTranscription)
 
                         if (operationError || transcriptConflict) {
                             Text(
@@ -993,7 +987,7 @@ internal fun LibraryDetailScreen(
                                     historyId = historyId,
                                     canWrite = resolvedDetail is LibraryDetailUiState.Ready && item != null &&
                                         item.deletedAtEpochMillis == null && !editor.active && !retranscribing &&
-                                        !operationInProgress && cloudTranscription !is CloudTranscriptionUiState.Running,
+                                        !operationInProgress,
                                     operationError = operationError,
                                     appLanguage = appLanguage,
                                     onSummarize = onSummarize,
@@ -1027,8 +1021,7 @@ internal fun LibraryDetailScreen(
                                         ) {
                                             Text(stringResource(R.string.library_transcript_empty))
                                             FilledTonalButton(
-                                                enabled = !operationInProgress && !retranscribing &&
-                                                    cloudTranscription !is CloudTranscriptionUiState.Running,
+                                                enabled = !operationInProgress && !retranscribing,
                                                 onClick = { onTranscribeWithCurrentEngine(item) },
                                             ) { Text(stringResource(R.string.action_transcribe_current_engine)) }
                                         }
@@ -1142,70 +1135,6 @@ internal fun transcriptExportMimeType(format: TranscriptExportFormat): String = 
     TranscriptExportFormat.VTT -> "text/vtt"
     TranscriptExportFormat.MARKDOWN -> "text/markdown"
 }
-
-@Composable
-private fun CloudTranscriptionStatus(
-    historyId: String,
-    state: CloudTranscriptionUiState,
-) {
-    val message = when (state) {
-        CloudTranscriptionUiState.Idle -> null
-        is CloudTranscriptionUiState.Running ->
-            state.takeIf { it.historyId == historyId }?.let {
-                CloudTranscriptionMessage(R.string.cloud_transcription_running, isError = false)
-            }
-
-        is CloudTranscriptionUiState.Completed ->
-            state.takeIf { it.historyId == historyId }?.let {
-                CloudTranscriptionMessage(R.string.cloud_transcription_completed, isError = false)
-            }
-
-        is CloudTranscriptionUiState.Failed ->
-            state.takeIf { it.historyId == historyId }?.let {
-                CloudTranscriptionMessage(it.reason.messageRes, isError = true)
-            }
-    } ?: return
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (message.isError) {
-            MaterialTheme.colorScheme.errorContainer
-        } else {
-            MaterialTheme.colorScheme.secondaryContainer
-        },
-        contentColor = if (message.isError) {
-            MaterialTheme.colorScheme.onErrorContainer
-        } else {
-            MaterialTheme.colorScheme.onSecondaryContainer
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = stringResource(message.textRes),
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-        )
-    }
-}
-
-private data class CloudTranscriptionMessage(
-    @param:StringRes val textRes: Int,
-    val isError: Boolean,
-)
-
-@get:StringRes
-private val CloudTranscriptionFailure.messageRes: Int
-    get() = when (this) {
-        CloudTranscriptionFailure.MISSING_CREDENTIAL ->
-            R.string.cloud_transcription_missing_credential
-
-        CloudTranscriptionFailure.MISSING_AUDIO -> R.string.cloud_transcription_missing_audio
-        CloudTranscriptionFailure.TRANSCRIPTION_FAILED -> R.string.cloud_transcription_failed
-        CloudTranscriptionFailure.EMPTY_TRANSCRIPT -> R.string.cloud_transcription_empty
-        CloudTranscriptionFailure.TRANSCRIPT_CONFLICT -> R.string.history_retranscription_conflict
-        CloudTranscriptionFailure.PERSISTENCE_FAILED ->
-            R.string.cloud_transcription_persist_failed
-    }
 
 internal fun LibraryDetailUiState.forHistory(historyId: String): LibraryDetailUiState =
     when (this) {

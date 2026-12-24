@@ -1,8 +1,10 @@
 import {
   Check,
   CloudUpload,
+  RotateCcw,
   Users as SpeakerReviewIcon,
   History as VersionHistoryIcon,
+  X,
 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
@@ -10,7 +12,9 @@ import { useTranslation } from 'react-i18next';
 import { useBoundSessionId } from '../../contexts/TranscriptSessionContext';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { generateAiTitle } from '../../services/aiRenameService';
+import { historyService, isHistoryItemRetranscribable } from '../../services/historyService';
 import { resyncMediaServerSubtitles } from '../../services/mediaServer/mediaServerService';
+import type { RetranscribeOptions } from '../../services/retranscribeConfig';
 import {
   selectIsDocumentEditorLocked,
   useDocumentMutationLockStore,
@@ -20,11 +24,15 @@ import { useDialogStore } from '../../stores/dialogStore';
 import { useEffectiveConfigStore } from '../../stores/effectiveConfigStore';
 import { useEmbyHistoryStore } from '../../stores/embyHistoryStore';
 import { useHistoryStore } from '../../stores/historyStore';
+import { useRetranscribeQueueStore } from '../../stores/retranscribeQueueStore';
 import { useTranscriptPlaybackStore } from '../../stores/transcriptPlaybackStore';
 import { useTranscriptRuntimeStore } from '../../stores/transcriptRuntimeStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
+import { resolveSidecarKey } from '../../stores/transcriptSidecarState';
+import { useTranscriptSidecarStore } from '../../stores/transcriptSidecarStore';
 import { useTranscriptStore } from '../../stores/transcriptStore';
 import { isHistoryItemDraft } from '../../types/history';
+import type { ModelCatalogSnapshot } from '../../types/modelCatalog';
 import { logger } from '../../utils/logger';
 import { AudioPlayer } from '../AudioPlayer';
 import { ErrorBoundary } from '../ErrorBoundary';
@@ -38,8 +46,9 @@ import {
 import { CloseIcon, EditIcon, FileTextIcon, MicIcon, SummaryIcon } from '../Icons';
 import { PolishButton } from '../PolishButton';
 import { RenameModal } from '../RenameModal';
+import { RetranscribeModal } from '../retranscribe/RetranscribeModal';
 import { TranslateButton } from '../TranslateButton';
-import { IconButton } from '../ui/Button';
+import { Button, IconButton } from '../ui/Button';
 import { Tooltip } from '../ui/Tooltip';
 import { TranscriptEditor } from './TranscriptEditor';
 import { TranscriptSpeakerReviewPanel } from './TranscriptSpeakerReviewPanel';
@@ -92,6 +101,9 @@ export function TranscriptWorkbench({
   const [isSpeakerReviewOpen, setIsSpeakerReviewOpen] = useState(false);
   const [isVersionPanelOpen, setIsVersionPanelOpen] = useState(false);
   const [isRenameModalOpen, setIsRenameModalOpen] = useState(false);
+  const [isRetranscribeModalOpen, setIsRetranscribeModalOpen] = useState(false);
+  const [verifiedAudioHistoryId, setVerifiedAudioHistoryId] = useState<string | null>(null);
+  const [dismissedOutcomeSeq, setDismissedOutcomeSeq] = useState<number | null>(null);
 
   // Store state
   const segments = useTranscriptSessionStore((state) => state.segments);
@@ -110,6 +122,20 @@ export function TranscriptWorkbench({
   const currentHistoryItem = useHistoryStore((state) =>
     sourceHistoryId ? state.items.find((item) => item.id === sourceHistoryId) || null : null
   );
+  const sidecarKey = resolveSidecarKey(boundSessionId, sourceHistoryId);
+  const retranscribeState = useTranscriptSidecarStore((state) => state.llmStates[sidecarKey]);
+  const isRetranscribing = Boolean(retranscribeState?.isRetranscribing);
+  const retranscribeProgress = retranscribeState?.retranscribeProgress ?? 0;
+  const isRetranscribeQueued = useRetranscribeQueueStore((state) =>
+    Boolean(sourceHistoryId && state.pending.some((item) => item.historyId === sourceHistoryId))
+  );
+  const retranscribeOutcome = useRetranscribeQueueStore((state) =>
+    sourceHistoryId ? state.lastOutcomeByHistoryId[sourceHistoryId] : undefined
+  );
+  const retranscribeNotice =
+    retranscribeOutcome && retranscribeOutcome.seq !== dismissedOutcomeSeq
+      ? retranscribeOutcome
+      : null;
   const embyContext = useEmbyHistoryStore((state) =>
     sourceHistoryId ? state.getContext(sourceHistoryId) : undefined
   );
@@ -220,6 +246,75 @@ export function TranscriptWorkbench({
       sourceHistoryId !== 'current' &&
       (!currentHistoryItem || !isHistoryItemDraft(currentHistoryItem))
   );
+  const isCandidateRetranscribable = Boolean(
+    sourceHistoryId &&
+      sourceHistoryId !== 'current' &&
+      isHistoryItemRetranscribable(currentHistoryItem)
+  );
+
+  useEffect(() => {
+    void sourceHistoryId;
+    setDismissedOutcomeSeq(null);
+  }, [sourceHistoryId]);
+
+  useEffect(() => {
+    if (!isCandidateRetranscribable || !sourceHistoryId) {
+      setVerifiedAudioHistoryId(null);
+      return;
+    }
+    let cancelled = false;
+    void historyService
+      .getAudioAbsolutePath(sourceHistoryId)
+      .then((resolvedPath) => {
+        if (cancelled) return;
+        if (resolvedPath) {
+          setVerifiedAudioHistoryId(sourceHistoryId);
+        } else {
+          setVerifiedAudioHistoryId(null);
+          useHistoryStore.getState().setItemAudioStatus(sourceHistoryId, 'missing');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setVerifiedAudioHistoryId(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isCandidateRetranscribable, sourceHistoryId]);
+
+  const showRetranscribeButton =
+    isCandidateRetranscribable && verifiedAudioHistoryId === sourceHistoryId;
+
+  const handleConfirmRetranscribe = (
+    options: RetranscribeOptions,
+    catalog: ModelCatalogSnapshot | null
+  ) => {
+    if (!sourceHistoryId || isRetranscribing || isRetranscribeQueued) {
+      return;
+    }
+    setIsRetranscribeModalOpen(false);
+    setDismissedOutcomeSeq(null);
+    useRetranscribeQueueStore.getState().clearOutcome(sourceHistoryId);
+    useRetranscribeQueueStore
+      .getState()
+      .enqueueBatch(
+        [{ historyId: sourceHistoryId, title: displayTitle }],
+        options,
+        catalog,
+        0,
+        undefined,
+        { showErrorDialog: true }
+      );
+  };
+
+  const handleCancelRetranscribe = () => {
+    if (!sourceHistoryId) {
+      return;
+    }
+    useRetranscribeQueueStore.getState().cancelByHistoryId(sourceHistoryId);
+  };
 
   const historyDefaultIconType =
     currentHistoryItem?.type === 'batch'
@@ -378,6 +473,52 @@ export function TranscriptWorkbench({
                 tooltipPos="bottom"
               />
             )}
+            {(showRetranscribeButton || isRetranscribing || isRetranscribeQueued) &&
+              (isRetranscribing || isRetranscribeQueued ? (
+                <div
+                  className="projects-detail-header-action"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    background: 'var(--color-bg-secondary)',
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  <span>
+                    {isRetranscribing
+                      ? t('retranscribe.progress_short', {
+                          percent: Math.floor(retranscribeProgress),
+                          defaultValue: `Re-transcribing ${Math.floor(retranscribeProgress)}%`,
+                        })
+                      : t('retranscribe.queued_short', { defaultValue: 'Queued' })}
+                  </span>
+                  <IconButton
+                    tier="ghost"
+                    size="sm"
+                    icon={<X size={12} />}
+                    onClick={handleCancelRetranscribe}
+                    aria-label={t('common.cancel', { defaultValue: 'Cancel' })}
+                    tooltip={t('common.cancel', { defaultValue: 'Cancel' })}
+                    tooltipPos="bottom"
+                  />
+                </div>
+              ) : (
+                <IconButton
+                  tier="ghost"
+                  size="md"
+                  className="projects-detail-header-action"
+                  icon={<RotateCcw size={16} />}
+                  onClick={() => setIsRetranscribeModalOpen(true)}
+                  disabled={isManualHeaderActionsDisabled}
+                  aria-label={t('retranscribe.title', { defaultValue: 'Re-transcribe' })}
+                  tooltip={t('retranscribe.title', { defaultValue: 'Re-transcribe' })}
+                  tooltipPos="bottom"
+                />
+              ))}
             <PolishButton className="projects-detail-header-action" />
             <TranslateButton className="projects-detail-header-action" />
             <ExportButton className="projects-detail-header-action" />
@@ -394,6 +535,80 @@ export function TranscriptWorkbench({
               aria-label={t('common.close', { defaultValue: 'Close' })}
               tooltipPos="bottom-left"
               disabled={isManualHeaderActionsDisabled}
+            />
+          </div>
+        </div>
+      )}
+
+      {retranscribeNotice && (
+        <div
+          role="status"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            padding: '8px 14px',
+            fontSize: '0.82rem',
+            borderBottom: '1px solid var(--color-border)',
+            background:
+              retranscribeNotice.kind === 'conflict' || retranscribeNotice.kind === 'audio_missing'
+                ? 'var(--color-warning-bg, rgba(245, 158, 11, 0.12))'
+                : retranscribeNotice.kind === 'error'
+                  ? 'var(--color-error-bg, rgba(239, 68, 68, 0.12))'
+                  : 'var(--color-bg-secondary)',
+          }}
+        >
+          <span>
+            {retranscribeNotice.kind === 'committed'
+              ? t('retranscribe.completed_notice', {
+                  defaultValue:
+                    'Re-transcription completed. Previous transcript was saved to version history.',
+                })
+              : retranscribeNotice.kind === 'conflict'
+                ? t('retranscribe.conflict_notice', {
+                    defaultValue:
+                      'The transcript changed during re-transcription. No changes were overwritten.',
+                  })
+                : retranscribeNotice.kind === 'audio_missing'
+                  ? t('retranscribe.audio_missing_notice', {
+                      defaultValue: 'Audio file is no longer available for re-transcription.',
+                    })
+                  : retranscribeNotice.kind === 'error'
+                    ? t('retranscribe.failed_notice', {
+                        defaultValue: 'Re-transcription failed. Please try again.',
+                      })
+                    : t('retranscribe.unchanged_notice', {
+                        defaultValue: 'Re-transcription result matches the current transcript.',
+                      })}
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+            {retranscribeNotice.kind === 'committed' && showVersionButton && (
+              <Button
+                tier="ghost"
+                size="sm"
+                onClick={() => {
+                  setIsVersionPanelOpen(true);
+                  setDismissedOutcomeSeq(retranscribeNotice.seq);
+                  if (sourceHistoryId) {
+                    useRetranscribeQueueStore.getState().clearOutcome(sourceHistoryId);
+                  }
+                }}
+              >
+                {t('retranscribe.view_versions', { defaultValue: 'View versions / Undo' })}
+              </Button>
+            )}
+            <IconButton
+              tier="ghost"
+              size="sm"
+              icon={<X size={14} />}
+              onClick={() => {
+                setDismissedOutcomeSeq(retranscribeNotice.seq);
+                if (sourceHistoryId) {
+                  useRetranscribeQueueStore.getState().clearOutcome(sourceHistoryId);
+                }
+              }}
+              aria-label={t('common.close', { defaultValue: 'Close' })}
             />
           </div>
         </div>
@@ -418,6 +633,16 @@ export function TranscriptWorkbench({
         isOpen={isVersionPanelOpen}
         historyId={sourceHistoryId}
         onClose={() => setIsVersionPanelOpen(false)}
+      />
+
+      <RetranscribeModal
+        isOpen={isRetranscribeModalOpen}
+        onClose={() => setIsRetranscribeModalOpen(false)}
+        targetTitle={displayTitle}
+        targetCount={1}
+        onConfirm={(options, catalog) => {
+          void handleConfirmRetranscribe(options, catalog);
+        }}
       />
 
       <RenameModal

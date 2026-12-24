@@ -34,19 +34,6 @@ import com.sona.android.application.llm.LlmSummary
 import com.sona.android.application.llm.LlmSummaryTemplate
 import com.sona.android.application.llm.LlmTaskObserver
 import com.sona.android.application.llm.LlmTaskPort
-import com.sona.android.application.recording.ActiveBatchCredential
-import com.sona.android.application.recording.BatchCredentialResolverPort
-import com.sona.android.application.recording.CompleteLiveDraftRequest
-import com.sona.android.application.recording.CreateLiveDraftRequest
-import com.sona.android.application.recording.HistoryRecordingSummary
-import com.sona.android.application.recording.OnlineBatchCredential
-import com.sona.android.application.recording.OnlineBatchTranscriptionPort
-import com.sona.android.application.recording.OnlineBatchTranscriptionRequest
-import com.sona.android.application.recording.OnlineBatchTranscriptionResult
-import com.sona.android.application.recording.RecordingDestination
-import com.sona.android.application.recording.RecordingDraft
-import com.sona.android.application.recording.RecordingHistoryPort
-import com.sona.android.application.recording.TranscribeRecordingWithCloud
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.vocabulary.DictionaryScopeTarget
 import com.sona.android.application.vocabulary.DictionaryTermInput
@@ -89,31 +76,6 @@ class LibraryViewModelAiTest {
 
             val vm = LibraryViewModel(
                 library = historyWorkspace,
-                transcribeRecordingWithCloud = TranscribeRecordingWithCloud(
-                    credentials = object : BatchCredentialResolverPort {
-                        override suspend fun load(providerId: String): OnlineBatchCredential? = null
-                        override suspend fun loadActive(): ActiveBatchCredential? = null
-                    },
-                    transcription = OnlineBatchTranscriptionPort {
-                        OnlineBatchTranscriptionResult(emptyList(), 0.0, 0uL, "")
-                    },
-                    history = object : RecordingHistoryPort {
-                        override suspend fun resolve(historyId: String) = HistoryMediaSource("/recordings/$historyId.wav")
-                        override suspend fun loadTranscript(historyId: String) = emptyList<TranscriptSegment>()
-                        override suspend fun commitTranscriptChange(
-                            historyId: String,
-                            reason: TranscriptSnapshotReason,
-                            baseSegments: List<TranscriptSegment>,
-                            segments: List<TranscriptSegment>,
-                        ): CommitTranscriptEditResult = error("Unexpected transcription")
-                        override suspend fun createLiveDraft(request: CreateLiveDraftRequest) =
-                            RecordingDraft("", RecordingDestination(""))
-                        override suspend fun checkpointTranscript(historyId: String, segments: List<TranscriptSegment>) {}
-                        override suspend fun completeLiveDraft(request: CompleteLiveDraftRequest) =
-                            HistoryRecordingSummary(request.historyId)
-                        override suspend fun deleteDraft(historyId: String) {}
-                    },
-                ),
                 projects = object : ProjectWorkspacePort {
                     override suspend fun listProjects(): List<ProjectRecord> = emptyList()
                     override suspend fun createProject(request: ProjectFields): ProjectRecord =

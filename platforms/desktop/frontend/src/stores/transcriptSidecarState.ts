@@ -12,6 +12,7 @@ export interface LlmState {
   polishProgress: number;
   isRetranscribing: boolean;
   retranscribeProgress: number;
+  retranscribeInstanceId?: string | null;
 }
 
 export type AutoSaveStatus = 'saving' | 'saved' | 'error';
@@ -42,6 +43,7 @@ export const DEFAULT_LLM_STATE: LlmState = {
   polishProgress: 0,
   isRetranscribing: false,
   retranscribeProgress: 0,
+  retranscribeInstanceId: null,
 };
 
 export const DEFAULT_SUMMARY_STATE: TranscriptSummaryState = {

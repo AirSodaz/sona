@@ -76,56 +76,71 @@ export function Modal({
     }
 
     let cachedPaddingTotal: number | null = null;
-    let isInitialMeasurement = true;
+    let lastTotalHeight: number | null = null;
     let rafId: number | null = null;
 
-    const updateHeight = () => {
-      if (!modalRef.current) return;
+    const measureTotalHeight = (): number | null => {
+      if (!modalRef.current) return null;
 
+      // Use offsetHeight so entrance scale transform does not skew the measured height.
       const headerH = (hasTitle && headerRef.current?.offsetHeight) || 0;
       const footerH = (hasFooter && footerRef.current?.offsetHeight) || 0;
       const bodyContentH = bodyContentRef.current?.offsetHeight || 0;
 
       if (cachedPaddingTotal === null && bodyContentRef.current?.parentElement) {
         const style = window.getComputedStyle(bodyContentRef.current.parentElement);
-        cachedPaddingTotal = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+        cachedPaddingTotal =
+          (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
       }
 
       const paddingTotal = cachedPaddingTotal || 0;
       // Add 2px for the top and bottom borders of .shared-modal-shell
-      const totalHeight = headerH + footerH + bodyContentH + paddingTotal + 2;
+      return Math.ceil(headerH + footerH + bodyContentH + paddingTotal + 2);
+    };
 
-      if (isInitialMeasurement) {
-        modalRef.current.style.transition = 'none';
-        modalRef.current.style.height = `${totalHeight}px`;
-        // Force reflow
-        void modalRef.current.offsetHeight;
-        modalRef.current.style.transition = '';
-        isInitialMeasurement = false;
+    const applyHeight = (disableTransition: boolean) => {
+      const modalEl = modalRef.current;
+      if (!modalEl) return;
+
+      const totalHeight = measureTotalHeight();
+      if (totalHeight === null || totalHeight === lastTotalHeight) {
+        return;
+      }
+      lastTotalHeight = totalHeight;
+
+      if (disableTransition) {
+        modalEl.style.transition = 'none';
+        modalEl.style.height = `${totalHeight}px`;
+        // Force reflow so the initial height applies without transition
+        void modalEl.offsetHeight;
+        modalEl.style.transition = '';
       } else {
-        if (rafId !== null) {
-          cancelAnimationFrame(rafId);
-        }
-        rafId = requestAnimationFrame(() => {
-          if (modalRef.current) {
-            modalRef.current.style.height = `${totalHeight}px`;
-          }
-        });
+        modalEl.style.height = `${totalHeight}px`;
       }
     };
 
-    const observer = new ResizeObserver(updateHeight);
+    const scheduleHeightUpdate = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        applyHeight(false);
+      });
+    };
+
+    // Measure synchronously outside the ResizeObserver callback to avoid
+    // "ResizeObserver loop completed with undelivered notifications."
+    applyHeight(true);
+
+    const observer = new ResizeObserver(scheduleHeightUpdate);
 
     if (hasTitle && headerRef.current) observer.observe(headerRef.current);
     if (bodyContentRef.current) observer.observe(bodyContentRef.current);
     if (hasFooter && footerRef.current) observer.observe(footerRef.current);
 
-    // Initial measurement
-    const timeoutId = setTimeout(updateHeight, 0);
-
     return () => {
       observer.disconnect();
-      clearTimeout(timeoutId);
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
       }

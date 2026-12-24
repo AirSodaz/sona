@@ -1191,7 +1191,9 @@ private fun LibraryTabRoute(
         onDismissBatchSummary = libraryVm::dismissBatchSummary,
         onConfigureLlm = onConfigureLlm,
         onPreviewRetranscription = libraryVm::previewRetranscription,
-        onConfirmRetranscription = libraryVm::confirmRetranscription,
+        onConfirmRetranscription = { engine, options ->
+            libraryVm.confirmRetranscription(engine, options)
+        },
         onDismissRetranscription = libraryVm::dismissRetranscription,
         onPrepareArchive = libraryVm::prepareArchive,
         onFinishArchive = libraryVm::finishArchive,
@@ -1266,7 +1268,13 @@ private fun LibraryDetailRoute(
         it.historyId == historyId && it.status == AudioImportTaskStatus.FAILED
     }
     RetranscriptionSheet(
-        libraryState, historyId, onConfigureFileRecognition, libraryVm::confirmRetranscription, libraryVm::dismissRetranscription,
+        state = libraryState,
+        detailId = historyId,
+        onConfigureRecognition = onConfigureFileRecognition,
+        onConfirmRetranscription = { engine, options ->
+            libraryVm.confirmRetranscription(engine, options)
+        },
+        onDismissRetranscription = libraryVm::dismissRetranscription,
     )
 
     libraryState.speakerReview?.takeIf { it.detail.historyId == historyId && it.detail === libraryState.detail }?.let { panel ->
@@ -1287,7 +1295,6 @@ private fun LibraryDetailRoute(
         historyId = historyId,
         item = resolvedItem,
         detail = libraryState.detail,
-        cloudTranscription = libraryState.cloudTranscription,
         transcriptionTask = task,
         onDismissTask = libraryVm::dismissAudioImportFailure,
         onCancelTask = libraryVm::cancelAudioImportJob,
@@ -1303,7 +1310,6 @@ private fun LibraryDetailRoute(
         operationInProgress = libraryState.operationInProgress,
         operationError = libraryState.operationError,
         onRetry = { libraryVm.loadTranscript(historyId) },
-        onTranscribeWithCloud = libraryVm::transcribeWithCloud,
         onTranscribeWithCurrentEngine = libraryVm::transcribeWithCurrentEngine,
         onUpdateTitle = { title -> libraryVm.updateTitle(historyId, title) },
         onUpdateProject = { projectId -> libraryVm.updateItemProject(historyId, projectId) },

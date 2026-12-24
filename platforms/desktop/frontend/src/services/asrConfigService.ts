@@ -135,9 +135,11 @@ export class AsrConfigService {
 
   buildPostprocessOptions = (
     config: AppConfig,
-    slot?: AsrSelectionSlot
+    slot?: AsrSelectionSlot,
+    projectIdOverride?: string | null
   ): TranscriptPostprocessOptions => {
-    const projectId = slot === 'voiceTyping' ? VOICE_TYPING_SCOPE_ID : undefined;
+    const projectId =
+      slot === 'voiceTyping' ? VOICE_TYPING_SCOPE_ID : (projectIdOverride ?? undefined);
     return {
       textReplacementSets: resolveEffectiveTextReplacementSets(
         config.dictionaryContent,
@@ -189,6 +191,7 @@ export class AsrConfigService {
     overrides: Partial<
       Pick<AsrTranscriptionRequest, 'language' | 'hotwords' | 'postprocessOptions'> & {
         enablePartialDecoding?: boolean | null;
+        projectId?: string | null;
       }
     > = {}
   ): AsrTranscriptionRequest => {
@@ -205,9 +208,12 @@ export class AsrConfigService {
         enableTimeline: config.enableTimeline ?? false,
       },
       postprocessOptions:
-        overrides.postprocessOptions || this.buildPostprocessOptions(config, slot),
+        overrides.postprocessOptions ||
+        this.buildPostprocessOptions(config, slot, overrides.projectId),
       hotwords:
-        overrides.hotwords !== undefined ? overrides.hotwords : this.buildHotwords(config, slot),
+        overrides.hotwords !== undefined
+          ? overrides.hotwords
+          : this.buildHotwords(config, slot, overrides.projectId),
     };
 
     if (selection.engine === 'online') {
@@ -576,10 +582,14 @@ export class AsrConfigService {
     ) {
       const providerId = rawSelection.providerId || '';
       const definition = getOnlineAsrProviderDefinition(providerId);
+      const modelId =
+        typeof rawSelection.modelId === 'string' && rawSelection.modelId.trim()
+          ? rawSelection.modelId.trim()
+          : null;
       return {
         engine: 'online',
         mode,
-        modelId: null,
+        modelId,
         modelPath: '',
         providerId,
         profileId: rawSelection.profileId || definition?.profileId || providerId,
@@ -623,8 +633,13 @@ export class AsrConfigService {
     return findSelectedModelByMode(selection.modelPath, selection.mode);
   };
 
-  private buildHotwords = (config: AppConfig, slot?: AsrSelectionSlot): string | null => {
-    const projectId = slot === 'voiceTyping' ? VOICE_TYPING_SCOPE_ID : undefined;
+  private buildHotwords = (
+    config: AppConfig,
+    slot?: AsrSelectionSlot,
+    projectIdOverride?: string | null
+  ): string | null => {
+    const projectId =
+      slot === 'voiceTyping' ? VOICE_TYPING_SCOPE_ID : (projectIdOverride ?? undefined);
     const words = resolveEffectiveHotwordsList(
       config.dictionaryContent,
       config.hotwordSets,

@@ -1,14 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useBoundSessionId } from '../contexts/TranscriptSessionContext';
 import { getFeatureLlmConfig, isLlmConfigComplete } from '../services/llm/configUtils';
 import { polishService } from '../services/polishService';
-import { retranscribeService } from '../services/retranscribeService';
 import { useDialogStore } from '../stores/dialogStore';
 import { useEffectiveConfigStore } from '../stores/effectiveConfigStore';
+import { useHistoryStore } from '../stores/historyStore';
 import { setSegmentsForSession } from '../stores/transcriptCoordinator';
 import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import { resolveSidecarKey } from '../stores/transcriptSidecarState';
 import { useTranscriptSidecarStore } from '../stores/transcriptSidecarStore';
+import { useTranscriptStore } from '../stores/transcriptStore';
 import type { TranscriptSegment } from '../types/transcript';
 
 export function usePolishActions() {
@@ -25,8 +26,7 @@ export function usePolishActions() {
     isRetranscribing: false,
     retranscribeProgress: 0,
   };
-  const { isPolishing, polishProgress, isRetranscribing, retranscribeProgress } = llmState;
-  const updateLlmState = useTranscriptSidecarStore((state) => state.updateLlmState);
+  const { isPolishing, polishProgress, isRetranscribing } = llmState;
 
   const [undoBySession, setUndoBySession] = useState<
     Record<string, TranscriptSegment[] | null | undefined>
@@ -44,45 +44,37 @@ export function usePolishActions() {
     setRedoBySession((prev) => ({ ...prev, [boundSessionId]: next }));
   };
 
-  const handleRetranscribe = async (onPreStart?: () => void) => {
-    if (isRetranscribing) return;
-
-    if (!config.batchModelPath) {
-      await showError({
-        code: 'config.batch_model_missing',
-        messageKey: 'errors.config.batch_model_missing',
-        showCause: false,
-      });
+  useEffect(() => {
+    const addListener = useHistoryStore.getState().addTranscriptUpdateListener;
+    if (typeof addListener !== 'function') {
       return;
     }
-
-    if (onPreStart) onPreStart();
-
-    const targetSidecarKey = sidecarKey;
-    updateLlmState({ isRetranscribing: true, retranscribeProgress: 0 }, targetSidecarKey);
-
-    try {
-      await retranscribeService.retranscribeCurrentRecord({
-        sessionId: boundSessionId,
-        historyId: sourceHistoryId,
-        onProgress: (progress) => {
-          updateLlmState({ retranscribeProgress: progress }, targetSidecarKey);
-        },
-      });
-
-      // Clear old polish undo/redo states only for this session after successful re-transcription
-      setUndoSegments(null);
-      setRedoSegments(null);
-    } catch (error) {
-      await showError({
-        code: 'polish.retranscribe_failed',
-        messageKey: 'errors.polish.retranscribe_failed',
-        cause: error,
-      });
-    } finally {
-      updateLlmState({ isRetranscribing: false, retranscribeProgress: 0 }, targetSidecarKey);
-    }
-  };
+    return addListener((updatedHistoryId) => {
+      const sessions = useTranscriptStore.getState().sessions;
+      const affectedSessionIds = new Set<string>();
+      for (const [sessionId, session] of Object.entries(sessions)) {
+        if (sessionId === updatedHistoryId || session.sourceHistoryId === updatedHistoryId) {
+          affectedSessionIds.add(sessionId);
+        }
+      }
+      if (affectedSessionIds.size === 0) {
+        return;
+      }
+      const clearAffected = (prev: Record<string, TranscriptSegment[] | null | undefined>) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const id of affectedSessionIds) {
+          if (id in next && next[id] != null) {
+            next[id] = null;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      };
+      setUndoBySession(clearAffected);
+      setRedoBySession(clearAffected);
+    });
+  }, []);
 
   const handleStartPolish = async (onPreStart?: () => void) => {
     if (isPolishing) return;
@@ -140,11 +132,9 @@ export function usePolishActions() {
     isPolishing,
     polishProgress,
     isRetranscribing,
-    retranscribeProgress,
     undoSegments,
     redoSegments,
     handleStartPolish,
-    handleRetranscribe,
     handleUndoPolish,
     handleRedoPolish,
   };

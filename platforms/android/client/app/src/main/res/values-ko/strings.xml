@@ -135,15 +135,7 @@
     <string name="history_operation_failed">작업을 완료할 수 없습니다</string>
     <string name="action_save">저장</string>
     <string name="action_close">닫기</string>
-    <string name="action_cloud_transcribe">클라우드 받아쓰기</string>
     <string name="action_transcribe_current_engine">현재 엔진으로 다시 실행</string>
-    <string name="cloud_transcription_running">받아쓰는 중</string>
-    <string name="cloud_transcription_completed">받아쓰기가 업데이트됨</string>
-    <string name="cloud_transcription_missing_credential">설정에서 클라우드 제공업체 API 키를 먼저 등록하세요</string>
-    <string name="cloud_transcription_missing_audio">이 녹음에는 오디오 파일이 없습니다</string>
-    <string name="cloud_transcription_failed">클라우드 받아쓰기에 실패했습니다</string>
-    <string name="cloud_transcription_empty">클라우드 제공업체가 음성을 반환하지 않았습니다</string>
-    <string name="cloud_transcription_persist_failed">새 받아쓰기를 저장하지 못했습니다</string>
     <string name="credential_configured">자격 증명 구성됨</string>
     <string name="credential_not_configured">자격 증명이 구성되지 않음</string>
     <string name="credential_api_key">API Key</string>
@@ -995,13 +987,31 @@
     <string name="history_after_replacement">치환 후</string>
     <string name="history_no_replacements">현재 사전에 적용할 치환 규칙이 없습니다.</string>
     <string name="history_retranscription_conflict">전사 중 내용이 변경되어 최신 버전을 유지했습니다.</string>
-    <string name="history_engine_local">기기 내 처리: %1$s</string>
-    <string name="history_engine_cloud">클라우드 전사를 위해 음성이 %1$s에 전송됩니다.</string>
     <string name="history_retranscribe_none">다시 전사할 녹음이 없습니다. 초안, 처리 중인 항목 및 음성이 없는 항목은 제외됩니다.</string>
-    <plurals name="history_retranscribe_confirm">
-        <item quantity="other">녹음 %1$d개를 대기열에 추가하고 %2$d개를 건너뜁니다. %3$s 성공 시 이전 버전을 저장한 후 교체합니다.</item>
-    </plurals>
     <string name="history_retranscribe_result">대기 중: %1$d개 · 건너뜀: %2$d개 · 실패: %3$d개</string>
+    <string name="retranscribe_title">다시 전사</string>
+    <string name="retranscribe_confirm">다시 전사 시작</string>
+    <string name="retranscribe_open_settings">모델 설정</string>
+    <string name="retranscribe_model_label">모델</string>
+    <string name="retranscribe_source_local">로컬</string>
+    <string name="retranscribe_source_online">온라인</string>
+    <string name="retranscribe_badge_default">기본값</string>
+    <string name="retranscribe_language_label">언어</string>
+    <string name="retranscribe_language_auto">자동 감지</string>
+    <string name="retranscribe_advanced_options">고급 옵션</string>
+    <string name="retranscribe_itn_label">역텍스트 정규화(ITN)</string>
+    <string name="retranscribe_diarization_label">화자 분리</string>
+    <string name="retranscribe_scope_note">이번 실행에만 적용되며 전역 설정은 변경되지 않습니다. 기존 전사는 스냅샷으로 자동 저장되며 기존 AI 요약은 만료됨으로 표시됩니다.</string>
+    <plurals name="retranscribe_target_summary">
+        <item quantity="other">녹음 %1$d개를 대기열에 추가합니다(오디오 없음 또는 대상 외 %2$d개 건너뜀).</item>
+    </plurals>
+    <plurals name="retranscribe_target_summary_no_skip">
+        <item quantity="other">녹음 %1$d개를 대기열에 추가합니다.</item>
+    </plurals>
+    <plurals name="retranscribe_show_all_languages">
+        <item quantity="other">전체 %1$d개 언어 보기</item>
+    </plurals>
+    <string name="retranscribe_show_fewer_languages">언어 접기</string>
     <string name="llm_summary_write">요약 직접 작성</string>
     <string name="llm_summary_conflict">저장된 요약이 변경되어 작업을 적용하지 않았습니다. 최신 내용을 확인한 후 다시 저장하세요.</string>
     <string name="speaker_review">화자 검토</string>

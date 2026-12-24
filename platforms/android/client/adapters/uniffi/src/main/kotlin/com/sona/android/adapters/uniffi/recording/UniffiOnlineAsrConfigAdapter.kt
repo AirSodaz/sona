@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -192,11 +193,14 @@ private val KNOWN_ONLINE_ASR_KEYS = setOf(
     "streamingEndpoint",
     "batchResourceId",
     "streamingResourceId",
+    "speakerDiarization",
 )
 
 private fun parseProviderConfig(obj: JsonObject): OnlineAsrProviderConfig {
     val addedModels = (obj["addedModels"] as? JsonArray)
         ?.mapNotNull { it.stringOrNull()?.trim()?.takeIf(String::isNotEmpty) }
+    val speakerDiarization = (obj["speakerDiarization"] as? JsonPrimitive)?.booleanOrNull
+        ?: obj["speakerDiarization"]?.stringOrNull()?.toBooleanStrictOrNull()
     val extraFields = linkedMapOf<String, String>()
     obj.forEach { (key, value) ->
         if (key in KNOWN_ONLINE_ASR_KEYS) return@forEach
@@ -210,6 +214,7 @@ private fun parseProviderConfig(obj: JsonObject): OnlineAsrProviderConfig {
         streamingResourceId = obj["streamingResourceId"]?.stringOrNull()?.trim()?.takeIf(String::isNotEmpty),
         addedModels = addedModels,
         extraFields = extraFields,
+        speakerDiarization = speakerDiarization,
     )
 }
 
@@ -242,6 +247,7 @@ private fun serializeProviderConfig(
     config.streamingEndpoint?.trim()?.takeIf(String::isNotEmpty)?.let { put("streamingEndpoint", it) }
     config.batchResourceId?.trim()?.takeIf(String::isNotEmpty)?.let { put("batchResourceId", it) }
     config.streamingResourceId?.trim()?.takeIf(String::isNotEmpty)?.let { put("streamingResourceId", it) }
+    config.speakerDiarization?.let { put("speakerDiarization", it) }
     config.addedModels
         ?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
         ?.let { models ->

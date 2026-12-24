@@ -1,5 +1,5 @@
 import type React from 'react';
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CreateWorkspacePanel } from './components/CreateWorkspacePanel';
 import { ErrorDialog } from './components/ErrorDialog';
@@ -183,6 +183,18 @@ function App(): React.JSX.Element | null {
     setSettingsInitialTab(tab);
     setIsSettingsOpen(true);
   };
+
+  const openSettingsTabRef = useRef(openSettingsTab);
+  openSettingsTabRef.current = openSettingsTab;
+
+  useEffect(() => {
+    const handleOpenSettingsTab = (event: Event) => {
+      const tab = (event as CustomEvent<{ tab?: SettingsTab }>).detail?.tab ?? 'models';
+      openSettingsTabRef.current(tab);
+    };
+    window.addEventListener('sona:open-settings-tab', handleOpenSettingsTab);
+    return () => window.removeEventListener('sona:open-settings-tab', handleOpenSettingsTab);
+  }, []);
 
   const openSettingsTabFromDiagnostics = (tab: SettingsTab) => {
     setDiagnosticsReturnPending(true);

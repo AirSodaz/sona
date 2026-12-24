@@ -57,6 +57,7 @@ data class OnlineAsrProviderDescriptor(
     val defaults: Map<String, String> = emptyMap(),
     val fields: List<OnlineAsrField> = emptyList(),
     val models: List<OnlineAsrSupportedModel> = emptyList(),
+    val defaultSpeakerDiarization: Boolean? = null,
 ) {
     fun supports(mode: AsrMode): Boolean = when (mode) {
         AsrMode.STREAMING -> supportsStreaming
@@ -79,6 +80,7 @@ data class OnlineAsrProviderConfig(
     val streamingResourceId: String? = null,
     val addedModels: List<String>? = null,
     val extraFields: Map<String, String> = emptyMap(),
+    val speakerDiarization: Boolean? = null,
 ) {
     fun resolvedAddedModels(
         provider: OnlineAsrProviderDescriptor,

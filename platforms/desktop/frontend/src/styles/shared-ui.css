@@ -67,6 +67,7 @@
 /* Modal Internal Sections */
 .shared-modal-header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   padding: var(--spacing-lg) var(--spacing-lg) var(--spacing-md) var(--spacing-lg);
@@ -88,6 +89,7 @@
 
 .shared-modal-footer {
   display: flex;
+  flex-shrink: 0;
   justify-content: flex-end;
   align-items: center;
   gap: var(--spacing-sm);

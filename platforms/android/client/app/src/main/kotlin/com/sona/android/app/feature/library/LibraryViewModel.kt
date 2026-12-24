@@ -52,6 +52,7 @@ import com.sona.android.application.llm.currentUtcIsoTimestamp
 import com.sona.android.application.media.AudioPlaybackPort
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.media.AudioPlaybackStatus
+import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.recording.AudioImportFailure
 import com.sona.android.application.recording.AudioImportJobPort
 import com.sona.android.application.recording.AudioImportJobState
@@ -59,16 +60,21 @@ import com.sona.android.application.recording.AudioImportQueueState
 import com.sona.android.application.recording.AudioImportSource
 import com.sona.android.application.recording.AudioImportTask
 import com.sona.android.application.recording.AudioImportTaskStatus
-import com.sona.android.application.recording.CloudTranscriptionFailure
-import com.sona.android.application.recording.CloudTranscriptionOutcome
-import com.sona.android.application.recording.CloudTranscriptionRequest
+import com.sona.android.application.recording.AudioTranscriptionOptions
+import com.sona.android.application.recording.BatchCredentialSettingsPort
+import com.sona.android.application.recording.LanguageMode
+import com.sona.android.application.recording.LocalAsrModelCatalogPort
+import com.sona.android.application.recording.OnlineAsrCatalogPort
+import com.sona.android.application.recording.OnlineAsrConfigPort
+import com.sona.android.application.recording.RecognitionSettingsPort
 import com.sona.android.application.recording.RecordingProject
+import com.sona.android.application.recording.RetranscriptionModelOption
+import com.sona.android.application.recording.buildRetranscriptionModelOptions
 import com.sona.android.application.recording.RetranscriptionPlan
 import com.sona.android.application.recording.RetranscriptionResult
 import com.sona.android.application.recording.ScheduleAudioImport
 import com.sona.android.application.recording.ScheduleAudioImportOutcome
 import com.sona.android.application.recording.ScheduleAudioRetranscription
-import com.sona.android.application.recording.TranscribeRecordingWithCloud
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.recovery.TranscriptEditDraft
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
@@ -91,6 +97,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -125,23 +132,6 @@ sealed interface LibraryDetailUiState {
     ) : LibraryDetailUiState
 }
 
-sealed interface CloudTranscriptionUiState {
-    data object Idle : CloudTranscriptionUiState
-
-    data class Running(
-        val historyId: String,
-    ) : CloudTranscriptionUiState
-
-    data class Completed(
-        val historyId: String,
-    ) : CloudTranscriptionUiState
-
-    data class Failed(
-        val historyId: String,
-        val reason: CloudTranscriptionFailure,
-    ) : CloudTranscriptionUiState
-}
-
 data class TranscriptChangePreview(
     val historyId: String,
     val proposed: List<TranscriptSegment>,
@@ -150,7 +140,14 @@ data class TranscriptChangePreview(
     val changes: List<TranscriptDiffRow>,
 )
 
-data class RetranscriptionRequest(val plan: RetranscriptionPlan, val detailId: String?)
+data class RetranscriptionRequest(
+    val plan: RetranscriptionPlan,
+    val detailId: String?,
+    val availableModels: List<RetranscriptionModelOption> = emptyList(),
+    val defaultModelKey: String? = null,
+    val defaultLanguage: String = "auto",
+    val defaultEnableItn: Boolean = true,
+)
 
 data class LibraryUiState(
     val items: List<HistoryItem> = emptyList(),
@@ -160,7 +157,6 @@ data class LibraryUiState(
     val isLoadingMore: Boolean = false,
     val listError: LibraryListError? = null,
     val detail: LibraryDetailUiState = LibraryDetailUiState.None,
-    val cloudTranscription: CloudTranscriptionUiState = CloudTranscriptionUiState.Idle,
     val audioImport: AudioImportJobState = AudioImportJobState.Idle,
     val audioImportQueue: AudioImportQueueState = AudioImportQueueState(),
     val notQueuedCount: Int = 0,
@@ -204,7 +200,7 @@ data class LibraryUiState(
         val item = items.firstOrNull { it.historyId == ready.historyId } ?: detailItem ?: return false
         return item.historyId == ready.historyId && item.status == HistoryItemStatus.COMPLETE &&
             item.deletedAtEpochMillis == null && !operationInProgress && !editor.active && !llm.summarySaving &&
-            llm.task !is LlmTaskState.Running && cloudTranscription !is CloudTranscriptionUiState.Running &&
+            llm.task !is LlmTaskState.Running &&
             activeTranscription(ready.historyId) == null
     }
 }
@@ -251,7 +247,6 @@ data class AiWorkspaceOptionsActions(
 
 class LibraryViewModel(
     private val library: HistoryWorkspacePort,
-    private val transcribeRecordingWithCloud: TranscribeRecordingWithCloud,
     private val scheduleAudioImport: ScheduleAudioImport? = null,
     private val scheduleAudioRetranscription: ScheduleAudioRetranscription? = null,
     private val audioImportJobs: AudioImportJobPort = IdleAudioImportJobPort,
@@ -267,6 +262,11 @@ class LibraryViewModel(
     private val llmConfiguration: LlmConfigurationPort? = null,
     private val vocabularyConfig: VocabularyConfigPort? = null,
     private val speakerPort: SpeakerReviewPort? = null,
+    private val recognitionSettings: RecognitionSettingsPort? = null,
+    private val batchCredentials: BatchCredentialSettingsPort? = null,
+    private val onlineAsrCatalog: OnlineAsrCatalogPort? = null,
+    private val onlineAsrConfig: OnlineAsrConfigPort? = null,
+    private val localModelCatalog: LocalAsrModelCatalogPort? = null,
 ) : ViewModel() {
     private val libraryExport = LibraryExport(library, exporter, files)
     private val mutableState = MutableStateFlow(LibraryUiState())
@@ -325,8 +325,16 @@ class LibraryViewModel(
                 val previousSucceeded = previous
                     .filter { it.status == AudioImportTaskStatus.SUCCEEDED }
                     .mapTo(mutableSetOf()) { it.jobId }
+                val previousFailed = previous
+                    .filter { it.status == AudioImportTaskStatus.FAILED }
+                    .mapTo(mutableSetOf()) { it.jobId }
                 val newlySucceeded = visibleQueueState.tasks.filter {
                     it.status == AudioImportTaskStatus.SUCCEEDED && it.jobId !in previousSucceeded
+                }
+                val newlyConflicted = visibleQueueState.tasks.filter {
+                    it.status == AudioImportTaskStatus.FAILED &&
+                        it.jobId !in previousFailed &&
+                        it.failure == AudioImportFailure.TRANSCRIPT_CONFLICT
                 }
                 // WorkManager can replace a finished slot before the next poll ever sees SUCCEEDED.
                 val visibleIds = visibleQueueState.tasks.mapTo(mutableSetOf()) { it.jobId }
@@ -335,8 +343,11 @@ class LibraryViewModel(
                         it.jobId !in visibleIds
                 }
                 mutableState.update { it.copy(audioImportQueue = visibleQueueState) }
-                if (newlySucceeded.isNotEmpty() || disappeared.isNotEmpty()) {
-                    val active = mutableState.value.detail as? LibraryDetailUiState.Ready
+                val active = mutableState.value.detail as? LibraryDetailUiState.Ready
+                if (active != null && newlyConflicted.any { it.historyId == active.historyId }) {
+                    refreshSilently()
+                    mutableState.update { it.copy(transcriptConflict = true) }
+                } else if (newlySucceeded.isNotEmpty() || disappeared.isNotEmpty()) {
                     if (active != null && (newlySucceeded + disappeared).any { it.historyId == active.historyId }) {
                         refreshSilently()
                     } else refresh()
@@ -485,7 +496,6 @@ class LibraryViewModel(
         val current = state.value
         return buildSet {
             current.editor.historyId?.let(::add)
-            (current.cloudTranscription as? CloudTranscriptionUiState.Running)?.historyId?.let(::add)
             if (current.llm.task is LlmTaskState.Running) (current.detail as? LibraryDetailUiState.Ready)?.historyId?.let(::add)
             for (task in active + current.audioImportQueue.tasks) {
                 if (task.status == AudioImportTaskStatus.QUEUED || task.status == AudioImportTaskStatus.RUNNING) {
@@ -510,22 +520,81 @@ class LibraryViewModel(
         ) return
         mutateWorkspace(refreshAfter = false) {
             val plan = scheduler.preview(library::loadItem, ids, excludedTranscriptions())
+            val availableModels = try {
+                val settings = recognitionSettings?.load()
+                val credentials = batchCredentials?.configuration?.first()
+                if (settings != null && credentials != null) {
+                    val providers = try {
+                        onlineAsrCatalog?.loadProviders().orEmpty()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    val configs = try {
+                        onlineAsrConfig?.loadAll().orEmpty()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptyMap()
+                    }
+                    val catalogModels = try {
+                        localModelCatalog?.loadModels().orEmpty()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        emptyList()
+                    }.associateBy { it.id }
+                    buildRetranscriptionModelOptions(
+                        settings = settings,
+                        credentials = credentials,
+                        providers = providers,
+                        configsByProvider = configs,
+                        localModelLanguageInfo = { modelId ->
+                            catalogModels[modelId]?.let { it.languages to it.languageMode }
+                                ?: (emptyList<String>() to LanguageMode.AUTO)
+                        },
+                    )
+                } else {
+                    emptyList()
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val defaultOption = availableModels.firstOrNull { it.isDefault } ?: availableModels.firstOrNull()
             mutableState.update {
                 val stillCurrent = if (detailId == null) {
                     it.query == current.query && it.selectedIds === current.selectedIds
                 } else it.detail === current.detail
                 if (stillCurrent) it.copy(
-                    retranscriptionRequest = RetranscriptionRequest(plan, detailId), retranscriptionResult = null,
+                    retranscriptionRequest = RetranscriptionRequest(
+                        plan = plan,
+                        detailId = detailId,
+                        availableModels = availableModels,
+                        defaultModelKey = defaultOption?.key,
+                    ),
+                    retranscriptionResult = null,
                 ) else it
             }
         }
     }
 
-    fun confirmRetranscription() {
+    fun confirmRetranscription(
+        selectedEngine: AudioImportEngine? = null,
+        options: AudioTranscriptionOptions = AudioTranscriptionOptions(),
+    ) {
         val scheduler = scheduleAudioRetranscription ?: return
         val current = state.value
-        val (plan, detailId) = current.retranscriptionRequest ?: return
-        if (plan.engine == null || plan.targets.isEmpty()) return
+        val request = current.retranscriptionRequest ?: return
+        val plan = request.plan
+        val detailId = request.detailId
+        val engine = selectedEngine ?: plan.engine
+        if (engine == null || plan.targets.isEmpty()) return
+        if (request.availableModels.isNotEmpty() && request.availableModels.none { it.engine == engine }) {
+            return
+        }
         val valid = if (detailId == null) {
             current.query.scope != HistoryScope.Trash && plan.targets.all { it.historyId in current.selectedIds }
         } else {
@@ -535,7 +604,12 @@ class LibraryViewModel(
         mutateWorkspace(refreshAfter = false) {
             dismissRetranscription()
             val result = scheduler.submit(
-                plan, library::loadItem, excludedTranscriptions(), current.projects.associate { it.id to it.name },
+                plan,
+                library::loadItem,
+                excludedTranscriptions(),
+                current.projects.associate { it.id to it.name },
+                selectedEngine = engine,
+                options = options,
             )
             mutableState.update {
                 when {
@@ -731,7 +805,6 @@ class LibraryViewModel(
                 transcriptConflict = false,
                 detailItem = it.items.firstOrNull { item -> item.historyId == historyId }
                     ?: it.detailItem?.takeIf { item -> item.historyId == historyId },
-                cloudTranscription = it.cloudTranscription.clearedOnReload(),
                 llm = it.llm.copy(
                     summary = null,
                     summaryStale = false,
@@ -814,7 +887,7 @@ class LibraryViewModel(
         val previous = current.llm.summary
         if (current.llm.summarySaving || current.llm.task is LlmTaskState.Running || current.operationInProgress ||
             current.editor.active || current.activeTranscription(detail.historyId) != null ||
-            current.cloudTranscription is CloudTranscriptionUiState.Running || current.detailItem?.deletedAtEpochMillis != null ||
+            current.detailItem?.deletedAtEpochMillis != null ||
             (content == null && previous == null) || (content == previous?.content && !current.llm.summaryStale)
         ) return
         val generation = detailGeneration
@@ -1107,7 +1180,6 @@ class LibraryViewModel(
                 items = emptyList(),
                 hasMore = false,
                 detail = LibraryDetailUiState.None,
-                cloudTranscription = CloudTranscriptionUiState.Idle,
                 snapshots = emptyList(),
                 snapshotPreview = null,
                 selectedIds = emptySet(),
@@ -1891,91 +1963,6 @@ class LibraryViewModel(
         }
     }
 
-    /**
-     * Re-transcribes an existing recording through the configured cloud batch
-     * provider and republishes the persisted transcript.
-     */
-    fun transcribeWithCloud(item: HistoryItem) {
-        if (mutableState.value.editor.dirty || mutableState.value.operationInProgress) return
-        if (mutableState.value.cloudTranscription is CloudTranscriptionUiState.Running) {
-            return
-        }
-        if (item.historyId.isBlank() || item.deletedAtEpochMillis != null || state.value.activeTranscription(item.historyId) != null) return
-        val generation = detailGeneration
-        mutableState.update {
-            it.copy(cloudTranscription = CloudTranscriptionUiState.Running(item.historyId))
-        }
-        val projectName = item.projectId?.let { id ->
-            mutableState.value.projects.firstOrNull { it.id == id }?.name
-        }
-        viewModelScope.launch {
-            val outcome = try {
-                transcribeRecordingWithCloud(
-                    CloudTranscriptionRequest(
-                        historyId = item.historyId,
-                        audioPath = item.audioPath,
-                        audioAvailable = item.audioAvailable,
-                        isDraft = item.status == HistoryItemStatus.DRAFT,
-                        projectId = item.projectId,
-                        projectName = projectName,
-                    ),
-                )
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                CloudTranscriptionOutcome.Failed(
-                    historyId = item.historyId,
-                    reason = CloudTranscriptionFailure.TRANSCRIPTION_FAILED,
-                )
-            }
-            when (outcome) {
-                is CloudTranscriptionOutcome.Completed -> {
-                    val snapshots = runCatching { library.listSnapshots(outcome.historyId) }.getOrDefault(emptyList())
-                    if (generation != detailGeneration) {
-                        mutableState.update { it.copy(cloudTranscription = CloudTranscriptionUiState.Idle) }
-                        refresh()
-                        return@launch
-                    }
-                    closeSnapshot()
-                    detailGeneration += 1
-                    detailJob?.cancel()
-                    mutableState.update {
-                        it.copy(
-                            detail = LibraryDetailUiState.Ready(
-                                historyId = outcome.historyId,
-                                segments = outcome.segments,
-                                projectId = item.projectId,
-                            ),
-                            snapshots = snapshots,
-                            detailItem = (it.detailItem?.takeIf { d -> d.historyId == outcome.historyId } ?: item)
-                                .copy(status = HistoryItemStatus.COMPLETE),
-                            cloudTranscription = CloudTranscriptionUiState.Completed(
-                                outcome.historyId,
-                            ),
-                        )
-                    }
-                    refresh()
-                }
-
-                is CloudTranscriptionOutcome.Failed -> {
-                    if (generation != detailGeneration) {
-                        mutableState.update { it.copy(cloudTranscription = CloudTranscriptionUiState.Idle) }
-                        return@launch
-                    }
-                    mutableState.update {
-                        it.copy(cloudTranscription = CloudTranscriptionUiState.Failed(outcome.historyId, outcome.reason))
-                    }
-                    if (outcome.reason == CloudTranscriptionFailure.TRANSCRIPT_CONFLICT &&
-                        (state.value.detail as? LibraryDetailUiState.Ready)?.historyId == outcome.historyId
-                    ) {
-                        refreshSilently()
-                        mutableState.update { it.copy(transcriptConflict = true) }
-                    }
-                }
-            }
-        }
-    }
-
     companion object {
         internal const val PAGE_SIZE = 30
         private const val MAX_UNDO = 100
@@ -1985,7 +1972,6 @@ class LibraryViewModel(
 
         fun factory(
             library: HistoryWorkspacePort,
-            transcribeRecordingWithCloud: TranscribeRecordingWithCloud,
             scheduleAudioImport: ScheduleAudioImport? = null,
             scheduleAudioRetranscription: ScheduleAudioRetranscription? = null,
             audioImportJobs: AudioImportJobPort = IdleAudioImportJobPort,
@@ -2001,6 +1987,11 @@ class LibraryViewModel(
             llmConfiguration: LlmConfigurationPort? = null,
             vocabularyConfig: VocabularyConfigPort? = null,
             speakerReview: SpeakerReviewPort? = null,
+            recognitionSettings: RecognitionSettingsPort? = null,
+            batchCredentials: BatchCredentialSettingsPort? = null,
+            onlineAsrCatalog: OnlineAsrCatalogPort? = null,
+            onlineAsrConfig: OnlineAsrConfigPort? = null,
+            localModelCatalog: LocalAsrModelCatalogPort? = null,
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -2008,7 +1999,6 @@ class LibraryViewModel(
                     require(modelClass.isAssignableFrom(LibraryViewModel::class.java))
                     return LibraryViewModel(
                         library,
-                        transcribeRecordingWithCloud,
                         scheduleAudioImport,
                         scheduleAudioRetranscription,
                         audioImportJobs,
@@ -2024,6 +2014,11 @@ class LibraryViewModel(
                         llmConfiguration,
                         vocabularyConfig,
                         speakerReview,
+                        recognitionSettings,
+                        batchCredentials,
+                        onlineAsrCatalog,
+                        onlineAsrConfig,
+                        localModelCatalog,
                     ) as T
                 }
             }
@@ -2072,11 +2067,3 @@ private object IdleAudioPlaybackPort : AudioPlaybackPort {
     override fun setSpeed(speed: Float) = Unit
     override fun release() = Unit
 }
-
-/**
- * A cloud transcription result belongs to the load that produced it; opening a
- * recording detail again must not inherit an earlier banner. A run in flight
- * keeps reporting itself.
- */
-private fun CloudTranscriptionUiState.clearedOnReload(): CloudTranscriptionUiState =
-    if (this is CloudTranscriptionUiState.Running) this else CloudTranscriptionUiState.Idle

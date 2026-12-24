@@ -17,6 +17,7 @@ import {
   type HistoryAudioCleanupReport,
   type HistoryItem,
   type HistoryItemMetaUpdate,
+  isHistoryItemDraft,
   normalizeHistoryItemRecord as normalizeHistoryItem,
 } from '../types/history';
 import type { HistorySummaryPayload, TranscriptSegment } from '../types/transcript';
@@ -102,7 +103,8 @@ export interface IHistoryOperations {
     historyId: string,
     editSessionId: string,
     baseSegments: TranscriptSegment[],
-    editedSegments: TranscriptSegment[]
+    editedSegments: TranscriptSegment[],
+    reason?: TranscriptSnapshotReason
   ) => Promise<TranscriptEditCommitResult>;
   buildTranscriptDiff: (
     snapshotSegments: TranscriptSegment[],
@@ -172,7 +174,8 @@ export interface HistoryServiceLegacyPorts {
     historyId: string,
     editSessionId: string,
     baseSegments: TranscriptSegment[],
-    editedSegments: TranscriptSegment[]
+    editedSegments: TranscriptSegment[],
+    reason?: TranscriptSnapshotReason
   ) => Promise<
     | { status: 'unchanged' }
     | {
@@ -243,12 +246,19 @@ function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHis
     deleteSummary: (historyId) => ports.historyDeleteSummary(historyId),
     createTranscriptSnapshot: (historyId, reason, segments) =>
       ports.historyCreateTranscriptSnapshot(historyId, reason, segments),
-    commitTranscriptEdit: async (historyId, editSessionId, baseSegments, editedSegments) => {
+    commitTranscriptEdit: async (
+      historyId,
+      editSessionId,
+      baseSegments,
+      editedSegments,
+      reason
+    ) => {
       const result = await ports.historyCommitTranscriptEdit(
         historyId,
         editSessionId,
         baseSegments,
-        editedSegments
+        editedSegments,
+        reason
       );
       if (result.status === 'committed') {
         return {
@@ -325,7 +335,13 @@ function createOperationsFromTransport(
         reason,
         segments: segments.map(toTranscriptSegmentTransport),
       }),
-    commitTranscriptEdit: async (historyId, editSessionId, baseSegments, editedSegments) => {
+    commitTranscriptEdit: async (
+      historyId,
+      editSessionId,
+      baseSegments,
+      editedSegments,
+      reason
+    ) => {
       const result = await transport.invoke<{
         status: 'unchanged' | 'committed' | 'conflict';
         item?: unknown;
@@ -336,6 +352,7 @@ function createOperationsFromTransport(
         editSessionId,
         baseSegments: baseSegments.map(toTranscriptSegmentTransport),
         editedSegments: editedSegments.map(toTranscriptSegmentTransport),
+        ...(reason !== undefined ? { reason } : {}),
       });
       if (result.status === 'conflict') {
         return {
@@ -716,13 +733,15 @@ export class HistoryService {
     historyId: string,
     editSessionId: string,
     baseSegments: TranscriptSegment[],
-    editedSegments: TranscriptSegment[]
+    editedSegments: TranscriptSegment[],
+    reason?: TranscriptSnapshotReason
   ): Promise<TranscriptEditCommitResult> {
     return await this.ops.commitTranscriptEdit(
       historyId,
       editSessionId,
       baseSegments,
-      editedSegments
+      editedSegments,
+      reason
     );
   }
 
@@ -846,6 +865,24 @@ export class HistoryService {
   async openHistoryFolder(): Promise<void> {
     await this.ops.openFolder();
   }
+}
+
+export function isHistoryItemRetranscribable(
+  item: Pick<HistoryItem, 'status' | 'deletedAt' | 'audioPath' | 'audioStatus'> | null | undefined
+): boolean {
+  if (!item) {
+    return false;
+  }
+  if (isHistoryItemDraft(item)) {
+    return false;
+  }
+  if (item.deletedAt != null) {
+    return false;
+  }
+  if (!item.audioPath?.trim()) {
+    return false;
+  }
+  return item.audioStatus !== 'missing' && item.audioStatus !== 'removed';
 }
 
 export function createHistoryService(input?: HistoryServiceInput): HistoryService {

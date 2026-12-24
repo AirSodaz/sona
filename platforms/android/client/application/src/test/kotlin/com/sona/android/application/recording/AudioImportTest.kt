@@ -39,7 +39,7 @@ class AudioImportTest {
     }
 
     @Test
-    fun `batch retranscription rechecks the engine and each recording without losing project context`() = runTest {
+    fun `batch retranscription uses selected engine and options while rechecking each recording`() = runTest {
         val model = localModel("local")
         val original = RecognitionSettings(
             batchSelection = AsrModelSelection.Local(model.id), installedModels = listOf(model),
@@ -64,18 +64,24 @@ class AudioImportTest {
         assertEquals(5, plan.skipped)
         assertEquals(AudioImportEngine.Local("local"), plan.engine)
         assertTrue(jobs.enqueued.isEmpty())
+        val chosenEngine = AudioImportEngine.Online("groq-whisper", "whisper-large-v3")
+        val chosenOptions = AudioTranscriptionOptions(language = "ja", enableItn = false, speakerDiarization = true)
         settings.settings.value = original.copy(batchSelection = null)
-        assertTrue(runCatching { scheduler.submit(plan, { items[it] }, emptySet(), emptyMap()) }.isFailure)
-        assertTrue(jobs.enqueued.isEmpty())
-        settings.settings.value = original
         items["moved"] = recording("moved", "other")
         items["changed"] = recording("changed").copy(audioPath = "different.wav")
         items.remove("gone")
-        val result = scheduler.submit(plan, { items[it] }, setOf("started"), mapOf("one" to "First", "two" to "Second"))
+        val result = scheduler.submit(
+            plan,
+            { items[it] },
+            setOf("started"),
+            mapOf("one" to "First", "two" to "Second"),
+            selectedEngine = chosenEngine,
+            options = chosenOptions,
+        )
         assertEquals(RetranscriptionResult(queued = 2, skipped = 9, failed = 1), result)
         assertEquals(listOf("a", "b"), jobs.enqueued.map { (it.target as AudioImportTarget.ExistingRecording).historyId })
         assertEquals(listOf("one" to "First", "two" to "Second"), jobs.enqueued.map { it.projectId to it.projectName })
-        assertTrue(jobs.enqueued.all { it.engine == plan.engine })
+        assertTrue(jobs.enqueued.all { it.engine == chosenEngine && it.options == chosenOptions })
     }
 
     @Test
@@ -134,6 +140,72 @@ class AudioImportTest {
         assertEquals("/jobs/normalized.wav", fixture.history.saved.single().normalizedWavPath)
         assertEquals(listOf(segment("cloud")), fixture.history.saved.single().segments)
         assertEquals(listOf("import-1"), fixture.transcoder.cleaned)
+    }
+
+    @Test
+    fun `online retranscription sets typed speakerDiarization instead of extraFields string`() = runTest {
+        val fixture = Fixture()
+        fixture.onlineResult = listOf(segment("cloud"))
+
+        val outcome = fixture.run(
+            job = AudioImportJob(
+                id = "import-diar",
+                target = AudioImportTarget.NewImport(AudioImportSource("content://audio/1")),
+                engine = AudioImportEngine.Online(OnlineAsrProviderIds.GROQ_WHISPER),
+                options = AudioTranscriptionOptions(
+                    language = "en",
+                    enableItn = false,
+                    speakerDiarization = false,
+                ),
+            ),
+            allowWarning = false,
+        )
+
+        assertEquals(RunAudioImportOutcome.Completed("import-diar", false), outcome)
+        val request = fixture.onlineRequests.single()
+        assertEquals("en", request.language)
+        assertEquals(false, request.enableItn)
+        assertEquals(false, request.config.speakerDiarization)
+        assertEquals(false, request.config.extraFields.containsKey("speakerDiarization"))
+    }
+
+    @Test
+    fun `retranscription model options preserve explicit model id when only one non-default model is added`() {
+        val provider = OnlineAsrProviderDescriptor(
+            id = "deepgram",
+            profileId = "deepgram",
+            supportsStreaming = false,
+            supportsBatch = true,
+            models = listOf(
+                OnlineAsrSupportedModel(
+                    id = "nova-2",
+                    name = "Nova 2",
+                    supportedModes = setOf(AsrMode.BATCH),
+                    isDefault = true,
+                ),
+                OnlineAsrSupportedModel(
+                    id = "nova-3",
+                    name = "Nova 3",
+                    supportedModes = setOf(AsrMode.BATCH),
+                    isDefault = false,
+                ),
+            ),
+        )
+        val options = buildRetranscriptionModelOptions(
+            settings = RecognitionSettings(
+                batchSelection = AsrModelSelection.Online("deepgram", "nova-3"),
+            ),
+            credentials = BatchCredentialConfiguration(
+                configuredProviderIds = setOf("deepgram"),
+            ),
+            providers = listOf(provider),
+            configsByProvider = mapOf(
+                "deepgram" to OnlineAsrProviderConfig(addedModels = listOf("nova-3")),
+            ),
+        )
+        val single = options.single()
+        assertEquals("online::deepgram::nova-3", single.key)
+        assertEquals(AudioImportEngine.Online("deepgram", "nova-3"), single.engine)
     }
 
     @Test

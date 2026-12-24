@@ -77,7 +77,6 @@ import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Plus
-import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Replace
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Share2
@@ -90,7 +89,6 @@ internal fun DetailMoreActionsSheet(
     isTranscriptLoaded: Boolean,
     operationInProgress: Boolean,
     editorDirty: Boolean,
-    cloudRunning: Boolean,
     retranscribeRunning: Boolean = false,
     canEditTranscript: Boolean = false,
     onEditTranscript: (() -> Unit)? = null,
@@ -105,7 +103,6 @@ internal fun DetailMoreActionsSheet(
     onReviewSpeakers: (() -> Unit)?,
     onPreviewReplacements: (() -> Unit)?,
     onRetranscribeCurrent: () -> Unit,
-    onCloudTranscribe: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var pendingAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -212,20 +209,16 @@ internal fun DetailMoreActionsSheet(
                     onClick = { dispatchAfterDismiss(onPreviewReplacements) },
                 )
             }
-            if (item != null) {
+            if (item != null &&
+                item.audioAvailable &&
+                item.status == HistoryItemStatus.COMPLETE &&
+                item.deletedAtEpochMillis == null
+            ) {
                 DetailActionRow(
                     icon = Lucide.RotateCcw,
-                    label = stringResource(R.string.action_transcribe_current_engine),
-                    enabled = actionsReady && item.audioAvailable && item.status == HistoryItemStatus.COMPLETE &&
-                        item.deletedAtEpochMillis == null && !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
+                    label = stringResource(R.string.retranscribe_title),
+                    enabled = actionsReady && !editorDirty && !retranscribeRunning && !operationInProgress,
                     onClick = { dispatchAfterDismiss(onRetranscribeCurrent) },
-                )
-                DetailActionRow(
-                    icon = Lucide.RefreshCw,
-                    label = stringResource(R.string.action_cloud_transcribe),
-                    enabled = actionsReady && item.audioAvailable && item.deletedAtEpochMillis == null &&
-                        !editorDirty && !cloudRunning && !retranscribeRunning && !operationInProgress,
-                    onClick = { dispatchAfterDismiss(onCloudTranscribe) },
                 )
             }
         }

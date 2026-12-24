@@ -122,6 +122,7 @@ internal fun LibraryHeader(
     onSummarizeSelected: (() -> Unit)?,
     onRetranscribeSelected: () -> Unit,
     modifier: Modifier = Modifier,
+    canRetranscribeSelected: Boolean = true,
 ) {
     val isSelecting = selectedIds.isNotEmpty()
     val headerFocusManager = LocalFocusManager.current
@@ -309,11 +310,13 @@ internal fun LibraryHeader(
                                         leadingIcon = { Icon(Lucide.Sparkles, null) },
                                         onClick = { expanded = false; onSummarizeSelected() },
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.action_transcribe_current_engine)) },
-                                        leadingIcon = { Icon(Lucide.RotateCcw, null) },
-                                        onClick = { expanded = false; onRetranscribeSelected() },
-                                    )
+                                    if (canRetranscribeSelected) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.retranscribe_title)) },
+                                            leadingIcon = { Icon(Lucide.RotateCcw, null) },
+                                            onClick = { expanded = false; onRetranscribeSelected() },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.history_move_to_trash)) },
                                         leadingIcon = { Icon(Lucide.Trash2, null, tint = MaterialTheme.colorScheme.error) },

@@ -1,26 +1,76 @@
+import { v4 as uuidv4 } from 'uuid';
+import { getAutoSaveLifecycleHooks } from '../stores/autoSaveHooks';
 import { getEffectiveConfigSnapshot } from '../stores/effectiveConfigStore';
 import { useHistoryStore } from '../stores/historyStore';
 import { setSegmentsForHistory } from '../stores/transcriptCoordinator';
 import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
-import { isHistoryItemDraft } from '../types/history';
+import type { AppConfig } from '../types/config';
+import type { ModelCatalogSnapshot } from '../types/modelCatalog';
+import type { TranscriptSegment } from '../types/transcript';
+import type { TranscriptSnapshotMetadata } from '../types/transcriptSnapshot';
 import { logger } from '../utils/logger';
 import { getScenarioLanguage } from '../utils/scenarioModels';
+import { normalizeTranscriptSegments } from '../utils/transcriptTiming';
 import { isAsrRequestConfigured, resolveAsrTranscriptionRequest } from './asrConfigService';
-import { historyService } from './historyService';
+import { historyService, isHistoryItemRetranscribable } from './historyService';
+import { modelService } from './modelService';
+import { buildRetranscribeConfigOverride, type RetranscribeOptions } from './retranscribeConfig';
 import {
   captureTaskTarget,
   resolveLatestSegmentsForTarget,
   resolveTargetHistoryId,
   runWithDocumentLock,
 } from './task/taskTarget';
+import { cancelBatchTask } from './tauri/recognizer';
 import { type TranscriptionService, transcriptionService } from './transcriptionService';
-import { transcriptSnapshotService } from './transcriptSnapshotService';
+
+export class RetranscribeConflictError extends Error {
+  constructor(
+    public readonly historyId: string,
+    message = 'Transcript changed while re-transcribing.'
+  ) {
+    super(message);
+    this.name = 'RetranscribeConflictError';
+  }
+}
+
+export class RetranscribeCancelledError extends Error {
+  constructor(message = 'Re-transcription was cancelled.') {
+    super(message);
+    this.name = 'RetranscribeCancelledError';
+  }
+}
+
+export class RetranscribeAudioMissingError extends Error {
+  constructor(
+    public readonly historyId: string,
+    message = 'Audio file is no longer available.'
+  ) {
+    super(message);
+    this.name = 'RetranscribeAudioMissingError';
+  }
+}
+
+export type RetranscribeResult =
+  | {
+      status: 'committed';
+      historyId: string;
+      snapshot: TranscriptSnapshotMetadata;
+    }
+  | {
+      status: 'unchanged';
+      historyId: string;
+    };
 
 export interface RetranscribeRecordOptions {
   onProgress?: (progress: number) => void;
+  onInstanceId?: (instanceId: string) => void;
   sessionId?: string | null;
   historyId?: string | null;
+  retranscribeOptions?: RetranscribeOptions;
+  catalog?: ModelCatalogSnapshot | null;
+  signal?: AbortSignal;
 }
 
 export interface RetranscribeServicePorts {
@@ -29,8 +79,9 @@ export interface RetranscribeServicePorts {
   getHistoryStore: typeof useHistoryStore.getState;
   setSegmentsForHistory: typeof setSegmentsForHistory;
   historyService: typeof historyService;
-  transcriptSnapshotService: typeof transcriptSnapshotService;
   transcriptionService: TranscriptionService;
+  cancelBatchTask: typeof cancelBatchTask;
+  getModelCatalogSnapshot: () => Promise<ModelCatalogSnapshot | null>;
 }
 
 export class RetranscribeService {
@@ -38,7 +89,7 @@ export class RetranscribeService {
 
   async retranscribeCurrentRecord(
     onProgressOrOptions?: ((progress: number) => void) | RetranscribeRecordOptions
-  ): Promise<void> {
+  ): Promise<RetranscribeResult> {
     const options: RetranscribeRecordOptions =
       typeof onProgressOrOptions === 'function'
         ? { onProgress: onProgressOrOptions }
@@ -63,7 +114,11 @@ export class RetranscribeService {
       throw new Error('No saved history record found. Please ensure the recording is saved.');
     }
 
-    await runWithDocumentLock(target, { taskType: 'retranscribe' }, async () => {
+    return await runWithDocumentLock(target, { taskType: 'retranscribe' }, async () => {
+      if (options.signal?.aborted) {
+        throw new RetranscribeCancelledError();
+      }
+
       const historyId = resolveTargetHistoryId(target);
       if (!historyId) {
         throw new Error('No saved history record found. Please ensure the recording is saved.');
@@ -71,62 +126,150 @@ export class RetranscribeService {
 
       const items = await this.ports.historyService.getAll();
       const item = items.find((i) => i.id === historyId);
-
-      if (!item?.audioPath) {
-        throw new Error('History item or audio path not found.');
+      if (!item) {
+        throw new Error('History item not found.');
       }
-      if (isHistoryItemDraft(item)) {
-        throw new Error('Live recording draft must be completed before re-transcribing.');
+      if (!isHistoryItemRetranscribable(item)) {
+        if (item.audioStatus === 'missing' || item.audioStatus === 'removed' || !item.audioPath) {
+          throw new RetranscribeAudioMissingError(historyId);
+        }
+        throw new Error('Only completed recordings with retained audio can be re-transcribed.');
       }
 
       const audioAbsolutePath = await this.ports.historyService.getAudioAbsolutePath(item.id);
       if (!audioAbsolutePath) {
-        throw new Error('Audio file not found on disk.');
+        this.ports.getHistoryStore().setItemAudioStatus?.(item.id, 'missing');
+        throw new RetranscribeAudioMissingError(historyId);
       }
 
-      const config = this.ports.getEffectiveConfigSnapshot();
-      const batchAsr = resolveAsrTranscriptionRequest(config, 'batch');
+      const baseConfig = this.ports.getEffectiveConfigSnapshot();
+      const chosen = options.retranscribeOptions;
+      let catalog = options.catalog ?? null;
+      if (!catalog && chosen?.modelSelectionKey) {
+        try {
+          catalog = await this.ports.getModelCatalogSnapshot();
+        } catch {
+          catalog = null;
+        }
+      }
+
+      const effectiveConfig: AppConfig = chosen?.modelSelectionKey
+        ? buildRetranscribeConfigOverride(baseConfig, chosen.modelSelectionKey, catalog)
+        : baseConfig;
+
+      const batchAsr = resolveAsrTranscriptionRequest(effectiveConfig, 'batch', {
+        projectId: item.projectId ?? null,
+      });
       if (!isAsrRequestConfigured(batchAsr)) {
         throw new Error('Batch ASR is not configured.');
       }
 
-      // Batch model selection is resolved from the request config so this shared
-      // service keeps its live model path for the next recording.
-      this.ports.transcriptionService.setEnableITN(config.enableITN ?? false);
-      const language = getScenarioLanguage(config, 'batch');
-      const currentSegments = await resolveLatestSegmentsForTarget(
-        target,
-        sessionSnapshot?.segments ?? fallbackSession.segments
-      );
+      const language = chosen?.language ?? getScenarioLanguage(effectiveConfig, 'batch');
+      const enableItn = chosen?.enableItn ?? effectiveConfig.enableITN ?? false;
+      const enableSpeakerDiarization = chosen?.enableSpeakerDiarization;
 
-      await this.ports.transcriptSnapshotService.createSnapshot(
-        historyId,
-        'retranscribe',
-        currentSegments
-      );
+      const fallbackSegments =
+        sessionSnapshot?.segments ??
+        (fallbackSession.sourceHistoryId === historyId ? fallbackSession.segments : []);
+      const baseSegments = await resolveLatestSegmentsForTarget(target, fallbackSegments);
 
-      // Perform transcription
-      const segments = await this.ports.transcriptionService.transcribeFile(
-        audioAbsolutePath,
-        options.onProgress,
-        undefined, // We'll just collect the final array
-        language === 'auto' ? undefined : language,
-        undefined,
-        undefined,
-        undefined,
-        item.projectId ?? null
-      );
-
-      const historyStore = this.ports.getHistoryStore();
-      if (typeof historyStore.commitSystemTranscriptUpdate === 'function') {
-        await historyStore.commitSystemTranscriptUpdate(historyId, segments);
-      } else {
-        this.ports.setSegmentsForHistory(historyId, segments);
-        await historyStore.updateTranscript(historyId, segments);
+      if (options.signal?.aborted) {
+        throw new RetranscribeCancelledError();
       }
+
+      let activeInstanceId: string | null = null;
+      const handleAbort = () => {
+        if (activeInstanceId) {
+          void this.ports.cancelBatchTask(activeInstanceId).catch(() => {});
+        }
+      };
+      options.signal?.addEventListener('abort', handleAbort, { once: true });
+
+      let segments: TranscriptSegment[];
+      try {
+        segments = await this.ports.transcriptionService.transcribeFile(
+          audioAbsolutePath,
+          options.onProgress,
+          undefined,
+          language,
+          undefined,
+          effectiveConfig,
+          (instanceId) => {
+            activeInstanceId = instanceId;
+            options.onInstanceId?.(instanceId);
+            if (options.signal?.aborted) {
+              void this.ports.cancelBatchTask(instanceId).catch(() => {});
+            }
+          },
+          item.projectId ?? null,
+          undefined,
+          {
+            enableItn,
+            enableSpeakerDiarization,
+          }
+        );
+      } catch (error) {
+        if (options.signal?.aborted || error instanceof RetranscribeCancelledError) {
+          throw new RetranscribeCancelledError();
+        }
+        throw error;
+      } finally {
+        options.signal?.removeEventListener('abort', handleAbort);
+      }
+
+      if (options.signal?.aborted) {
+        throw new RetranscribeCancelledError();
+      }
+
+      if (!segments.some((segment) => segment.text.trim().length > 0)) {
+        throw new Error('Re-transcription returned empty transcript.');
+      }
+
+      const editSessionId = uuidv4();
+      const historyStore = this.ports.getHistoryStore();
+      const commitResult =
+        typeof historyStore.commitTranscriptEdit === 'function'
+          ? await historyStore.commitTranscriptEdit(
+              historyId,
+              editSessionId,
+              baseSegments,
+              segments,
+              'retranscribe'
+            )
+          : await this.ports.historyService.commitTranscriptEdit(
+              historyId,
+              editSessionId,
+              baseSegments,
+              segments,
+              'retranscribe'
+            );
+
+      if (commitResult.status === 'conflict') {
+        throw new RetranscribeConflictError(historyId);
+      }
+
+      if (commitResult.status === 'unchanged') {
+        logger.info(`[RetranscribeService] Transcript unchanged for history item: ${historyId}`);
+        return { status: 'unchanged', historyId };
+      }
+
+      const normalizedSegments = normalizeTranscriptSegments(segments).sort(
+        (a, b) => a.start - b.start
+      );
+      this.ports.setSegmentsForHistory(historyId, normalizedSegments);
+      getAutoSaveLifecycleHooks()?.rebaseline(historyId, normalizedSegments);
+      for (const listener of historyStore.transcriptUpdateListeners ?? []) {
+        listener(historyId, normalizedSegments);
+      }
+
       logger.info(
         `[RetranscribeService] Successfully re-transcribed and saved history item: ${historyId}`
       );
+      return {
+        status: 'committed',
+        historyId,
+        snapshot: commitResult.snapshot,
+      };
     });
   }
 }
@@ -141,6 +284,7 @@ export const retranscribeService = createRetranscribeService({
   getHistoryStore: useHistoryStore.getState,
   setSegmentsForHistory,
   historyService,
-  transcriptSnapshotService,
   transcriptionService,
+  cancelBatchTask,
+  getModelCatalogSnapshot: () => modelService.getModelCatalogSnapshot(),
 });
