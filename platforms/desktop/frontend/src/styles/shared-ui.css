@@ -9,28 +9,22 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background: var(--modal-backdrop-bg);
-  backdrop-filter: var(--modal-backdrop-filter, none);
-  -webkit-backdrop-filter: var(--modal-backdrop-filter, none);
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 2100;
+  z-index: var(--z-modal);
   animation: shared-modal-overlay-fade var(--transition-normal) cubic-bezier(0.16, 1, 0.3, 1)
     forwards;
 }
 
-/* Transparent background when nested or originating from Settings to prevent double-dimming */
-.shared-modal-overlay.shared-modal-origin-settings,
-.shared-modal-overlay.shared-modal-nested,
-.shared-modal-overlay[data-modal-nested="true"] {
-  background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-.shared-modal-overlay.shared-modal-origin-settings .shared-modal-shell {
-  box-shadow: var(--modal-border-highlight);
+/* Only the topmost active modal overlay paints the backdrop scrim to prevent double-dimming */
+.shared-modal-overlay[data-modal-backdrop-owner="true"] {
+  background: var(--modal-backdrop-bg);
+  backdrop-filter: var(--modal-backdrop-filter, none);
+  -webkit-backdrop-filter: var(--modal-backdrop-filter, none);
 }
 
 .shared-modal-shell {
@@ -135,7 +129,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .shared-modal-overlay {
+  .shared-modal-overlay,
+  .shared-modal-overlay[data-modal-backdrop-owner="true"] {
     animation: none;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

@@ -624,7 +624,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
-  z-index: 1300;
+  z-index: var(--z-notification-menu);
   display: flex;
   flex-direction: column;
   gap: 2px;

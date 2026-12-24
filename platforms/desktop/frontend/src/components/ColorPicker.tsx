@@ -2,6 +2,7 @@ import { ChevronsUpDown, Pipette } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DEFAULT_PROJECT_COLOR } from '../constants/colors';
+import { lightTokens } from '../styles/tokens';
 import { ModalPortal } from './ModalPortal';
 import { IconButton } from './ui/Button';
 
@@ -152,7 +153,7 @@ export function ColorPicker({
         top,
         left,
         width: `${width}px`,
-        zIndex: 2600,
+        zIndex: Number(lightTokens.zIndex.floatingPicker),
       });
     }
   }, [isOpen, anchorRef]);

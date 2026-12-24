@@ -48,7 +48,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xl);
-  z-index: 1200;
+  z-index: var(--z-notification);
   display: flex;
   flex-direction: column;
   gap: var(--spacing-sm);
@@ -106,7 +106,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
-  z-index: 1300;
+  z-index: var(--z-notification-menu);
   display: flex;
   flex-direction: column;
   gap: 2px;

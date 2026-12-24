@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import { useBoundSessionId } from '../../contexts/TranscriptSessionContext';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
+import { useModalBackdropOwner } from '../../hooks/useModalBackdropOwner';
 import { isSummaryLlmConfigComplete } from '../../services/llm/configUtils';
 import { isSummaryRecordStale, summaryService } from '../../services/summaryService';
 import { useConfigStore } from '../../stores/configStore';
@@ -11,6 +12,7 @@ import { useEffectiveConfigStore } from '../../stores/effectiveConfigStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
 import { resolveSidecarKey } from '../../stores/transcriptSidecarState';
 import { useTranscriptSidecarStore } from '../../stores/transcriptSidecarStore';
+import { lightTokens } from '../../styles/tokens';
 import { getSummaryTemplateOptions, resolveSummaryTemplate } from '../../utils/summaryTemplates';
 import { Dropdown } from '../Dropdown';
 import { ProcessingIcon, SummaryIcon, XIcon } from '../Icons';
@@ -36,7 +38,9 @@ export function TranscriptSummaryPanel({
   const bodyId = useId();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
+  useModalBackdropOwner(overlayRef, isOpen);
 
   const boundSessionId = useBoundSessionId();
   const segments = useTranscriptSessionStore((state) => state.segments);
@@ -291,11 +295,12 @@ export function TranscriptSummaryPanel({
   return (
     <ModalPortal>
       <div
+        ref={overlayRef}
         className="settings-overlay"
         onClick={() => {
           void handleCloseRequest();
         }}
-        style={{ zIndex: 2000 }}
+        style={{ zIndex: Number(lightTokens.zIndex.modal) }}
       >
         <ModalDragStrip
           shellRef={modalRef}

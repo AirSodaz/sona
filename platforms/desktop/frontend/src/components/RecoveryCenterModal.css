@@ -1,5 +1,5 @@
 .recovery-overlay {
-  z-index: 2060;
+  z-index: var(--z-modal-panel);
 }
 
 .recovery-error-banner {

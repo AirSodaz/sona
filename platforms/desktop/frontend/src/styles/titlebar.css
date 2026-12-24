@@ -87,12 +87,12 @@ html[data-platform="macos"]:not([data-window-fullscreen="true"]) .app-header {
   pointer-events: none;
 }
 
-/* Elevated above full-viewport modal/welcome overlays (max 9999), below tooltip portal (10050). */
+/* Elevated above full-viewport modal/welcome overlays (--z-welcome), below tooltip portal (--z-tooltip). */
 .window-controls {
   position: fixed;
   top: 0;
   right: 0;
-  z-index: 10020;
+  z-index: var(--z-window-controls);
   display: flex;
   align-items: stretch;
   height: var(--titlebar-height);
@@ -222,7 +222,7 @@ html[data-platform="macos"]:not([data-window-fullscreen="true"]) .modal-drag-str
 
 .window-resize-handle {
   position: fixed;
-  z-index: 10010;
+  z-index: var(--z-window-resize);
   background: transparent;
 }
 

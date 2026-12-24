@@ -5,29 +5,19 @@
   align-items: center;
   justify-content: center;
   isolation: isolate;
-  z-index: 2000;
+  z-index: var(--z-modal-panel);
   padding: var(--spacing-md);
-  background: var(--modal-backdrop-bg);
-  backdrop-filter: var(--modal-backdrop-filter, none);
-  -webkit-backdrop-filter: var(--modal-backdrop-filter, none);
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   animation: shared-modal-overlay-fade var(--transition-normal) cubic-bezier(0.16, 1, 0.3, 1)
     forwards;
 }
 
-.panel-modal-origin-standalone {
+.panel-modal-overlay[data-modal-backdrop-owner="true"] {
   background: var(--modal-backdrop-bg);
   backdrop-filter: var(--modal-backdrop-filter, none);
   -webkit-backdrop-filter: var(--modal-backdrop-filter, none);
-}
-
-.panel-modal-origin-settings {
-  background: transparent;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-.panel-modal-origin-settings .panel-modal-shell {
-  box-shadow: var(--modal-border-highlight);
 }
 
 .panel-modal-shell {
@@ -276,7 +266,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .panel-modal-overlay {
+  .panel-modal-overlay,
+  .panel-modal-overlay[data-modal-backdrop-owner="true"] {
     animation: none;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

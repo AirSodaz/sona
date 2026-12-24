@@ -1,5 +1,5 @@
 .transcript-speaker-review-overlay {
-  z-index: 2060;
+  z-index: var(--z-modal-panel);
 }
 
 .transcript-speaker-review-content {

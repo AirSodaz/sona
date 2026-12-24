@@ -2,6 +2,7 @@ import { ArrowLeft, X } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
 import { joinClassNames } from '../utils/classNames';
 import { ModalPortal } from './ModalPortal';
 import { ModalDragStrip } from './titlebar/ModalDragStrip';
@@ -79,11 +80,13 @@ export function PanelModal({
   const resolvedBackLabel = backLabel ?? t('common.back', { defaultValue: 'Back' });
   const resolvedCloseLabel = closeLabel ?? t('common.close', { defaultValue: 'Close' });
 
+  const overlayRef = React.useRef<HTMLDivElement>(null);
   const internalRef = React.useRef<HTMLDivElement>(null);
 
   React.useImperativeHandle(shellRef, () => internalRef.current as HTMLDivElement);
 
   useFocusTrap(isOpen, onClose, internalRef);
+  useModalBackdropOwner(overlayRef, isOpen);
 
   if (!isOpen) {
     return null;
@@ -92,6 +95,7 @@ export function PanelModal({
   return (
     <ModalPortal>
       <div
+        ref={overlayRef}
         className={joinClassNames(
           'panel-modal-overlay',
           `panel-modal-origin-${origin}`,

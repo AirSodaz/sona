@@ -3,6 +3,7 @@ import type React from 'react';
 import { useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
 import { joinClassNames } from '../utils/classNames';
 import { getFocusableElements, isTopMostModal } from '../utils/focusUtils';
 import { ModalPortal } from './ModalPortal';
@@ -27,8 +28,6 @@ export interface ModalProps {
   shellStyle?: React.CSSProperties;
   bodyStyle?: React.CSSProperties;
   role?: 'dialog' | 'alertdialog';
-  origin?: 'standalone' | 'settings';
-  nested?: boolean;
 }
 
 export function Modal({
@@ -49,8 +48,6 @@ export function Modal({
   shellStyle,
   bodyStyle,
   role = 'dialog',
-  origin = 'standalone',
-  nested = false,
 }: ModalProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -239,18 +236,7 @@ export function Modal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
-  // Prevent duplicate backdrop dimming when nested or already displaying over another modal
-  useEffect(() => {
-    if (!isOpen || !overlayRef.current) return;
-    if (origin === 'settings' || nested) return;
-    const overlays = document.querySelectorAll(
-      '.settings-overlay, .panel-modal-overlay, .shared-modal-overlay'
-    );
-    const hasParentOverlay = Array.from(overlays).some((el) => el !== overlayRef.current);
-    if (hasParentOverlay) {
-      overlayRef.current.classList.add('shared-modal-nested');
-    }
-  }, [isOpen, origin, nested]);
+  useModalBackdropOwner(overlayRef, isOpen);
 
   if (!isOpen) return null;
 
@@ -268,12 +254,7 @@ export function Modal({
     <ModalPortal>
       <div
         ref={overlayRef}
-        className={joinClassNames(
-          'shared-modal-overlay',
-          origin === 'settings' && 'shared-modal-origin-settings',
-          nested && 'shared-modal-nested',
-          overlayClassName
-        )}
+        className={joinClassNames('shared-modal-overlay', overlayClassName)}
         style={overlayStyle}
         data-modal-layer="shared-modal"
         onClick={handleOverlayClick}

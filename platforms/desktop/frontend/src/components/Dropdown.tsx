@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { lightTokens } from '../styles/tokens';
 import { ChevronDownIcon } from './Icons';
 import { ModalPortal } from './ModalPortal';
 import { SearchInput } from './ui/SearchInput';
@@ -76,7 +77,7 @@ export function Dropdown({
       position: 'fixed',
       left: rect.left,
       width: rect.width,
-      zIndex: 2500,
+      zIndex: Number(lightTokens.zIndex.floatingMenu),
     };
 
     if (newPosition === 'top') {

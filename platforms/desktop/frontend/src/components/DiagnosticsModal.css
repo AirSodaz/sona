@@ -1,5 +1,5 @@
 .diagnostics-overlay {
-  z-index: 2050;
+  z-index: var(--z-modal-panel);
 }
 
 .diagnostics-meta-divider {

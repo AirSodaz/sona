@@ -1,5 +1,5 @@
 .transcript-version-overlay {
-  z-index: 2070;
+  z-index: var(--z-modal-panel);
 }
 
 .transcript-version-error {

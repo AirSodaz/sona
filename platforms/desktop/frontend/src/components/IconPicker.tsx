@@ -4,6 +4,7 @@ import { Tv } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { lightTokens } from '../styles/tokens';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { ChevronDownIcon, CodeIcon, FileTextIcon, FolderIcon, MicIcon } from './Icons';
 import { ModalPortal } from './ModalPortal';
@@ -178,7 +179,7 @@ export function IconPicker({
         position: 'fixed',
         left,
         width: `${popoverWidth}px`,
-        zIndex: 2500,
+        zIndex: Number(lightTokens.zIndex.floatingMenu),
       };
 
       if (newPosition === 'top') {

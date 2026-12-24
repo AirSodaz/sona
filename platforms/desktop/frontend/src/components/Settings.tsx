@@ -3,6 +3,7 @@ import type React from 'react';
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
 import { useSettingsLogic } from '../hooks/useSettingsLogic';
 import { isAnyDialogOpen } from '../stores/dialogStore';
 import type { SettingsTab, SettingsTabInput } from '../types/settings';
@@ -330,6 +331,7 @@ export function Settings({
   onDismissDiagnosticsReturn,
 }: SettingsProps): React.JSX.Element | null {
   const { t } = useTranslation();
+  const overlayRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [isSidebarScrolled, setIsSidebarScrolled] = useState(false);
@@ -338,6 +340,7 @@ export function Settings({
   const effectiveInitialTab = isPrewarming ? 'general' : initialTab;
 
   const { activeTab, setActiveTab } = useSettingsLogic(isOpen, onClose, effectiveInitialTab);
+  useModalBackdropOwner(overlayRef, isOpen);
   const renderedTab = isPrewarming ? 'general' : activeTab;
   const isRenderedTabInList = (SETTINGS_TABS as readonly string[]).includes(renderedTab);
   const [prevInitialTab, setPrevInitialTab] = useState(initialTab);
@@ -852,7 +855,7 @@ export function Settings({
   }
 
   return (
-    <div className="settings-overlay" onClick={onClose}>
+    <div ref={overlayRef} className="settings-overlay" onClick={onClose}>
       <ModalDragStrip shellRef={modalRef} onBackdropClick={onClose} stopClickPropagation />
       {settingsModal}
     </div>

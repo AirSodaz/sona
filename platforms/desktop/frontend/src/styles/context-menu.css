@@ -1,6 +1,6 @@
 .context-menu {
   position: fixed;
-  z-index: 900;
+  z-index: var(--z-floating-menu);
   display: grid;
   width: max-content;
   min-width: 192px;
