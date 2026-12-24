@@ -87,6 +87,15 @@ pub struct FfiOnlineAsrBatchRequest {
     pub language: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSpeakerProcessingConfig {
+    pub speaker_segmentation_model_path: Option<String>,
+    pub speaker_embedding_model_path: Option<String>,
+    pub sensitivity: Option<String>,
+    pub app_data_dir: Option<String>,
+    pub project_id: Option<String>,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiOnlineAsrDynamicBatchRequest {
     pub audio_path: String,
@@ -96,6 +105,7 @@ pub struct FfiOnlineAsrDynamicBatchRequest {
     pub language: String,
     pub enable_itn: bool,
     pub hotwords: Option<String>,
+    pub speaker_processing: Option<FfiSpeakerProcessingConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -104,6 +114,7 @@ pub struct FfiOnlineAsrBatchResult {
     pub audio_duration_ms: f64,
     pub buffered_samples: u64,
     pub stage: String,
+    pub speaker_warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
@@ -139,11 +150,13 @@ pub struct FfiLocalAsrBatchRequest {
     pub enable_itn: bool,
     pub hotwords: Option<String>,
     pub gpu_acceleration: Option<String>,
+    pub speaker_processing: Option<FfiSpeakerProcessingConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct FfiLocalAsrBatchResult {
     pub segments: Vec<FfiTranscriptSegment>,
+    pub speaker_warning: Option<String>,
 }
 
 impl From<FfiLocalAsrModelFiles> for ModelFileConfig {
@@ -215,17 +228,60 @@ pub(crate) fn build_local_batch_plan(
 pub(crate) async fn transcribe_local_asr_batch(
     request: FfiLocalAsrBatchRequest,
 ) -> SonaCoreBindingResult<FfiLocalAsrBatchResult> {
+    let audio_path = request.audio_path.trim().to_string();
+    let speaker_config = request.speaker_processing.clone().and_then(|sp| {
+        crate::speaker_bridge::load_speaker_processing_config(
+            sp.speaker_segmentation_model_path,
+            sp.speaker_embedding_model_path,
+            sp.sensitivity,
+            sp.app_data_dir,
+            sp.project_id,
+        )
+    });
     let plan = build_local_batch_plan(request)?;
-    sona_sherpa_onnx::batch::LocalBatchAsrAdapter::new(
+    let segments = sona_sherpa_onnx::batch::LocalBatchAsrAdapter::new(
         sona_vad::built_in_engines(),
         sona_punct::built_in_engines(),
     )
     .transcribe(plan)
-    .await
-    .map(|segments| FfiLocalAsrBatchResult {
+    .await?;
+
+    let (segments, speaker_warning) = match speaker_config {
+        Some(sp_config)
+            if sp_config
+                .speaker_segmentation_model_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty())
+                && sp_config
+                    .speaker_embedding_model_path
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty()) =>
+        {
+            match sona_sherpa_onnx::speaker_processing::annotate_speaker_segments_from_file(
+                audio_path,
+                segments.clone(),
+                Some(sp_config),
+            )
+            .await
+            {
+                Ok(annotated) => (annotated, None),
+                Err(error) => {
+                    let message =
+                        sona_core::runtime::logging::sanitize_log_text(&error.to_string());
+                    log::warn!(
+                        "[LocalBatchASR] speaker diarization degraded gracefully: {message}"
+                    );
+                    (segments, Some(message))
+                }
+            }
+        }
+        _ => (segments, None),
+    };
+
+    Ok(FfiLocalAsrBatchResult {
         segments: segments.iter().map(transcript_segment_to_ffi).collect(),
+        speaker_warning,
     })
-    .map_err(Into::into)
 }
 
 pub(crate) fn merge_online_provider_config(
@@ -301,6 +357,7 @@ pub(crate) fn build_core_request(
         language: request.language.clone(),
         enable_itn: false,
         hotwords: None,
+        speaker_processing: None,
     })
 }
 
@@ -357,6 +414,7 @@ pub(crate) fn output_to_ffi(output: OnlineBatchTranscriptionOutput) -> FfiOnline
         buffered_samples: u64::try_from(output.buffered_samples)
             .expect("usize fits u64 on supported UniFFI targets"),
         stage: output.stage,
+        speaker_warning: None,
     }
 }
 
@@ -374,12 +432,51 @@ pub(crate) async fn transcribe_online_asr_batch(
 pub(crate) async fn transcribe_online_asr_batch_with_config(
     request: FfiOnlineAsrDynamicBatchRequest,
 ) -> SonaCoreBindingResult<FfiOnlineAsrBatchResult> {
-    let request = build_dynamic_core_request(&request)?;
-    sona_online_asr::OnlineAsrAdapter
-        .transcribe_batch(request)
+    let audio_path = request.audio_path.trim().to_string();
+    let speaker_config = request.speaker_processing.clone().and_then(|sp| {
+        crate::speaker_bridge::load_speaker_processing_config(
+            sp.speaker_segmentation_model_path,
+            sp.speaker_embedding_model_path,
+            sp.sensitivity,
+            sp.app_data_dir,
+            sp.project_id,
+        )
+    });
+    let core_request = build_dynamic_core_request(&request)?;
+    let mut output = sona_online_asr::OnlineAsrAdapter
+        .transcribe_batch(core_request)
+        .await?;
+    let mut speaker_warning = None;
+    if let Some(sp_config) = speaker_config.as_ref()
+        && sp_config
+            .speaker_embedding_model_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+        && output.segments.iter().any(|seg| seg.speaker.is_some())
+        && !sona_core::history::is_network_url(&audio_path)
+    {
+        match sona_sherpa_onnx::speaker_processing::match_cloud_speaker_segments_from_file(
+            std::path::Path::new(&audio_path),
+            output.segments.clone(),
+            Some(sp_config),
+        )
         .await
-        .map(output_to_ffi)
-        .map_err(Into::into)
+        {
+            Ok(matched) => {
+                output.segments = matched;
+            }
+            Err(error) => {
+                let message = sona_core::runtime::logging::sanitize_log_text(&error.to_string());
+                log::warn!(
+                    "[OnlineBatchASR] cloud speaker voiceprint match degraded gracefully: {message}"
+                );
+                speaker_warning = Some(message);
+            }
+        }
+    }
+    let mut mapped = output_to_ffi(output);
+    mapped.speaker_warning = speaker_warning;
+    Ok(mapped)
 }
 
 fn compile_text_replacement_postprocessor(
@@ -554,6 +651,7 @@ mod tests {
             language: "en".to_string(),
             enable_itn: true,
             hotwords: Some("Sona\nDeepSeek".to_string()),
+            speaker_processing: None,
         };
         let core = build_dynamic_core_request(&req).expect("dynamic batch request");
         assert!(core.request.enable_itn);
@@ -613,6 +711,7 @@ mod tests {
             enable_itn: true,
             hotwords: Some("Sona".to_string()),
             gpu_acceleration: Some("cpu".to_string()),
+            speaker_processing: None,
         })
         .expect("local batch plan");
 
@@ -641,6 +740,7 @@ mod tests {
             enable_itn: true,
             hotwords: None,
             gpu_acceleration: None,
+            speaker_processing: None,
         })
         .expect_err("blank audio path must fail");
 

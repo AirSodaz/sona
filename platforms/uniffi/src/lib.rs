@@ -36,7 +36,7 @@ pub use app_credential_bridge::FfiAppCredentialBridge;
 pub use asr_batch_bridge::{
     FfiLocalAsrBatchRequest, FfiLocalAsrBatchResult, FfiLocalAsrModelFiles, FfiOnlineAsrApiKey,
     FfiOnlineAsrBatchProvider, FfiOnlineAsrBatchRequest, FfiOnlineAsrBatchResult,
-    FfiOnlineAsrDynamicBatchRequest,
+    FfiOnlineAsrDynamicBatchRequest, FfiSpeakerProcessingConfig,
 };
 pub use asr_streaming_bridge::{FfiAsrStreamingObserver, FfiAsrStreamingSession};
 pub use llm_task_bridge::FfiLlmTaskObserver;
@@ -101,32 +101,33 @@ pub use mapper::{
     FfiRequiredCompanionModels, FfiResolvedModelDownload, FfiRuntimeEnvironmentStatusV1,
     FfiRuntimePathKind, FfiRuntimePathStatus, FfiSecret, FfiSpeakerAttribution,
     FfiSpeakerCandidate, FfiSpeakerChangeV1, FfiSpeakerFilterV1, FfiSpeakerGroupV1,
-    FfiSpeakerLeaderV1, FfiSpeakerPreviewV1, FfiSpeakerProfileChoiceV1, FfiSpeakerReviewV1,
-    FfiSpeakerStatsV1, FfiSpeakerSuggestionV1, FfiSpeakerTag, FfiSqliteIndexUsageEntryV1,
-    FfiSqliteUsageSummaryV1, FfiStorageUsageCategoriesV1, FfiStorageUsageSnapshotV1,
-    FfiStringPatchV1, FfiSummarizeTranscriptRequest, FfiSummarySegmentInput,
-    FfiSummaryTemplateConfig, FfiSyncActivityEntryV1, FfiSyncActivityOutcomeV1,
-    FfiSyncActivityTriggerV1, FfiSyncCausalContextV1, FfiSyncChangePasswordRequestV1,
-    FfiSyncConflictDetailV1, FfiSyncConflictKindV1, FfiSyncConflictResolutionV1,
-    FfiSyncConflictSummaryV1, FfiSyncCreatePairingBundleRequestV1, FfiSyncCreateRequestV1,
-    FfiSyncCreateResultV1, FfiSyncCredentialScopesV1, FfiSyncDevicePlatformV1,
-    FfiSyncDeviceRecordV1, FfiSyncEntityKeyV1, FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1,
-    FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1, FfiSyncJoinWithPairingTokenRequestV1,
-    FfiSyncLifecycleStateV1, FfiSyncOperationKindV1, FfiSyncOperationV1, FfiSyncPairingInfoV1,
-    FfiSyncPresetV1, FfiSyncProviderDescriptorV1, FfiSyncProviderInputV1, FfiSyncRunResultV1,
-    FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1, FfiSyncUnlockRequestV1, FfiSyncVersionV1,
-    FfiTaskLedgerKindV1, FfiTaskLedgerPatchV1, FfiTaskLedgerRecordV1, FfiTaskLedgerSnapshotV1,
-    FfiTaskLedgerStatusV1, FfiTimestampSupportHint, FfiTranscriptDiffRowV1,
-    FfiTranscriptDiffStatusV1, FfiTranscriptEditOperationV1, FfiTranscriptSegment,
-    FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1, FfiTranscriptSnapshotRecordV1,
-    FfiTranscriptSummaryRecordV1, FfiTranscriptTiming, FfiTranscriptTimingLevel,
-    FfiTranscriptTimingSource, FfiTranscriptTimingUnit, FfiTranscriptUpdate,
-    FfiTranslateSegmentsRequest, FfiTranslatedSegment, FfiUsageBreakdownV1, FfiUsageTrendPointV1,
-    FfiVoiceTypingReadinessV1, FfiVolcengineDoubaoAsrConfig, FfiWebviewCacheUsageCategoryV1,
+    FfiSpeakerLeaderV1, FfiSpeakerPreviewV1, FfiSpeakerProfileChoiceV1, FfiSpeakerProfileSampleV1,
+    FfiSpeakerProfileV1, FfiSpeakerReviewV1, FfiSpeakerStatsV1, FfiSpeakerSuggestionV1,
+    FfiSpeakerTag, FfiSqliteIndexUsageEntryV1, FfiSqliteUsageSummaryV1,
+    FfiStorageUsageCategoriesV1, FfiStorageUsageSnapshotV1, FfiStringPatchV1,
+    FfiSummarizeTranscriptRequest, FfiSummarySegmentInput, FfiSummaryTemplateConfig,
+    FfiSyncActivityEntryV1, FfiSyncActivityOutcomeV1, FfiSyncActivityTriggerV1,
+    FfiSyncCausalContextV1, FfiSyncChangePasswordRequestV1, FfiSyncConflictDetailV1,
+    FfiSyncConflictKindV1, FfiSyncConflictResolutionV1, FfiSyncConflictSummaryV1,
+    FfiSyncCreatePairingBundleRequestV1, FfiSyncCreateRequestV1, FfiSyncCreateResultV1,
+    FfiSyncCredentialScopesV1, FfiSyncDevicePlatformV1, FfiSyncDeviceRecordV1, FfiSyncEntityKeyV1,
+    FfiSyncEntityKindV1, FfiSyncErrorSnapshotV1, FfiSyncJoinPreviewV1, FfiSyncJoinRequestV1,
+    FfiSyncJoinWithPairingTokenRequestV1, FfiSyncLifecycleStateV1, FfiSyncOperationKindV1,
+    FfiSyncOperationV1, FfiSyncPairingInfoV1, FfiSyncPresetV1, FfiSyncProviderDescriptorV1,
+    FfiSyncProviderInputV1, FfiSyncRunResultV1, FfiSyncScopeConfigV1, FfiSyncStatusSnapshotV1,
+    FfiSyncUnlockRequestV1, FfiSyncVersionV1, FfiTaskLedgerKindV1, FfiTaskLedgerPatchV1,
+    FfiTaskLedgerRecordV1, FfiTaskLedgerSnapshotV1, FfiTaskLedgerStatusV1, FfiTimestampSupportHint,
+    FfiTranscriptDiffRowV1, FfiTranscriptDiffStatusV1, FfiTranscriptEditOperationV1,
+    FfiTranscriptSegment, FfiTranscriptSnapshotMetadataV1, FfiTranscriptSnapshotReasonV1,
+    FfiTranscriptSnapshotRecordV1, FfiTranscriptSummaryRecordV1, FfiTranscriptTiming,
+    FfiTranscriptTimingLevel, FfiTranscriptTimingSource, FfiTranscriptTimingUnit,
+    FfiTranscriptUpdate, FfiTranslateSegmentsRequest, FfiTranslatedSegment, FfiUsageBreakdownV1,
+    FfiUsageTrendPointV1, FfiVoiceTypingReadinessV1, FfiVolcengineDoubaoAsrConfig,
+    FfiWebviewCacheUsageCategoryV1,
 };
 pub use model_bridge::{
-    FfiDownloadCancelHandle, FfiModelDownloadObserver, FfiModelDownloadProgress,
-    FfiModelDownloadStage,
+    FfiDownloadCancelHandle, FfiInstalledSpeakerModel, FfiModelDownloadObserver,
+    FfiModelDownloadProgress, FfiModelDownloadStage,
 };
 pub use sona_context::SonaContext;
 use std::sync::Arc;
@@ -1413,6 +1414,66 @@ pub fn apply_speaker_change_v1(
 }
 
 #[uniffi::export]
+pub fn list_speaker_profiles_v1(
+    app_data_dir: String,
+) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileV1>> {
+    speaker_bridge::list_speaker_profiles_v1(app_data_dir)
+}
+
+#[uniffi::export]
+pub fn save_speaker_profiles_v1(
+    app_data_dir: String,
+    profiles: Vec<FfiSpeakerProfileV1>,
+) -> SonaCoreBindingResult<()> {
+    speaker_bridge::save_speaker_profiles_v1(app_data_dir, profiles)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn import_speaker_profile_sample_v1(
+    app_data_dir: String,
+    profile_id: String,
+    source_path: String,
+    source_name: Option<String>,
+) -> SonaCoreBindingResult<FfiSpeakerProfileSampleV1> {
+    speaker_bridge::import_speaker_profile_sample_v1(
+        app_data_dir,
+        profile_id,
+        source_path,
+        source_name,
+    )
+    .await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn enroll_speaker_profile_sample_from_audio_v1(
+    app_data_dir: String,
+    profile_id: String,
+    source_audio_path: String,
+    start_seconds: f64,
+    end_seconds: f64,
+    source_name: Option<String>,
+) -> SonaCoreBindingResult<FfiSpeakerProfileSampleV1> {
+    speaker_bridge::enroll_speaker_profile_sample_from_audio_v1(
+        app_data_dir,
+        profile_id,
+        source_audio_path,
+        start_seconds,
+        end_seconds,
+        source_name,
+    )
+    .await
+}
+
+#[uniffi::export]
+pub fn delete_speaker_profile_sample_file_v1(
+    app_data_dir: String,
+    profile_id: String,
+    sample_id: String,
+) -> SonaCoreBindingResult<()> {
+    speaker_bridge::delete_speaker_profile_sample_file_v1(app_data_dir, profile_id, sample_id)
+}
+
+#[uniffi::export]
 pub fn apply_transcript_edit_v1(
     segments: Vec<FfiTranscriptSegment>,
     operation: FfiTranscriptEditOperationV1,
@@ -1622,6 +1683,60 @@ pub async fn validate_local_asr_model(
 #[uniffi::export]
 pub fn delete_local_asr_model(model_id: String, models_dir: String) -> SonaCoreBindingResult<()> {
     model_bridge::delete_local_asr_model(model_id, models_dir)
+}
+
+#[uniffi::export]
+pub fn list_installed_speaker_models(
+    models_dir: String,
+) -> SonaCoreBindingResult<Vec<FfiInstalledSpeakerModel>> {
+    model_bridge::list_installed_speaker_models(models_dir)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn download_speaker_model_with_cancel(
+    model_id: String,
+    models_dir: String,
+    mirror_preferences: FfiMirrorPreferences,
+    cancel_handle: std::sync::Arc<FfiDownloadCancelHandle>,
+    observer: std::sync::Arc<dyn FfiModelDownloadObserver>,
+) -> SonaCoreBindingResult<FfiInstalledSpeakerModel> {
+    model_bridge::download_speaker_model_with_cancel(
+        model_id,
+        models_dir,
+        mirror_preferences,
+        cancel_handle,
+        observer,
+    )
+    .await
+}
+
+#[uniffi::export]
+pub fn inspect_interrupted_speaker_downloads(
+    models_dir: String,
+    model_ids: Vec<String>,
+) -> SonaCoreBindingResult<Vec<FfiInterruptedDownloadInfo>> {
+    model_bridge::inspect_interrupted_speaker_downloads(models_dir, model_ids)
+}
+
+#[uniffi::export]
+pub fn discard_interrupted_speaker_download(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    model_bridge::discard_interrupted_speaker_download(model_id, models_dir)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn validate_speaker_model(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    model_bridge::validate_speaker_model(model_id, models_dir).await
+}
+
+#[uniffi::export]
+pub fn delete_speaker_model(model_id: String, models_dir: String) -> SonaCoreBindingResult<()> {
+    model_bridge::delete_speaker_model(model_id, models_dir)
 }
 
 #[uniffi::export]

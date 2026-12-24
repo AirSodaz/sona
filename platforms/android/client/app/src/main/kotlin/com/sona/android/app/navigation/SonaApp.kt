@@ -1288,6 +1288,13 @@ private fun LibraryDetailRoute(
             onPlay = if (resolvedItem?.audioAvailable == true || playbackHistoryId == historyId) libraryVm::playFrom else null,
             onPause = libraryVm::pausePlayback,
             onDismiss = libraryVm::closeSpeakerReview,
+            onEnrollVoiceprint = if (resolvedItem?.audioAvailable == true) {
+                { segment, profileId, newName ->
+                    libraryVm.enrollSpeakerSampleFromSegment(segment, profileId, newName)
+                }
+            } else {
+                null
+            },
         )
     }
 

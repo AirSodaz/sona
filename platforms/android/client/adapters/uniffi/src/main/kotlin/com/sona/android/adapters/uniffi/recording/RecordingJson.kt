@@ -9,6 +9,8 @@ import com.sona.android.application.recording.StreamingTranscriptionRequest
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.recording.TranscriptTiming
 import com.sona.android.application.recording.TranscriptTimingUnit
+import com.sona.android.application.speaker.SpeakerProcessingRequest
+import com.sona.android.application.speaker.SpeakerProfileRecord
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -59,9 +61,15 @@ internal fun buildOnlineStreamingRequestJson(
 internal fun buildLocalStreamingRequestJson(
     request: StreamingTranscriptionRequest,
     engine: StreamingEngineConfig.LocalSherpa,
+    speakerProfiles: List<SpeakerProfileRecord> = emptyList(),
 ): String = buildJsonObject {
     val config = engine.config
-    putCommonStreamingOptions(request, localHotwords = config.hotwords)
+    putCommonStreamingOptions(
+        request = request,
+        localHotwords = config.hotwords,
+        speakerProcessing = request.speakerProcessing,
+        speakerProfiles = speakerProfiles,
+    )
     put("engine", "local-sherpa")
     put("modelId", JsonNull)
     put("modelPath", config.modelPath)
@@ -179,6 +187,8 @@ private fun floatArray(values: List<Float>): JsonArray =
 private fun JsonObjectBuilder.putCommonStreamingOptions(
     request: StreamingTranscriptionRequest,
     localHotwords: String?,
+    speakerProcessing: SpeakerProcessingRequest? = null,
+    speakerProfiles: List<SpeakerProfileRecord> = emptyList(),
 ) {
     put("mode", "streaming")
     put("language", request.language)
@@ -204,7 +214,49 @@ private fun JsonObjectBuilder.putCommonStreamingOptions(
     } else {
         put("hotwords", mergedHotwords)
     }
-    put("speakerProcessing", JsonNull)
+    if (speakerProcessing != null && !speakerProcessing.embeddingModelPath.isNullOrBlank()) {
+        val scopedProfiles = speakerProfiles.filter { profile ->
+            profile.enabled && (
+                profile.scope != "project" ||
+                    (speakerProcessing.projectId != null && speakerProcessing.projectId in profile.projectIds)
+                )
+        }
+        put("speakerProcessing", buildJsonObject {
+            put(
+                "speakerSegmentationModelPath",
+                speakerProcessing.segmentationModelPath?.takeIf { it.isNotBlank() }?.let(::JsonPrimitive)
+                    ?: JsonNull,
+            )
+            put("speakerEmbeddingModelPath", speakerProcessing.embeddingModelPath)
+            put(
+                "speakerProfiles",
+                buildJsonArray {
+                    scopedProfiles.forEach { profile ->
+                        add(buildJsonObject {
+                            put("id", profile.id)
+                            put("name", profile.name)
+                            put("enabled", profile.enabled)
+                            put("scope", profile.scope)
+                            put("projectIds", stringArray(profile.projectIds))
+                            put("samples", buildJsonArray {
+                                profile.samples.forEach { sample ->
+                                    add(buildJsonObject {
+                                        put("id", sample.id)
+                                        put("filePath", sample.filePath)
+                                        put("sourceName", sample.sourceName)
+                                        put("durationSeconds", sample.durationSeconds)
+                                    })
+                                }
+                            })
+                        })
+                    }
+                },
+            )
+            put("sensitivity", speakerProcessing.sensitivity.configValue)
+        })
+    } else {
+        put("speakerProcessing", JsonNull)
+    }
 }
 
 private fun unsignedJsonNumber(value: ULong): JsonElement =

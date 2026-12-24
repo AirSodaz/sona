@@ -7,8 +7,17 @@ import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 
 class UniffiOnlineBatchTranscriptionAdapter internal constructor(
     private val bindings: UniffiOnlineBatchBindings,
+    private val appDataDir: String = "",
+    private val onSpeakerWarning: (String) -> Unit = {},
 ) : OnlineBatchTranscriptionPort {
-    constructor() : this(GeneratedUniffiOnlineBatchBindings)
+    constructor(
+        appDataDir: String = "",
+        onSpeakerWarning: (String) -> Unit = {},
+    ) : this(
+        bindings = GeneratedUniffiOnlineBatchBindings,
+        appDataDir = appDataDir,
+        onSpeakerWarning = onSpeakerWarning,
+    )
 
     override suspend fun transcribe(
         request: OnlineBatchTranscriptionRequest,
@@ -22,8 +31,10 @@ class UniffiOnlineBatchTranscriptionAdapter internal constructor(
                 language = request.language,
                 enableItn = request.enableItn,
                 hotwords = request.hotwords,
+                speakerProcessing = request.speakerProcessing?.toFfi(appDataDir),
             ),
         )
+        result.speakerWarning?.takeIf { it.isNotBlank() }?.let(onSpeakerWarning)
         return OnlineBatchTranscriptionResult(
             segments = result.segments.map(FfiTranscriptSegment::toApplication),
             audioDurationMillis = result.audioDurationMillis,

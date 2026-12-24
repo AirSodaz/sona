@@ -6,6 +6,10 @@ data class AudioTranscriptionOptions(
     val speakerDiarization: Boolean? = null,
 )
 
+enum class SpeakerDiarizationUnavailableReason {
+    LOCAL_MODELS_MISSING,
+}
+
 data class RetranscriptionModelOption(
     val key: String,
     val engine: AudioImportEngine,
@@ -18,6 +22,7 @@ data class RetranscriptionModelOption(
     val supportsItn: Boolean = true,
     val supportsSpeakerDiarization: Boolean = false,
     val defaultSpeakerDiarization: Boolean = false,
+    val speakerDiarizationUnavailableReason: SpeakerDiarizationUnavailableReason? = null,
 )
 
 private val DIARIZATION_SUPPORTED_PROVIDERS = setOf(
@@ -40,6 +45,8 @@ fun buildRetranscriptionModelOptions(
     providers: List<OnlineAsrProviderDescriptor>,
     configsByProvider: Map<String, OnlineAsrProviderConfig>,
     localModelLanguageInfo: (String) -> Pair<List<String>, LanguageMode> = { emptyList<String>() to LanguageMode.AUTO },
+    localSpeakerReady: Boolean = false,
+    defaultLocalSpeakerEnabled: Boolean = false,
 ): List<RetranscriptionModelOption> {
     val defaultSelection = settings.batchSelection
     val options = mutableListOf<RetranscriptionModelOption>()
@@ -57,7 +64,13 @@ fun buildRetranscriptionModelOptions(
             languages = languages,
             languageMode = languageMode,
             supportsItn = true,
-            supportsSpeakerDiarization = false,
+            supportsSpeakerDiarization = localSpeakerReady,
+            defaultSpeakerDiarization = localSpeakerReady && defaultLocalSpeakerEnabled,
+            speakerDiarizationUnavailableReason = if (localSpeakerReady) {
+                null
+            } else {
+                SpeakerDiarizationUnavailableReason.LOCAL_MODELS_MISSING
+            },
         )
     }
 

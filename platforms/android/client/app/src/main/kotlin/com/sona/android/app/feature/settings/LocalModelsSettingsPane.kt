@@ -110,6 +110,9 @@ import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.recording.LocalAsrModel
+import com.sona.android.application.speaker.SpeakerDiarizationSensitivity
+import com.sona.android.application.speaker.SpeakerModelKind
+import com.sona.android.application.speaker.SpeakerScenario
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.Lucide
@@ -158,6 +161,11 @@ internal fun LocalModelsSettingsPane(
     onClearDownloadError: (String?) -> Unit = {},
     onConfirmMeteredDownload: () -> Unit = {},
     onDismissMeteredDownloadDialogs: () -> Unit = {},
+    onToggleSpeakerScenarioEnabled: (SpeakerScenario, Boolean) -> Unit = { _, _ -> },
+    onSelectSpeakerModel: (SpeakerScenario, SpeakerModelKind, String) -> Unit = { _, _, _ -> },
+    onDeleteSpeakerModel: (String) -> Unit = {},
+    onSelectSpeakerSensitivity: (SpeakerDiarizationSensitivity) -> Unit = {},
+    onOpenSpeakerProfiles: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -458,6 +466,23 @@ internal fun LocalModelsSettingsPane(
                         }
                     }
                 }
+            }
+
+            if (state.speakerCatalogModels.isNotEmpty() || state.installedSpeakerModels.isNotEmpty()) {
+                LocalSpeakerSettingsSection(
+                    config = state.speakerConfig,
+                    catalogModels = state.speakerCatalogModels,
+                    installedModels = state.installedSpeakerModels,
+                    profileCount = state.speakerProfileCount,
+                    downloadManager = state.downloadManager,
+                    onToggleScenarioEnabled = onToggleSpeakerScenarioEnabled,
+                    onSelectSpeakerModel = onSelectSpeakerModel,
+                    onDownloadSpeakerModel = handleDownload,
+                    onPauseDownload = onPauseDownload,
+                    onDeleteSpeakerModel = onDeleteSpeakerModel,
+                    onSelectSensitivity = onSelectSpeakerSensitivity,
+                    onOpenSpeakerProfiles = onOpenSpeakerProfiles,
+                )
             }
 
             Column {

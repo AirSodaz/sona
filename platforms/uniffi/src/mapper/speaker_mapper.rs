@@ -63,6 +63,24 @@ pub struct FfiSpeakerProfileChoiceV1 {
     pub name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct FfiSpeakerProfileSampleV1 {
+    pub id: String,
+    pub file_path: String,
+    pub source_name: String,
+    pub duration_seconds: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct FfiSpeakerProfileV1 {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub scope: String,
+    pub project_ids: Vec<String>,
+    pub samples: Vec<FfiSpeakerProfileSampleV1>,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct FfiSpeakerPreviewV1 {
     pub id: String,

@@ -105,6 +105,9 @@ class MainActivity : AppCompatActivity() {
                     onlineAsrCatalog = container.onlineAsrCatalog,
                     onlineAsrConfig = container.onlineAsrConfig,
                     localModelCatalog = container.recognitionModelCatalog,
+                    speakerSettings = container.speakerSettings,
+                    speakerModels = container.speakerModelStorage,
+                    speakerProfiles = container.speakerProfiles,
                 ),
             )
             val appearanceSettingsViewModel: AppearanceSettingsViewModel = viewModel(
@@ -182,6 +185,10 @@ class MainActivity : AppCompatActivity() {
                     downloadCoordinator = container.modelDownloadCoordinator,
                     generalSettings = container.generalSettings,
                     networkStatus = container.networkStatus,
+                    speakerSettings = container.speakerSettings,
+                    speakerModelCatalog = container.speakerModelCatalog,
+                    speakerModelStorage = container.speakerModelStorage,
+                    speakerProfiles = container.speakerProfiles,
                 ),
             )
             val syncSettingsViewModel: SyncSettingsViewModel = viewModel(
@@ -203,6 +210,7 @@ class MainActivity : AppCompatActivity() {
                     vocabularyConfig = container.vocabularyConfig,
                     projectWorkspace = container.projectWorkspace,
                     deferInitialLoad = true,
+                    speakerProfiles = container.speakerProfiles,
                 ),
             )
 

@@ -2,6 +2,11 @@ package com.sona.android.application.recording
 
 import com.sona.android.application.library.CommitTranscriptEditResult
 import com.sona.android.application.library.TranscriptSnapshotReason
+import com.sona.android.application.speaker.SpeakerModelStoragePort
+import com.sona.android.application.speaker.SpeakerProcessingRequest
+import com.sona.android.application.speaker.SpeakerSettingsPort
+import com.sona.android.application.speaker.resolveCloudVoiceprintSpeakerRequest
+import com.sona.android.application.speaker.resolveLocalBatchSpeakerRequest
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -159,6 +164,7 @@ data class LocalBatchTranscriptionRequest(
     val config: LocalSherpaConfig,
     val language: String,
     val enableItn: Boolean,
+    val speakerProcessing: SpeakerProcessingRequest? = null,
 )
 
 data class LocalBatchTranscriptionResult(
@@ -289,6 +295,8 @@ class RunAudioImport(
     private val history: ImportedRecordingHistoryPort,
     private val onlineConfigs: OnlineAsrConfigPort? = null,
     private val vocabularyConfig: com.sona.android.application.vocabulary.VocabularyConfigPort? = null,
+    private val speakerSettings: SpeakerSettingsPort? = null,
+    private val speakerModels: SpeakerModelStoragePort? = null,
 ) {
     suspend operator fun invoke(
         job: AudioImportJob,
@@ -461,6 +469,21 @@ class RunAudioImport(
             baseConfig.copy(speakerDiarization = enabled)
         } ?: baseConfig
         val resolvedLanguage = job.options.language.trim().ifEmpty { "auto" }
+        val speakerProcessing = if (effectiveConfig.speakerDiarization != false && speakerSettings != null && speakerModels != null) {
+            try {
+                resolveCloudVoiceprintSpeakerRequest(
+                    config = speakerSettings.load(),
+                    installedModels = speakerModels.listInstalledModels(),
+                    projectId = job.projectId,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
         val resolvedHotwords = try {
             vocabularyConfig?.resolveTermsForProject(
                 projectId = job.projectId,
@@ -483,6 +506,7 @@ class RunAudioImport(
                 config = effectiveConfig,
                 enableItn = job.options.enableItn,
                 hotwords = resolvedHotwords,
+                speakerProcessing = speakerProcessing,
             ),
         ).segments
     }
@@ -512,12 +536,29 @@ class RunAudioImport(
             .joinToString("\n")
             .takeIf { it.isNotEmpty() }
         val resolvedLanguage = job.options.language.trim().ifEmpty { "auto" }
+        val speakerProcessing = if (speakerSettings != null && speakerModels != null) {
+            try {
+                resolveLocalBatchSpeakerRequest(
+                    config = speakerSettings.load(),
+                    installedModels = speakerModels.listInstalledModels(),
+                    overrideEnabled = job.options.speakerDiarization,
+                    projectId = job.projectId,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
         return localTranscription.transcribe(
             LocalBatchTranscriptionRequest(
                 audioPath = prepared.normalizedWavPath,
                 config = model.config.copy(hotwords = mergedHotwords),
                 language = resolvedLanguage,
                 enableItn = job.options.enableItn,
+                speakerProcessing = speakerProcessing,
             ),
         ).segments
     }

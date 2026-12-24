@@ -1,5 +1,6 @@
 package com.sona.android.application.recording
 
+import com.sona.android.application.speaker.SpeakerProcessingRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 
@@ -148,6 +149,7 @@ data class OnlineBatchTranscriptionRequest(
     val config: OnlineAsrProviderConfig = OnlineAsrProviderConfig(),
     val enableItn: Boolean = false,
     val hotwords: String? = null,
+    val speakerProcessing: SpeakerProcessingRequest? = null,
 )
 
 data class OnlineBatchTranscriptionResult(

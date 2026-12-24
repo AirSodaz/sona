@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +87,9 @@ import com.composables.icons.lucide.Save
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.Zap
 import com.sona.android.app.ui.component.SonaIcons
+import com.sona.android.application.speaker.SpeakerDiarizationSensitivity
+import com.sona.android.application.speaker.SpeakerModelKind
+import com.sona.android.application.speaker.SpeakerScenario
 
 @Composable
 internal fun OnlineModelsSettingsPane(
@@ -102,6 +106,12 @@ internal fun OnlineModelsSettingsPane(
     onTestModelConnection: (String, String) -> Unit,
     onSelectModel: (AsrSelectionSlot, AsrModelSelection?) -> Unit,
     modifier: Modifier = Modifier,
+    onSelectBatchEmbeddingModel: (String) -> Unit = {},
+    onDownloadSpeakerModel: (String) -> Unit = {},
+    onPauseDownload: (String) -> Unit = {},
+    onDeleteSpeakerModel: (String) -> Unit = {},
+    onSelectSpeakerSensitivity: (SpeakerDiarizationSensitivity) -> Unit = {},
+    onOpenSpeakerProfiles: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -199,6 +209,54 @@ internal fun OnlineModelsSettingsPane(
                                 }
                             }
                         }
+                    }
+                }
+
+                if (recognitionState.speakerCatalogModels.isNotEmpty() || recognitionState.installedSpeakerModels.isNotEmpty()) {
+                    var embPickerOpen by remember { mutableStateOf(false) }
+                    val installedById = remember(recognitionState.installedSpeakerModels) {
+                        recognitionState.installedSpeakerModels.associateBy { it.id }
+                    }
+                    val embOptions = remember(recognitionState.speakerCatalogModels) {
+                        recognitionState.speakerCatalogModels.filter { it.kind == SpeakerModelKind.EMBEDDING }
+                    }
+                    val selectedEmbId = recognitionState.speakerConfig.batchEmbeddingModelId
+                    val embLabel = selectedEmbId.takeIf { it.isNotEmpty() }?.let { id ->
+                        embOptions.firstOrNull { it.id == id }?.name ?: installedById[id]?.name ?: id
+                    } ?: stringResource(R.string.speaker_model_none_selected)
+                    Column {
+                        SettingsCategoryHeader(title = stringResource(R.string.speaker_cloud_voiceprint_header))
+                        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                            SingleLineSettingRow(
+                                headline = stringResource(R.string.speaker_embedding_model_label),
+                                trailingValue = embLabel,
+                                onClick = { embPickerOpen = true },
+                            )
+                            TwoLineItemDivider()
+                            SingleLineSettingRow(
+                                headline = stringResource(R.string.speaker_profiles_heading),
+                                trailingValue = pluralStringResource(
+                                    R.plurals.speaker_profiles_manage_count,
+                                    recognitionState.speakerProfileCount,
+                                    recognitionState.speakerProfileCount,
+                                ),
+                                onClick = onOpenSpeakerProfiles,
+                            )
+                        }
+                    }
+                    if (embPickerOpen) {
+                        SpeakerModelPickerSheet(
+                            title = stringResource(R.string.speaker_embedding_model_label),
+                            options = embOptions,
+                            installedById = installedById,
+                            selectedModelId = selectedEmbId,
+                            downloadManager = recognitionState.downloadManager,
+                            onSelectModel = onSelectBatchEmbeddingModel,
+                            onDownloadModel = onDownloadSpeakerModel,
+                            onPauseDownload = onPauseDownload,
+                            onRequestDeleteModel = onDeleteSpeakerModel,
+                            onDismiss = { embPickerOpen = false },
+                        )
                     }
                 }
             }

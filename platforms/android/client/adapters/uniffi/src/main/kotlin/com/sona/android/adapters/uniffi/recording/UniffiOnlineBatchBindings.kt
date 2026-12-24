@@ -3,6 +3,7 @@ package com.sona.android.adapters.uniffi.recording
 import com.sona.android.application.recording.OnlineBatchCredential
 import uniffi.sona_uniffi_bind.FfiOnlineAsrApiKey
 import uniffi.sona_uniffi_bind.FfiOnlineAsrDynamicBatchRequest
+import uniffi.sona_uniffi_bind.FfiSpeakerProcessingConfig
 import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 import uniffi.sona_uniffi_bind.transcribeOnlineAsrBatchWithConfig
 
@@ -14,6 +15,7 @@ internal data class UniffiOnlineBatchRequest(
     val language: String,
     val enableItn: Boolean = false,
     val hotwords: String? = null,
+    val speakerProcessing: FfiSpeakerProcessingConfig? = null,
 )
 
 internal data class UniffiOnlineBatchResult(
@@ -21,6 +23,7 @@ internal data class UniffiOnlineBatchResult(
     val audioDurationMillis: Double,
     val bufferedSamples: ULong,
     val stage: String,
+    val speakerWarning: String? = null,
 )
 
 internal fun interface UniffiOnlineBatchBindings {
@@ -40,6 +43,7 @@ internal object GeneratedUniffiOnlineBatchBindings : UniffiOnlineBatchBindings {
                     language = request.language,
                     enableItn = request.enableItn,
                     hotwords = request.hotwords,
+                    speakerProcessing = request.speakerProcessing,
                 ),
             ).let { result ->
                 UniffiOnlineBatchResult(
@@ -47,6 +51,7 @@ internal object GeneratedUniffiOnlineBatchBindings : UniffiOnlineBatchBindings {
                     audioDurationMillis = result.audioDurationMs,
                     bufferedSamples = result.bufferedSamples,
                     stage = result.stage,
+                    speakerWarning = result.speakerWarning,
                 )
             }
         } finally {

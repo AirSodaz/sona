@@ -895,6 +895,14 @@ private fun SettingsDetailPane(
                         onValidateModel = recognitionVm::validateLocalModel,
                         onDeleteModel = recognitionVm::deleteLocalModel,
                         onRefreshCatalog = recognitionVm::refreshCatalog,
+                        onToggleSpeakerScenarioEnabled = recognitionVm::toggleSpeakerScenarioEnabled,
+                        onSelectSpeakerModel = recognitionVm::selectSpeakerModel,
+                        onDeleteSpeakerModel = recognitionVm::deleteSpeakerModel,
+                        onSelectSpeakerSensitivity = recognitionVm::selectSpeakerSensitivity,
+                        onOpenSpeakerProfiles = {
+                            viewModels.vocabularySettingsViewModel.selectSubTab(VocabularySubTab.SPEAKERS)
+                            onOpenModelsSettings(SettingsSection.VOCABULARY)
+                        },
                         extraBottomPadding = extraBottomPadding,
                         modifier = contentModifier,
                     )
@@ -920,6 +928,23 @@ private fun SettingsDetailPane(
                         onSetModelAdded = onlineVm::setModelAdded,
                         onTestModelConnection = onlineVm::testModelConnection,
                         onSelectModel = viewModels.recognitionSettingsViewModel::selectModel,
+                        onSelectBatchEmbeddingModel = { modelId ->
+                            viewModels.recognitionSettingsViewModel.selectSpeakerModel(
+                                com.sona.android.application.speaker.SpeakerScenario.BATCH,
+                                com.sona.android.application.speaker.SpeakerModelKind.EMBEDDING,
+                                modelId,
+                            )
+                        },
+                        onDownloadSpeakerModel = { modelId ->
+                            viewModels.recognitionSettingsViewModel.downloadLocalModel(modelId)
+                        },
+                        onPauseDownload = viewModels.recognitionSettingsViewModel::pauseDownload,
+                        onDeleteSpeakerModel = viewModels.recognitionSettingsViewModel::deleteSpeakerModel,
+                        onSelectSpeakerSensitivity = viewModels.recognitionSettingsViewModel::selectSpeakerSensitivity,
+                        onOpenSpeakerProfiles = {
+                            viewModels.vocabularySettingsViewModel.selectSubTab(VocabularySubTab.SPEAKERS)
+                            onOpenModelsSettings(SettingsSection.VOCABULARY)
+                        },
                         extraBottomPadding = extraBottomPadding,
                         modifier = contentModifier,
                     )

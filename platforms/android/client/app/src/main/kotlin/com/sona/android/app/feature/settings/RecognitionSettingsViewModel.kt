@@ -18,6 +18,18 @@ import com.sona.android.application.recording.RecognitionSettingsPort
 import com.sona.android.application.settings.GeneralSettingsPort
 import com.sona.android.application.settings.MeteredDownloadPolicy
 import com.sona.android.application.settings.NetworkStatusPort
+import com.sona.android.application.speaker.DEFAULT_SPEAKER_EMBEDDING_MODEL_ID
+import com.sona.android.application.speaker.DEFAULT_SPEAKER_SEGMENTATION_MODEL_ID
+import com.sona.android.application.speaker.InstalledSpeakerModel
+import com.sona.android.application.speaker.LocalSpeakerConfig
+import com.sona.android.application.speaker.SpeakerDiarizationSensitivity
+import com.sona.android.application.speaker.SpeakerModelCatalogItem
+import com.sona.android.application.speaker.SpeakerModelCatalogPort
+import com.sona.android.application.speaker.SpeakerModelKind
+import com.sona.android.application.speaker.SpeakerModelStoragePort
+import com.sona.android.application.speaker.SpeakerProfilePort
+import com.sona.android.application.speaker.SpeakerScenario
+import com.sona.android.application.speaker.SpeakerSettingsPort
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +59,10 @@ data class RecognitionSettingsUiState(
     val validationByModelId: Map<String, Boolean> = emptyMap(),
     val pendingMeteredDownloadModelId: String? = null,
     val meteredDownloadBlocked: Boolean = false,
+    val speakerConfig: LocalSpeakerConfig = LocalSpeakerConfig(),
+    val speakerCatalogModels: List<SpeakerModelCatalogItem> = emptyList(),
+    val installedSpeakerModels: List<InstalledSpeakerModel> = emptyList(),
+    val speakerProfileCount: Int = 0,
 )
 
 fun interface ModelDownloadNotificationPort {
@@ -67,6 +83,10 @@ class RecognitionSettingsViewModel(
     private val generalSettings: GeneralSettingsPort? = null,
     private val networkStatus: NetworkStatusPort? = null,
     downloadCoordinator: ModelDownloadCoordinator? = null,
+    private val speakerSettings: SpeakerSettingsPort? = null,
+    private val speakerModelCatalog: SpeakerModelCatalogPort? = null,
+    private val speakerModelStorage: SpeakerModelStoragePort? = null,
+    private val speakerProfiles: SpeakerProfilePort? = null,
 ) : ViewModel() {
     private val coordinator: ModelDownloadCoordinator = downloadCoordinator ?: ModelDownloadCoordinator(
         settingsPort = settingsPort,
@@ -97,13 +117,33 @@ class RecognitionSettingsViewModel(
             }
         }
         viewModelScope.launch {
+            var previousActiveId: String? = null
             coordinator.state.collect { managerState ->
+                val currentActiveId = managerState.activeTask?.modelId
                 mutableUiState.update {
                     it.copy(
                         downloadManager = managerState,
-                        downloadingModelId = managerState.activeTask?.modelId,
+                        downloadingModelId = currentActiveId,
                         downloadProgress = managerState.activeTask?.progress,
                     )
+                }
+                if (previousActiveId != null && currentActiveId == null && speakerModelStorage != null) {
+                    refreshInstalledSpeakerModels()
+                }
+                previousActiveId = currentActiveId
+            }
+        }
+        speakerSettings?.let { port ->
+            viewModelScope.launch {
+                port.settings.collect { config ->
+                    mutableUiState.update { it.copy(speakerConfig = config) }
+                }
+            }
+        }
+        speakerProfiles?.let { port ->
+            viewModelScope.launch {
+                port.profiles.collect { profiles ->
+                    mutableUiState.update { it.copy(speakerProfileCount = profiles.size) }
                 }
             }
         }
@@ -128,7 +168,10 @@ class RecognitionSettingsViewModel(
     }
 
     fun downloadLocalModel(modelId: String, allowMetered: Boolean = false) {
-        val model = mutableUiState.value.catalogModels.firstOrNull { it.id == modelId } ?: return
+        val model = mutableUiState.value.catalogModels.firstOrNull { it.id == modelId }
+            ?: mutableUiState.value.speakerCatalogModels.firstOrNull { it.id == modelId }
+                ?.toDownloadCatalogModel()
+            ?: return
         if (mutableUiState.value.downloadManager.isDownloadingOrQueued(modelId)) return
         if (!allowMetered && networkStatus?.isActiveNetworkMetered() == true) {
             if (meteredPolicyCheckInFlight) return
@@ -262,6 +305,88 @@ class RecognitionSettingsViewModel(
         }
     }
 
+    fun toggleSpeakerScenarioEnabled(scenario: SpeakerScenario, enabled: Boolean) {
+        val port = speakerSettings ?: return
+        viewModelScope.launch {
+            runCatching {
+                port.update { current ->
+                    var next = current.withEnabled(scenario, enabled)
+                    if (enabled) {
+                        val installedIds = mutableUiState.value.installedSpeakerModels.mapTo(mutableSetOf()) { it.id }
+                        if (next.embeddingModelId(scenario).isBlank() && DEFAULT_SPEAKER_EMBEDDING_MODEL_ID in installedIds) {
+                            next = next.withEmbeddingModelId(scenario, DEFAULT_SPEAKER_EMBEDDING_MODEL_ID)
+                        }
+                        if (scenario == SpeakerScenario.BATCH &&
+                            next.segmentationModelId(scenario).isBlank() &&
+                            DEFAULT_SPEAKER_SEGMENTATION_MODEL_ID in installedIds
+                        ) {
+                            next = next.withSegmentationModelId(scenario, DEFAULT_SPEAKER_SEGMENTATION_MODEL_ID)
+                        }
+                    }
+                    next
+                }
+            }.onFailure {
+                mutableUiState.update { it.copy(operationError = true) }
+            }
+        }
+    }
+
+    fun selectSpeakerModel(scenario: SpeakerScenario, kind: SpeakerModelKind, modelId: String) {
+        val port = speakerSettings ?: return
+        viewModelScope.launch {
+            runCatching {
+                port.update { current ->
+                    when (kind) {
+                        SpeakerModelKind.SEGMENTATION -> current.withSegmentationModelId(scenario, modelId)
+                        SpeakerModelKind.EMBEDDING -> current.withEmbeddingModelId(scenario, modelId)
+                    }
+                }
+            }.onFailure {
+                mutableUiState.update { it.copy(operationError = true) }
+            }
+        }
+    }
+
+    fun selectSpeakerSensitivity(sensitivity: SpeakerDiarizationSensitivity) {
+        val port = speakerSettings ?: return
+        viewModelScope.launch {
+            runCatching {
+                port.update { it.copy(sensitivity = sensitivity) }
+            }.onFailure {
+                mutableUiState.update { it.copy(operationError = true) }
+            }
+        }
+    }
+
+    fun deleteSpeakerModel(modelId: String) {
+        val storage = speakerModelStorage ?: return
+        viewModelScope.launch {
+            runCatching {
+                storage.deleteModel(modelId)
+                refreshInstalledSpeakerModels()
+                speakerSettings?.update { current ->
+                    var next = current
+                    if (next.liveSegmentationModelId == modelId) next = next.copy(liveSegmentationModelId = "")
+                    if (next.liveEmbeddingModelId == modelId) next = next.copy(liveEmbeddingModelId = "")
+                    if (next.batchSegmentationModelId == modelId) next = next.copy(batchSegmentationModelId = "")
+                    if (next.batchEmbeddingModelId == modelId) next = next.copy(batchEmbeddingModelId = "")
+                    next
+                }
+            }.onFailure {
+                mutableUiState.update { it.copy(operationError = true) }
+            }
+        }
+    }
+
+    fun refreshInstalledSpeakerModels() {
+        val storage = speakerModelStorage ?: return
+        viewModelScope.launch {
+            val installed = runCatching { storage.listInstalledModels() }.getOrDefault(emptyList())
+            coordinator.reconcileInstalledModels(installed.mapTo(mutableSetOf()) { it.id })
+            mutableUiState.update { it.copy(installedSpeakerModels = installed) }
+        }
+    }
+
     fun refreshCatalog() {
         if (mutableUiState.value.catalogLoading) return
         loadCatalogAndCapabilities()
@@ -273,12 +398,23 @@ class RecognitionSettingsViewModel(
             try {
                 val capabilities = deviceCapabilitiesPort.detect()
                 val catalog = catalogPort.loadModels()
+                val speakerCatalog = runCatching { speakerModelCatalog?.loadModels().orEmpty() }
+                    .getOrDefault(emptyList())
+                val installedSpeakers = runCatching { speakerModelStorage?.listInstalledModels().orEmpty() }
+                    .getOrDefault(emptyList())
+                val profileCount = runCatching { speakerProfiles?.load()?.size ?: 0 }.getOrDefault(0)
                 val companions = runCatching { settingsPort.listInstalledCompanionModelIds() }
                     .getOrDefault(emptySet())
-                coordinator.refreshInterruptedDownloads(catalog.map { it.id })
+                coordinator.refreshInterruptedDownloads(
+                    modelIds = catalog.map { it.id },
+                    speakerModelIds = speakerCatalog.map { it.id },
+                )
                 mutableUiState.update {
                     it.copy(
                         catalogModels = catalog,
+                        speakerCatalogModels = speakerCatalog,
+                        installedSpeakerModels = installedSpeakers,
+                        speakerProfileCount = profileCount,
                         deviceCapabilities = capabilities,
                         installedCompanionIds = companions,
                         catalogLoading = false,
@@ -307,6 +443,10 @@ class RecognitionSettingsViewModel(
             generalSettings: GeneralSettingsPort? = null,
             networkStatus: NetworkStatusPort? = null,
             downloadCoordinator: ModelDownloadCoordinator? = null,
+            speakerSettings: SpeakerSettingsPort? = null,
+            speakerModelCatalog: SpeakerModelCatalogPort? = null,
+            speakerModelStorage: SpeakerModelStoragePort? = null,
+            speakerProfiles: SpeakerProfilePort? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -319,6 +459,10 @@ class RecognitionSettingsViewModel(
                     generalSettings = generalSettings,
                     networkStatus = networkStatus,
                     downloadCoordinator = downloadCoordinator,
+                    speakerSettings = speakerSettings,
+                    speakerModelCatalog = speakerModelCatalog,
+                    speakerModelStorage = speakerModelStorage,
+                    speakerProfiles = speakerProfiles,
                 ) as T
             }
         }

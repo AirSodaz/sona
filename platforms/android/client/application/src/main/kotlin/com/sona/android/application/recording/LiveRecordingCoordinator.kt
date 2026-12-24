@@ -22,6 +22,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.exp
+import com.sona.android.application.speaker.SpeakerModelStoragePort
+import com.sona.android.application.speaker.SpeakerSettingsPort
+import com.sona.android.application.speaker.resolveLiveSpeakerRequest
 import com.sona.android.application.vocabulary.VocabularyConfigPort
 import com.sona.android.application.vocabulary.YamlDictionaryCodec
 import kotlin.math.sqrt
@@ -40,6 +43,8 @@ class LiveRecordingCoordinator(
     private val recognitionSettings: RecognitionSettingsResolverPort =
         OnlineRecognitionSettingsResolver,
     private val vocabularyConfig: VocabularyConfigPort? = null,
+    private val speakerSettings: SpeakerSettingsPort? = null,
+    private val speakerModels: SpeakerModelStoragePort? = null,
 ) : LiveRecordingController {
     private val commandMutex = Mutex()
     private val mutableState = MutableStateFlow<LiveRecordingState>(LiveRecordingState.Idle)
@@ -134,6 +139,21 @@ class LiveRecordingCoordinator(
                             ?.takeIf(String::isNotBlank)
                         is StreamingEngineConfig.LocalSherpa -> vocabularyTerms?.hotwordsText
                     }
+                    val speakerProcessing = if (engine is StreamingEngineConfig.LocalSherpa && speakerSettings != null && speakerModels != null) {
+                        try {
+                            resolveLiveSpeakerRequest(
+                                config = speakerSettings.load(),
+                                installedModels = speakerModels.listInstalledModels(),
+                                projectId = project?.id,
+                            )
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
                     transcription = streamingTranscription.open(
                         StreamingTranscriptionRequest(
                             recordingId = recordingId,
@@ -142,6 +162,7 @@ class LiveRecordingCoordinator(
                             enableItn = true,
                             hotwords = effectiveHotwords,
                             textReplacementSets = vocabularyTerms?.replacementRuleSets.orEmpty(),
+                            speakerProcessing = speakerProcessing,
                         ),
                     )
                     transcription.start()
