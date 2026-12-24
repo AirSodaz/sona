@@ -5,7 +5,7 @@ inputs:
   version:
     description: 'Upstream mozilla/sccache release tag'
     required: false
-    default: 'v0.21.0'
+    default: 'v0.23.0'
 
 runs:
   using: 'composite'

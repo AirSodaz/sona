@@ -72,7 +72,7 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "url",
@@ -94,7 +94,7 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio-util",
  "url",
 ]
@@ -124,7 +124,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sse-stream",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tokio-tungstenite 0.24.0",
  "tracing",
@@ -383,7 +383,7 @@ dependencies = [
  "nom 7.1.3",
  "num-traits",
  "rusticata-macros",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "time",
 ]
 
@@ -647,7 +647,7 @@ dependencies = [
  "dirs 6.0.0",
  "os_info",
  "smappservice-rs",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "windows-registry 0.6.1",
 ]
 
@@ -1087,7 +1087,7 @@ dependencies = [
  "semver 1.0.28",
  "serde",
  "serde_json",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2624,7 +2624,7 @@ dependencies = [
  "objc2-app-kit",
  "once_cell",
  "serde",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "windows-sys 0.59.0",
  "x11rb",
  "xkeysym",
@@ -3382,7 +3382,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "windows-link 0.100.0",
 ]
 
@@ -3457,7 +3457,7 @@ dependencies = [
  "jsonptr",
  "serde",
  "serde_json",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -3501,9 +3501,9 @@ dependencies = [
 
 [[package]]
 name = "jsonschema"
-version = "0.66.1"
+version = "0.67.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c61a58bdc092eb91bc2b8753f82109b0a317b892cc74da6e56141375da9326b"
+checksum = "061b5844292e0a0d04dd380535a212efb4bf30a8fc1bb08bbef2a91f2dd880fd"
 dependencies = [
  "ahash",
  "bytecount",
@@ -3512,13 +3512,13 @@ dependencies = [
  "fancy-regex 0.21.0",
  "itoa",
  "jsonschema-graph",
- "jsonschema-regex 0.66.1",
- "jsonschema-value 0.66.1",
+ "jsonschema-regex 0.67.0",
+ "jsonschema-value 0.67.0",
  "num-bigint",
  "num-integer",
  "num-traits",
  "percent-encoding",
- "referencing 0.66.1",
+ "referencing 0.67.0",
  "regex",
  "serde",
  "serde_json",
@@ -3529,13 +3529,13 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-graph"
-version = "0.66.1"
+version = "0.67.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad5e5b98294f58c524d65562fed8c6d50c6326f4d85bccebe2407e96a004a393"
+checksum = "562c65aecec1eaa9953d8e7bda8d1c45a62f99a25604bd40d7fb25013c9f185d"
 dependencies = [
  "ahash",
- "jsonschema-value 0.66.1",
- "referencing 0.66.1",
+ "jsonschema-value 0.67.0",
+ "referencing 0.67.0",
  "serde_json",
 ]
 
@@ -3550,9 +3550,9 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-regex"
-version = "0.66.1"
+version = "0.67.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f85528c391db0b0197f06b8ebae6e75896619651f94af94d0328488bbda0cad5"
+checksum = "5b5be83ca0dc377cc2faa38cfe82265c72a27fb84f520c86f0c3840624320b45"
 dependencies = [
  "regex-syntax",
 ]
@@ -3573,9 +3573,9 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-value"
-version = "0.66.1"
+version = "0.67.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a339befdd8d68a7f4c4d0a68cd31daf31808a292395a9a48d193c7cd02fa066"
+checksum = "19679c4dfd7c10a27432b8159b09c5ab068b16e3f4d345553923cf52b5faaec2"
 dependencies = [
  "ahash",
  "bytecount",
@@ -3767,7 +3767,7 @@ checksum = "7e5249e590eab4a5015ba35cf078a4548b941e841ef8024310c3a10b2edb7179"
 dependencies = [
  "enumflags2",
  "llama-cpp-sys-2",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tracing",
  "tracing-core",
 ]
@@ -3992,7 +3992,7 @@ dependencies = [
  "objc2-ui-kit",
  "png",
  "serde",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "windows-sys 0.61.2",
 ]
 
@@ -4713,7 +4713,7 @@ dependencies = [
  "objc2-osa-kit",
  "serde",
  "serde_json",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -5108,7 +5108,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "web-time",
@@ -5131,7 +5131,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tinyvec",
  "tracing",
  "web-time",
@@ -5317,7 +5317,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -5359,9 +5359,9 @@ dependencies = [
 
 [[package]]
 name = "referencing"
-version = "0.66.1"
+version = "0.67.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfcf808dd79a497cf7fac45f1035de324b0a5e2b1da251f63bc7aef1590e6fd5"
+checksum = "99d1575e5d3d1e095cf0ef4921d921074813f9599aa22ce3b2b9ed70a07d7c2d"
 dependencies = [
  "ahash",
  "fluent-uri",
@@ -5539,9 +5539,9 @@ dependencies = [
 
 [[package]]
 name = "ringbuf"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33d5f59e4145df5f29e84b6389394a8a3fedf7bd8c12570560ae67a917e6eae3"
+checksum = "5c932334ce0e29b10472b78d058c429e0b5540183509af28a9f07405f6198034"
 dependencies = [
  "crossbeam-utils",
  "portable-atomic",
@@ -5563,7 +5563,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -6284,9 +6284,9 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "siphasher"
-version = "1.0.5"
+version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
+checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
 
 [[package]]
 name = "slab"
@@ -6309,7 +6309,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-service-management",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -6330,7 +6330,7 @@ dependencies = [
 
 [[package]]
 name = "sona"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -6389,7 +6389,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "toml",
  "tower",
@@ -6401,7 +6401,7 @@ dependencies = [
 
 [[package]]
 name = "sona-api-server"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "axum",
@@ -6417,7 +6417,7 @@ dependencies = [
  "sha2 0.11.3",
  "sona-core",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tower",
  "tower-http 0.7.1",
@@ -6427,7 +6427,7 @@ dependencies = [
 
 [[package]]
 name = "sona-application"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6440,13 +6440,13 @@ dependencies = [
  "sona-runtime-fs",
  "sona-sqlite",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
 ]
 
 [[package]]
 name = "sona-archive"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -6467,23 +6467,23 @@ dependencies = [
 
 [[package]]
 name = "sona-audio-capture"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "cpal",
  "log",
  "ringbuf",
  "rubato",
  "serde",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
 name = "sona-bin-shim"
-version = "0.10.12"
+version = "0.10.13"
 
 [[package]]
 name = "sona-cli"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "axum",
@@ -6513,7 +6513,7 @@ dependencies = [
  "sona-sherpa-onnx",
  "sona-vad",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "toml",
  "toml_edit",
@@ -6523,7 +6523,7 @@ dependencies = [
 
 [[package]]
 name = "sona-core"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "bitflags",
@@ -6531,7 +6531,7 @@ dependencies = [
  "chrono",
  "fs3",
  "infer",
- "jsonschema 0.66.1",
+ "jsonschema 0.67.0",
  "log",
  "regex",
  "rubato",
@@ -6545,7 +6545,7 @@ dependencies = [
  "strum",
  "symphonia",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "toml",
  "unicode-normalization",
@@ -6554,7 +6554,7 @@ dependencies = [
 
 [[package]]
 name = "sona-export"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "log",
  "sona-application",
@@ -6564,7 +6564,7 @@ dependencies = [
 
 [[package]]
 name = "sona-llama-cpp"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "encoding_rs",
@@ -6578,7 +6578,7 @@ dependencies = [
 
 [[package]]
 name = "sona-mcp"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "chrono",
  "clap",
@@ -6592,7 +6592,7 @@ dependencies = [
 
 [[package]]
 name = "sona-media-detector"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "sona-core",
@@ -6602,7 +6602,7 @@ dependencies = [
 
 [[package]]
 name = "sona-model-downloads"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -6620,7 +6620,7 @@ dependencies = [
  "sona-core",
  "tar",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "uuid",
  "windows 0.62.2",
@@ -6628,7 +6628,7 @@ dependencies = [
 
 [[package]]
 name = "sona-online-asr"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "aimux-provider",
  "aimux-provider-utils",
@@ -6647,7 +6647,7 @@ dependencies = [
  "sona-core",
  "symphonia",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
@@ -6657,7 +6657,7 @@ dependencies = [
 
 [[package]]
 name = "sona-online-llm"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "aimux-provider",
  "aimux-provider-utils",
@@ -6678,7 +6678,7 @@ dependencies = [
 
 [[package]]
 name = "sona-punct"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "sherpa-onnx",
  "sona-core",
@@ -6686,7 +6686,7 @@ dependencies = [
 
 [[package]]
 name = "sona-recovery-fs"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "log",
  "serde",
@@ -6698,7 +6698,7 @@ dependencies = [
 
 [[package]]
 name = "sona-runtime-fs"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "chrono",
  "glob",
@@ -6708,14 +6708,14 @@ dependencies = [
  "sona-application",
  "sona-core",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "uuid",
  "walkdir 3.1.1",
 ]
 
 [[package]]
 name = "sona-sherpa-onnx"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "hound",
@@ -6731,7 +6731,7 @@ dependencies = [
 
 [[package]]
 name = "sona-sqlite"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -6750,7 +6750,7 @@ dependencies = [
  "sona-core",
  "sona-sqlite",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "uuid",
  "walkdir 3.1.1",
@@ -6759,7 +6759,7 @@ dependencies = [
 
 [[package]]
 name = "sona-sync"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "argon2",
  "async-trait",
@@ -6779,7 +6779,7 @@ dependencies = [
  "sona-core",
  "sona-sqlite",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "uuid",
  "zeroize",
@@ -6787,7 +6787,7 @@ dependencies = [
 
 [[package]]
 name = "sona-sync-s3"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "axum",
@@ -6811,7 +6811,7 @@ dependencies = [
 
 [[package]]
 name = "sona-sync-webdav"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "axum",
@@ -6837,7 +6837,7 @@ dependencies = [
 
 [[package]]
 name = "sona-translation-onnx"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "hex",
@@ -6850,13 +6850,13 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sona-core",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
 ]
 
 [[package]]
 name = "sona-ts-bind"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "serde",
  "serde_json",
@@ -6864,12 +6864,12 @@ dependencies = [
  "specta",
  "specta-serde",
  "specta-typescript",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
 name = "sona-uniffi-bind"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6897,21 +6897,21 @@ dependencies = [
  "sona-sync-webdav",
  "sona-vad",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "uniffi",
 ]
 
 [[package]]
 name = "sona-uniffi-bindgen"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "sona-vad"
-version = "0.10.12"
+version = "0.10.13"
 dependencies = [
  "log",
  "ndarray",
@@ -7013,7 +7013,7 @@ dependencies = [
  "http-body-util",
  "memchr",
  "pin-project-lite",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -7511,7 +7511,7 @@ dependencies = [
  "tauri-runtime",
  "tauri-runtime-wry",
  "tauri-utils",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tray-icon",
  "url",
@@ -7560,7 +7560,7 @@ dependencies = [
  "sha2 0.11.3",
  "syn 2.0.119",
  "tauri-utils",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "uuid",
  "walkdir 2.5.1",
 ]
@@ -7606,7 +7606,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-plugin",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -7623,7 +7623,7 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "tauri-utils",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tracing",
  "url",
  "windows-registry 0.6.1",
@@ -7644,7 +7644,7 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "tauri-plugin-fs",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "url",
 ]
 
@@ -7667,7 +7667,7 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "tauri-utils",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "toml",
  "url",
 ]
@@ -7684,7 +7684,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-plugin",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -7706,7 +7706,7 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "tauri-plugin-fs",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "url",
  "urlpattern",
@@ -7729,7 +7729,7 @@ dependencies = [
  "swift-rs",
  "tauri",
  "tauri-plugin",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "time",
 ]
 
@@ -7749,7 +7749,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-plugin",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "url",
  "windows 0.62.2",
  "zbus",
@@ -7766,7 +7766,7 @@ dependencies = [
  "serde",
  "strum",
  "tauri",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -7797,7 +7797,7 @@ dependencies = [
  "shared_child",
  "tauri",
  "tauri-plugin",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "windows-sys 0.60.2",
 ]
@@ -7812,7 +7812,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-plugin-deep-link",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
@@ -7845,7 +7845,7 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "tempfile",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "time",
  "tokio",
  "url",
@@ -7865,7 +7865,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-plugin",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -7886,7 +7886,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tauri-utils",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "url",
  "webkit2gtk",
  "webview2-com",
@@ -7947,7 +7947,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "swift-rs",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "toml",
  "url",
  "urlpattern",
@@ -8028,11 +8028,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.23"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9db61b622b9f55b89547fe01fd3aa62b9a706d134861ddb1756ee1ddab6749e2"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
- "thiserror-impl 2.0.23",
+ "thiserror-impl 2.0.24",
 ]
 
 [[package]]
@@ -8048,9 +8048,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.23"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "647b465dac7ed29b9fc76840e98499e8923b0a8f4c559590c8a5aead4a78422b"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8431,7 +8431,7 @@ dependencies = [
  "objc2-foundation",
  "png",
  "serde",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "windows-sys 0.61.2",
 ]
 
@@ -8474,7 +8474,7 @@ dependencies = [
  "log",
  "rand 0.9.5",
  "sha1 0.10.7",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -8492,7 +8492,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "sha1 0.11.0",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -8676,7 +8676,7 @@ dependencies = [
  "serde",
  "syn 2.0.119",
  "target-lexicon 0.13.6",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "toml",
  "uniffi_meta",
 ]
@@ -9183,7 +9183,7 @@ version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb"
 dependencies = [
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]
@@ -9829,7 +9829,7 @@ dependencies = [
  "sha2 0.11.3",
  "soup3",
  "tao-macros",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "url",
  "webkit2gtk",
  "webkit2gtk-sys",
@@ -9892,7 +9892,7 @@ dependencies = [
  "oid-registry",
  "ring",
  "rusticata-macros",
- "thiserror 2.0.23",
+ "thiserror 2.0.24",
  "time",
 ]
 

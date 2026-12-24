@@ -32,7 +32,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.10.12"
+version = "0.10.13"
 authors = ["AirSodaz"]
 edition = "2024"
 license = "MIT"
@@ -98,7 +98,7 @@ hex = "0.4"
 hkdf = "0.13"
 hmac = "0.13"
 infer = "0.22"
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 log = "0.4.22"
 minisign-verify = "0.3"
 notify = "9.0"
