@@ -87,8 +87,11 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Save
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.Zap
+import com.sona.android.app.feature.settings.localmodels.resolveDownloadErrorText
 import com.sona.android.app.ui.component.SonaIcons
 import com.sona.android.application.speaker.SpeakerModelKind
+import com.sona.android.application.speaker.SpeakerScenario
+import com.sona.android.application.speaker.effectiveSpeakerEmbeddingModelId
 
 @Composable
 internal fun OnlineModelsSettingsPane(
@@ -222,10 +225,22 @@ internal fun OnlineModelsSettingsPane(
                     val embOptions = remember(recognitionState.speakerCatalogModels) {
                         recognitionState.speakerCatalogModels.filter { it.kind == SpeakerModelKind.EMBEDDING }
                     }
-                    val selectedEmbId = recognitionState.speakerConfig.batchEmbeddingModelId
+                    val selectedEmbId = remember(
+                        recognitionState.speakerConfig,
+                        recognitionState.installedSpeakerModels,
+                    ) {
+                        effectiveSpeakerEmbeddingModelId(
+                            config = recognitionState.speakerConfig,
+                            scenario = SpeakerScenario.BATCH,
+                            installedModels = recognitionState.installedSpeakerModels,
+                        )
+                    }
                     val embLabel = selectedEmbId.takeIf { it.isNotEmpty() }?.let { id ->
                         embOptions.firstOrNull { it.id == id }?.name ?: installedById[id]?.name ?: id
                     } ?: stringResource(R.string.speaker_model_none_selected)
+                    val embFailures = remember(embOptions, recognitionState.downloadManager.failedByModelId) {
+                        embOptions.mapNotNull { recognitionState.downloadManager.failedByModelId[it.id] }
+                    }
                     Column {
                         SettingsCategoryHeader(title = stringResource(R.string.speaker_cloud_voiceprint_header))
                         InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
@@ -234,6 +249,28 @@ internal fun OnlineModelsSettingsPane(
                                 trailingValue = embLabel,
                                 onClick = { embPickerOpen = true },
                             )
+                            embFailures.forEach { failure ->
+                                TwoLineItemDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "${failure.displayName}: ${resolveDownloadErrorText(failure)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (failure.canRetry) {
+                                        TextButton(onClick = { onDownloadSpeakerModel(failure.modelId) }) {
+                                            Text(stringResource(R.string.action_retry))
+                                        }
+                                    }
+                                }
+                            }
                             TwoLineItemDivider()
                             SingleLineSettingRow(
                                 headline = stringResource(R.string.speaker_profiles_heading),

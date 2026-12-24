@@ -566,11 +566,6 @@ class VocabularySettingsViewModel(
     fun deleteSpeakerSample(profileId: String, sampleId: String) {
         val port = speakerProfiles ?: return
         mutate {
-            try {
-                port.deleteSampleFile(profileId, sampleId)
-            } catch (error: CancellationException) {
-                throw error
-            }
             port.update { current ->
                 current.map { profile ->
                     if (profile.id == profileId) {
@@ -579,6 +574,13 @@ class VocabularySettingsViewModel(
                         profile
                     }
                 }
+            }
+            try {
+                port.deleteSampleFile(profileId, sampleId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // DB record is already removed; avoid surfacing a false failure that leaves state out of sync.
             }
         }
     }

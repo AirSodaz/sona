@@ -713,8 +713,10 @@ class LibraryViewModel(
                                 profile
                             }
                         }
-                    } else {
+                    } else if (existingProfileId.isNullOrBlank()) {
                         currentProfiles + targetProfile.copy(samples = listOf(sample))
+                    } else {
+                        throw IllegalStateException("Speaker profile no longer exists")
                     }
                 }
                 enrolledProfileId = null

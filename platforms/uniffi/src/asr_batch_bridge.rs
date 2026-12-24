@@ -236,24 +236,30 @@ pub(crate) fn build_local_batch_plan(
 pub(crate) async fn transcribe_local_asr_batch(
     request: FfiLocalAsrBatchRequest,
 ) -> SonaCoreBindingResult<FfiLocalAsrBatchResult> {
-    let speaker_config = request.speaker_processing.clone().and_then(|sp| {
-        let cfg = crate::speaker_bridge::load_speaker_processing_config(
-            sp.speaker_segmentation_model_path,
-            sp.speaker_embedding_model_path,
-            sp.sensitivity,
-            sp.app_data_dir,
-            sp.project_id,
-        )?;
-        let has_seg = cfg
-            .speaker_segmentation_model_path
-            .as_deref()
-            .is_some_and(|p| !p.trim().is_empty());
-        let has_emb = cfg
-            .speaker_embedding_model_path
-            .as_deref()
-            .is_some_and(|p| !p.trim().is_empty());
-        (has_seg && has_emb).then_some(cfg)
-    });
+    let speaker_config = match request.speaker_processing.clone() {
+        Some(sp) => tokio::task::spawn_blocking(move || {
+            let cfg = crate::speaker_bridge::load_speaker_processing_config(
+                sp.speaker_segmentation_model_path,
+                sp.speaker_embedding_model_path,
+                sp.sensitivity,
+                sp.app_data_dir,
+                sp.project_id,
+            )?;
+            let has_seg = cfg
+                .speaker_segmentation_model_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+            let has_emb = cfg
+                .speaker_embedding_model_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+            (has_seg && has_emb).then_some(cfg)
+        })
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
     let mut plan = build_local_batch_plan(request)?;
     plan.speaker_processing = speaker_config;
     let (segments, speaker_warning) = sona_sherpa_onnx::batch::LocalBatchAsrAdapter::new(
@@ -418,15 +424,21 @@ pub(crate) async fn transcribe_online_asr_batch_with_config(
     request: FfiOnlineAsrDynamicBatchRequest,
 ) -> SonaCoreBindingResult<FfiOnlineAsrBatchResult> {
     let audio_path = request.audio_path.trim().to_string();
-    let speaker_config = request.speaker_processing.clone().and_then(|sp| {
-        crate::speaker_bridge::load_speaker_processing_config(
-            sp.speaker_segmentation_model_path,
-            sp.speaker_embedding_model_path,
-            sp.sensitivity,
-            sp.app_data_dir,
-            sp.project_id,
-        )
-    });
+    let speaker_config = match request.speaker_processing.clone() {
+        Some(sp) => tokio::task::spawn_blocking(move || {
+            crate::speaker_bridge::load_speaker_processing_config(
+                sp.speaker_segmentation_model_path,
+                sp.speaker_embedding_model_path,
+                sp.sensitivity,
+                sp.app_data_dir,
+                sp.project_id,
+            )
+        })
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
     let core_request = build_dynamic_core_request(&request)?;
     let mut output = sona_online_asr::OnlineAsrAdapter
         .transcribe_batch(core_request)

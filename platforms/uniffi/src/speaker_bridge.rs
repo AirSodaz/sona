@@ -18,7 +18,6 @@ use sona_core::transcription::speaker_review::build_speaker_review_snapshot;
 use sona_runtime_fs::SystemClock;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 
 impl From<SpeakerProfileSample> for FfiSpeakerProfileSampleV1 {
     fn from(value: SpeakerProfileSample) -> Self {
@@ -111,11 +110,7 @@ fn load_full_speaker_profiles(
 ) -> SonaCoreBindingResult<Vec<SpeakerProfile>> {
     let context = context.resolve().map_err(repository)?;
     let store = sona_sqlite::SqliteConfigStore::new(context.sqlite().database());
-    let records = store
-        .load_state()
-        .map_err(repository)?
-        .map(|s| s.library.speaker_profiles)
-        .unwrap_or_default();
+    let records = store.load_speaker_profiles().map_err(repository)?;
     Ok(records
         .into_iter()
         .map(|p| SpeakerProfile {
@@ -204,11 +199,7 @@ fn list_speaker_profiles_v1_sync(
 ) -> SonaCoreBindingResult<Vec<FfiSpeakerProfileV1>> {
     let context = context.resolve().map_err(repository)?;
     let store = sona_sqlite::SqliteConfigStore::new(context.sqlite().database());
-    let records = store
-        .load_state()
-        .map_err(repository)?
-        .map(|s| s.library.speaker_profiles)
-        .unwrap_or_default();
+    let records = store.load_speaker_profiles().map_err(repository)?;
     Ok(records
         .into_iter()
         .map(|p| FfiSpeakerProfileV1 {
@@ -316,32 +307,14 @@ fn save_speaker_profiles_v1_sync(
         })
         .collect();
 
-    let previous_ids: HashSet<String> =
-        if let Some(mut state) = store.load_state().map_err(repository)? {
-            let previous_ids: HashSet<String> = state
-                .library
-                .speaker_profiles
-                .iter()
-                .map(|p| p.id.clone())
-                .collect();
-            state.library.speaker_profiles = stored_records;
-            state.updated_at = sona_core::ports::time::ClockPort::now_ms(&SystemClock)
-                .map_err(repository)?
-                .min(i64::MAX as u64) as i64;
-            store.replace_state(state).map_err(repository)?;
-            previous_ids
-        } else {
-            let payload = serde_json::to_value(&next_records).map_err(invalid)?;
-            let adapter = context.sqlite().app_config_adapter(Arc::new(SystemClock));
-            adapter
-                .save_config(&serde_json::json!({
-                    "sona-config": {
-                        "speakerProfiles": payload
-                    }
-                }))
-                .map_err(repository)?;
-            HashSet::new()
-        };
+    let now_ms = sona_core::ports::time::ClockPort::now_ms(&SystemClock)
+        .map_err(repository)?
+        .min(i64::MAX as u64) as i64;
+    let previous_ids: HashSet<String> = store
+        .replace_speaker_profiles(&stored_records, now_ms)
+        .map_err(repository)?
+        .into_iter()
+        .collect();
 
     let removed_candidates: Vec<String> = previous_ids
         .difference(&next_ids)
@@ -350,16 +323,11 @@ fn save_speaker_profiles_v1_sync(
     if !removed_candidates.is_empty() {
         // Re-check persisted ids so a concurrent writer's newly created profile dir is not deleted.
         let current_ids: HashSet<String> = store
-            .load_state()
+            .load_speaker_profiles()
             .map_err(repository)?
-            .map(|s| {
-                s.library
-                    .speaker_profiles
-                    .into_iter()
-                    .map(|p| p.id)
-                    .collect()
-            })
-            .unwrap_or_default();
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
         for removed_id in removed_candidates {
             if !current_ids.contains(&removed_id) {
                 remove_dir_if_exists(&root.join(removed_id));
@@ -509,11 +477,7 @@ fn profiles(
 ) -> SonaCoreBindingResult<Vec<SpeakerProfile>> {
     let context = context.resolve().map_err(repository)?;
     let store = sona_sqlite::SqliteConfigStore::new(context.sqlite().database());
-    let records = store
-        .load_state()
-        .map_err(repository)?
-        .map(|s| s.library.speaker_profiles)
-        .unwrap_or_default();
+    let records = store.load_speaker_profiles().map_err(repository)?;
     Ok(records
         .into_iter()
         .map(|p| SpeakerProfile {
@@ -720,7 +684,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_string_lossy().to_string();
         let ctx = ContextSource::from(path.clone()).resolve().unwrap();
-        let adapter = ctx.sqlite().app_config_adapter(Arc::new(SystemClock));
+        let adapter = ctx
+            .sqlite()
+            .app_config_adapter(std::sync::Arc::new(SystemClock));
         adapter
             .set_setting(
                 "speakerDiarizationSensitivity",
@@ -905,8 +871,51 @@ mod tests {
         .unwrap();
         assert!(!sample_file.exists());
 
-        // Delete profile cleans directory
-        rt.block_on(save_speaker_profiles_v1(path, vec![])).unwrap();
+        // Delete profile cleans directory even before app_config is seeded.
+        rt.block_on(save_speaker_profiles_v1(path.clone(), vec![]))
+            .unwrap();
         assert!(!sample_dir.exists());
+
+        // Verify unrelated library/config domains are untouched by save_speaker_profiles_v1.
+        let summary_template = sona_core::config::SummaryTemplateRecord {
+            id: "tpl-1".into(),
+            name: "Standup".into(),
+            instructions: "Bullet points".into(),
+        };
+        adapter
+            .save_config(&serde_json::json!({
+                "sona-config": {
+                    "speakerDiarizationSensitivity": "strict",
+                    "summaryCustomTemplates": [summary_template]
+                }
+            }))
+            .unwrap();
+
+        rt.block_on(save_speaker_profiles_v1(
+            path.clone(),
+            vec![FfiSpeakerProfileV1 {
+                id: "p2".into(),
+                name: "Bob".into(),
+                enabled: true,
+                scope: "global".into(),
+                project_ids: vec![],
+                samples: vec![],
+            }],
+        ))
+        .unwrap();
+        let after = sona_sqlite::SqliteConfigStore::new(ctx.sqlite().database())
+            .load_state()
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.library.summary_templates, vec![summary_template]);
+        assert_eq!(after.library.speaker_profiles.len(), 1);
+        assert_eq!(after.library.speaker_profiles[0].id, "p2");
+        assert_eq!(
+            adapter
+                .get_setting("speakerDiarizationSensitivity")
+                .unwrap()
+                .unwrap(),
+            "strict"
+        );
     }
 }

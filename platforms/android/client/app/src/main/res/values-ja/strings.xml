@@ -1122,6 +1122,8 @@
     <string name="action_pause">一時停止</string>
     <string name="action_resume">再開</string>
     <string name="retranscribe_local_speaker_models_missing">ローカル話者分離を有効にするには、分割モデルと声紋モデルをダウンロードしてください。</string>
+    <string name="retranscribe_local_speaker_status_unavailable">現在、ローカル話者モデルの状態を確認できません。</string>
+    <string name="speaker_enroll_failed">声紋サンプルの保存に失敗しました。もう一度お試しください。</string>
     <string name="speaker_batch_enable_label">バッチ・インポートで有効化</string>
     <string name="speaker_cloud_voiceprint_header">ローカル声紋照合</string>
     <string name="speaker_embedding_model_label">話者声紋モデル</string>

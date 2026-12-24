@@ -238,6 +238,36 @@ interface SpeakerProfilePort {
     )
 }
 
+fun effectiveSpeakerEmbeddingModelId(
+    config: LocalSpeakerConfig,
+    scenario: SpeakerScenario,
+    installedModels: List<InstalledSpeakerModel>,
+): String {
+    val explicit = config.embeddingModelId(scenario).trim()
+    if (explicit.isNotEmpty()) return explicit
+    return if (installedModels.any { it.id == DEFAULT_SPEAKER_EMBEDDING_MODEL_ID && it.kind == SpeakerModelKind.EMBEDDING }) {
+        DEFAULT_SPEAKER_EMBEDDING_MODEL_ID
+    } else {
+        ""
+    }
+}
+
+fun effectiveSpeakerSegmentationModelId(
+    config: LocalSpeakerConfig,
+    scenario: SpeakerScenario,
+    installedModels: List<InstalledSpeakerModel>,
+): String {
+    val explicit = config.segmentationModelId(scenario).trim()
+    if (explicit.isNotEmpty()) return explicit
+    return if (scenario == SpeakerScenario.BATCH &&
+        installedModels.any { it.id == DEFAULT_SPEAKER_SEGMENTATION_MODEL_ID && it.kind == SpeakerModelKind.SEGMENTATION }
+    ) {
+        DEFAULT_SPEAKER_SEGMENTATION_MODEL_ID
+    } else {
+        ""
+    }
+}
+
 fun resolveLocalBatchSpeakerRequest(
     config: LocalSpeakerConfig,
     installedModels: List<InstalledSpeakerModel>,
@@ -246,8 +276,10 @@ fun resolveLocalBatchSpeakerRequest(
 ): SpeakerProcessingRequest? {
     val shouldRun = overrideEnabled ?: config.batchEnabled
     if (!shouldRun) return null
-    val segId = config.batchSegmentationModelId.trim().ifEmpty { DEFAULT_SPEAKER_SEGMENTATION_MODEL_ID }
-    val embId = config.batchEmbeddingModelId.trim().ifEmpty { DEFAULT_SPEAKER_EMBEDDING_MODEL_ID }
+    val segId = effectiveSpeakerSegmentationModelId(config, SpeakerScenario.BATCH, installedModels)
+        .ifEmpty { return null }
+    val embId = effectiveSpeakerEmbeddingModelId(config, SpeakerScenario.BATCH, installedModels)
+        .ifEmpty { return null }
     val seg = installedModels.firstOrNull { it.id == segId && it.kind == SpeakerModelKind.SEGMENTATION }
         ?: return null
     val emb = installedModels.firstOrNull { it.id == embId && it.kind == SpeakerModelKind.EMBEDDING }
@@ -265,7 +297,8 @@ fun resolveCloudVoiceprintSpeakerRequest(
     installedModels: List<InstalledSpeakerModel>,
     projectId: String?,
 ): SpeakerProcessingRequest? {
-    val embId = config.batchEmbeddingModelId.trim().ifEmpty { DEFAULT_SPEAKER_EMBEDDING_MODEL_ID }
+    val embId = effectiveSpeakerEmbeddingModelId(config, SpeakerScenario.BATCH, installedModels)
+        .ifEmpty { return null }
     val emb = installedModels.firstOrNull { it.id == embId && it.kind == SpeakerModelKind.EMBEDDING }
         ?: return null
     return SpeakerProcessingRequest(
@@ -282,12 +315,14 @@ fun resolveLiveSpeakerRequest(
     projectId: String?,
 ): SpeakerProcessingRequest? {
     if (!config.liveEnabled) return null
-    val embId = config.liveEmbeddingModelId.trim().ifEmpty { DEFAULT_SPEAKER_EMBEDDING_MODEL_ID }
+    val embId = effectiveSpeakerEmbeddingModelId(config, SpeakerScenario.LIVE, installedModels)
+        .ifEmpty { return null }
     val emb = installedModels.firstOrNull { it.id == embId && it.kind == SpeakerModelKind.EMBEDDING }
         ?: return null
+    val segId = effectiveSpeakerSegmentationModelId(config, SpeakerScenario.LIVE, installedModels)
     return SpeakerProcessingRequest(
-        segmentationModelPath = config.liveSegmentationModelId.trim().takeIf { it.isNotEmpty() }
-            ?.let { segId -> installedModels.firstOrNull { it.id == segId && it.kind == SpeakerModelKind.SEGMENTATION }?.installPath },
+        segmentationModelPath = segId.takeIf { it.isNotEmpty() }
+            ?.let { id -> installedModels.firstOrNull { it.id == id && it.kind == SpeakerModelKind.SEGMENTATION }?.installPath },
         embeddingModelPath = emb.installPath,
         sensitivity = config.sensitivity,
         projectId = projectId,

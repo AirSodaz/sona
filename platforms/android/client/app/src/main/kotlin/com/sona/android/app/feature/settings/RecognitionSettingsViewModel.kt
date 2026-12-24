@@ -127,7 +127,12 @@ class RecognitionSettingsViewModel(
                         downloadProgress = managerState.activeTask?.progress,
                     )
                 }
-                if (previousActiveId != null && currentActiveId == null && speakerModelStorage != null) {
+                if (previousActiveId != null &&
+                    previousActiveId != currentActiveId &&
+                    speakerModelStorage != null &&
+                    (mutableUiState.value.speakerCatalogModels.isEmpty() ||
+                        mutableUiState.value.speakerCatalogModels.any { it.id == previousActiveId })
+                ) {
                     refreshInstalledSpeakerModels()
                 }
                 previousActiveId = currentActiveId
@@ -309,7 +314,7 @@ class RecognitionSettingsViewModel(
         val port = speakerSettings ?: return
         mutableUiState.update { it.copy(operationError = false) }
         viewModelScope.launch {
-            runCatching {
+            try {
                 port.update { current ->
                     var next = current.withEnabled(scenario, enabled)
                     if (enabled) {
@@ -326,7 +331,9 @@ class RecognitionSettingsViewModel(
                     }
                     next
                 }
-            }.onFailure {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
                 mutableUiState.update { it.copy(operationError = true) }
             }
         }
@@ -336,14 +343,16 @@ class RecognitionSettingsViewModel(
         val port = speakerSettings ?: return
         mutableUiState.update { it.copy(operationError = false) }
         viewModelScope.launch {
-            runCatching {
+            try {
                 port.update { current ->
                     when (kind) {
                         SpeakerModelKind.SEGMENTATION -> current.withSegmentationModelId(scenario, modelId)
                         SpeakerModelKind.EMBEDDING -> current.withEmbeddingModelId(scenario, modelId)
                     }
                 }
-            }.onFailure {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
                 mutableUiState.update { it.copy(operationError = true) }
             }
         }
@@ -353,9 +362,11 @@ class RecognitionSettingsViewModel(
         val port = speakerSettings ?: return
         mutableUiState.update { it.copy(operationError = false) }
         viewModelScope.launch {
-            runCatching {
+            try {
                 port.update { it.copy(sensitivity = sensitivity) }
-            }.onFailure {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
                 mutableUiState.update { it.copy(operationError = true) }
             }
         }
@@ -390,11 +401,32 @@ class RecognitionSettingsViewModel(
 
     fun deleteSpeakerModel(modelId: String) {
         val storage = speakerModelStorage ?: return
-        mutableUiState.update { it.copy(operationError = false) }
+        if (modelId in mutableUiState.value.deletingModelIds || modelId in mutableUiState.value.validatingModelIds) {
+            return
+        }
+        mutableUiState.update {
+            it.copy(
+                deletingModelIds = it.deletingModelIds + modelId,
+                operationError = false,
+            )
+        }
         viewModelScope.launch {
-            runCatching {
+            try {
                 storage.deleteModel(modelId)
-                refreshInstalledSpeakerModels()
+                val installed = try {
+                    storage.listInstalledModels()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    mutableUiState.value.installedSpeakerModels.filterNot { it.id == modelId }
+                }
+                coordinator.reconcileInstalledModels(installed.mapTo(mutableSetOf()) { it.id })
+                mutableUiState.update {
+                    it.copy(
+                        installedSpeakerModels = installed,
+                        validationByModelId = it.validationByModelId - modelId,
+                    )
+                }
                 speakerSettings?.update { current ->
                     var next = current
                     if (next.liveSegmentationModelId == modelId) next = next.copy(liveSegmentationModelId = "")
@@ -403,8 +435,12 @@ class RecognitionSettingsViewModel(
                     if (next.batchEmbeddingModelId == modelId) next = next.copy(batchEmbeddingModelId = "")
                     next
                 }
-            }.onFailure {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
                 mutableUiState.update { it.copy(operationError = true) }
+            } finally {
+                mutableUiState.update { it.copy(deletingModelIds = it.deletingModelIds - modelId) }
             }
         }
     }
@@ -412,7 +448,13 @@ class RecognitionSettingsViewModel(
     fun refreshInstalledSpeakerModels() {
         val storage = speakerModelStorage ?: return
         viewModelScope.launch {
-            val installed = runCatching { storage.listInstalledModels() }.getOrDefault(emptyList())
+            val installed = try {
+                storage.listInstalledModels()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return@launch
+            }
             coordinator.reconcileInstalledModels(installed.mapTo(mutableSetOf()) { it.id })
             mutableUiState.update { it.copy(installedSpeakerModels = installed) }
         }

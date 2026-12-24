@@ -1122,6 +1122,8 @@
     <string name="action_pause">暂停</string>
     <string name="action_resume">继续</string>
     <string name="retranscribe_local_speaker_models_missing">请先下载说话人分割与声纹提取模型以启用本地分离。</string>
+    <string name="retranscribe_local_speaker_status_unavailable">暂时无法检查本地说话人模型状态。</string>
+    <string name="speaker_enroll_failed">保存声纹样本失败，请重试。</string>
     <string name="speaker_batch_enable_label">在批量与导入转写中启用</string>
     <string name="speaker_cloud_voiceprint_header">本地声纹匹配</string>
     <string name="speaker_embedding_model_label">声纹提取模型</string>

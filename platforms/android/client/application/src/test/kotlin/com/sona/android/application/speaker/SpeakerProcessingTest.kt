@@ -83,5 +83,22 @@ class SpeakerProcessingTest {
         assertNotNull(defaultCloud)
         assertEquals("/models/emb.onnx", defaultCloud!!.embeddingModelPath)
         assertNull(resolveCloudVoiceprintSpeakerRequest(LocalSpeakerConfig(), emptyList(), projectId = null))
+
+        assertEquals(
+            DEFAULT_SPEAKER_EMBEDDING_MODEL_ID,
+            effectiveSpeakerEmbeddingModelId(LocalSpeakerConfig(), SpeakerScenario.BATCH, listOf(embModel)),
+        )
+        assertEquals(
+            "",
+            effectiveSpeakerEmbeddingModelId(LocalSpeakerConfig(), SpeakerScenario.BATCH, emptyList()),
+        )
+        assertEquals(
+            DEFAULT_SPEAKER_SEGMENTATION_MODEL_ID,
+            effectiveSpeakerSegmentationModelId(LocalSpeakerConfig(), SpeakerScenario.BATCH, listOf(segModel)),
+        )
+        assertEquals(
+            "",
+            effectiveSpeakerSegmentationModelId(LocalSpeakerConfig(), SpeakerScenario.LIVE, listOf(segModel)),
+        )
     }
 }

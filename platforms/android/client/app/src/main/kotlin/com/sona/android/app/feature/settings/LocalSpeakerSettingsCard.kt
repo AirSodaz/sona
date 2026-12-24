@@ -48,6 +48,7 @@ import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaIcons
 import com.sona.android.app.feature.settings.localmodels.ModelDownloadManagerState
 import com.sona.android.app.feature.settings.localmodels.formatLocalModelBytes
+import com.sona.android.app.feature.settings.localmodels.resolveDownloadErrorText
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
@@ -65,6 +66,8 @@ import com.sona.android.application.speaker.SpeakerDiarizationSensitivity
 import com.sona.android.application.speaker.SpeakerModelCatalogItem
 import com.sona.android.application.speaker.SpeakerModelKind
 import com.sona.android.application.speaker.SpeakerScenario
+import com.sona.android.application.speaker.effectiveSpeakerEmbeddingModelId
+import com.sona.android.application.speaker.effectiveSpeakerSegmentationModelId
 
 @Composable
 internal fun LocalSpeakerSettingsSection(
@@ -92,8 +95,12 @@ internal fun LocalSpeakerSettingsSection(
     val installedById = remember(installedModels) { installedModels.associateBy { it.id } }
     val catalogById = remember(catalogModels) { catalogModels.associateBy { it.id } }
     val scenarioEnabled = config.isEnabled(scenario)
-    val selectedEmbeddingId = config.embeddingModelId(scenario)
-    val selectedSegmentationId = config.segmentationModelId(scenario)
+    val selectedEmbeddingId = remember(config, scenario, installedModels) {
+        effectiveSpeakerEmbeddingModelId(config, scenario, installedModels)
+    }
+    val selectedSegmentationId = remember(config, scenario, installedModels) {
+        effectiveSpeakerSegmentationModelId(config, scenario, installedModels)
+    }
 
     val embeddingLabel = selectedEmbeddingId
         .takeIf { it.isNotEmpty() }
@@ -314,6 +321,7 @@ internal fun SpeakerModelPickerSheet(
                 val activeTask = downloadManager.activeTask?.takeIf { it.modelId == item.id }
                 val isQueued = downloadManager.isQueued(item.id)
                 val paused = downloadManager.pausedByModelId[item.id]
+                val failed = downloadManager.failedByModelId[item.id]
                 val isSelected = selectedModelId == item.id
 
                 Surface(
@@ -450,12 +458,19 @@ internal fun SpeakerModelPickerSheet(
                                     }
                                 }
                                 else -> {
-                                    OutlinedButton(onClick = { onDownloadModel(item.id) }) {
+                                    OutlinedButton(
+                                        onClick = { onDownloadModel(item.id) },
+                                        enabled = failed == null || failed.canRetry,
+                                    ) {
                                         Icon(Lucide.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             stringResource(
-                                                if (paused != null) R.string.action_resume else R.string.action_download,
+                                                when {
+                                                    failed != null && failed.canRetry -> R.string.action_retry
+                                                    paused != null -> R.string.action_resume
+                                                    else -> R.string.action_download
+                                                },
                                             ),
                                         )
                                     }
@@ -472,6 +487,23 @@ internal fun SpeakerModelPickerSheet(
                                 )
                             } else {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        } else if (failed != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Lucide.TriangleAlert,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = resolveDownloadErrorText(failed),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
                             }
                         }
                     }

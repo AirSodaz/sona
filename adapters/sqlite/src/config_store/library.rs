@@ -390,6 +390,22 @@ fn load_hotword_rules(
         .map_err(DatabaseError::QueryError)
 }
 
+pub(crate) fn load_speaker_profiles_in_tx(
+    tx: &Transaction<'_>,
+) -> Result<Vec<SpeakerProfileRecord>, DatabaseError> {
+    load_speaker_profiles(tx)
+}
+
+pub(crate) fn replace_speaker_profiles(
+    tx: &Transaction<'_>,
+    profiles: &[SpeakerProfileRecord],
+    updated_at: i64,
+) -> Result<(), DatabaseError> {
+    tx.execute("DELETE FROM speaker_profile_samples", [])?;
+    tx.execute("DELETE FROM speaker_profiles", [])?;
+    save_speaker_profiles(tx, profiles, updated_at)
+}
+
 fn load_speaker_profiles(tx: &Transaction<'_>) -> Result<Vec<SpeakerProfileRecord>, DatabaseError> {
     let mut statement = tx.prepare_cached(
         "SELECT id, name, enabled, scope, project_ids

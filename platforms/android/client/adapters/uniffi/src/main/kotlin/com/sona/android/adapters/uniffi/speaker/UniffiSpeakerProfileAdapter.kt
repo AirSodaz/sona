@@ -126,16 +126,20 @@ class UniffiSpeakerProfileAdapter internal constructor(
     override suspend fun update(
         transform: suspend (List<SpeakerProfileRecord>) -> List<SpeakerProfileRecord>,
     ): List<SpeakerProfileRecord> = withContext(ioDispatcher) {
+        var changed = false
         val updated = mutex.withLock {
             val current = bindings.list(appDataDir).map { it.toDomain() }
             val next = transform(current)
             if (next != current) {
                 bindings.save(appDataDir, next.map { it.toFfi() })
+                changed = true
             }
             mutableProfiles.value = next
             next
         }
-        onLocalChange()
+        if (changed) {
+            onLocalChange()
+        }
         updated
     }
 

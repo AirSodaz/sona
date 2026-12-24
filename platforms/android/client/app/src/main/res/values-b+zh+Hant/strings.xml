@@ -1122,6 +1122,8 @@
     <string name="action_pause">暫停</string>
     <string name="action_resume">繼續</string>
     <string name="retranscribe_local_speaker_models_missing">請先下載說話人分割與聲紋擷取模型以啟用本機分離。</string>
+    <string name="retranscribe_local_speaker_status_unavailable">暫時無法檢查本機說話人模型狀態。</string>
+    <string name="speaker_enroll_failed">儲存聲紋樣本失敗，請重試。</string>
     <string name="speaker_batch_enable_label">在批次與匯入轉寫中啟用</string>
     <string name="speaker_cloud_voiceprint_header">本機聲紋比對</string>
     <string name="speaker_embedding_model_label">聲紋擷取模型</string>

@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,7 +86,7 @@ internal fun SpeakerProfilesSection(
     var createOpen by remember { mutableStateOf(false) }
     var editingScopeProfile by remember { mutableStateOf<SpeakerProfileRecord?>(null) }
     var pendingDeleteProfile by remember { mutableStateOf<SpeakerProfileRecord?>(null) }
-    var pendingImportProfileId by remember { mutableStateOf<String?>(null) }
+    var pendingImportProfileId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
