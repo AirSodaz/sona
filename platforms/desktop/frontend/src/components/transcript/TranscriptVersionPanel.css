@@ -29,6 +29,7 @@
   gap: 8px;
   max-height: 62vh;
   overflow-y: auto;
+  overscroll-behavior-y: none;
 }
 
 .transcript-version-item {
@@ -86,6 +87,7 @@
   gap: 10px;
   max-height: 62vh;
   overflow-y: auto;
+  overscroll-behavior-y: none;
   padding-right: 4px;
 }
 

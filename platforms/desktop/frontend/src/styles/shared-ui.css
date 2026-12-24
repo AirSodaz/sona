@@ -84,6 +84,7 @@
 .shared-modal-body {
   padding: 0 var(--spacing-lg) var(--spacing-lg) var(--spacing-lg);
   overflow-y: auto;
+  overscroll-behavior-y: none;
   flex: 1;
 }
 

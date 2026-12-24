@@ -229,6 +229,7 @@
   width: 90%;
   max-height: 140px;
   overflow-y: auto;
+  overscroll-behavior-y: none;
   background: rgba(0, 0, 0, 0.78);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);

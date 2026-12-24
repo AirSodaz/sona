@@ -48,6 +48,7 @@
   gap: 12px;
   max-height: 62vh;
   overflow-y: auto;
+  overscroll-behavior-y: none;
   padding-right: 4px;
 }
 

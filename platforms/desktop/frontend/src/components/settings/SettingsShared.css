@@ -7,7 +7,6 @@
   flex-direction: column;
   gap: var(--spacing-xl, 32px);
   padding: 0 0 var(--spacing-xl, 32px) 0;
-  animation: fadeIn var(--transition-normal);
   max-width: 800px;
 }
 

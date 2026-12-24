@@ -54,6 +54,7 @@
   gap: var(--spacing-sm);
   max-height: min(680px, calc(100vh - 96px));
   overflow-y: auto;
+  overscroll-behavior-y: none;
 }
 
 .notification-center-panel-header {
@@ -411,7 +412,7 @@
   gap: 4px;
   max-height: 200px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: none;
 }
 
 .notification-center-subitem {
@@ -538,7 +539,7 @@
   display: block;
   max-height: 260px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: none;
   -webkit-mask-image: none;
   mask-image: none;
 }
@@ -663,7 +664,7 @@
   display: block;
   max-height: 180px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: none;
   -webkit-mask-image: none;
   mask-image: none;
 }

@@ -32,6 +32,7 @@
   flex-direction: column;
   background: var(--color-bg-secondary);
   overflow-y: auto;
+  overscroll-behavior-y: none;
   border-right: none;
 }
 
@@ -237,7 +238,7 @@
   border-top-left-radius: var(--radius-lg);
   overflow-y: auto;
   overflow-x: hidden;
-  overscroll-behavior-y: contain;
+  overscroll-behavior-y: none;
   padding: 32px 48px;
   box-sizing: border-box;
   outline: none;

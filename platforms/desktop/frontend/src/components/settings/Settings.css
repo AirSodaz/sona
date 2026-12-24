@@ -79,7 +79,7 @@
   overflow-y: auto;
   overflow-x: hidden;
   padding: 2px var(--spacing-md) var(--spacing-md);
-  overscroll-behavior: contain;
+  overscroll-behavior-y: none;
 }
 
 .settings-sidebar-group-header {
@@ -204,6 +204,7 @@
 .settings-content-scroll {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior-y: none;
   padding: 0 var(--spacing-xl) var(--spacing-lg);
 }
 
@@ -319,8 +320,8 @@
     flex-wrap: nowrap;
     overflow-x: auto;
     overflow-y: hidden;
+    overscroll-behavior-x: none;
     padding: 0 var(--spacing-md) 4px;
-    -webkit-overflow-scrolling: touch;
   }
 
   .settings-tab-btn {

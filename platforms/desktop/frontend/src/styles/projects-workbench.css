@@ -101,6 +101,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-y: none;
   padding: 4px 10px 12px;
 }
 
@@ -900,6 +901,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-y: none;
   padding: var(--spacing-lg);
 }
 
@@ -1171,6 +1173,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: none;
 }
 
 @media (max-width: 899px) {

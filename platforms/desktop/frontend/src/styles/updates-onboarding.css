@@ -206,6 +206,7 @@
 .welcome-content-inner {
   flex: 1 1 auto;
   overflow-y: auto;
+  overscroll-behavior-y: none;
   padding: var(--spacing-2xl) var(--spacing-2xl) var(--spacing-lg);
   display: flex;
   flex-direction: column;

@@ -68,7 +68,7 @@
   min-height: 0;
   overflow-y: auto;
   max-height: 12rem;
-  overscroll-behavior: contain;
+  overscroll-behavior-y: none;
 }
 
 .translation-language-options > .translation-language-caption {

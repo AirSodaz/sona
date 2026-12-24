@@ -242,6 +242,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: none;
   display: flex;
   flex-direction: column;
   gap: 12px;

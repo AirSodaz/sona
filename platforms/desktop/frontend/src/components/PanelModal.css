@@ -165,6 +165,7 @@
 
 .panel-modal-content {
   overflow: auto;
+  overscroll-behavior: none;
   padding: 24px 32px 32px;
   display: flex;
   flex-direction: column;
