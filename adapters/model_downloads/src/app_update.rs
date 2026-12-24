@@ -337,6 +337,44 @@ pub async fn download_update_package_with_callbacks(
     on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
     on_verifying: Option<Box<dyn FnMut() + Send>>,
 ) -> Result<(), DownloadError> {
+    let expected_sig = expected_signature.to_string();
+    let pubkey = updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY).to_string();
+    download_update_package_with_verifier(
+        client,
+        asset_url,
+        target_file,
+        mirror_prefs,
+        cancel_notify,
+        on_progress,
+        on_verifying,
+        move |path| {
+            let path = path.to_path_buf();
+            let sig = expected_sig.clone();
+            let key = pubkey.clone();
+            async move {
+                let data = tokio::fs::read(&path).await.map_err(DownloadError::Io)?;
+                verify_update_signature(&data, &sig, &key)
+            }
+        },
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_update_package_with_verifier<V, Fut>(
+    client: &DownloadClient,
+    asset_url: &str,
+    target_file: &Path,
+    mirror_prefs: &MirrorPreferences,
+    cancel_notify: Arc<Notify>,
+    on_progress: Option<Box<dyn FnMut(u64, u64) + Send>>,
+    on_verifying: Option<Box<dyn FnMut() + Send>>,
+    verify: V,
+) -> Result<(), DownloadError>
+where
+    V: Fn(&Path) -> Fut,
+    Fut: std::future::Future<Output = Result<(), DownloadError>>,
+{
     let temp_path = temporary_download_path(target_file);
     if let Some(parent) = target_file.parent() {
         tokio::fs::create_dir_all(parent)
@@ -348,8 +386,6 @@ pub async fn download_update_package_with_callbacks(
     let source = detect_download_source(asset_url);
     let progress_holder = on_progress.map(|cb| Arc::new(std::sync::Mutex::new(cb)));
     let mut verifying_cb = on_verifying;
-    let expected_sig = expected_signature.to_string();
-    let pubkey = updater_pubkey.unwrap_or(DEFAULT_UPDATER_PUBKEY).to_string();
 
     let result = download_file_from_candidates(
         client,
@@ -370,15 +406,7 @@ pub async fn download_update_package_with_callbacks(
                 cb();
             }
         },
-        |path| {
-            let path = path.to_path_buf();
-            let sig = expected_sig.clone();
-            let key = pubkey.clone();
-            async move {
-                let data = tokio::fs::read(&path).await.map_err(DownloadError::Io)?;
-                verify_update_signature(&data, &sig, &key)
-            }
-        },
+        verify,
     )
     .await;
 

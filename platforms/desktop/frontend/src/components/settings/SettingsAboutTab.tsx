@@ -8,6 +8,7 @@ import { formatChannelBadgeLabel, getAppBuildInfo } from '../../utils/channel';
 import { logger } from '../../utils/logger';
 import {
   extractReleaseNotesSummary,
+  formatCheckTimestamp,
   formatDownloadBytes,
   formatReleaseDate,
   sanitizeReleaseNotes,
@@ -43,6 +44,7 @@ export function SettingsAboutTab(): JSX.Element {
     lastCheckedAt,
     lastApplyError,
     relaunchToUpdate,
+    isRelaunching,
     openReleaseNotesModal,
   } = useAppUpdater();
 
@@ -59,7 +61,7 @@ export function SettingsAboutTab(): JSX.Element {
   const fullReleaseNotes = sanitizeReleaseNotes(updateInfo?.body);
   const releaseSummary = extractReleaseNotesSummary(updateInfo?.body, 2, 160);
   const lastCheckedLabel = lastCheckedAt
-    ? formatReleaseDate(new Date(lastCheckedAt).toISOString(), i18n?.language)
+    ? formatCheckTimestamp(lastCheckedAt, i18n?.language)
     : null;
   const handleOpenHomepage = async () => {
     try {
@@ -276,7 +278,7 @@ export function SettingsAboutTab(): JSX.Element {
               </div>
             </div>
             <div className="about-update-action">
-              <Button tier="primary" size="sm" onClick={relaunchToUpdate}>
+              <Button tier="primary" size="sm" onClick={relaunchToUpdate} disabled={isRelaunching}>
                 {t('settings.update_btn_relaunch')}
               </Button>
             </div>

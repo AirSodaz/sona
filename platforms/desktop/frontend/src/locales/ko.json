@@ -2612,8 +2612,6 @@
     "update_view_release": "GitHub에서 릴리스 보기",
     "update_apply_failed_hint": "이전 설치 시도 실패: {{error}}",
     "update_whats_new_title": "v{{version}}(으)로 업데이트됨",
-    "update_whats_new_body": "Sona가 최신 버전으로 업데이트되었습니다.",
-    "update_whats_new_action": "릴리스 보기",
     "update_whats_new_dismiss": "확인",
     "update_release_notes_btn": "릴리스 노트",
     "update_release_notes_modal_title": "릴리스 노트 — v{{version}}",

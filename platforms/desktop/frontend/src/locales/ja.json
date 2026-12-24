@@ -2612,8 +2612,6 @@
     "update_view_release": "GitHub でリリースを表示",
     "update_apply_failed_hint": "前回のインストール試行に失敗しました: {{error}}",
     "update_whats_new_title": "v{{version}} に更新しました",
-    "update_whats_new_body": "Sona は最新バージョンに更新されました。",
-    "update_whats_new_action": "リリースを表示",
     "update_whats_new_dismiss": "閉じる",
     "update_release_notes_btn": "リリースノート",
     "update_release_notes_modal_title": "リリースノート — v{{version}}",

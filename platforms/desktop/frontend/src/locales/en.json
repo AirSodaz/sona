@@ -2612,8 +2612,6 @@
     "update_view_release": "View release on GitHub",
     "update_apply_failed_hint": "Previous install attempt failed: {{error}}",
     "update_whats_new_title": "Updated to v{{version}}",
-    "update_whats_new_body": "Sona has been updated to the latest version.",
-    "update_whats_new_action": "View Release",
     "update_whats_new_dismiss": "Got it",
     "update_release_notes_btn": "Release notes",
     "update_release_notes_modal_title": "Release notes — v{{version}}",

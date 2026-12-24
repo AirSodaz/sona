@@ -562,15 +562,13 @@ describe('NotificationCenter task center', () => {
     screen.getByRole('button', { name: 'Install Update' });
   });
 
-  it('opens ReleaseNotesModal from the update card and never renders a duplicate whats-new entry', () => {
+  it('opens ReleaseNotesModal from the update card', () => {
     useAppUpdaterStore.setState({
       status: 'available',
       updateInfo: makeUpdate('1.2.4', {
         body: '### Features\n\n- **desktop:** new viewer',
       }) as any,
       notificationVisible: true,
-      whatsNew: { version: '1.2.3', body: 'Old notes', date: null },
-      whatsNewVisible: true,
       releaseNotesModal: null,
     });
 

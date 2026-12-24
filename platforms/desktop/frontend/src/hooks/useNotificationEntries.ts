@@ -138,6 +138,7 @@ export function useNotificationEntries({
     cancelDownload: cancelUpdateDownload,
     dismissNotification: dismissUpdateNotification,
     relaunchToUpdate,
+    isRelaunching: updateIsRelaunching,
     openReleaseNotesModal,
   } = useAppUpdater();
 
@@ -321,6 +322,7 @@ export function useNotificationEntries({
         downloadedBytes: updateDownloadedBytes,
         totalBytes: updateTotalBytes,
         isVerifying: updateIsVerifying,
+        isRelaunching: updateIsRelaunching,
         lastApplyError: updateLastApplyError,
       }
     );
@@ -401,6 +403,7 @@ export function useNotificationEntries({
     updateDownloadedBytes,
     updateInfo,
     updateIsVerifying,
+    updateIsRelaunching,
     updateLastApplyError,
     updateProgress,
     updateStatus,

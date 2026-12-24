@@ -85,12 +85,6 @@
   }
 }
 
-.update-progress-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: var(--spacing-xs);
-}
-
 .animate-spin {
   animation: spin 1s linear infinite;
   transform-origin: center;

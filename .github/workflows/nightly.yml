@@ -127,8 +127,9 @@ jobs:
         env:
           LAST_SHA: ${{ needs.check-commits.outputs.last_sha }}
         run: |
-          touch changelog.md
-          if [ -n "$LAST_SHA" ] && git cat-file -e "$LAST_SHA" 2>/dev/null; then
+          : > changelog.md
+          FALLBACK_NOTE=""
+          if [ -n "$LAST_SHA" ] && git cat-file -e "${LAST_SHA}^{commit}" 2>/dev/null; then
             node scripts/changelog.js range \
               --from "$LAST_SHA" \
               --to "${{ github.sha }}" \
@@ -136,7 +137,7 @@ jobs:
               --max-length 8192 \
               --output changelog.md
           else
-            echo "(first nightly build, or previous nightly commit no longer reachable)" > changelog.md
+            FALLBACK_NOTE="(first nightly build, or previous nightly commit no longer reachable)"
           fi
 
           {
@@ -149,6 +150,10 @@ jobs:
               echo "## Changes since last nightly"
               echo ""
               cat changelog.md
+              echo ""
+            elif [ -n "$FALLBACK_NOTE" ]; then
+              echo ""
+              echo "$FALLBACK_NOTE"
               echo ""
             fi
           } > nightly_release_body.md

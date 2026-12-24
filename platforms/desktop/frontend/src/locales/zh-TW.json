@@ -2612,8 +2612,6 @@
     "update_view_release": "在 GitHub 檢視此版本",
     "update_apply_failed_hint": "上次結束安裝失敗：{{error}}",
     "update_whats_new_title": "已更新至 v{{version}}",
-    "update_whats_new_body": "Sona 已更新到最新版本。",
-    "update_whats_new_action": "檢視版本詳情",
     "update_whats_new_dismiss": "知道了",
     "update_release_notes_btn": "更新日誌",
     "update_release_notes_modal_title": "更新日誌 — v{{version}}",

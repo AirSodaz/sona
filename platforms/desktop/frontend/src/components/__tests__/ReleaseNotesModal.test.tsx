@@ -49,8 +49,8 @@ describe('ReleaseNotesModal', () => {
     openUrlMock.mockResolvedValue(undefined);
     useAppUpdaterStore.setState({
       status: 'idle',
+      isRelaunching: false,
       releaseNotesModal: null,
-      whatsNewVisible: false,
       installUpdate: installUpdateMock,
       relaunchToUpdate: relaunchToUpdateMock,
     });
@@ -74,7 +74,6 @@ describe('ReleaseNotesModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
 
     expect(useAppUpdaterStore.getState().releaseNotesModal).toBeNull();
-    expect(useAppUpdaterStore.getState().whatsNewVisible).toBe(false);
     expect(window.localStorage.getItem('sona_updater_whats_new_dismissed')).toBe('0.10.13');
   });
 

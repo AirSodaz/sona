@@ -46,8 +46,8 @@ export function parseConventionalCommit(subject, body = '') {
   const scope = match[2] ? match[2].trim() : null;
   const bang = Boolean(match[3]);
   const description = match[4].trim();
-  const bodyBreaking = /^BREAKING[ -]CHANGE:\s*(.+)$/mu.exec(cleanBody);
-  const breaking = bang || Boolean(bodyBreaking);
+  const breakingNote = extractBreakingChangeFooter(cleanBody);
+  const breaking = bang || Boolean(breakingNote);
 
   if (!description) {
     return null;
@@ -58,8 +58,35 @@ export function parseConventionalCommit(subject, body = '') {
     scope: scope || null,
     description,
     breaking,
-    breakingNote: bodyBreaking ? bodyBreaking[1].trim() : null,
+    breakingNote,
   };
+}
+
+function extractBreakingChangeFooter(body) {
+  const lines = String(body ?? '').split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = /^BREAKING[ -]CHANGE:\s*(.*)$/u.exec(lines[i]);
+    if (!match) {
+      continue;
+    }
+    const collected = [];
+    if (match[1].trim()) {
+      collected.push(match[1].trim());
+    }
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const next = lines[j];
+      if (!next.trim()) {
+        break;
+      }
+      if (/^[A-Za-z][A-Za-z0-9-]*:\s+/u.test(next)) {
+        break;
+      }
+      collected.push(next.trim());
+    }
+    const joined = collected.join(' ').trim();
+    return joined.length > 0 ? joined : null;
+  }
+  return null;
 }
 
 function formatEntryBullet(entry) {
@@ -387,7 +414,7 @@ export function findPreviousTag(repoRoot, options = {}) {
 export function readCommitsInRange(repoRoot, fromRef, toRef = 'HEAD') {
   const range = fromRef ? `${fromRef}..${toRef}` : toRef;
   const res = runGit(
-    ['log', '--no-merges', `--pretty=format:%H${FIELD_SEP}%s${FIELD_SEP}%b${RECORD_SEP}`, range],
+    ['log', '--no-merges', `--pretty=format:%H${FIELD_SEP}%s${FIELD_SEP}%b${RECORD_SEP}`, '--', range],
     repoRoot,
   );
   if (!res.ok) {

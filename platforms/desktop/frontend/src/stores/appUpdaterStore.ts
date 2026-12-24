@@ -18,7 +18,6 @@ import { getAppBuildInfo, getAppReleaseChannel, isUpdateSupported } from '../uti
 import { buildErrorDialogViewModel, extractErrorMessage } from '../utils/errorUtils';
 import { logger } from '../utils/logger';
 import {
-  type CachedReleaseMetadata,
   clearPendingReleaseMetadata,
   getReleasePageUrlForVersion,
   isVersionUpgrade,
@@ -68,7 +67,10 @@ export const UPTODATE_RESET_DELAY_MS = 6000;
 
 let uptodateResetTimer: NodeJS.Timeout | number | null = null;
 let installInFlight = false;
+let relaunchInFlight = false;
 let cancelRequested = false;
+let activeInstallPromise: Promise<void> | null = null;
+let activeInstallSeq = 0;
 
 export function clearUptodateResetTimer(): void {
   if (uptodateResetTimer !== null) {
@@ -98,8 +100,7 @@ interface AppUpdaterState {
   dismissedVersion: string | null;
   notificationVisible: boolean;
   hasAutoCheckedThisSession: boolean;
-  whatsNew: CachedReleaseMetadata | null;
-  whatsNewVisible: boolean;
+  isRelaunching: boolean;
   releaseNotesModal: ReleaseNotesModalState | null;
   checkUpdate: (manual?: boolean, options?: CheckUpdateOptions) => Promise<void>;
   hydratePendingAndWhatsNew: () => Promise<void>;
@@ -107,7 +108,6 @@ interface AppUpdaterState {
   installUpdate: (options?: InstallUpdateOptions) => Promise<void>;
   cancelDownload: () => Promise<void>;
   dismissNotification: () => void;
-  dismissWhatsNew: () => void;
   openReleaseNotesModal: (target: ReleaseNotesModalState) => void;
   closeReleaseNotesModal: () => void;
   relaunchToUpdate: () => Promise<void>;
@@ -153,8 +153,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
   dismissedVersion: null,
   notificationVisible: false,
   hasAutoCheckedThisSession: false,
-  whatsNew: null,
-  whatsNewVisible: false,
+  isRelaunching: false,
   releaseNotesModal: null,
 
   resetStatus: () => {
@@ -181,12 +180,6 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
       if (dismissedWhatsNew !== currentVersion) {
         if (cleanNotes) {
           set({
-            whatsNew: {
-              version: currentVersion,
-              body: cleanNotes,
-              date: matchingMeta.date,
-            },
-            whatsNewVisible: false,
             releaseNotesModal: {
               version: currentVersion,
               body: cleanNotes,
@@ -399,157 +392,175 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
 
     installInFlight = true;
     cancelRequested = false;
-    try {
-      if (silent) {
-        let isMetered = false;
-        try {
-          const networkStatus = await getNetworkStatus();
-          isMetered = Boolean(networkStatus?.isMetered);
-        } catch {
-          isMetered = false;
+    const runId = ++activeInstallSeq;
+    const runPromise = (async () => {
+      try {
+        if (silent) {
+          let isMetered = false;
+          try {
+            const networkStatus = await getNetworkStatus();
+            isMetered = Boolean(networkStatus?.isMetered);
+          } catch {
+            isMetered = false;
+          }
+          if (isMetered) {
+            logger.info('[Updater] Skipping background auto-download on metered network');
+            return;
+          }
+        } else {
+          const allowed = await confirmDownloadOnMeteredNetwork({
+            itemLabel: `Sona v${updateInfo.version}`,
+          });
+          if (!allowed) {
+            return;
+          }
         }
-        if (isMetered) {
-          logger.info('[Updater] Skipping background auto-download on metered network');
-          return;
-        }
-      } else {
-        const allowed = await confirmDownloadOnMeteredNetwork({
-          itemLabel: `Sona v${updateInfo.version}`,
-        });
-        if (!allowed) {
-          return;
-        }
-      }
 
-      set((state) => ({
-        status: 'downloading',
-        error: null,
-        progress: 0,
-        downloadedBytes: 0,
-        totalBytes: null,
-        isVerifying: false,
-        installDeferred: false,
-        lastApplyError: null,
-        dismissedVersion: silent ? state.dismissedVersion : null,
-        notificationVisible: true,
-      }));
+        set((state) => ({
+          status: 'downloading',
+          error: null,
+          progress: 0,
+          downloadedBytes: 0,
+          totalBytes: null,
+          isVerifying: false,
+          installDeferred: false,
+          lastApplyError: null,
+          dismissedVersion: silent ? state.dismissedVersion : null,
+          notificationVisible: true,
+        }));
 
-      const handleEvent = (event: AppUpdateDownloadEvent) => {
-        if (cancelRequested) {
-          return;
-        }
-        if (event.event === 'Started') {
+        const handleEvent = (event: AppUpdateDownloadEvent) => {
+          if (cancelRequested) {
+            return;
+          }
+          if (event.event === 'Started') {
+            set({
+              downloadedBytes: 0,
+              totalBytes: event.data.contentLength ?? null,
+              progress: 0,
+              isVerifying: false,
+            });
+            return;
+          }
+
+          if (event.event === 'Progress') {
+            const total =
+              event.data.totalBytes && event.data.totalBytes > 0 ? event.data.totalBytes : null;
+            const downloaded = Math.max(0, event.data.downloadedBytes);
+            const progress = total ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
+            set({
+              downloadedBytes: downloaded,
+              totalBytes: total,
+              progress,
+              isVerifying: false,
+            });
+            return;
+          }
+
+          if (event.event === 'Verifying') {
+            set({
+              isVerifying: true,
+            });
+            return;
+          }
+
           set({
-            downloadedBytes: 0,
-            totalBytes: event.data.contentLength ?? null,
+            isVerifying: false,
+            status: 'installing',
+          });
+        };
+
+        let result: AppUpdateDownloadResult | undefined;
+        if (updateInfo.downloadAndInstall) {
+          result = await updateInfo.downloadAndInstall(handleEvent);
+        } else {
+          const cfg = useConfigStore.getState().config;
+          const mirrorPrefs = resolveMirrorPreferencesFromConfig(cfg);
+          result = await downloadAndInstallAppUpdate(handleEvent, {
+            githubMirror: mirrorPrefs.githubMirror,
+            githubCustomMirrorUrl: mirrorPrefs.githubCustomMirrorUrl ?? undefined,
+            proxy: cfg.networkProxy,
+          });
+        }
+
+        if (result?.cancelled || cancelRequested) {
+          set((state) => ({
+            status: state.updateInfo ? 'available' : 'idle',
+            error: null,
             progress: 0,
+            downloadedBytes: 0,
+            totalBytes: null,
             isVerifying: false,
-          });
-          return;
-        }
-
-        if (event.event === 'Progress') {
-          const total =
-            event.data.totalBytes && event.data.totalBytes > 0 ? event.data.totalBytes : null;
-          const downloaded = Math.max(0, event.data.downloadedBytes);
-          const progress = total ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
-          set({
-            downloadedBytes: downloaded,
-            totalBytes: total,
-            progress,
-            isVerifying: false,
-          });
-          return;
-        }
-
-        if (event.event === 'Verifying') {
-          set({
-            isVerifying: true,
-          });
+            installDeferred: false,
+          }));
           return;
         }
 
         set({
+          status: 'downloaded',
+          error: null,
+          progress: 100,
           isVerifying: false,
-          status: 'installing',
+          installDeferred: Boolean(result?.installDeferred),
+          lastApplyError: null,
         });
-      };
-
-      let result: AppUpdateDownloadResult | undefined;
-      if (updateInfo.downloadAndInstall) {
-        result = await updateInfo.downloadAndInstall(handleEvent);
-      } else {
-        const cfg = useConfigStore.getState().config;
-        const mirrorPrefs = resolveMirrorPreferencesFromConfig(cfg);
-        result = await downloadAndInstallAppUpdate(handleEvent, {
-          githubMirror: mirrorPrefs.githubMirror,
-          githubCustomMirrorUrl: mirrorPrefs.githubCustomMirrorUrl ?? undefined,
-          proxy: cfg.networkProxy,
-        });
-      }
-
-      if (result?.cancelled || cancelRequested) {
+      } catch (error) {
+        if (cancelRequested) {
+          set((state) => ({
+            status: state.updateInfo ? 'available' : 'idle',
+            error: null,
+            progress: 0,
+            downloadedBytes: 0,
+            totalBytes: null,
+            isVerifying: false,
+            installDeferred: false,
+          }));
+          return;
+        }
+        logger.error('Update installation failed:', error);
         set((state) => ({
           status: state.updateInfo ? 'available' : 'idle',
-          error: null,
+          error: extractErrorMessage(error),
           progress: 0,
           downloadedBytes: 0,
           totalBytes: null,
           isVerifying: false,
           installDeferred: false,
         }));
-        return;
+        if (!silent) {
+          await showUpdateError(error);
+        }
+      } finally {
+        installInFlight = false;
+        cancelRequested = false;
+        if (activeInstallSeq === runId) {
+          activeInstallPromise = null;
+        }
       }
-
-      set({
-        status: 'downloaded',
-        error: null,
-        progress: 100,
-        isVerifying: false,
-        installDeferred: Boolean(result?.installDeferred),
-        lastApplyError: null,
-      });
-    } catch (error) {
-      if (cancelRequested) {
-        set((state) => ({
-          status: state.updateInfo ? 'available' : 'idle',
-          error: null,
-          progress: 0,
-          downloadedBytes: 0,
-          totalBytes: null,
-          isVerifying: false,
-          installDeferred: false,
-        }));
-        return;
-      }
-      logger.error('Update installation failed:', error);
-      set((state) => ({
-        status: state.updateInfo ? 'available' : 'idle',
-        error: extractErrorMessage(error),
-        progress: 0,
-        downloadedBytes: 0,
-        totalBytes: null,
-        isVerifying: false,
-        installDeferred: false,
-      }));
-      if (!silent) {
-        await showUpdateError(error);
-      }
-    } finally {
-      installInFlight = false;
-      cancelRequested = false;
-    }
+    })();
+    activeInstallPromise = runPromise;
+    await runPromise;
   },
 
   cancelDownload: async () => {
-    if (get().status !== 'downloading') {
+    if (get().status !== 'downloading' || get().isVerifying) {
+      return;
+    }
+    let cancelled = false;
+    try {
+      cancelled = await cancelAppUpdateDownload();
+    } catch (error) {
+      logger.warn('[Updater] Failed to cancel download:', error);
+      return;
+    }
+    if (!cancelled) {
+      // Backend already entered verifying/staging or download ended; do not roll back UI state.
       return;
     }
     cancelRequested = true;
-    try {
-      await cancelAppUpdateDownload();
-    } catch (error) {
-      logger.warn('[Updater] Failed to cancel download:', error);
+    const inFlight = activeInstallPromise;
+    if (inFlight) {
+      await inFlight.catch(() => undefined);
     }
     set((state) => ({
       status: state.updateInfo ? 'available' : 'idle',
@@ -570,14 +581,6 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     });
   },
 
-  dismissWhatsNew: () => {
-    const version = get().whatsNew?.version;
-    if (version) {
-      writeWhatsNewDismissedVersion(version);
-    }
-    set({ whatsNewVisible: false });
-  },
-
   openReleaseNotesModal: (target) => {
     set({ releaseNotesModal: target });
   },
@@ -586,16 +589,20 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     const current = get().releaseNotesModal;
     if (current?.source === 'whats-new') {
       writeWhatsNewDismissedVersion(current.version);
-      set({ releaseNotesModal: null, whatsNewVisible: false });
-      return;
     }
     set({ releaseNotesModal: null });
   },
 
   relaunchToUpdate: async () => {
+    if (relaunchInFlight) {
+      return;
+    }
+    relaunchInFlight = true;
+    set({ isRelaunching: true });
     try {
-      set({ lastApplyError: null });
       await runGuardedQuit(async () => {
+        // Clear previous error only after user confirms quitting and install actually begins.
+        set({ lastApplyError: null });
         if (get().installDeferred) {
           await applyPendingAppUpdate(true);
         }
@@ -609,6 +616,9 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         lastApplyError: message,
       });
       await showUpdateError(error);
+    } finally {
+      relaunchInFlight = false;
+      set({ isRelaunching: false });
     }
   },
 }));

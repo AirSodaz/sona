@@ -13,6 +13,7 @@ export interface UpdateEntryExtra {
   downloadedBytes?: number;
   totalBytes?: number | null;
   isVerifying?: boolean;
+  isRelaunching?: boolean;
   lastApplyError?: string | null;
 }
 
@@ -42,6 +43,7 @@ export function adaptUpdateEntry(
     status,
     isBusy,
     isVerifying,
+    isRelaunching: Boolean(extra.isRelaunching),
     hasReleaseNotes,
   });
 

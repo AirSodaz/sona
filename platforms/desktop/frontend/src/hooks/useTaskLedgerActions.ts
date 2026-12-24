@@ -55,6 +55,7 @@ export interface TaskCenterUpdateActionInput {
   status: UpdateStatus;
   isBusy: boolean;
   isVerifying?: boolean;
+  isRelaunching?: boolean;
   hasReleaseNotes?: boolean;
 }
 
@@ -481,7 +482,7 @@ export function createTaskCenterActionRegistry(
       };
     },
 
-    getUpdateTaskActions: ({ status, isBusy, isVerifying, hasReleaseNotes }) => {
+    getUpdateTaskActions: ({ status, isBusy, isVerifying, isRelaunching, hasReleaseNotes }) => {
       if (status === 'downloading') {
         const actions: TaskCenterAction[] = [];
         if (deps.cancelUpdateDownload && !isVerifying) {
@@ -517,7 +518,7 @@ export function createTaskCenterActionRegistry(
           id: 'relaunchUpdate',
           label: deps.t('settings.update_btn_relaunch'),
           variant: 'primary',
-          disabled: isBusy,
+          disabled: isBusy || Boolean(isRelaunching),
           run: () => deps.relaunchToUpdate(),
         };
       } else {

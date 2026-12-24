@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractReleaseNotesSummary,
+  formatCheckTimestamp,
   formatDownloadBytes,
   getReleasePageUrlForVersion,
   isVersionUpgrade,
@@ -14,6 +15,9 @@ describe('updateMetadataStorage helpers', () => {
     expect(sanitizeReleaseNotes('See release page for details')).toBeNull();
     expect(sanitizeReleaseNotes('See release page for details.')).toBeNull();
     expect(sanitizeReleaseNotes('Nightly build from commit abc123def')).toBeNull();
+    expect(
+      sanitizeReleaseNotes('(first nightly build, or previous nightly commit no longer reachable)')
+    ).toBeNull();
     expect(sanitizeReleaseNotes('Improved transcription accuracy.')).toBe(
       'Improved transcription accuracy.'
     );
@@ -34,6 +38,15 @@ describe('updateMetadataStorage helpers', () => {
     expect(extractReleaseNotesSummary('See release page for details')).toBeNull();
     expect(extractReleaseNotesSummary('### Features\n\n')).toBeNull();
     expect(extractReleaseNotesSummary(markdown, 2, 30)).toBe('desktop: add ReleaseNotesModa…');
+  });
+
+  it('formats check timestamps with date and time', () => {
+    const ts = new Date('2026-12-24T14:35:00Z').getTime();
+    const formatted = formatCheckTimestamp(ts, 'en-US');
+    expect(formatted).not.toBeNull();
+    expect(formatted).toContain('2026');
+    expect(formatted).toMatch(/\d{1,2}:\d{2}/);
+    expect(formatCheckTimestamp(0, 'en-US')).toBeNull();
   });
 
   it('formats byte counts cleanly', () => {

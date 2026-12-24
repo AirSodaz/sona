@@ -69,8 +69,7 @@ function resetUpdaterStore() {
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
-    whatsNew: null,
-    whatsNewVisible: false,
+    isRelaunching: false,
     releaseNotesModal: null,
   });
 }
@@ -80,7 +79,7 @@ describe('useAutoUpdateCheck', () => {
     vi.useFakeTimers();
     vi.clearAllMocks();
     runGuardedQuitMock.mockReset();
-    downloadAndInstallMock.mockResolvedValue({ installDeferred: false });
+    downloadAndInstallMock.mockResolvedValue({ installDeferred: false, cancelled: false });
     resetUpdaterStore();
     useConfigStore.setState({
       config: {

@@ -34,13 +34,16 @@ test('parseConventionalCommit parses scopes, breaking markers, and footers', () 
   );
 
   assert.deepEqual(
-    parseConventionalCommit('fix(cli): update config flag (#630)', 'BREAKING CHANGE: rename --old to --new'),
+    parseConventionalCommit(
+      'fix(cli): update config flag (#630)',
+      'BREAKING CHANGE: rename --old to --new\nacross all commands\n\nCo-authored-by: Test <t@example.com>',
+    ),
     {
       type: 'fix',
       scope: 'cli',
       description: 'update config flag (#630)',
       breaking: true,
-      breakingNote: 'rename --old to --new',
+      breakingNote: 'rename --old to --new across all commands',
     },
   );
 

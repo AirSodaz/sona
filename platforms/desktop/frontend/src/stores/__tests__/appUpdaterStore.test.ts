@@ -123,8 +123,7 @@ function resetUpdaterStore() {
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
-    whatsNew: null,
-    whatsNewVisible: false,
+    isRelaunching: false,
     releaseNotesModal: null,
   });
 }
@@ -324,6 +323,7 @@ describe('appUpdaterStore', () => {
   });
 
   it('cancels an active download cleanly via cancelDownload', async () => {
+    cancelAppUpdateDownloadMock.mockResolvedValueOnce(true);
     useAppUpdaterStore.setState({
       status: 'downloading',
       progress: 40,
@@ -339,6 +339,79 @@ describe('appUpdaterStore', () => {
     expect(useAppUpdaterStore.getState().status).toBe('available');
     expect(useAppUpdaterStore.getState().progress).toBe(0);
     expect(useAppUpdaterStore.getState().downloadedBytes).toBe(0);
+  });
+
+  it('does not roll back state when cancelDownload returns false after entering verifying/staging', async () => {
+    cancelAppUpdateDownloadMock.mockResolvedValueOnce(false);
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      progress: 100,
+      downloadedBytes: 100,
+      totalBytes: 100,
+      isVerifying: false,
+      updateInfo: makeUpdate('1.2.3') as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().cancelDownload();
+
+    expect(cancelAppUpdateDownloadMock).toHaveBeenCalledTimes(1);
+    expect(useAppUpdaterStore.getState().status).toBe('downloading');
+    expect(useAppUpdaterStore.getState().progress).toBe(100);
+  });
+
+  it('ignores cancelDownload when already in verifying state', async () => {
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      progress: 100,
+      isVerifying: true,
+      updateInfo: makeUpdate('1.2.3') as any,
+      notificationVisible: true,
+    });
+
+    await useAppUpdaterStore.getState().cancelDownload();
+
+    expect(cancelAppUpdateDownloadMock).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().status).toBe('downloading');
+  });
+
+  it('prevents concurrent relaunchToUpdate calls and preserves lastApplyError if quit dialog is cancelled', async () => {
+    // 1. User cancels quit dialog: lastApplyError must remain visible.
+    runGuardedQuitMock.mockImplementationOnce(async () => undefined);
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      installDeferred: true,
+      lastApplyError: 'Previous error',
+      updateInfo: makeUpdate('1.2.3') as any,
+    });
+
+    await useAppUpdaterStore.getState().relaunchToUpdate();
+    expect(useAppUpdaterStore.getState().lastApplyError).toBe('Previous error');
+    expect(applyPendingAppUpdateMock).not.toHaveBeenCalled();
+
+    // 2. Concurrent clicks: only the first runs applyPendingAppUpdate + relaunch.
+    let releaseApply: (() => void) | undefined;
+    applyPendingAppUpdateMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseApply = resolve;
+        })
+    );
+    runGuardedQuitMock.mockImplementationOnce(async (action: () => Promise<void>) => {
+      await action();
+    });
+
+    const first = useAppUpdaterStore.getState().relaunchToUpdate();
+    const second = useAppUpdaterStore.getState().relaunchToUpdate();
+    expect(useAppUpdaterStore.getState().isRelaunching).toBe(true);
+    await Promise.resolve();
+    releaseApply?.();
+    await Promise.all([first, second]);
+
+    expect(applyPendingAppUpdateMock).toHaveBeenCalledTimes(1);
+    expect(relaunchMock).toHaveBeenCalledTimes(1);
+    expect(useAppUpdaterStore.getState().isRelaunching).toBe(false);
+    expect(useAppUpdaterStore.getState().lastApplyError).toBeNull();
   });
 
   it('restores staged pending update and lastApplyError on hydratePendingAndWhatsNew', async () => {
@@ -375,7 +448,6 @@ describe('appUpdaterStore', () => {
     await useAppUpdaterStore.getState().hydratePendingAndWhatsNew();
 
     const state = useAppUpdaterStore.getState();
-    expect(state.whatsNewVisible).toBe(false);
     expect(state.releaseNotesModal).toEqual({
       version: '0.10.13',
       body: '### Features\n\n- **desktop:** add release notes modal',
@@ -401,7 +473,6 @@ describe('appUpdaterStore', () => {
 
     await useAppUpdaterStore.getState().hydratePendingAndWhatsNew();
 
-    expect(useAppUpdaterStore.getState().whatsNewVisible).toBe(false);
     expect(useAppUpdaterStore.getState().releaseNotesModal).toBeNull();
     expect(window.localStorage.getItem('sona_updater_whats_new_dismissed')).toBe('0.10.13');
   });

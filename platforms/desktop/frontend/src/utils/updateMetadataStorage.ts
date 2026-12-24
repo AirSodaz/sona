@@ -116,6 +116,9 @@ export function sanitizeReleaseNotes(body?: string | null): string | null {
   if (lower.startsWith('nightly build from commit ')) {
     return null;
   }
+  if (lower.startsWith('(first nightly build,')) {
+    return null;
+  }
   return trimmed;
 }
 
@@ -186,6 +189,27 @@ export function formatReleaseDate(date?: string | null, locale?: string): string
   }
 }
 
+export function formatCheckTimestamp(timestamp: number, locale?: string): string | null {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) {
+    return null;
+  }
+  const parsed = new Date(timestamp);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  try {
+    return new Intl.DateTimeFormat(locale || undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(parsed);
+  } catch {
+    return parsed.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
 export function formatDownloadBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return '0 B';
@@ -224,8 +248,8 @@ function parseCoreVersionTuple(raw: string): [number, number, number] | null {
 }
 
 /**
- * Returns > 0 if `target` is strictly newer than `baseline`.
- * Falls back to inequality when versions are non-semver strings (e.g. nightly builds).
+ * Returns true if `target` has a strictly newer core semver (major.minor.patch)
+ * than `baseline`. Pre-release/build suffixes are ignored.
  */
 export function isVersionUpgrade(baseline: string, target: string): boolean {
   const a = baseline.trim();

@@ -7,7 +7,6 @@ import {
   type UpdateStatus,
   useAppUpdaterStore,
 } from '../stores/appUpdaterStore';
-import type { CachedReleaseMetadata } from '../utils/updateMetadataStorage';
 
 interface UseAppUpdaterReturn {
   status: UpdateStatus;
@@ -26,9 +25,7 @@ interface UseAppUpdaterReturn {
   notificationVisible: boolean;
   dismissNotification: () => void;
   relaunchToUpdate: () => Promise<void>;
-  whatsNew: CachedReleaseMetadata | null;
-  whatsNewVisible: boolean;
-  dismissWhatsNew: () => void;
+  isRelaunching: boolean;
   releaseNotesModal: ReleaseNotesModalState | null;
   openReleaseNotesModal: (target: ReleaseNotesModalState) => void;
   closeReleaseNotesModal: () => void;
@@ -53,9 +50,7 @@ export function useAppUpdater(): UseAppUpdaterReturn {
       notificationVisible: state.notificationVisible,
       dismissNotification: state.dismissNotification,
       relaunchToUpdate: state.relaunchToUpdate,
-      whatsNew: state.whatsNew,
-      whatsNewVisible: state.whatsNewVisible,
-      dismissWhatsNew: state.dismissWhatsNew,
+      isRelaunching: state.isRelaunching,
       releaseNotesModal: state.releaseNotesModal,
       openReleaseNotesModal: state.openReleaseNotesModal,
       closeReleaseNotesModal: state.closeReleaseNotesModal,
