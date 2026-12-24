@@ -37,7 +37,7 @@
   overflow-y: auto;
   overflow-x: hidden;
   padding: 2px var(--spacing-md, 12px) var(--spacing-md, 12px);
-  overscroll-behavior: contain;
+  overscroll-behavior-y: none;
 }
 
 @media (max-width: 720px) {

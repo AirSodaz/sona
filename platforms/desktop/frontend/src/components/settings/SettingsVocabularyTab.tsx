@@ -146,7 +146,6 @@ export function SettingsVocabularyTab({
             display: 'flex',
             flexDirection: 'column',
             gap: 'var(--spacing-xl, 32px)',
-            animation: 'fadeIn var(--transition-normal, 0.2s) ease-in-out',
           }}
         >
           <UnifiedDictionarySection
@@ -167,7 +166,6 @@ export function SettingsVocabularyTab({
             display: 'flex',
             flexDirection: 'column',
             gap: 'var(--spacing-xl, 32px)',
-            animation: 'fadeIn var(--transition-normal, 0.2s) ease-in-out',
           }}
         >
           <div className="settings-vocab-prompts-header">
@@ -241,7 +239,6 @@ export function SettingsVocabularyTab({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 'var(--spacing-xl, 32px)',
-                animation: 'fadeIn var(--transition-normal, 0.2s) ease-in-out',
               }}
             >
               <SettingsContextSection />
@@ -257,7 +254,6 @@ export function SettingsVocabularyTab({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 'var(--spacing-xl, 32px)',
-                animation: 'fadeIn var(--transition-normal, 0.2s) ease-in-out',
               }}
             >
               <SettingsTranslationSection />
@@ -273,7 +269,6 @@ export function SettingsVocabularyTab({
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 'var(--spacing-xl, 32px)',
-                animation: 'fadeIn var(--transition-normal, 0.2s) ease-in-out',
               }}
             >
               <SettingsSummaryTemplateSection />
@@ -291,7 +286,6 @@ export function SettingsVocabularyTab({
             display: 'flex',
             flexDirection: 'column',
             gap: 'var(--spacing-xl, 32px)',
-            animation: 'fadeIn var(--transition-normal, 0.2s) ease-in-out',
           }}
         >
           <SettingsSpeakerProfilesSection />

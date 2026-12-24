@@ -8,6 +8,7 @@
   max-height: calc(100vh - 16px);
   padding: 6px;
   overflow-y: auto;
+  overscroll-behavior-y: none;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-bg-elevated);

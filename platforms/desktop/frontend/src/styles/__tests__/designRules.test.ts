@@ -177,4 +177,65 @@ describe('Desktop Design System Rules Guardrails', () => {
 
     expect(violations).toEqual([]);
   });
+
+  it('disables scroll-edge elastic overscroll on scroll containers without trapping overflow: hidden elements', () => {
+    const baseCss = fs
+      .readFileSync(path.join(srcDir, 'styles/base.css'), 'utf-8')
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    const rootMatch = baseCss.match(/html,\s*body,\s*#root\s*\{([^}]*)\}/);
+    expect(
+      rootMatch,
+      'base.css should declare overscroll-behavior on html, body, #root'
+    ).not.toBeNull();
+    expect(rootMatch?.[1] ?? '').toMatch(/(?:^|;|\s)overscroll-behavior:\s*none\s*;/);
+
+    const universalMatch = baseCss.match(/(?:^|\n)\s*\*\s*\{([^}]*)\}/);
+    expect(
+      universalMatch?.[1] ?? '',
+      'base.css must not put overscroll-behavior on * because it traps wheel scrolling over overflow: hidden cards in Chromium/WebView2'
+    ).not.toMatch(/overscroll-behavior/);
+
+    const cssFiles = walkFiles(srcDir, /\.css$/);
+    const violations: string[] = [];
+    const overscrollRe = /overscroll-behavior(?:-[xy])?:\s*([^;}\n]+)/i;
+    const touchScrollRe = /-webkit-overflow-scrolling:\s*touch/i;
+
+    for (const file of cssFiles) {
+      const content = fs.readFileSync(file, 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '');
+      const lines = content.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const overscrollMatch = lines[i].match(overscrollRe);
+        if (
+          (overscrollMatch && overscrollMatch[1].trim().toLowerCase() !== 'none') ||
+          touchScrollRe.test(lines[i])
+        ) {
+          violations.push(`${path.relative(srcDir, file)}:${i + 1}: ${lines[i].trim()}`);
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('forbids fade/enter animations on desktop page and tab switches', () => {
+    const settingsSharedCss = fs
+      .readFileSync(path.join(srcDir, 'components/settings/SettingsShared.css'), 'utf-8')
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    const settingsTabMatch = settingsSharedCss.match(/\.settings-tab-container\s*\{([^}]*)\}/);
+    expect(
+      settingsTabMatch,
+      'SettingsShared.css should define .settings-tab-container'
+    ).not.toBeNull();
+    expect(settingsTabMatch?.[1] ?? '').not.toMatch(/(?:^|;|\s)animation\s*:/);
+
+    for (const relPath of [
+      'components/settings/SettingsSubtitleTab.tsx',
+      'components/settings/SettingsVocabularyTab.tsx',
+    ]) {
+      const content = fs.readFileSync(path.join(srcDir, relPath), 'utf-8');
+      expect(content, `${relPath} should not animate tabpanel switches with fadeIn`).not.toMatch(
+        /animation:\s*['"]fadeIn/
+      );
+    }
+  });
 });

@@ -1016,7 +1016,6 @@ export function SettingsSubtitleTab({
             display: 'flex',
             flexDirection: 'column',
             gap: 'var(--spacing-xl, 32px)',
-            animation: 'fadeIn var(--transition-normal, 0.2s) ease-in-out',
           }}
         >
           <VoiceTypingSettingsSection />
@@ -1033,7 +1032,6 @@ export function SettingsSubtitleTab({
             display: 'flex',
             flexDirection: 'column',
             gap: 'var(--spacing-xl, 32px)',
-            animation: 'fadeIn var(--transition-normal, 0.2s) ease-in-out',
           }}
         >
           <SettingsSection
