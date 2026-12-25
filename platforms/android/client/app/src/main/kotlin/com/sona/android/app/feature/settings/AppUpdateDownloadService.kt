@@ -25,9 +25,42 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+internal enum class DownloadServiceNotificationAction {
+    UPDATE_NOTIFICATION,
+    SKIP,
+    STOP_SELF,
+}
+
+internal fun resolveDownloadServiceNotificationAction(
+    status: AboutUpdateStatus,
+    lastNotifiedStatus: AboutUpdateStatus?,
+    elapsedSinceLastDownloadNotifyMs: Long,
+    throttleMs: Long,
+): DownloadServiceNotificationAction = when (status) {
+    is AboutUpdateStatus.Downloading -> {
+        if (status == lastNotifiedStatus) {
+            DownloadServiceNotificationAction.SKIP
+        } else if (lastNotifiedStatus !is AboutUpdateStatus.Downloading ||
+            elapsedSinceLastDownloadNotifyMs >= throttleMs ||
+            elapsedSinceLastDownloadNotifyMs < 0L
+        ) {
+            DownloadServiceNotificationAction.UPDATE_NOTIFICATION
+        } else {
+            DownloadServiceNotificationAction.SKIP
+        }
+    }
+    is AboutUpdateStatus.Verifying -> {
+        if (status == lastNotifiedStatus) {
+            DownloadServiceNotificationAction.SKIP
+        } else {
+            DownloadServiceNotificationAction.UPDATE_NOTIFICATION
+        }
+    }
+    else -> DownloadServiceNotificationAction.STOP_SELF
+}
 
 class AppUpdateDownloadService : Service() {
     private val serviceJob = SupervisorJob()
@@ -36,6 +69,7 @@ class AppUpdateDownloadService : Service() {
     private var observing = false
     private var lastStartId = -1
     private var lastDownloadNotifyElapsedMs = 0L
+    private var lastNotifiedStatus: AboutUpdateStatus? = null
 
     private val coordinator: AppUpdateCoordinator
         get() = (application as SonaApplication).container.appUpdateCoordinator
@@ -62,16 +96,28 @@ class AppUpdateDownloadService : Service() {
             return START_NOT_STICKY
         }
 
-        promoteForeground(buildNotification(currentStatus))
-        lastDownloadNotifyElapsedMs = SystemClock.elapsedRealtime()
+        if (!promoteForeground(buildNotification(currentStatus))) {
+            return START_NOT_STICKY
+        }
+        lastNotifiedStatus = currentStatus
+        lastDownloadNotifyElapsedMs = if (currentStatus is AboutUpdateStatus.Downloading) {
+            SystemClock.elapsedRealtime()
+        } else {
+            0L
+        }
         ensureObserving(currentStatus)
         return START_NOT_STICKY
     }
 
     private fun ensureObserving(initialStatus: AboutUpdateStatus) {
         if (!foregroundStarted) {
-            promoteForeground(buildNotification(initialStatus))
-            lastDownloadNotifyElapsedMs = SystemClock.elapsedRealtime()
+            if (!promoteForeground(buildNotification(initialStatus))) return
+            lastNotifiedStatus = initialStatus
+            lastDownloadNotifyElapsedMs = if (initialStatus is AboutUpdateStatus.Downloading) {
+                SystemClock.elapsedRealtime()
+            } else {
+                0L
+            }
         }
         if (observing) return
         observing = true
@@ -79,21 +125,31 @@ class AppUpdateDownloadService : Service() {
             coordinator.state
                 .map { it.updateStatus }
                 .distinctUntilChanged()
-                .drop(1)
                 .collectLatest { status ->
-                    when (status) {
-                        is AboutUpdateStatus.Downloading -> {
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastDownloadNotifyElapsedMs >= NOTIFY_THROTTLE_MS) {
-                                lastDownloadNotifyElapsedMs = now
-                                updateNotification(buildNotification(status))
+                    val now = SystemClock.elapsedRealtime()
+                    val elapsed = now - lastDownloadNotifyElapsedMs
+                    when (
+                        resolveDownloadServiceNotificationAction(
+                            status = status,
+                            lastNotifiedStatus = lastNotifiedStatus,
+                            elapsedSinceLastDownloadNotifyMs = elapsed,
+                            throttleMs = NOTIFY_THROTTLE_MS,
+                        )
+                    ) {
+                        DownloadServiceNotificationAction.UPDATE_NOTIFICATION -> {
+                            lastNotifiedStatus = status
+                            lastDownloadNotifyElapsedMs = if (status is AboutUpdateStatus.Downloading) {
+                                now
+                            } else {
+                                0L
                             }
-                        }
-                        is AboutUpdateStatus.Verifying -> {
-                            lastDownloadNotifyElapsedMs = 0L
                             updateNotification(buildNotification(status))
                         }
-                        else -> stopForegroundAndSelf()
+                        DownloadServiceNotificationAction.SKIP -> Unit
+                        DownloadServiceNotificationAction.STOP_SELF -> {
+                            lastNotifiedStatus = null
+                            stopForegroundAndSelf()
+                        }
                     }
                 }
         }
@@ -115,17 +171,19 @@ class AppUpdateDownloadService : Service() {
         super.onDestroy()
     }
 
-    private fun promoteForeground(notification: Notification) {
+    private fun promoteForeground(notification: Notification): Boolean {
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
-        try {
+        return try {
             ServiceCompat.startForeground(this, FOREGROUND_NOTIFICATION_ID, notification, fgsType)
             foregroundStarted = true
+            true
         } catch (_: Exception) {
             stopSelf(lastStartId)
+            false
         }
     }
 
@@ -240,7 +298,7 @@ class AppUpdateDownloadService : Service() {
 
     companion object {
         const val FOREGROUND_NOTIFICATION_ID = 9529
-        private const val NOTIFY_THROTTLE_MS = 400L
+        internal const val NOTIFY_THROTTLE_MS = 400L
         const val ACTION_START = "com.sona.android.action.APP_UPDATE_DOWNLOAD_START"
         const val ACTION_CANCEL_DOWNLOAD = "com.sona.android.action.APP_UPDATE_DOWNLOAD_CANCEL"
     }

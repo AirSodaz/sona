@@ -25,6 +25,7 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,6 +52,7 @@ class AndroidAppUpdateAdapter internal constructor(
     )
 
     private val updatesMutex = Mutex()
+    private val activeDownloadFiles = mutableSetOf<String>()
 
     override suspend fun latestRelease(
         channel: AppUpdateChannel,
@@ -133,55 +135,68 @@ class AndroidAppUpdateAdapter internal constructor(
     ): String = withContext(ioDispatcher) {
         updatesDir.mkdirs()
         val finalFile = apkFile(versionCode, asset.abi)
-        if (finalFile.isFile && verifyFileSha256(finalFile, asset.sha256)) {
-            onProgress(
-                AppUpdateDownloadProgress(
-                    downloadedBytes = finalFile.length(),
-                    totalBytes = asset.sizeBytes,
-                    stage = AppUpdateDownloadStage.READY,
-                ),
-            )
-            return@withContext finalFile.absolutePath
-        }
-        if (finalFile.exists()) {
-            finalFile.delete()
-        }
-
         val partFile = File(updatesDir, "${finalFile.name}.part")
-        val candidates = DownloadUrlResolver.candidatesForGitHubUrl(asset.url, mirror)
-        var lastError: Throwable? = null
-        candidates.forEachIndexed { candidateIndex, candidateUrl ->
-            coroutineContext.ensureActive()
-            if (candidateIndex > 0 && partFile.exists()) {
-                partFile.delete()
-            }
-            try {
-                downloadSingleCandidate(
-                    candidateUrl = candidateUrl,
-                    asset = asset,
-                    partFile = partFile,
-                    finalFile = finalFile,
-                    onProgress = onProgress,
+        updatesMutex.withLock {
+            activeDownloadFiles.add(finalFile.name)
+            activeDownloadFiles.add(partFile.name)
+        }
+        try {
+            if (finalFile.isFile && verifyFileSha256(finalFile, asset.sha256)) {
+                onProgress(
+                    AppUpdateDownloadProgress(
+                        downloadedBytes = finalFile.length(),
+                        totalBytes = asset.sizeBytes,
+                        stage = AppUpdateDownloadStage.READY,
+                    ),
                 )
                 return@withContext finalFile.absolutePath
-            } catch (error: AppUpdateException) {
-                if (error.category == AppUpdateErrorCategory.VERIFICATION_FAILED) {
+            }
+            if (finalFile.exists()) {
+                finalFile.delete()
+            }
+
+            val candidates = DownloadUrlResolver.candidatesForGitHubUrl(asset.url, mirror)
+            var lastError: Throwable? = null
+            candidates.forEachIndexed { candidateIndex, candidateUrl ->
+                coroutineContext.ensureActive()
+                if (candidateIndex > 0 && partFile.exists()) {
                     partFile.delete()
                 }
-                lastError = error
-            } catch (error: Throwable) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                lastError = error
+                try {
+                    downloadSingleCandidate(
+                        candidateUrl = candidateUrl,
+                        asset = asset,
+                        partFile = partFile,
+                        finalFile = finalFile,
+                        onProgress = onProgress,
+                    )
+                    return@withContext finalFile.absolutePath
+                } catch (error: AppUpdateException) {
+                    if (error.category == AppUpdateErrorCategory.VERIFICATION_FAILED) {
+                        partFile.delete()
+                    }
+                    lastError = error
+                } catch (error: Throwable) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    lastError = error
+                }
+            }
+
+            val exception = lastError
+            if (exception is AppUpdateException) throw exception
+            throw AppUpdateException(
+                AppUpdateErrorCategory.NETWORK,
+                exception?.message ?: "Failed to download update package",
+                exception,
+            )
+        } finally {
+            withContext(NonCancellable) {
+                updatesMutex.withLock {
+                    activeDownloadFiles.remove(finalFile.name)
+                    activeDownloadFiles.remove(partFile.name)
+                }
             }
         }
-
-        val exception = lastError
-        if (exception is AppUpdateException) throw exception
-        throw AppUpdateException(
-            AppUpdateErrorCategory.NETWORK,
-            exception?.message ?: "Failed to download update package",
-            exception,
-        )
     }
 
     private suspend fun downloadSingleCandidate(
@@ -224,6 +239,22 @@ class AndroidAppUpdateAdapter internal constructor(
                     }
 
                     val append = shouldResume && responseCode == HttpURLConnection.HTTP_PARTIAL
+                    if (append) {
+                        val rangeStart = parseContentRangeStart(connection.getHeaderField("Content-Range"))
+                        if (rangeStart != existingBytes) {
+                            partFile.delete()
+                            if (!restartedAfter416) {
+                                retryFromStart = true
+                                return@withConnectionFollowingRedirects 0L
+                            }
+                            throw IOException("Unexpected Content-Range header for resumed APK download")
+                        }
+                    } else if (responseCode == HttpURLConnection.HTTP_PARTIAL) {
+                        val rangeStart = parseContentRangeStart(connection.getHeaderField("Content-Range"))
+                        if (rangeStart != null && rangeStart != 0L) {
+                            throw IOException("Unexpected partial APK response offset ($rangeStart)")
+                        }
+                    }
                     val startingBytes = if (append) existingBytes else 0L
                     val contentLength = connection.contentLengthLongCompat()
                     val expectedTotal = when {
@@ -285,6 +316,9 @@ class AndroidAppUpdateAdapter internal constructor(
                             }
                             output.flush()
                         }
+                    }
+                    if (downloaded < asset.sizeBytes) {
+                        throw IOException("Incomplete APK download ($downloaded/${asset.sizeBytes} bytes)")
                     }
                     expectedTotal
                 },
@@ -500,8 +534,13 @@ class AndroidAppUpdateAdapter internal constructor(
                 val validRecord = readStagedMetadataLocked()
                     ?.takeIf { it.release.versionCode > currentVersionCode }
                 val keepApkName = validRecord?.apkFileName
+                val stagedVersionCode = validRecord?.release?.versionCode ?: currentVersionCode
                 updatesDir.listFiles()?.forEach { file ->
+                    if (file.name in activeDownloadFiles) {
+                        return@forEach
+                    }
                     if (file.name == "$STAGED_METADATA_FILE.tmp") {
+                        file.delete()
                         return@forEach
                     }
                     if (file.name == STAGED_METADATA_FILE) {
@@ -518,7 +557,13 @@ class AndroidAppUpdateAdapter internal constructor(
                         file.delete()
                     } else {
                         val fileVersionCode = match.groupValues[1].toIntOrNull() ?: 0
-                        if (fileVersionCode <= currentVersionCode || keepApkName != null) {
+                        val isPart = file.name.endsWith(".part")
+                        val shouldDelete = if (isPart) {
+                            fileVersionCode <= currentVersionCode || fileVersionCode <= stagedVersionCode
+                        } else {
+                            fileVersionCode <= currentVersionCode || keepApkName != null
+                        }
+                        if (shouldDelete) {
                             file.delete()
                         }
                     }
@@ -532,7 +577,7 @@ class AndroidAppUpdateAdapter internal constructor(
             if (!updatesDir.isDirectory) return@withLock 0L
             var freed = 0L
             updatesDir.listFiles()?.forEach { file ->
-                if (file.isFile) {
+                if (file.isFile && file.name !in activeDownloadFiles) {
                     val len = file.length()
                     if (file.delete()) {
                         freed += len
@@ -548,7 +593,8 @@ class AndroidAppUpdateAdapter internal constructor(
         updatesDir.listFiles()?.forEach { file ->
             if (file.name == STAGED_METADATA_FILE ||
                 file.name == "$STAGED_METADATA_FILE.tmp" ||
-                file.name == keepFileName
+                file.name == keepFileName ||
+                file.name in activeDownloadFiles
             ) {
                 return@forEach
             }
@@ -698,6 +744,12 @@ class AndroidAppUpdateAdapter internal constructor(
         actualHex.equals(expectedHex, ignoreCase = true)
     }.getOrDefault(false)
 
+    private fun parseContentRangeStart(headerValue: String?): Long? {
+        val raw = headerValue?.trim() ?: return null
+        val match = CONTENT_RANGE_REGEX.matchEntire(raw) ?: return null
+        return match.groupValues[1].toLongOrNull()
+    }
+
     private fun HttpURLConnection.contentLengthLongCompat(): Long =
         getHeaderField("Content-Length")?.trim()?.toLongOrNull() ?: -1L
 
@@ -715,6 +767,7 @@ class AndroidAppUpdateAdapter internal constructor(
         internal const val MAX_RESPONSE_BYTES = 64 * 1024
         internal const val STAGED_METADATA_FILE = "metadata.json"
         private val VERSION_FILE_REGEX = Regex("""sona-update-(\d+)-[^.]+\.apk(?:\.part)?""")
+        private val CONTENT_RANGE_REGEX = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE)
     }
 }
 

@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -426,30 +427,31 @@ internal fun SonaApp(
                 }
             }
 
+            val openAppUpdateAbout: () -> Unit = {
+                if (isLibraryDetail && isLibraryEditorDirty) {
+                    pendingDetailDestination = settingsRoute(SettingsSection.ABOUT)
+                    detailExitRequestToken += 1
+                } else {
+                    navigateToSettingsSection(SettingsSection.ABOUT, false)
+                }
+            }
+
             LaunchedEffect(pendingOpenAppUpdate) {
                 if (pendingOpenAppUpdate) {
                     onPendingOpenAppUpdateConsumed()
-                    if (isLibraryDetail && isLibraryEditorDirty) {
-                        pendingDetailDestination = settingsRoute(SettingsSection.ABOUT)
-                        detailExitRequestToken += 1
-                    } else {
-                        navigateToSettingsSection(SettingsSection.ABOUT, false)
-                    }
+                    openAppUpdateAbout()
                 }
             }
 
             LaunchedEffect(pendingInstallAppUpdate) {
-                if (pendingInstallAppUpdate) {
-                    onPendingInstallAppUpdateConsumed()
+                if (!pendingInstallAppUpdate) return@LaunchedEffect
+                try {
                     val result = viewModels.aboutSettingsViewModel.installDownloadedApkFromNotification()
                     if (result == InstallTriggerResult.FAILED || result == InstallTriggerResult.NOT_READY) {
-                        if (isLibraryDetail && isLibraryEditorDirty) {
-                            pendingDetailDestination = settingsRoute(SettingsSection.ABOUT)
-                            detailExitRequestToken += 1
-                        } else {
-                            navigateToSettingsSection(SettingsSection.ABOUT, false)
-                        }
+                        openAppUpdateAbout()
                     }
+                } finally {
+                    onPendingInstallAppUpdateConsumed()
                 }
             }
 
@@ -1202,9 +1204,7 @@ internal fun SonaApp(
 
                 AppUpdateRootSheetHost(
                     viewModels = viewModels,
-                    onNavigateToAbout = {
-                        navigateToSettingsSection(SettingsSection.ABOUT, false)
-                    },
+                    onNavigateToAbout = openAppUpdateAbout,
                 )
             }
         }
@@ -1218,12 +1218,8 @@ private data class AppUpdateRootOverlaySlice(
     val showInstallPermissionDialog: Boolean,
     val cellularAssetSizeBytes: Long?,
     val sheetPrimaryStatus: AboutUpdateStatus,
+    val isDownloadingOrVerifying: Boolean,
     val isError: Boolean,
-)
-
-private data class LibraryUpdateBannerSlice(
-    val banner: StartupUpdateBannerState?,
-    val hasSanitizedReleaseNotes: Boolean,
 )
 
 @Composable
@@ -1245,6 +1241,8 @@ private fun AppUpdateRootSheetHost(
                 is AboutUpdateStatus.Downloading -> AboutUpdateStatus.Idle
                 else -> status
             },
+            isDownloadingOrVerifying = current.updateStatus is AboutUpdateStatus.Downloading ||
+                current.updateStatus is AboutUpdateStatus.Verifying,
             isError = current.updateStatus is AboutUpdateStatus.Error,
         )
     }
@@ -1262,6 +1260,8 @@ private fun AppUpdateRootSheetHost(
                         is AboutUpdateStatus.Downloading -> AboutUpdateStatus.Idle
                         else -> status
                     },
+                    isDownloadingOrVerifying = current.updateStatus is AboutUpdateStatus.Downloading ||
+                        current.updateStatus is AboutUpdateStatus.Verifying,
                     isError = current.updateStatus is AboutUpdateStatus.Error,
                 )
             }
@@ -1269,31 +1269,49 @@ private fun AppUpdateRootSheetHost(
     }
     val overlay by overlayFlow.collectAsStateWithLifecycle(initialValue = initialSlice)
     var navigateOnDownloadError by remember { mutableStateOf(false) }
+    var sawActiveDownloadOrPrompt by remember { mutableStateOf(false) }
 
-    LaunchedEffect(overlay.isError, navigateOnDownloadError) {
-        if (navigateOnDownloadError && overlay.isError) {
+    LaunchedEffect(
+        overlay.isError,
+        overlay.isDownloadingOrVerifying,
+        overlay.showCellularConfirmDialog,
+        overlay.sheetPrimaryStatus,
+        navigateOnDownloadError,
+    ) {
+        if (!navigateOnDownloadError) {
+            sawActiveDownloadOrPrompt = false
+        } else if (overlay.isError) {
             navigateOnDownloadError = false
+            sawActiveDownloadOrPrompt = false
             onNavigateToAbout()
+        } else if (overlay.isDownloadingOrVerifying || overlay.showCellularConfirmDialog) {
+            sawActiveDownloadOrPrompt = true
+        } else if (sawActiveDownloadOrPrompt || overlay.sheetPrimaryStatus is AboutUpdateStatus.ReadyToInstall) {
+            navigateOnDownloadError = false
+            sawActiveDownloadOrPrompt = false
         }
     }
 
     overlay.releaseNotesSheet?.let { sheetState ->
-        ReleaseNotesSheet(
-            sheetState = sheetState,
-            build = overlay.build,
-            updateStatus = overlay.sheetPrimaryStatus,
-            onDismiss = aboutVm::closeReleaseNotesSheet,
-            onDownloadUpdate = {
-                navigateOnDownloadError = true
-                aboutVm.startDownload()
-            },
-            onInstallUpdate = {
-                val result = aboutVm.installDownloadedApk()
-                if (result == InstallTriggerResult.FAILED || result == InstallTriggerResult.NOT_READY) {
-                    onNavigateToAbout()
-                }
-            },
-        )
+        key(sheetState.source, sheetState.version) {
+            ReleaseNotesSheet(
+                sheetState = sheetState,
+                build = overlay.build,
+                updateStatus = overlay.sheetPrimaryStatus,
+                onDismiss = aboutVm::closeReleaseNotesSheet,
+                onDownloadUpdate = {
+                    navigateOnDownloadError = true
+                    sawActiveDownloadOrPrompt = false
+                    aboutVm.startDownload()
+                },
+                onInstallUpdate = {
+                    val result = aboutVm.installDownloadedApk()
+                    if (result == InstallTriggerResult.FAILED || result == InstallTriggerResult.NOT_READY) {
+                        onNavigateToAbout()
+                    }
+                },
+            )
+        }
     }
 
     if (overlay.showCellularConfirmDialog) {
@@ -1303,9 +1321,11 @@ private fun AppUpdateRootSheetHost(
                 if (pendingConfirm) {
                     pendingConfirm = false
                     navigateOnDownloadError = true
+                    sawActiveDownloadOrPrompt = false
                     aboutVm.confirmCellularDownload()
                 } else {
                     navigateOnDownloadError = false
+                    sawActiveDownloadOrPrompt = false
                     aboutVm.dismissCellularConfirmDialog()
                 }
             },
@@ -1417,7 +1437,9 @@ private fun LibraryTabRoute(
     val updateBannerFlow = remember(viewModels.aboutSettingsViewModel) {
         viewModels.aboutSettingsViewModel.state
             .map { aboutState ->
-                val banner = if (aboutState.showStartupBanner) {
+                if (!aboutState.showStartupBanner) {
+                    null
+                } else {
                     when (val update = aboutState.updateStatus) {
                         is AboutUpdateStatus.UpdateAvailable -> StartupUpdateBannerState(
                             versionName = update.release.versionName,
@@ -1455,24 +1477,10 @@ private fun LibraryTabRoute(
                         )
                         else -> null
                     }
-                } else {
-                    null
                 }
-                val notes = when (val status = aboutState.updateStatus) {
-                    is AboutUpdateStatus.UpdateAvailable -> status.release.notes
-                    is AboutUpdateStatus.ReadyToInstall -> status.release.notes
-                    else -> null
-                }
-                LibraryUpdateBannerSlice(
-                    banner = banner,
-                    hasSanitizedReleaseNotes = ReleaseNotesParser.sanitizeReleaseNotes(notes) != null,
-                )
             }
             .distinctUntilChanged()
     }
-    val updateBannerSlice by updateBannerFlow.collectAsStateWithLifecycle(
-        initialValue = LibraryUpdateBannerSlice(banner = null, hasSanitizedReleaseNotes = false),
-    )
     val syncState by viewModels.syncSettingsViewModel.state.collectAsStateWithLifecycle()
     val libraryVm = viewModels.libraryViewModel
 
@@ -1517,9 +1525,15 @@ private fun LibraryTabRoute(
         onCancelAudioImportJob = libraryVm::cancelAudioImportJob,
         onDismissFailedImport = libraryVm::dismissAudioImportFailure,
         onConfigureRecognition = onConfigureRecognition,
-        startupUpdateBanner = updateBannerSlice.banner,
+        startupUpdateBannerFlow = updateBannerFlow,
         onOpenAppUpdate = {
-            if (updateBannerSlice.hasSanitizedReleaseNotes) {
+            val status = viewModels.aboutSettingsViewModel.state.value.updateStatus
+            val notes = when (status) {
+                is AboutUpdateStatus.UpdateAvailable -> status.release.notes
+                is AboutUpdateStatus.ReadyToInstall -> status.release.notes
+                else -> null
+            }
+            if (ReleaseNotesParser.sanitizeReleaseNotes(notes) != null) {
                 viewModels.aboutSettingsViewModel.openReleaseNotesForCurrentUpdate()
             } else {
                 onOpenAppUpdate()

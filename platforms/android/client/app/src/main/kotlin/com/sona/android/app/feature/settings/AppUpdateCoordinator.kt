@@ -78,12 +78,14 @@ class AppUpdateCoordinator(
     val state: StateFlow<AboutSettingsUiState> = mutableState.asStateFlow()
 
     private var startupHydrationStarted = false
+    private var startupHydrationCompleted = false
     private var startupAutoCheckConsumed = false
     private var stagedHydrationCompleted = false
     private var stagedHydrationJob: Job? = null
     private var checkJob: Job? = null
     private var activeCheckSilent = true
     private var downloadJob: Job? = null
+    @Volatile
     private var activeDownloadGeneration = 0L
     @Volatile
     private var downloadIsVerifying = false
@@ -143,6 +145,7 @@ class AppUpdateCoordinator(
                     )
                 }
             }
+            startupHydrationCompleted = true
             if (!startupAutoCheckConsumed &&
                 settings?.autoCheckUpdates != false &&
                 mutableState.value.updateStatus !is AboutUpdateStatus.ReadyToInstall
@@ -188,7 +191,13 @@ class AppUpdateCoordinator(
                             null
                         },
                     )
-                    mutableState.update { it.copy(releaseNotesSheet = sheetState) }
+                    mutableState.update { current ->
+                        if (current.releaseNotesSheet == null) {
+                            current.copy(releaseNotesSheet = sheetState)
+                        } else {
+                            current
+                        }
+                    }
                 } else {
                     runCatching { store.writeWhatsNewDismissedVersion(currentVersion) }
                 }
@@ -643,6 +652,7 @@ class AppUpdateCoordinator(
                             )
                         }
                     } else {
+                        notificationPort?.cancel()
                         mutableState.update { current ->
                             current.copy(
                                 updateStatus = AboutUpdateStatus.UpdateAvailable(
@@ -669,6 +679,7 @@ class AppUpdateCoordinator(
                             )
                         }
                     } else {
+                        notificationPort?.cancel()
                         mutableState.update { current ->
                             current.copy(
                                 updateStatus = AboutUpdateStatus.UpdateAvailable(
@@ -964,7 +975,7 @@ class AppUpdateCoordinator(
     }
 
     private fun maybeCheckIfStaleOnForegroundResume() {
-        if (!startupHydrationStarted) return
+        if (!startupHydrationCompleted) return
         val current = mutableState.value
         if (!current.build.isUpdateSupported || !current.autoCheckUpdates) return
         when (current.updateStatus) {

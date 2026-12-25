@@ -594,6 +594,172 @@ class AppUpdateCoordinatorTest {
     }
 
     @Test
+    fun `silent auto-download cancels fallback progress notification when download fails`() = runTest {
+        val release = releaseWithAsset(versionCode = 12)
+        val failures = listOf<Throwable>(
+            AppUpdateException(AppUpdateErrorCategory.VERIFICATION_FAILED, "checksum mismatch"),
+            IOException("connection reset"),
+        )
+
+        for (failure in failures) {
+            val downloader = object : FakeDownloader() {
+                override suspend fun downloadApk(
+                    asset: AppApkAsset,
+                    versionCode: Int,
+                    mirror: MirrorPreferences,
+                    onProgress: (AppUpdateDownloadProgress) -> Unit,
+                ): String {
+                    onProgress(AppUpdateDownloadProgress(256L, 1024L, AppUpdateDownloadStage.DOWNLOADING, 1024L))
+                    throw failure
+                }
+            }
+            val notifications = FakeNotificationPort()
+            val service = FakeServiceController(startResult = false)
+            val coordinator = AppUpdateCoordinator(
+                build = build(versionCode = 11),
+                scope = backgroundScope,
+                checkForAppUpdate = CheckForAppUpdate(FakeUpdatePort(release)),
+                updateDownloader = downloader,
+                apkInstaller = FakeInstaller(),
+                generalSettings = FakeGeneralSettings(
+                    GeneralSettings(autoCheckUpdates = true, autoDownloadUpdates = true),
+                ),
+                networkStatus = NetworkStatusPort { false },
+                notificationPort = notifications,
+                serviceController = service,
+                apkExists = { true },
+            )
+
+            coordinator.checkOnStartupIfEnabled()
+            mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+            assertTrue(coordinator.state.value.updateStatus is AboutUpdateStatus.UpdateAvailable)
+            assertEquals(1, service.startedCalls)
+            assertEquals(1, service.stoppedCalls)
+            assertEquals(1, notifications.progressUpdates)
+            assertEquals(0, notifications.failedCount)
+            assertEquals(1, notifications.cancelCount)
+        }
+    }
+
+    @Test
+    fun `onHostResumed before startup hydration completes does not bypass autoCheckUpdates=false`() = runTest {
+        val hydrationGate = CompletableDeferred<Unit>()
+        val updates = FakeUpdatePort(releaseWithAsset(versionCode = 12))
+        val stagedRelease = releaseWithAsset(versionCode = 12)
+        val downloader = object : FakeDownloader(
+            stagedUpdate = StagedAppUpdate(
+                release = stagedRelease,
+                asset = stagedRelease.assets.getValue("arm64-v8a"),
+                apkPath = "/cache/sona-update-12.apk",
+            ),
+        ) {
+            override suspend fun readStagedUpdate(
+                currentVersionCode: Int,
+                expectedChannel: AppUpdateChannel,
+                supportedAbis: List<String>,
+            ): StagedAppUpdate? {
+                hydrationGate.await()
+                return super.readStagedUpdate(currentVersionCode, expectedChannel, supportedAbis)
+            }
+        }
+        val coordinator = AppUpdateCoordinator(
+            build = build(versionCode = 11),
+            scope = backgroundScope,
+            checkForAppUpdate = CheckForAppUpdate(updates),
+            updateDownloader = downloader,
+            apkInstaller = FakeInstaller(),
+            generalSettings = FakeGeneralSettings(GeneralSettings(autoCheckUpdates = false)),
+            apkExists = { true },
+        )
+
+        coordinator.checkOnStartupIfEnabled()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+
+        // Resume while startup hydration is still suspended must NOT trigger a premature check.
+        coordinator.onHostResumed()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(0, updates.calls)
+
+        hydrationGate.complete(Unit)
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(0, updates.calls)
+        assertTrue(coordinator.state.value.updateStatus is AboutUpdateStatus.ReadyToInstall)
+    }
+
+    @Test
+    fun `startup whats new does not overwrite an already open release notes sheet`() = runTest {
+        val store = InMemoryStateStore(
+            AppUpdatePersistedState(
+                lastSeenVersionCode = 11,
+                lastSeenVersionName = "0.10.12",
+                pendingReleaseNotes = CachedReleaseNotesMetadata(
+                    versionName = "0.10.13",
+                    versionCode = 12,
+                    body = "### Features\n- Installed update notes",
+                ),
+            ),
+        )
+        val updates = FakeUpdatePort(releaseWithAsset(versionCode = 13))
+        val coordinator = AppUpdateCoordinator(
+            build = build(versionCode = 12, versionName = "0.10.13"),
+            scope = backgroundScope,
+            checkForAppUpdate = CheckForAppUpdate(updates),
+            generalSettings = FakeGeneralSettings(GeneralSettings(autoCheckUpdates = false)),
+            stateStore = store,
+            apkExists = { true },
+        )
+
+        coordinator.checkForUpdates()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        coordinator.openReleaseNotesForCurrentUpdate()
+        assertEquals(ReleaseNotesSheetSource.UPDATE, coordinator.state.value.releaseNotesSheet?.source)
+
+        coordinator.checkOnStartupIfEnabled()
+        mainDispatcherRule.dispatcher.scheduler.runCurrent()
+        assertEquals(ReleaseNotesSheetSource.UPDATE, coordinator.state.value.releaseNotesSheet?.source)
+    }
+
+    @Test
+    fun `resolveDownloadServiceNotificationAction preserves verifying and terminal transitions and throttles downloading`() {
+        val release = releaseWithAsset(versionCode = 12)
+        val asset = release.assets.getValue("arm64-v8a")
+        val dl0 = AboutUpdateStatus.Downloading(release, asset, downloadedBytes = 0L, totalBytes = 1024L)
+        val dl1 = AboutUpdateStatus.Downloading(release, asset, downloadedBytes = 256L, totalBytes = 1024L)
+        val verifying = AboutUpdateStatus.Verifying(release)
+        val ready = AboutUpdateStatus.ReadyToInstall(release, "/cache/sona-update-12.apk")
+
+        assertEquals(
+            DownloadServiceNotificationAction.SKIP,
+            resolveDownloadServiceNotificationAction(dl0, dl0, 0L, 400L),
+        )
+        assertEquals(
+            DownloadServiceNotificationAction.SKIP,
+            resolveDownloadServiceNotificationAction(dl1, dl0, 150L, 400L),
+        )
+        assertEquals(
+            DownloadServiceNotificationAction.UPDATE_NOTIFICATION,
+            resolveDownloadServiceNotificationAction(dl1, dl0, 400L, 400L),
+        )
+        assertEquals(
+            DownloadServiceNotificationAction.UPDATE_NOTIFICATION,
+            resolveDownloadServiceNotificationAction(verifying, dl0, 10L, 400L),
+        )
+        assertEquals(
+            DownloadServiceNotificationAction.SKIP,
+            resolveDownloadServiceNotificationAction(verifying, verifying, 10L, 400L),
+        )
+        assertEquals(
+            DownloadServiceNotificationAction.STOP_SELF,
+            resolveDownloadServiceNotificationAction(ready, dl0, 10L, 400L),
+        )
+        assertEquals(
+            DownloadServiceNotificationAction.STOP_SELF,
+            resolveDownloadServiceNotificationAction(AboutUpdateStatus.Idle, verifying, 10L, 400L),
+        )
+    }
+
+    @Test
     fun `formatReleaseDate handles UTC, numeric offsets, plain dates, and rejects invalid strings`() {
         assertNotNull(formatReleaseDate("2026-12-25T10:00:00Z", Locale.US, ZoneOffset.UTC))
         assertNotNull(formatReleaseDate("2026-12-25T18:00:00+08:00", Locale.US, ZoneOffset.UTC))
@@ -665,12 +831,14 @@ class AppUpdateCoordinatorTest {
         override fun openInstallPermissionSettings() = Unit
     }
 
-    private class FakeServiceController : AppUpdateServiceController {
+    private class FakeServiceController(
+        private val startResult: Boolean = true,
+    ) : AppUpdateServiceController {
         var startedCalls = 0
         var stoppedCalls = 0
         override fun ensureStarted(): Boolean {
             startedCalls += 1
-            return true
+            return startResult
         }
         override fun stopIfIdle() {
             stoppedCalls += 1
@@ -678,13 +846,22 @@ class AppUpdateCoordinatorTest {
     }
 
     private class FakeNotificationPort : AppUpdateNotificationPort {
+        var progressUpdates = 0
         var readyCount = 0
-        override fun updateProgress(versionName: String, progress: AppUpdateDownloadProgress) = Unit
+        var failedCount = 0
+        var cancelCount = 0
+        override fun updateProgress(versionName: String, progress: AppUpdateDownloadProgress) {
+            progressUpdates += 1
+        }
         override fun showReadyToInstall(versionName: String) {
             readyCount += 1
         }
-        override fun showFailed(versionName: String) = Unit
-        override fun cancel() = Unit
+        override fun showFailed(versionName: String) {
+            failedCount += 1
+        }
+        override fun cancel() {
+            cancelCount += 1
+        }
     }
 
     private class InMemoryStateStore(
