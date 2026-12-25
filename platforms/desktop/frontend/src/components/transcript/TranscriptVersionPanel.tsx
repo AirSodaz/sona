@@ -24,6 +24,7 @@ import {
 import type { TranscriptSnapshotReason } from '../../types/transcriptSnapshot';
 import { PanelModal } from '../PanelModal';
 import { Button, IconButton } from '../ui/Button';
+import { Tooltip } from '../ui/Tooltip';
 import { TranscriptDiffView } from './TranscriptDiffView';
 import './TranscriptVersionPanel.css';
 
@@ -282,12 +283,14 @@ export function TranscriptVersionPanel({
                         {snapshot.label?.trim() || reasonText}
                       </span>
                       {snapshot.pinned ? (
-                        <span
-                          className="transcript-version-badge-pill is-pinned"
-                          title={t('versions.pinned_hint')}
-                        >
-                          <Pin size={11} aria-hidden="true" />
-                        </span>
+                        <Tooltip content={t('versions.pinned_hint')} placement="top">
+                          <span
+                            className="transcript-version-badge-pill is-pinned"
+                            aria-label={t('versions.pinned_hint')}
+                          >
+                            <Pin size={11} aria-hidden="true" />
+                          </span>
+                        </Tooltip>
                       ) : null}
                     </div>
 

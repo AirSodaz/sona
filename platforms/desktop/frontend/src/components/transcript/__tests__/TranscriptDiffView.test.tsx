@@ -122,7 +122,7 @@ describe('TranscriptDiffView', () => {
     expect(screen.getAllByText('versions.after').length).toBeGreaterThan(0);
 
     // Clicking single-row restore invokes callback with the row id.
-    const restoreButtons = screen.getAllByTitle('versions.restore_single');
+    const restoreButtons = screen.getAllByRole('button', { name: 'versions.restore_single' });
     fireEvent.click(restoreButtons[0]);
     expect(onRestoreRow).toHaveBeenCalledWith('diff-1-1');
   });

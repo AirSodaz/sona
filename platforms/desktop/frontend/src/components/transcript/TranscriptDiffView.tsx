@@ -19,6 +19,7 @@ import type {
   TranscriptInlineDiffSpan,
 } from '../../types/transcriptSnapshot';
 import { Button, IconButton } from '../ui/Button';
+import { Tooltip } from '../ui/Tooltip';
 import './TranscriptDiffView.css';
 
 export type DiffViewMode = 'unified' | 'split';
@@ -370,27 +371,29 @@ export function TranscriptDiffView({
               role="group"
               aria-label={t('versions.change_navigation')}
             >
-              <button
-                type="button"
-                className="transcript-diff-tool-btn"
-                onClick={() => jumpToChange(-1)}
-                aria-label={t('versions.prev_change')}
-                title={t('versions.prev_change')}
-              >
-                <ArrowUp size={13} aria-hidden="true" />
-              </button>
+              <Tooltip content={t('versions.prev_change')} placement="top">
+                <button
+                  type="button"
+                  className="transcript-diff-tool-btn"
+                  onClick={() => jumpToChange(-1)}
+                  aria-label={t('versions.prev_change')}
+                >
+                  <ArrowUp size={13} aria-hidden="true" />
+                </button>
+              </Tooltip>
               <span className="transcript-diff-nav-counter">
                 {activeChangeIndex >= 0 ? activeChangeIndex + 1 : 1}/{changedRows.length}
               </span>
-              <button
-                type="button"
-                className="transcript-diff-tool-btn"
-                onClick={() => jumpToChange(1)}
-                aria-label={t('versions.next_change')}
-                title={t('versions.next_change')}
-              >
-                <ArrowDown size={13} aria-hidden="true" />
-              </button>
+              <Tooltip content={t('versions.next_change')} placement="top">
+                <button
+                  type="button"
+                  className="transcript-diff-tool-btn"
+                  onClick={() => jumpToChange(1)}
+                  aria-label={t('versions.next_change')}
+                >
+                  <ArrowDown size={13} aria-hidden="true" />
+                </button>
+              </Tooltip>
             </div>
           ) : null}
 
@@ -433,7 +436,6 @@ export function TranscriptDiffView({
               className="transcript-diff-seg-btn"
               aria-pressed={viewMode === 'unified'}
               onClick={() => setViewMode('unified')}
-              title={t('versions.view_unified')}
             >
               <Rows3 size={13} aria-hidden="true" />
               <span>{t('versions.view_unified')}</span>
@@ -443,7 +445,6 @@ export function TranscriptDiffView({
               className="transcript-diff-seg-btn"
               aria-pressed={viewMode === 'split'}
               onClick={() => setViewMode('split')}
-              title={t('versions.view_split')}
             >
               <Columns2 size={13} aria-hidden="true" />
               <span>{t('versions.view_split')}</span>
@@ -578,16 +579,18 @@ export function TranscriptDiffView({
                   </span>
 
                   {onRestoreRow && isChanged ? (
-                    <button
-                      type="button"
-                      className="transcript-diff-row-restore"
-                      onClick={() => onRestoreRow(row.id)}
-                      disabled={isBusy}
-                      title={t('versions.restore_single')}
-                    >
-                      <Undo2 size={12} aria-hidden="true" />
-                      <span>{t('versions.restore_single_short')}</span>
-                    </button>
+                    <Tooltip content={t('versions.restore_single')} placement="top">
+                      <button
+                        type="button"
+                        className="transcript-diff-row-restore"
+                        onClick={() => onRestoreRow(row.id)}
+                        disabled={isBusy}
+                        aria-label={t('versions.restore_single')}
+                      >
+                        <Undo2 size={12} aria-hidden="true" />
+                        <span>{t('versions.restore_single_short')}</span>
+                      </button>
+                    </Tooltip>
                   ) : null}
                 </div>
 
