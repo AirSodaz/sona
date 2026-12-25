@@ -18,7 +18,9 @@ use sona_sync::{
     SyncProviderInput, SyncProviderRegistry, create_remote_vault,
 };
 
-const MASTER_PASSWORD: &str = "voiceprint-sync-test-pw";
+fn test_master_password() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
 
 struct MutableClock(AtomicU64);
 
@@ -299,13 +301,14 @@ fn provider_input() -> SyncProviderInput {
 
 #[tokio::test]
 async fn voiceprint_samples_sync_dedup_retry_delete_and_gc_across_devices() {
+    let master_password = test_master_password();
     let clock = Arc::new(MutableClock::new(100_000));
     let remote = Arc::new(MemoryObjectStore::default());
     create_remote_vault(
         remote.as_ref(),
         "vault-vp",
         SyncPresetV1::Standard,
-        MASTER_PASSWORD,
+        &master_password,
         false,
     )
     .await
@@ -317,12 +320,12 @@ async fn voiceprint_samples_sync_dedup_retry_delete_and_gc_across_devices() {
 
     dev_a
         .app
-        .join_with_scope(provider_input(), "vault-vp", MASTER_PASSWORD, Some(scope))
+        .join_with_scope(provider_input(), "vault-vp", &master_password, Some(scope))
         .await
         .unwrap();
     dev_b
         .app
-        .join_with_scope(provider_input(), "vault-vp", MASTER_PASSWORD, Some(scope))
+        .join_with_scope(provider_input(), "vault-vp", &master_password, Some(scope))
         .await
         .unwrap();
 
@@ -464,13 +467,14 @@ async fn voiceprint_samples_sync_dedup_retry_delete_and_gc_across_devices() {
 #[tokio::test]
 async fn reconnect_to_new_vault_resyncs_existing_samples_and_stale_file_cannot_overwrite_pending_download()
  {
+    let master_password = test_master_password();
     let clock = Arc::new(MutableClock::new(100_000));
     let remote_v1 = Arc::new(MemoryObjectStore::default());
     create_remote_vault(
         remote_v1.as_ref(),
         "vault-v1",
         SyncPresetV1::Standard,
-        MASTER_PASSWORD,
+        &master_password,
         false,
     )
     .await
@@ -480,7 +484,7 @@ async fn reconnect_to_new_vault_resyncs_existing_samples_and_stale_file_cannot_o
     let dev_a = DeviceHarness::new(Arc::clone(&remote_v1), Arc::clone(&clock));
     dev_a
         .app
-        .join_with_scope(provider_input(), "vault-v1", MASTER_PASSWORD, Some(scope))
+        .join_with_scope(provider_input(), "vault-v1", &master_password, Some(scope))
         .await
         .unwrap();
 
@@ -526,7 +530,7 @@ async fn reconnect_to_new_vault_resyncs_existing_samples_and_stale_file_cannot_o
         remote_v2.as_ref(),
         "vault-v2",
         SyncPresetV1::Standard,
-        MASTER_PASSWORD,
+        &master_password,
         false,
     )
     .await
@@ -552,7 +556,7 @@ async fn reconnect_to_new_vault_resyncs_existing_samples_and_stale_file_cannot_o
 
     clock.set(110_000);
     app_a_v2
-        .join_with_scope(provider_input(), "vault-v2", MASTER_PASSWORD, Some(scope))
+        .join_with_scope(provider_input(), "vault-v2", &master_password, Some(scope))
         .await
         .unwrap();
     assert_eq!(remote_v2.blob_keys().len(), 1);
@@ -568,7 +572,7 @@ async fn reconnect_to_new_vault_resyncs_existing_samples_and_stale_file_cannot_o
     clock.set(120_000);
     dev_b
         .app
-        .join_with_scope(provider_input(), "vault-v2", MASTER_PASSWORD, Some(scope))
+        .join_with_scope(provider_input(), "vault-v2", &master_password, Some(scope))
         .await
         .unwrap();
 
