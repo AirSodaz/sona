@@ -1,4 +1,4 @@
-use log::{debug, info};
+use log::{debug, info, warn};
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use sona_core::transcription::speaker::{
     SpeakerProcessingConfig, SpeakerProfile, SpeakerProfileSample,
@@ -401,20 +401,23 @@ pub fn match_cloud_speakers_with_profiles(
         HashMap::new();
 
     for profile in enabled_profiles {
-        let readiness = derive_profile_readiness(&profile);
-        if readiness == SpeakerProfileReadinessState::NotReady {
+        if derive_profile_readiness(&profile) == SpeakerProfileReadinessState::NotReady {
             continue;
         }
 
+        let mut loaded_durations = Vec::new();
         let mut samples_list = Vec::new();
         let mut raw_embeddings = Vec::new();
         for sample in &profile.samples {
             if sample.duration_seconds < PROFILE_SAMPLE_MIN_DURATION_SECONDS {
                 continue;
             }
-            if let Some(embedding) =
-                embedding_index.compute_embedding_for_wav_file(&sample.file_path)?
-            {
+            if let Some(embedding) = compute_profile_sample_embedding_if_available(
+                &embedding_index,
+                &profile.id,
+                sample,
+            )? {
+                loaded_durations.push(sample.duration_seconds);
                 samples_list.push(ProfileSampleEmbedding {
                     embedding: embedding.clone(),
                     duration_seconds: sample.duration_seconds,
@@ -423,7 +426,8 @@ pub fn match_cloud_speakers_with_profiles(
             }
         }
 
-        if samples_list.is_empty() {
+        let readiness = derive_readiness_from_durations(loaded_durations);
+        if samples_list.is_empty() || readiness == SpeakerProfileReadinessState::NotReady {
             continue;
         }
 
@@ -702,6 +706,42 @@ pub fn annotate_segments_with_speakers(
         &assignment_summary,
     );
     Ok(annotated_segments)
+}
+
+pub(crate) fn is_sample_file_available(sample: &SpeakerProfileSample) -> bool {
+    let trimmed = sample.file_path.trim();
+    !trimmed.is_empty() && Path::new(trimmed).is_file()
+}
+
+pub(crate) fn compute_profile_sample_embedding_if_available(
+    embedding_index: &crate::speaker::SpeakerEmbeddingIndex,
+    profile_id: &str,
+    sample: &SpeakerProfileSample,
+) -> Result<Option<Vec<f32>>, AsrPortError> {
+    if !is_sample_file_available(sample) {
+        warn!(
+            target: SPEAKER_PROCESSING_LOG_TARGET,
+            "event=speaker_sample_file_missing profile_id={} sample_id={} file_path={}",
+            profile_id,
+            sample.id,
+            sample.file_path,
+        );
+        return Ok(None);
+    }
+    match embedding_index.compute_embedding_for_wav_file(&sample.file_path) {
+        Ok(embedding) => Ok(embedding),
+        Err(error) => {
+            warn!(
+                target: SPEAKER_PROCESSING_LOG_TARGET,
+                "event=speaker_sample_file_unreadable profile_id={} sample_id={} file_path={} error={}",
+                profile_id,
+                sample.id,
+                sample.file_path,
+                error,
+            );
+            Ok(None)
+        }
+    }
 }
 
 pub(crate) fn resolve_model_path(input: Option<&str>) -> Result<PathBuf, AsrPortError> {
@@ -1259,12 +1299,12 @@ fn build_cluster_speaker_assignments(
         HashMap::new();
 
     for profile in enabled_profiles {
-        let readiness = derive_profile_readiness(&profile);
-        if readiness == SpeakerProfileReadinessState::NotReady {
+        if derive_profile_readiness(&profile) == SpeakerProfileReadinessState::NotReady {
             index_summary.skipped_profiles += 1;
             continue;
         }
 
+        let mut loaded_durations = Vec::new();
         let mut samples_list = Vec::new();
         let mut raw_embeddings = Vec::new();
         for sample in &profile.samples {
@@ -1272,8 +1312,9 @@ fn build_cluster_speaker_assignments(
                 continue;
             }
             if let Some(embedding) =
-                embedding_index.compute_embedding_for_wav_file(&sample.file_path)?
+                compute_profile_sample_embedding_if_available(embedding_index, &profile.id, sample)?
             {
+                loaded_durations.push(sample.duration_seconds);
                 samples_list.push(ProfileSampleEmbedding {
                     embedding: embedding.clone(),
                     duration_seconds: sample.duration_seconds,
@@ -1282,7 +1323,8 @@ fn build_cluster_speaker_assignments(
             }
         }
 
-        if samples_list.is_empty() {
+        let readiness = derive_readiness_from_durations(loaded_durations);
+        if samples_list.is_empty() || readiness == SpeakerProfileReadinessState::NotReady {
             index_summary.skipped_profiles += 1;
             continue;
         }
@@ -1484,28 +1526,33 @@ fn sort_cluster_candidates(candidates: &mut [ClusterCandidate]) {
     });
 }
 
-pub(crate) fn derive_profile_readiness(profile: &SpeakerProfile) -> SpeakerProfileReadinessState {
-    let usable_samples = profile
-        .samples
-        .iter()
-        .filter(|sample| sample.duration_seconds >= PROFILE_SAMPLE_MIN_DURATION_SECONDS)
-        .collect::<Vec<_>>();
-    let usable_duration = usable_samples
-        .iter()
-        .map(|sample| sample.duration_seconds)
-        .sum::<f32>();
+pub(crate) fn derive_readiness_from_durations(
+    durations: impl IntoIterator<Item = f32>,
+) -> SpeakerProfileReadinessState {
+    let mut usable_count = 0usize;
+    let mut usable_duration = 0.0f32;
+    for duration in durations {
+        if duration >= PROFILE_SAMPLE_MIN_DURATION_SECONDS {
+            usable_count += 1;
+            usable_duration += duration;
+        }
+    }
 
-    if usable_samples.len() >= PROFILE_READY_MIN_SAMPLE_COUNT
+    if usable_count >= PROFILE_READY_MIN_SAMPLE_COUNT
         && usable_duration >= PROFILE_READY_MIN_TOTAL_DURATION_SECONDS
     {
         return SpeakerProfileReadinessState::Ready;
     }
 
-    if !usable_samples.is_empty() && usable_duration >= PROFILE_LIMITED_MIN_TOTAL_DURATION_SECONDS {
+    if usable_count > 0 && usable_duration >= PROFILE_LIMITED_MIN_TOTAL_DURATION_SECONDS {
         return SpeakerProfileReadinessState::Limited;
     }
 
     SpeakerProfileReadinessState::NotReady
+}
+
+pub(crate) fn derive_profile_readiness(profile: &SpeakerProfile) -> SpeakerProfileReadinessState {
+    derive_readiness_from_durations(profile.samples.iter().map(|sample| sample.duration_seconds))
 }
 
 #[cfg(test)]

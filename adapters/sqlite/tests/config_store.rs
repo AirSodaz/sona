@@ -237,7 +237,9 @@ fn independent_sql_seed_loads_exact_typed_state_and_ordered_rows() {
             INSERT INTO speaker_profiles (id, name, enabled, sort_order, created_at, updated_at) VALUES
                 ('seed-speaker-a', 'Speaker A', 0, 1, 123, 123),
                 ('seed-speaker-b', 'Speaker B', 1, 0, 123, 123);
-            INSERT INTO speaker_profile_samples VALUES
+            INSERT INTO speaker_profile_samples (
+                id, profile_id, file_path, source_name, duration_seconds, sort_order
+            ) VALUES
                 ('seed-sample-b1', 'seed-speaker-b', 'profiles/b1.wav', 'Sample B1', 3.25, 1),
                 ('seed-sample-b2', 'seed-speaker-b', 'profiles/b2.wav', 'Sample B2', 12.5, 0),
                 ('seed-sample-a1', 'seed-speaker-a', 'profiles/a1.wav', 'Sample A1', 1.5, 1),

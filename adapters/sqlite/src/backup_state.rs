@@ -284,6 +284,8 @@ fn apply_backup_restore(
     tx.execute("DELETE FROM sync_delete_snapshots", [])?;
     tx.execute("DELETE FROM sync_conflicts", [])?;
     tx.execute("DELETE FROM sync_device_cursors", [])?;
+    tx.execute("DELETE FROM sync_speaker_blobs", [])?;
+    tx.execute("DELETE FROM sync_speaker_file_deletions", [])?;
     delete_automation_in_transaction(tx)?;
     delete_history_in_transaction(tx)?;
     delete_projects_in_transaction(tx)?;

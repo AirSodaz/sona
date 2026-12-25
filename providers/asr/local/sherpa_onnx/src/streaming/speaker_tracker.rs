@@ -1,7 +1,8 @@
 use crate::speaker::SpeakerEmbeddingIndex;
 use crate::speaker_processing::{
     AUTO_IDENTIFICATION_MIN_MARGIN, ProfileSampleEmbedding, SpeakerProfileReadinessState,
-    cosine_similarity, derive_profile_readiness, resolve_model_path,
+    compute_profile_sample_embedding_if_available, cosine_similarity, derive_profile_readiness,
+    derive_readiness_from_durations, resolve_model_path,
 };
 use log::{info, warn};
 use sona_core::ports::asr::AsrPortError;
@@ -167,11 +168,11 @@ impl OnlineSpeakerTracker {
 
         if let Some(profiles) = &config.speaker_profiles {
             for profile in profiles.iter().filter(|p| p.enabled) {
-                let readiness = derive_profile_readiness(profile);
-                if readiness == SpeakerProfileReadinessState::NotReady {
+                if derive_profile_readiness(profile) == SpeakerProfileReadinessState::NotReady {
                     continue;
                 }
 
+                let mut loaded_durations = Vec::new();
                 let mut sample_embeddings = Vec::new();
                 let mut raw_embeddings = Vec::new();
 
@@ -179,9 +180,12 @@ impl OnlineSpeakerTracker {
                     if sample.duration_seconds < 4.0 {
                         continue;
                     }
-                    if let Ok(Some(emb)) =
-                        embedding_index.compute_embedding_for_wav_file(&sample.file_path)
-                    {
+                    if let Ok(Some(emb)) = compute_profile_sample_embedding_if_available(
+                        &embedding_index,
+                        &profile.id,
+                        sample,
+                    ) {
+                        loaded_durations.push(sample.duration_seconds);
                         sample_embeddings.push(ProfileSampleEmbedding {
                             embedding: emb.clone(),
                             duration_seconds: sample.duration_seconds,
@@ -190,7 +194,10 @@ impl OnlineSpeakerTracker {
                     }
                 }
 
-                if !sample_embeddings.is_empty() {
+                let readiness = derive_readiness_from_durations(loaded_durations);
+                if !sample_embeddings.is_empty()
+                    && readiness != SpeakerProfileReadinessState::NotReady
+                {
                     let _ = embedding_index.add_profile_embeddings(
                         &profile.id,
                         &profile.name,

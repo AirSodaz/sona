@@ -17,7 +17,7 @@ use sona_core::sync::{
     SyncCredentialStorePort, SyncDevicePlatform, SyncDeviceRecord, SyncError, SyncErrorSnapshot,
     SyncLifecycleState, SyncLocalRepository, SyncObject, SyncObjectPrefix, SyncObjectStore,
     SyncPresetV1, SyncPutResult, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig,
-    SyncSecretStore, SyncStatusSnapshot,
+    SyncSecretStore, SyncSpeakerSampleStorePort, SyncStatusSnapshot,
 };
 use tokio::sync::Mutex;
 
@@ -307,6 +307,8 @@ pub struct SyncApplication {
     providers: SyncProviderRegistry,
     secret_store: Arc<dyn SyncSecretStore>,
     credential_store: Option<Arc<dyn SyncCredentialStorePort>>,
+    speaker_sample_store: Option<Arc<dyn SyncSpeakerSampleStorePort>>,
+    speaker_digest_cache: std::sync::Mutex<crate::speaker_samples::SpeakerDigestCache>,
     environment: Arc<dyn SyncApplicationEnvironment>,
     lifecycle: Mutex<()>,
     session: Mutex<Option<UnlockedSession>>,
@@ -329,6 +331,8 @@ impl SyncApplication {
             providers,
             secret_store,
             credential_store: None,
+            speaker_sample_store: None,
+            speaker_digest_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             environment,
             lifecycle: Mutex::new(()),
             session: Mutex::new(None),
@@ -343,6 +347,14 @@ impl SyncApplication {
         credential_store: Arc<dyn SyncCredentialStorePort>,
     ) -> Self {
         self.credential_store = Some(credential_store);
+        self
+    }
+
+    pub fn with_speaker_sample_store(
+        mut self,
+        speaker_sample_store: Arc<dyn SyncSpeakerSampleStorePort>,
+    ) -> Self {
+        self.speaker_sample_store = Some(speaker_sample_store);
         self
     }
 
@@ -1038,6 +1050,27 @@ impl SyncApplication {
                 .await;
         }
 
+        if let Some(speaker_store) = self.speaker_sample_store.as_ref()
+            && scope.speaker_profiles
+        {
+            let join_speakers =
+                crate::speaker_samples::reconcile_remote_speaker_samples_after_sync(
+                    repository.runtime_repository(),
+                    speaker_store.as_ref(),
+                    store.as_ref(),
+                    &vault_key,
+                    &vault_id,
+                    started_ms,
+                    false,
+                )
+                .await;
+            if join_speakers.had_errors {
+                log::warn!(
+                    "[Sync] Some voiceprint samples failed to download during join; they will retry on the next sync."
+                );
+            }
+        }
+
         if let Err(error) = repository
             .runtime_repository()
             .seed_local_diff_after_join(&scope)
@@ -1217,6 +1250,9 @@ impl SyncApplication {
         }
         let mut session = self.session.lock().await;
         *session = None;
+        if let Ok(mut cache) = self.speaker_digest_cache.lock() {
+            cache.clear();
+        }
         self.manually_locked.store(false, Ordering::SeqCst);
         Ok(disabled_sync_status())
     }
@@ -1412,6 +1448,24 @@ impl SyncApplication {
         } else {
             None
         };
+        let speaker_pre_sync = if let Some(speaker_store) = self.speaker_sample_store.as_ref()
+            && effective_scope.speaker_profiles
+        {
+            Some(
+                crate::speaker_samples::reconcile_local_speaker_samples_before_sync(
+                    repository.runtime_repository(),
+                    speaker_store.as_ref(),
+                    store.as_ref(),
+                    &vault_key,
+                    &config.vault_id,
+                    started_ms,
+                    &self.speaker_digest_cache,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
         let (mut result, next_manifest) = match run_sync_cycle_with_manifest(
             repository.runtime_repository(),
             store.as_ref(),
@@ -1476,6 +1530,38 @@ impl SyncApplication {
                 }
                 run_result.applied_operation_count +=
                     pre_applied_credentials + post_applied_credentials;
+                let (speaker_had_errors, speaker_skipped_oversize) = if let Some(speaker_store) =
+                    self.speaker_sample_store.as_ref()
+                    && effective_scope.speaker_profiles
+                {
+                    let allow_gc = !speaker_pre_sync.is_some_and(|s| s.had_errors)
+                        && repository.pending_operation_count().unwrap_or(1) == 0;
+                    let post_speakers =
+                        crate::speaker_samples::reconcile_remote_speaker_samples_after_sync(
+                            repository.runtime_repository(),
+                            speaker_store.as_ref(),
+                            store.as_ref(),
+                            &vault_key,
+                            &config.vault_id,
+                            finished_ms,
+                            allow_gc,
+                        )
+                        .await;
+                    run_result.applied_operation_count += post_speakers.downloaded_blobs;
+                    let pre_errors = speaker_pre_sync.is_some_and(|s| s.had_errors);
+                    let pre_skipped = speaker_pre_sync.map_or(0, |s| s.skipped_oversize);
+                    (
+                        pre_errors || post_speakers.had_errors,
+                        pre_skipped + post_speakers.skipped_oversize,
+                    )
+                } else {
+                    (false, 0)
+                };
+                if speaker_skipped_oversize > 0 {
+                    log::warn!(
+                        "[Sync] Skipped {speaker_skipped_oversize} oversize speaker sample(s) exceeding the 16 MB sync limit."
+                    );
+                }
                 let should_publish_profile = config
                     .last_profile_sync_at_ms
                     .is_none_or(|prev| finished_ms.saturating_sub(prev) >= 300_000);
@@ -1505,10 +1591,29 @@ impl SyncApplication {
                         .map_or(0, |pull| pull.applied_operation_count);
                 let conflict_count = run_result.conflict_count
                     + initial_pull.as_ref().map_or(0, |pull| pull.conflict_count);
-                let outcome = if conflict_count > 0 {
-                    SyncActivityOutcome::Partial
+                let outcome =
+                    if conflict_count > 0 || speaker_had_errors || speaker_skipped_oversize > 0 {
+                        SyncActivityOutcome::Partial
+                    } else {
+                        SyncActivityOutcome::Success
+                    };
+                let (error_code, error_message) = if speaker_had_errors {
+                    (
+                        Some("speaker_sample_sync_partial".to_string()),
+                        Some(
+                            "One or more voiceprint audio samples could not be synced; they will retry automatically."
+                                .to_string(),
+                        ),
+                    )
+                } else if speaker_skipped_oversize > 0 {
+                    (
+                        Some("speaker_sample_oversize_skipped".to_string()),
+                        Some(format!(
+                            "Skipped {speaker_skipped_oversize} voiceprint sample(s) exceeding the 16 MB sync limit."
+                        )),
+                    )
                 } else {
-                    SyncActivityOutcome::Success
+                    (None, None)
                 };
                 push_activity_log(
                     &mut config.activity_logs,
@@ -1523,8 +1628,8 @@ impl SyncApplication {
                         published_count: run_result.published_operation_count,
                         conflict_count,
                         duration_ms,
-                        error_code: None,
-                        error_message: None,
+                        error_code,
+                        error_message,
                     },
                 );
             }

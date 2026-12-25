@@ -1471,6 +1471,86 @@ fn rejects_unexpected_files_outside_the_v1_layout() {
 }
 
 #[test]
+fn roundtrips_uuid_initial_snapshot_paths_longer_than_100_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive_path = temp.path().join("long-snapshot-path.sona");
+    let path_str = archive_path.to_str().unwrap();
+    let repository = FsBackupArchiveRepository::new();
+
+    let history_id = "ce35a164-677b-4bbb-b99a-781ccbe2a36f";
+    let snapshot_id = format!("initial-{history_id}");
+    assert!(
+        format!("history/versions/{history_id}/{snapshot_id}.json").len() > 100,
+        "test path must exceed 100-byte GNU tar name limit"
+    );
+
+    let mut source = dataset_with_history_id(history_id);
+    source.history.snapshot_files = vec![
+        (
+            format!("versions/{history_id}/index.json"),
+            document(json!([
+                {
+                    "id": "snapshot-1",
+                    "historyId": history_id,
+                    "reason": "polish",
+                    "createdAt": 40,
+                    "segmentCount": 0
+                },
+                {
+                    "id": snapshot_id,
+                    "historyId": history_id,
+                    "reason": "initial",
+                    "createdAt": 30,
+                    "segmentCount": 1
+                }
+            ])),
+        ),
+        (
+            format!("versions/{history_id}/{snapshot_id}.json"),
+            document(json!({
+                "metadata": {
+                    "id": snapshot_id,
+                    "historyId": history_id,
+                    "reason": "initial",
+                    "createdAt": 30,
+                    "segmentCount": 1
+                },
+                "segments": [{
+                    "id": "seg-init",
+                    "start": 0.0,
+                    "end": 1.0,
+                    "text": "hello",
+                    "isFinal": true
+                }]
+            })),
+        ),
+        (
+            format!("versions/{history_id}/snapshot-1.json"),
+            document(json!({
+                "metadata": {
+                    "id": "snapshot-1",
+                    "historyId": history_id,
+                    "reason": "polish",
+                    "createdAt": 40,
+                    "segmentCount": 0
+                },
+                "segments": []
+            })),
+        ),
+    ];
+
+    repository
+        .write_archive(path_str, &manifest(), &source, None)
+        .unwrap();
+    let preview = repository.prepare_import(path_str, None).unwrap();
+    let loaded = repository.load_prepared(&preview.import_id).unwrap();
+    assert_eq!(
+        loaded.dataset.history.snapshot_files,
+        source.history.snapshot_files
+    );
+}
+
+#[test]
 #[ignore = "manual end-to-end export, preview and load of a tokenized history archive"]
 fn measure_history_archive() {
     let temp = tempfile::tempdir().unwrap();

@@ -195,7 +195,11 @@ export function SettingsSpeakerProfilesSection(): React.JSX.Element {
       return next;
     });
 
-    await Promise.allSettled(profile.samples.map((sample) => remove(sample.filePath)));
+    await Promise.allSettled(
+      profile.samples
+        .filter((sample) => sample.filePath.trim().length > 0)
+        .map((sample) => remove(sample.filePath))
+    );
   };
 
   const handleDeleteSample = async (profileId: string, sampleId: string) => {
@@ -213,10 +217,12 @@ export function SettingsSpeakerProfilesSection(): React.JSX.Element {
       )
     );
 
-    try {
-      await remove(sample.filePath);
-    } catch {
-      // Ignore already-removed sample files.
+    if (sample.filePath.trim().length > 0) {
+      try {
+        await remove(sample.filePath);
+      } catch {
+        // Ignore already-removed sample files.
+      }
     }
   };
 

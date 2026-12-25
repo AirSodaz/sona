@@ -1718,7 +1718,7 @@
       "scope_module_projects_history": "Projects, history & transcripts",
       "scope_module_projects_history_desc": "Project metadata, light transcripts, summaries, and edits (audio excluded).",
       "scope_module_speakers": "Speaker profiles",
-      "scope_module_speakers_desc": "Speaker profile names, notes, and metadata (voice audio samples excluded).",
+      "scope_module_speakers_desc": "Speaker profile names, notes, metadata, and encrypted voice samples (up to 16 MB each).",
       "scope_module_templates": "Summary & polish templates",
       "scope_module_templates_desc": "Custom AI summary templates and polish preset prompts.",
       "scope_module_vocabularies": "Vocabularies & text replacements",

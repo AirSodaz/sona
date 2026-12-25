@@ -817,3 +817,41 @@ impl From<&SyncObjectKey> for SyncObjectPrefix {
         Self(key.as_str().to_string())
     }
 }
+
+pub const SPEAKER_PROFILE_SAMPLE_FIELD_PREFIX: &str = "sample::";
+pub const MAX_SYNC_SPEAKER_SAMPLE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedSpeakerSamplePayload {
+    pub source_name: String,
+    pub duration_seconds: f64,
+    pub sort_order: u32,
+    pub content_hash: String,
+    pub byte_size: u64,
+}
+
+pub fn speaker_sample_field(sample_id: &str) -> String {
+    format!("{SPEAKER_PROFILE_SAMPLE_FIELD_PREFIX}{sample_id}")
+}
+
+pub fn parse_speaker_sample_field(field: &str) -> Option<&str> {
+    field
+        .strip_prefix(SPEAKER_PROFILE_SAMPLE_FIELD_PREFIX)
+        .filter(|id| !id.is_empty())
+}
+
+pub fn is_safe_speaker_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+pub fn is_valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}

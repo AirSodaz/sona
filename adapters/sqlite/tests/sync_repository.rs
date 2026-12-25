@@ -224,6 +224,8 @@ fn schema_v3_creates_all_sync_tables() {
             "sync_device_cursors",
             "sync_entity_versions",
             "sync_outbox",
+            "sync_speaker_blobs",
+            "sync_speaker_file_deletions",
             "sync_state",
         ]
     );
@@ -5926,4 +5928,904 @@ fn late_project_retries_do_not_rewrite_unrelated_inbox_rows() {
         }
     }
     check(Some("late"), 2, 1);
+}
+
+#[test]
+fn speaker_profile_sample_fields_merge_update_tombstone_and_track_blobs() {
+    use sona_core::config::{SpeakerProfileRecord, SpeakerProfileSampleRecord};
+    use sona_core::sync::{SyncEntityKind, SyncedSpeakerSamplePayload, speaker_sample_field};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(dir.path()).unwrap());
+    let factory = SqliteSyncRepositoryFactory::new(Arc::clone(&db), Arc::new(FixedClock));
+    let sync_app = factory
+        .initialize("vault-1", "device-a", SyncPresetV1::Standard)
+        .unwrap();
+    let sync = sync_app.runtime_repository();
+    let config_store = sona_sqlite::SqliteConfigStore::new(Arc::clone(&db));
+
+    let hash_a = "a".repeat(64);
+    let hash_b = "b".repeat(64);
+    let hash_c = "c".repeat(64);
+
+    // 1. Seed two remote samples concurrently under the same SpeakerProfile.
+    let profile_name = field_operation(
+        "p-name",
+        "device-b",
+        1,
+        SyncEntityKind::SpeakerProfile,
+        "prof-1",
+        "name",
+        json!("Alice"),
+    );
+    let sample_a = field_operation(
+        "s-a",
+        "device-b",
+        2,
+        SyncEntityKind::SpeakerProfile,
+        "prof-1",
+        &speaker_sample_field("samp-a"),
+        serde_json::to_value(SyncedSpeakerSamplePayload {
+            source_name: "a.wav".to_string(),
+            duration_seconds: 5.5,
+            sort_order: 0,
+            content_hash: hash_a.clone(),
+            byte_size: 1_024,
+        })
+        .unwrap(),
+    );
+    let sample_b = field_operation(
+        "s-b",
+        "device-c",
+        1,
+        SyncEntityKind::SpeakerProfile,
+        "prof-1",
+        &speaker_sample_field("samp-b"),
+        serde_json::to_value(SyncedSpeakerSamplePayload {
+            source_name: "b.wav".to_string(),
+            duration_seconds: 7.0,
+            sort_order: 1,
+            content_hash: hash_b.clone(),
+            byte_size: 2_048,
+        })
+        .unwrap(),
+    );
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 2,
+        cipher_hash: "h-b".to_string(),
+        operations: vec![profile_name, sample_a],
+    })
+    .unwrap();
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-c".to_string(),
+        sequence: 1,
+        cipher_hash: "h-c".to_string(),
+        operations: vec![sample_b],
+    })
+    .unwrap();
+
+    let profiles = config_store.load_speaker_profiles().unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].name, "Alice");
+    assert_eq!(profiles[0].samples.len(), 2);
+
+    // 2. Simulate downloaded local file_path on samp-a; replacing profiles preserves content_hash.
+    assert!(
+        sync.update_speaker_sample_sync_meta(sona_core::sync::SpeakerSampleSyncMetaUpdate {
+            profile_id: "prof-1",
+            sample_id: "samp-a",
+            file_path: Some("/tmp/speaker-profiles/prof-1/samp-a.wav"),
+            content_hash: &hash_a,
+            byte_size: 1_024,
+            now_ms: 10_100,
+            record_outbox: false,
+            expected_file_path: Some(""),
+            expected_content_hash: Some(&hash_a),
+        })
+        .unwrap()
+    );
+    // CAS mismatch does not overwrite sample metadata.
+    assert!(
+        !sync
+            .update_speaker_sample_sync_meta(sona_core::sync::SpeakerSampleSyncMetaUpdate {
+                profile_id: "prof-1",
+                sample_id: "samp-a",
+                file_path: Some("/tmp/wrong.wav"),
+                content_hash: &hash_c,
+                byte_size: 9_999,
+                now_ms: 10_150,
+                record_outbox: false,
+                expected_file_path: Some(""),
+                expected_content_hash: Some(&hash_a),
+            })
+            .unwrap()
+    );
+    // Full config save (Desktop path: library::replace_preserving_sample_meta) must preserve
+    // content_hash and byte_size for both downloaded and remote-only (empty file_path) samples.
+    sona_sqlite::SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock))
+        .save_config(&json!({
+            "speakerProfiles": [
+                {
+                    "id": "prof-1",
+                    "name": "Alice",
+                    "enabled": true,
+                    "scope": "global",
+                    "projectIds": [],
+                    "samples": [
+                        {
+                            "id": "samp-a",
+                            "filePath": "/tmp/speaker-profiles/prof-1/samp-a.wav",
+                            "sourceName": "a.wav",
+                            "durationSeconds": 5.5
+                        },
+                        {
+                            "id": "samp-b",
+                            "filePath": "",
+                            "sourceName": "b.wav",
+                            "durationSeconds": 7.0
+                        }
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+    let after_full_save = sync.list_speaker_samples().unwrap();
+    assert_eq!(
+        after_full_save
+            .iter()
+            .find(|s| s.sample_id == "samp-a")
+            .unwrap()
+            .content_hash,
+        hash_a
+    );
+    assert_eq!(
+        after_full_save
+            .iter()
+            .find(|s| s.sample_id == "samp-b")
+            .unwrap()
+            .content_hash,
+        hash_b
+    );
+    config_store
+        .replace_speaker_profiles(
+            &[SpeakerProfileRecord {
+                id: "prof-1".to_string(),
+                name: "Alice Renamed".to_string(),
+                enabled: true,
+                scope: "global".to_string(),
+                project_ids: vec![],
+                samples: vec![
+                    SpeakerProfileSampleRecord {
+                        id: "samp-a".to_string(),
+                        file_path: "/tmp/speaker-profiles/prof-1/samp-a.wav".to_string(),
+                        source_name: "a-renamed.wav".to_string(),
+                        duration_seconds: 5.5,
+                    },
+                    SpeakerProfileSampleRecord {
+                        id: "samp-b".to_string(),
+                        file_path: String::new(),
+                        source_name: "b.wav".to_string(),
+                        duration_seconds: 7.0,
+                    },
+                ],
+            }],
+            10_200,
+        )
+        .unwrap();
+    let samples = sync.list_speaker_samples().unwrap();
+    let samp_a = samples.iter().find(|s| s.sample_id == "samp-a").unwrap();
+    assert_eq!(samp_a.content_hash, hash_a);
+    assert_eq!(samp_a.byte_size, 1_024);
+
+    // 3. Updating samp-a with the same content_hash keeps file_path; changing hash clears it and queues deletion.
+    let same_hash_update = field_operation(
+        "s-a-same",
+        "device-b",
+        3,
+        SyncEntityKind::SpeakerProfile,
+        "prof-1",
+        &speaker_sample_field("samp-a"),
+        serde_json::to_value(SyncedSpeakerSamplePayload {
+            source_name: "a-same.wav".to_string(),
+            duration_seconds: 5.5,
+            sort_order: 0,
+            content_hash: hash_a.clone(),
+            byte_size: 1_024,
+        })
+        .unwrap(),
+    );
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 3,
+        cipher_hash: "h-b-3".to_string(),
+        operations: vec![same_hash_update],
+    })
+    .unwrap();
+    assert_eq!(
+        sync.list_speaker_samples()
+            .unwrap()
+            .iter()
+            .find(|s| s.sample_id == "samp-a")
+            .unwrap()
+            .file_path,
+        "/tmp/speaker-profiles/prof-1/samp-a.wav"
+    );
+
+    let new_hash_update = field_operation(
+        "s-a-new",
+        "device-b",
+        4,
+        SyncEntityKind::SpeakerProfile,
+        "prof-1",
+        &speaker_sample_field("samp-a"),
+        serde_json::to_value(SyncedSpeakerSamplePayload {
+            source_name: "a-new.wav".to_string(),
+            duration_seconds: 8.0,
+            sort_order: 0,
+            content_hash: hash_c.clone(),
+            byte_size: 4_096,
+        })
+        .unwrap(),
+    );
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 4,
+        cipher_hash: "h-b-4".to_string(),
+        operations: vec![new_hash_update],
+    })
+    .unwrap();
+    assert_eq!(
+        sync.list_speaker_samples()
+            .unwrap()
+            .iter()
+            .find(|s| s.sample_id == "samp-a")
+            .unwrap()
+            .file_path,
+        ""
+    );
+    let deletions = sync.list_pending_speaker_file_deletions().unwrap();
+    assert_eq!(deletions.len(), 1);
+    assert_eq!(deletions[0].sample_id.as_deref(), Some("samp-a"));
+    // Unacknowledged deletions stay queued for retry.
+    assert_eq!(sync.list_pending_speaker_file_deletions().unwrap().len(), 1);
+    sync.ack_pending_speaker_file_deletions(&[deletions[0].id])
+        .unwrap();
+    assert!(
+        sync.list_pending_speaker_file_deletions()
+            .unwrap()
+            .is_empty()
+    );
+
+    // 4. Null tombstone deletes samp-b and queues its file deletion; blob GC tracks unreferenced hashes.
+    let delete_b = field_operation(
+        "s-b-del",
+        "device-c",
+        2,
+        SyncEntityKind::SpeakerProfile,
+        "prof-1",
+        &speaker_sample_field("samp-b"),
+        json!(null),
+    );
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-c".to_string(),
+        sequence: 2,
+        cipher_hash: "h-c-2".to_string(),
+        operations: vec![delete_b],
+    })
+    .unwrap();
+    assert_eq!(sync.list_speaker_samples().unwrap().len(), 1);
+    let deletions = sync.list_pending_speaker_file_deletions().unwrap();
+    assert_eq!(deletions.len(), 1);
+    assert_eq!(deletions[0].sample_id.as_deref(), Some("samp-b"));
+    sync.ack_pending_speaker_file_deletions(&[deletions[0].id])
+        .unwrap();
+
+    let unreferenced = sync
+        .reconcile_speaker_blob_refs(&[hash_a.clone(), hash_b.clone(), hash_c.clone()], 50_000)
+        .unwrap();
+    let unref_hashes: Vec<&str> = unreferenced
+        .iter()
+        .map(|b| b.content_hash.as_str())
+        .collect();
+    assert!(unref_hashes.contains(&hash_a.as_str()));
+    assert!(unref_hashes.contains(&hash_b.as_str()));
+    assert!(!unref_hashes.contains(&hash_c.as_str()));
+
+    // When a previously uploaded blob disappears from remote and is not referenced locally,
+    // reconcile_speaker_blob_refs clears its stale upload marker so future re-imports re-upload.
+    let stale_hash = "d".repeat(64);
+    sync.mark_speaker_blob_uploaded(&stale_hash, 512, 51_000)
+        .unwrap();
+    assert!(sync.is_speaker_blob_uploaded(&stale_hash).unwrap());
+    let unreferenced = sync
+        .reconcile_speaker_blob_refs(std::slice::from_ref(&hash_c), 52_000)
+        .unwrap();
+    assert!(
+        unreferenced
+            .iter()
+            .all(|blob| blob.content_hash != stale_hash)
+    );
+    assert!(!sync.is_speaker_blob_uploaded(&stale_hash).unwrap());
+}
+
+#[test]
+fn speaker_profile_delete_queues_profile_directory_deletion_and_local_sample_delete_emits_tombstone()
+ {
+    use sona_core::config::{SpeakerProfileRecord, SpeakerProfileSampleRecord};
+    use sona_core::sync::{SyncEntityKind, SyncOperationKind, speaker_sample_field};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(dir.path()).unwrap());
+    let factory = SqliteSyncRepositoryFactory::new(Arc::clone(&db), Arc::new(FixedClock));
+    let sync_app = factory
+        .initialize("vault-1", "device-a", SyncPresetV1::Standard)
+        .unwrap();
+    let sync = sync_app.runtime_repository();
+    let config_store = sona_sqlite::SqliteConfigStore::new(Arc::clone(&db));
+
+    config_store
+        .replace_speaker_profiles(
+            &[SpeakerProfileRecord {
+                id: "prof-del".to_string(),
+                name: "Bob".to_string(),
+                enabled: true,
+                scope: "global".to_string(),
+                project_ids: vec![],
+                samples: vec![SpeakerProfileSampleRecord {
+                    id: "samp-1".to_string(),
+                    file_path: "/tmp/bob.wav".to_string(),
+                    source_name: "bob.wav".to_string(),
+                    duration_seconds: 6.0,
+                }],
+            }],
+            1_000,
+        )
+        .unwrap();
+
+    // Deleting the sample locally emits a null tombstone on sample::samp-1.
+    config_store
+        .replace_speaker_profiles(
+            &[SpeakerProfileRecord {
+                id: "prof-del".to_string(),
+                name: "Bob".to_string(),
+                enabled: true,
+                scope: "global".to_string(),
+                project_ids: vec![],
+                samples: vec![],
+            }],
+            2_000,
+        )
+        .unwrap();
+    let pending = sync
+        .load_pending_operations_for_scope(
+            &SyncScopeConfig::from_preset(SyncPresetV1::Standard),
+            64,
+            1024 * 1024,
+        )
+        .unwrap();
+    assert!(pending.iter().any(|op| {
+        op.entity.kind == SyncEntityKind::SpeakerProfile
+            && op.entity.id == "prof-del"
+            && matches!(
+                &op.kind,
+                SyncOperationKind::SetField { field, value }
+                    if field == &speaker_sample_field("samp-1") && value.is_null()
+            )
+    }));
+
+    // Remote delete of the whole profile queues directory deletion (sample_id = None).
+    let delete_profile = SyncOperation {
+        operation_id: "del-prof".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: Default::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 3_000,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "del-prof".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::SpeakerProfile,
+            id: "prof-del".to_string(),
+        },
+        kind: SyncOperationKind::DeleteEntity,
+    };
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 1,
+        cipher_hash: "h-del".to_string(),
+        operations: vec![delete_profile],
+    })
+    .unwrap();
+    let deletions = sync.list_pending_speaker_file_deletions().unwrap();
+    assert!(
+        deletions
+            .iter()
+            .any(|d| d.profile_id == "prof-del" && d.sample_id.is_none())
+    );
+}
+
+#[test]
+fn invalid_remote_speaker_sample_payload_does_not_deadlock_sync_cursor_or_queue_ghost_deletions() {
+    use sona_core::sync::{SyncEntityKind, SyncOperationKind, speaker_sample_field};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(dir.path()).unwrap());
+    let factory = SqliteSyncRepositoryFactory::new(Arc::clone(&db), Arc::new(FixedClock));
+    let sync_app = factory
+        .initialize("vault-1", "device-a", SyncPresetV1::Standard)
+        .unwrap();
+    let sync = sync_app.runtime_repository();
+
+    let bad_ops = vec![
+        SyncOperation {
+            operation_id: "bad-hash".to_string(),
+            source_device_id: "device-b".to_string(),
+            source_sequence: 1,
+            causal_context: Default::default(),
+            version: SyncVersion {
+                clock: HybridLogicalClock {
+                    physical_ms: 1_000,
+                    logical: 0,
+                },
+                device_id: "device-b".to_string(),
+                operation_id: "bad-hash".to_string(),
+            },
+            entity: SyncEntityKey {
+                kind: SyncEntityKind::SpeakerProfile,
+                id: "prof-1".to_string(),
+            },
+            kind: SyncOperationKind::SetField {
+                field: speaker_sample_field("samp-1"),
+                value: serde_json::json!({
+                    "sourceName": "a.wav",
+                    "durationSeconds": 5.0,
+                    "sortOrder": 0,
+                    "contentHash": "not-a-sha256",
+                    "byteSize": 100
+                }),
+            },
+        },
+        SyncOperation {
+            operation_id: "bad-size".to_string(),
+            source_device_id: "device-b".to_string(),
+            source_sequence: 1,
+            causal_context: Default::default(),
+            version: SyncVersion {
+                clock: HybridLogicalClock {
+                    physical_ms: 1_001,
+                    logical: 0,
+                },
+                device_id: "device-b".to_string(),
+                operation_id: "bad-size".to_string(),
+            },
+            entity: SyncEntityKey {
+                kind: SyncEntityKind::SpeakerProfile,
+                id: "prof-1".to_string(),
+            },
+            kind: SyncOperationKind::SetField {
+                field: speaker_sample_field("samp-2"),
+                value: serde_json::json!({
+                    "sourceName": "b.wav",
+                    "durationSeconds": 5.0,
+                    "sortOrder": 1,
+                    "contentHash": "a".repeat(64),
+                    "byteSize": 0
+                }),
+            },
+        },
+        SyncOperation {
+            operation_id: "ghost-del".to_string(),
+            source_device_id: "device-b".to_string(),
+            source_sequence: 1,
+            causal_context: Default::default(),
+            version: SyncVersion {
+                clock: HybridLogicalClock {
+                    physical_ms: 1_002,
+                    logical: 0,
+                },
+                device_id: "device-b".to_string(),
+                operation_id: "ghost-del".to_string(),
+            },
+            entity: SyncEntityKey {
+                kind: SyncEntityKind::SpeakerProfile,
+                id: "prof-1".to_string(),
+            },
+            kind: SyncOperationKind::SetField {
+                field: speaker_sample_field("never-existed"),
+                value: serde_json::Value::Null,
+            },
+        },
+    ];
+
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 1,
+        cipher_hash: "h-bad".to_string(),
+        operations: bad_ops,
+    })
+    .unwrap();
+
+    // Cursor MUST advance even though all sample payloads were invalid.
+    let cursors = sync.load_runtime_state().unwrap().remote_cursors;
+    assert_eq!(cursors.get("device-b").map(|c| c.sequence), Some(1));
+    assert!(sync.list_speaker_samples().unwrap().is_empty());
+    // Tombstone for a nonexistent row MUST NOT queue a blank-path deletion.
+    assert!(
+        sync.list_pending_speaker_file_deletions()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn partial_speaker_profile_delete_clears_beaten_sample_and_blob_reconcile_guards() {
+    use sona_core::config::{SpeakerProfileRecord, SpeakerProfileSampleRecord};
+    use sona_core::sync::{
+        SpeakerSampleSyncMetaUpdate, SyncEntityKind, SyncOperationKind, speaker_sample_field,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(dir.path()).unwrap());
+    let factory = SqliteSyncRepositoryFactory::new(Arc::clone(&db), Arc::new(FixedClock));
+    let sync_app = factory
+        .initialize("vault-1", "device-a", SyncPresetV1::Standard)
+        .unwrap();
+    let sync = sync_app.runtime_repository();
+    let config_store = sona_sqlite::SqliteConfigStore::new(Arc::clone(&db));
+    let hash_a = "1".repeat(64);
+    let hash_remote = "2".repeat(64);
+
+    // Seed local profile + sample and verify record_outbox: true + speaker_sample_matches.
+    config_store
+        .replace_speaker_profiles(
+            &[SpeakerProfileRecord {
+                id: "prof-merge".to_string(),
+                name: "Alice".to_string(),
+                enabled: true,
+                scope: "global".to_string(),
+                project_ids: vec![],
+                samples: vec![SpeakerProfileSampleRecord {
+                    id: "samp-old".to_string(),
+                    file_path: "/tmp/old.wav".to_string(),
+                    source_name: "old.wav".to_string(),
+                    duration_seconds: 6.0,
+                }],
+            }],
+            1_000,
+        )
+        .unwrap();
+    let updated = sync
+        .update_speaker_sample_sync_meta(SpeakerSampleSyncMetaUpdate {
+            profile_id: "prof-merge",
+            sample_id: "samp-old",
+            file_path: None,
+            content_hash: &hash_a,
+            byte_size: 256,
+            now_ms: 1_500,
+            record_outbox: true,
+            expected_file_path: Some("/tmp/old.wav"),
+            expected_content_hash: Some(""),
+        })
+        .unwrap();
+    assert!(updated);
+    assert!(
+        sync.speaker_sample_matches("prof-merge", "samp-old", "/tmp/old.wav", &hash_a)
+            .unwrap()
+    );
+    assert!(
+        !sync
+            .speaker_sample_matches("prof-merge", "samp-old", "/tmp/other.wav", &hash_a)
+            .unwrap()
+    );
+    sync.mark_speaker_blob_uploaded(&hash_a, 256, 1_500)
+        .unwrap();
+
+    // Remote-observed blob MUST NOT stamp uploaded_at_ms; live local blob absent remotely MUST clear it.
+    let _ = sync
+        .reconcile_speaker_blob_refs(std::slice::from_ref(&hash_remote), 2_000)
+        .unwrap();
+    assert!(!sync.is_speaker_blob_uploaded(&hash_remote).unwrap());
+    assert!(!sync.is_speaker_blob_uploaded(&hash_a).unwrap());
+
+    // Partial remote DeleteEntity (older than a newer field update, newer than samp-old)
+    // must delete beaten samp-old and queue its file deletion.
+    let remote_delete = SyncOperation {
+        operation_id: "del-partial".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: Default::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 2_000,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "del-partial".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::SpeakerProfile,
+            id: "prof-merge".to_string(),
+        },
+        kind: SyncOperationKind::DeleteEntity,
+    };
+    let newer_name = SyncOperation {
+        operation_id: "name-new".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: Default::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 3_000,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "name-new".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::SpeakerProfile,
+            id: "prof-merge".to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: "name".to_string(),
+            value: serde_json::json!("Alice Updated"),
+        },
+    };
+    let keep_sample_op = SyncOperation {
+        operation_id: "samp-keep-op".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: Default::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 3_000,
+                logical: 1,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "samp-keep-op".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::SpeakerProfile,
+            id: "prof-merge".to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: speaker_sample_field("samp-keep"),
+            value: serde_json::json!({
+                "sourceName": "keep.wav",
+                "durationSeconds": 6.0,
+                "sortOrder": 1,
+                "contentHash": hash_remote,
+                "byteSize": 512
+            }),
+        },
+    };
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 1,
+        cipher_hash: "h-partial".to_string(),
+        operations: vec![newer_name, keep_sample_op, remote_delete],
+    })
+    .unwrap();
+
+    let samples = sync.list_speaker_samples().unwrap();
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].sample_id, "samp-keep");
+    let deletions = sync.list_pending_speaker_file_deletions().unwrap();
+    assert!(
+        deletions
+            .iter()
+            .any(|d| d.profile_id == "prof-merge" && d.sample_id.as_deref() == Some("samp-old"))
+    );
+
+    // disconnect() must preserve unacked sync_speaker_file_deletions while clearing
+    // sync_speaker_blobs and resetting sample content hashes for clean re-sync to a new vault.
+    sync_app.disconnect().unwrap();
+    let deletions_after = sync.list_pending_speaker_file_deletions().unwrap();
+    assert!(!deletions_after.is_empty());
+    assert!(!sync.is_speaker_blob_uploaded(&hash_a).unwrap());
+    let samples_after = sync.list_speaker_samples().unwrap();
+    assert_eq!(samples_after.len(), 1);
+    assert!(samples_after[0].content_hash.is_empty());
+    assert_eq!(samples_after[0].byte_size, 0);
+}
+
+#[test]
+fn speaker_file_deletions_cancel_on_resurrection_and_resolved_conflicts_do_not_block_gc() {
+    use sona_core::config::{SpeakerProfileRecord, SpeakerProfileSampleRecord};
+    use sona_core::sync::{
+        HybridLogicalClock, SyncConflictResolution, SyncEntityKey, SyncEntityKind,
+        SyncLocalRepository, SyncOperation, SyncOperationKind, SyncPresetV1, SyncRemoteSegment,
+        SyncVersion, speaker_sample_field,
+    };
+    use sona_sqlite::SqliteConfigStore;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(temp_dir.path()).unwrap());
+    let config_store = SqliteConfigStore::new(Arc::clone(&db));
+    let sync = SqliteSyncRepository::initialize(
+        Arc::clone(&db),
+        "vault-resurrect-gc",
+        "device-a",
+        SyncPresetV1::Standard,
+    )
+    .unwrap();
+
+    let hash_live = "a".repeat(64);
+    let hash_orphan_remote = "b".repeat(64);
+    let hash_orphan_gone = "c".repeat(64);
+
+    // Create a local profile and simulate a concurrent remote update to trigger a SpeakerProfile conflict.
+    config_store
+        .replace_speaker_profiles(
+            &[SpeakerProfileRecord {
+                id: "prof-gc".to_string(),
+                name: "Local Name".to_string(),
+                enabled: true,
+                scope: "global".to_string(),
+                project_ids: vec![],
+                samples: vec![SpeakerProfileSampleRecord {
+                    id: "samp-1".to_string(),
+                    file_path: "/tmp/prof-gc/samp-1.wav".to_string(),
+                    source_name: "clip.wav".to_string(),
+                    duration_seconds: 5.0,
+                }],
+            }],
+            1_000,
+        )
+        .unwrap();
+
+    // Concurrent remote name edit (different causal context) creates an unresolved SpeakerProfile conflict.
+    let conflict_op = SyncOperation {
+        operation_id: "remote-name-conflict".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 1,
+        causal_context: Default::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 1_500,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "remote-name-conflict".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::SpeakerProfile,
+            id: "prof-gc".to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: "name".to_string(),
+            value: serde_json::json!("Remote Name"),
+        },
+    };
+    let apply_res = sync
+        .apply_remote_segment(&SyncRemoteSegment {
+            device_id: "device-b".to_string(),
+            sequence: 1,
+            cipher_hash: "h-conflict".to_string(),
+            operations: vec![conflict_op],
+        })
+        .unwrap();
+    assert_eq!(apply_res.conflict_count, 1);
+
+    // Seed two unreferenced remote blobs (one still remote, one already removed remotely with uploaded_at_ms NULL).
+    let blocked = sync
+        .reconcile_speaker_blob_refs(
+            &[hash_orphan_remote.clone(), hash_orphan_gone.clone()],
+            2_000,
+        )
+        .unwrap();
+    // Unresolved SpeakerProfile conflict must hold back GC candidates.
+    assert!(blocked.is_empty());
+
+    // Resolve the conflict -> GC must resume and return unreferenced remote blobs.
+    let conflicts = sync.list_conflict_summaries().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    sync.resolve_conflict(
+        &conflicts[0].conflict_id,
+        SyncConflictResolution::KeepCurrent,
+        2_500,
+    )
+    .unwrap();
+
+    // Now hash_orphan_gone is absent from remote (with uploaded_at_ms NULL) -> dropped immediately;
+    // hash_orphan_remote is returned as an unreferenced GC candidate.
+    let candidates = sync
+        .reconcile_speaker_blob_refs(std::slice::from_ref(&hash_orphan_remote), 3_000)
+        .unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].content_hash, hash_orphan_remote);
+    assert_eq!(candidates[0].unreferenced_at_ms, Some(2_000));
+    let gone_count: i64 = db
+        .with_connection(|conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM sync_speaker_blobs WHERE content_hash = ?1",
+                [&hash_orphan_gone],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(gone_count, 0);
+
+    // Delete profile remotely (queues profile dir deletion), then resurrect it with a newer SetField
+    // -> queued profile dir deletion MUST be cancelled so post-sync cannot wipe the live directory.
+    let delete_op = SyncOperation {
+        operation_id: "del-prof-gc".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 2,
+        causal_context: Default::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 4_000,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "del-prof-gc".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::SpeakerProfile,
+            id: "prof-gc".to_string(),
+        },
+        kind: SyncOperationKind::DeleteEntity,
+    };
+    let resurrect_op = SyncOperation {
+        operation_id: "resurrect-prof-gc".to_string(),
+        source_device_id: "device-b".to_string(),
+        source_sequence: 3,
+        causal_context: Default::default(),
+        version: SyncVersion {
+            clock: HybridLogicalClock {
+                physical_ms: 5_000,
+                logical: 0,
+            },
+            device_id: "device-b".to_string(),
+            operation_id: "resurrect-prof-gc".to_string(),
+        },
+        entity: SyncEntityKey {
+            kind: SyncEntityKind::SpeakerProfile,
+            id: "prof-gc".to_string(),
+        },
+        kind: SyncOperationKind::SetField {
+            field: speaker_sample_field("samp-2"),
+            value: serde_json::json!({
+                "sourceName": "resurrected.wav",
+                "durationSeconds": 6.0,
+                "sortOrder": 0,
+                "contentHash": hash_live,
+                "byteSize": 512
+            }),
+        },
+    };
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 2,
+        cipher_hash: "h-del".to_string(),
+        operations: vec![delete_op],
+    })
+    .unwrap();
+    assert!(
+        sync.list_pending_speaker_file_deletions()
+            .unwrap()
+            .iter()
+            .any(|d| d.profile_id == "prof-gc" && d.sample_id.is_none())
+    );
+
+    sync.apply_remote_segment(&SyncRemoteSegment {
+        device_id: "device-b".to_string(),
+        sequence: 3,
+        cipher_hash: "h-resurrect".to_string(),
+        operations: vec![resurrect_op],
+    })
+    .unwrap();
+    assert!(
+        !sync
+            .list_pending_speaker_file_deletions()
+            .unwrap()
+            .iter()
+            .any(|d| d.profile_id == "prof-gc" && d.sample_id.is_none()),
+        "resurrecting a deleted profile must cancel its pending directory deletion"
+    );
 }

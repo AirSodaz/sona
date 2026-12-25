@@ -412,6 +412,145 @@ pub trait SyncLocalRepository: Send + Sync {
     fn mark_credential_envelopes_unapplied(&self, _entity_ids: &[String]) -> Result<(), SyncError> {
         Ok(())
     }
+
+    fn list_speaker_samples(&self) -> Result<Vec<LocalSpeakerSampleRecord>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    fn update_speaker_sample_sync_meta(
+        &self,
+        _update: SpeakerSampleSyncMetaUpdate<'_>,
+    ) -> Result<bool, SyncError> {
+        Ok(false)
+    }
+
+    fn speaker_sample_matches(
+        &self,
+        _profile_id: &str,
+        _sample_id: &str,
+        _expected_file_path: &str,
+        _expected_content_hash: &str,
+    ) -> Result<bool, SyncError> {
+        Ok(false)
+    }
+
+    fn list_pending_speaker_file_deletions(
+        &self,
+    ) -> Result<Vec<PendingSpeakerFileDeletion>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    fn ack_pending_speaker_file_deletions(&self, _ids: &[i64]) -> Result<(), SyncError> {
+        Ok(())
+    }
+
+    fn is_speaker_blob_uploaded(&self, _content_hash: &str) -> Result<bool, SyncError> {
+        Ok(false)
+    }
+
+    fn mark_speaker_blob_uploaded(
+        &self,
+        _content_hash: &str,
+        _byte_size: u64,
+        _now_ms: u64,
+    ) -> Result<(), SyncError> {
+        Ok(())
+    }
+
+    fn reconcile_speaker_blob_refs(
+        &self,
+        _known_remote_hashes: &[String],
+        _now_ms: u64,
+    ) -> Result<Vec<SpeakerSampleBlobRef>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    fn remove_speaker_blob_ref(&self, _content_hash: &str) -> Result<(), SyncError> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeakerSampleSyncMetaUpdate<'a> {
+    pub profile_id: &'a str,
+    pub sample_id: &'a str,
+    pub file_path: Option<&'a str>,
+    pub content_hash: &'a str,
+    pub byte_size: u64,
+    pub now_ms: u64,
+    pub record_outbox: bool,
+    pub expected_file_path: Option<&'a str>,
+    pub expected_content_hash: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalSpeakerSampleRecord {
+    pub profile_id: String,
+    pub sample_id: String,
+    pub file_path: String,
+    pub source_name: String,
+    pub duration_seconds: f64,
+    pub sort_order: u32,
+    pub content_hash: String,
+    pub byte_size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingSpeakerFileDeletion {
+    pub id: i64,
+    pub profile_id: String,
+    /// `None` means delete the entire profile directory.
+    pub sample_id: Option<String>,
+    pub file_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeakerSampleBlobRef {
+    pub content_hash: String,
+    pub byte_size: u64,
+    pub unreferenced_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeakerSampleFileMeta {
+    pub byte_size: u64,
+    pub modified_ns: Option<u128>,
+}
+
+pub trait SyncSpeakerSampleStorePort: Send + Sync {
+    fn sample_file_exists(&self, profile_id: &str, sample_id: &str, file_path: &str) -> bool;
+
+    fn sample_file_metadata(
+        &self,
+        _profile_id: &str,
+        _sample_id: &str,
+        _file_path: &str,
+    ) -> Option<SpeakerSampleFileMeta> {
+        None
+    }
+
+    fn read_sample_bytes(
+        &self,
+        profile_id: &str,
+        sample_id: &str,
+        file_path: &str,
+    ) -> Result<Option<Vec<u8>>, SyncError>;
+
+    fn write_sample_bytes_atomic(
+        &self,
+        profile_id: &str,
+        sample_id: &str,
+        bytes: &[u8],
+    ) -> Result<String, SyncError>;
+
+    fn delete_sample_file(
+        &self,
+        profile_id: &str,
+        sample_id: &str,
+        file_path: &str,
+    ) -> Result<(), SyncError>;
+
+    fn delete_profile_dir(&self, profile_id: &str) -> Result<(), SyncError>;
 }
 
 /// Application-facing repository capabilities that sit alongside the runtime

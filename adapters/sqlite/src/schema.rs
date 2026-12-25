@@ -1,7 +1,7 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 19;
+pub const CURRENT_SCHEMA_VERSION: i64 = 20;
 const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
@@ -62,6 +62,10 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
             if applied_version < 19 {
                 migrate_v19(tx)?;
                 tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [19])?;
+            }
+            if applied_version < 20 {
+                migrate_v20(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [20])?;
             }
         }
         // This optional access path does not change the storage contract. Add it
@@ -137,7 +141,40 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v16(tx)?;
     migrate_v17(tx)?;
     migrate_v18(tx)?;
-    migrate_v19(tx)
+    migrate_v19(tx)?;
+    migrate_v20(tx)
+}
+
+fn migrate_v20(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    if has_table(tx, "speaker_profile_samples")? {
+        if !has_column(tx, "speaker_profile_samples", "content_hash")? {
+            tx.execute(
+                "ALTER TABLE speaker_profile_samples ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !has_column(tx, "speaker_profile_samples", "byte_size")? {
+            tx.execute(
+                "ALTER TABLE speaker_profile_samples ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS sync_speaker_blobs (
+            content_hash TEXT PRIMARY KEY,
+            byte_size INTEGER NOT NULL DEFAULT 0,
+            uploaded_at_ms INTEGER,
+            unreferenced_at_ms INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS sync_speaker_file_deletions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id TEXT NOT NULL,
+            sample_id TEXT,
+            file_path TEXT NOT NULL DEFAULT ''
+        );",
+    )?;
+    Ok(())
 }
 
 fn migrate_v19(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
@@ -2103,6 +2140,8 @@ mod tests {
             "vocabulary_rules",
             "speaker_profiles",
             "speaker_profile_samples",
+            "sync_speaker_blobs",
+            "sync_speaker_file_deletions",
             "automation_processed",
             "task_ledger",
             "history_items_fts",
@@ -2808,6 +2847,8 @@ mod tests {
                     "source_name",
                     "duration_seconds",
                     "sort_order",
+                    "content_hash",
+                    "byte_size",
                 ]
             );
 

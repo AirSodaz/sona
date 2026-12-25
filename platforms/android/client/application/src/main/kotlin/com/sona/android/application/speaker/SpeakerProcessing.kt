@@ -150,7 +150,9 @@ data class SpeakerProfileRecord(
     val samples: List<SpeakerProfileSample> = emptyList(),
 ) {
     val usableSamples: List<SpeakerProfileSample>
-        get() = samples.filter { it.durationSeconds >= SPEAKER_PROFILE_SAMPLE_MIN_DURATION_SECONDS }
+        get() = samples.filter {
+            it.filePath.isNotBlank() && it.durationSeconds >= SPEAKER_PROFILE_SAMPLE_MIN_DURATION_SECONDS
+        }
 
     val usableDurationSeconds: Float
         get() = usableSamples.sumOf { it.durationSeconds.toDouble() }.toFloat()

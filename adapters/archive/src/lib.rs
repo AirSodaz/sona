@@ -201,6 +201,32 @@ pub fn create_tar_bz2(source_dir: &str, archive_path: &str) -> Result<(), Archiv
                 continue;
             }
 
+            let mut header = tar::Header::new_ustar();
+            if header.set_path(relative).is_ok()
+                && let Ok(meta) = fs::metadata(&path)
+                && meta.is_file()
+            {
+                header.set_metadata(&meta);
+                header.set_cksum();
+                let mut file = File::open(&path).map_err(|error| {
+                    ArchiveError::with_target(
+                        ArchiveOperation::AppendFile,
+                        &path,
+                        archive_path,
+                        error.to_string(),
+                    )
+                })?;
+                builder.append(&header, &mut file).map_err(|error| {
+                    ArchiveError::with_target(
+                        ArchiveOperation::AppendFile,
+                        &path,
+                        archive_path,
+                        error.to_string(),
+                    )
+                })?;
+                continue;
+            }
+
             builder
                 .append_path_with_name(&path, relative)
                 .map_err(|error| {

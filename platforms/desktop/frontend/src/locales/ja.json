@@ -1718,7 +1718,7 @@
       "scope_module_projects_history": "プロジェクト・履歴・文字起こし",
       "scope_module_projects_history_desc": "プロジェクトメタデータ、軽量文字起こし、要約、編集（音声は除外）。",
       "scope_module_speakers": "話者プロフィール",
-      "scope_module_speakers_desc": "話者名、メモ、メタデータ（声紋音声サンプルは除外）。",
+      "scope_module_speakers_desc": "話者名、メモ、メタデータおよび暗号化された声紋音声サンプル（1件あたり最大 16 MB）。",
       "scope_module_templates": "要約・推敲テンプレート",
       "scope_module_templates_desc": "カスタム AI 要約テンプレートと推敲プリセットプロンプト。",
       "scope_module_vocabularies": "用語集・テキスト置換",

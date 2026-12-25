@@ -1363,7 +1363,7 @@ fn write_staging_archive(staging: &Path, entries: &[ArchiveEntry<'_>]) -> Result
 }
 
 fn regular_file_header(path: &str, size: u64) -> Result<tar::Header, BackupError> {
-    let mut header = tar::Header::new_gnu();
+    let mut header = tar::Header::new_ustar();
     header.set_path(path).map_err(|error| {
         BackupError::Archive(format!(
             "Backup entry path cannot be represented directly in the tar header: {path}: {error}"

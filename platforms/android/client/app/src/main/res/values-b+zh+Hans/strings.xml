@@ -476,7 +476,7 @@
     <string name="sync_scope_module_templates">摘要与润色模板</string>
     <string name="sync_scope_module_templates_desc">自定义 AI 摘要模板与润色预设提示词。</string>
     <string name="sync_scope_module_speakers">说话人配置</string>
-    <string name="sync_scope_module_speakers_desc">说话人名称、备注与元数据（不含声纹音频样本）。</string>
+    <string name="sync_scope_module_speakers_desc">说话人名称、备注、元数据及加密声纹音频样本（单个上限 16 MB）。</string>
     <string name="sync_scope_module_ai_asr">AI 与识别模型配置</string>
     <string name="sync_scope_module_ai_asr_desc">LLM 提供商、端点与 ASR 配置（API 密钥在下方单独控制）。</string>
     <string name="sync_scope_module_automation">自动化规则</string>

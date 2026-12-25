@@ -17,7 +17,10 @@ use sona_core::config::{
 };
 use sona_core::ports::time::ClockPort;
 use sona_core::runtime::serve::ServeStartupSettings;
-use sona_core::sync::{SyncEntityKind, SyncScopeConfig};
+use sona_core::sync::{
+    SyncEntityKind, SyncScopeConfig, SyncedSpeakerSamplePayload, is_safe_speaker_id,
+    speaker_sample_field,
+};
 
 pub use layered::SqliteUnifiedConfigAdapter;
 
@@ -117,7 +120,7 @@ pub(crate) fn replace_state_in_transaction(
         dict_updated_from_library = true;
     }
 
-    library::replace(tx, &effective_library, state.updated_at)?;
+    library::replace_preserving_sample_meta(tx, &effective_library, state.updated_at)?;
     layered::save_portable_in_tx(tx, &portable, state.updated_at)?;
     layered::save_device_in_tx(tx, &device, state.updated_at)?;
     let mut effective_state = state.clone();
@@ -175,7 +178,7 @@ pub(crate) fn replace_state_without_sync_in_transaction(
     let raw_value: Value = serde_json::from_str(&state.base_config_json)?;
     let (portable, device) = split_flat_app_config(&raw_value)
         .map_err(|err| DatabaseError::Internal(err.to_string()))?;
-    library::replace(tx, &state.library, state.updated_at)?;
+    library::replace_preserving_sample_meta(tx, &state.library, state.updated_at)?;
     layered::save_portable_in_tx(tx, &portable, state.updated_at)?;
     layered::save_device_in_tx(tx, &device, state.updated_at)?;
     app_config::replace(tx, state)
@@ -473,6 +476,7 @@ fn record_speaker_profiles_sync(
     now_ms: u64,
     prev_scope: Option<&SyncScopeConfig>,
 ) -> Result<(), DatabaseError> {
+    use std::collections::HashMap;
     record_removed_ids(
         tx,
         SyncEntityKind::SpeakerProfile,
@@ -480,6 +484,10 @@ fn record_speaker_profiles_sync(
         current.iter().map(|record| record.id.as_str()),
         now_ms,
     )?;
+    let previous_by_id: HashMap<&str, &sona_core::config::SpeakerProfileRecord> = previous
+        .iter()
+        .map(|record| (record.id.as_str(), record))
+        .collect();
     for (sort_order, record) in current.iter().enumerate() {
         record_fields(
             tx,
@@ -496,6 +504,70 @@ fn record_speaker_profiles_sync(
             now_ms,
             prev_scope,
         )?;
+        let current_sample_ids: BTreeSet<&str> = record
+            .samples
+            .iter()
+            .map(|sample| sample.id.as_str())
+            .collect();
+        if let Some(prev_profile) = previous_by_id.get(record.id.as_str()) {
+            for prev_sample in &prev_profile.samples {
+                if !current_sample_ids.contains(prev_sample.id.as_str())
+                    && is_safe_speaker_id(&prev_sample.id)
+                {
+                    let field = speaker_sample_field(&prev_sample.id);
+                    record_config_field(
+                        tx,
+                        SyncEntityKind::SpeakerProfile,
+                        &record.id,
+                        &field,
+                        Value::Null,
+                        now_ms,
+                        prev_scope,
+                    )?;
+                }
+            }
+        }
+        // Only emit metadata immediately for samples whose blob is already confirmed uploaded.
+        // New/un-uploaded samples are emitted by pre-sync after the blob upload succeeds so
+        // remote state never contains dangling blob references.
+        for (sample_order, sample) in record.samples.iter().enumerate() {
+            if !is_safe_speaker_id(&sample.id) {
+                continue;
+            }
+            let uploaded_meta: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT s.content_hash, s.byte_size
+                     FROM speaker_profile_samples s
+                     INNER JOIN sync_speaker_blobs b ON b.content_hash = s.content_hash
+                     WHERE s.profile_id = ?1 AND s.id = ?2
+                       AND s.content_hash != ''
+                       AND b.uploaded_at_ms IS NOT NULL",
+                    rusqlite::params![record.id, sample.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok();
+            if let Some((content_hash, byte_size)) = uploaded_meta {
+                let payload = SyncedSpeakerSamplePayload {
+                    source_name: sample.source_name.clone(),
+                    duration_seconds: sample.duration_seconds,
+                    sort_order: u32::try_from(sample_order).unwrap_or(u32::MAX),
+                    content_hash,
+                    byte_size: byte_size.max(0) as u64,
+                };
+                if let Ok(value) = serde_json::to_value(payload) {
+                    let field = speaker_sample_field(&sample.id);
+                    record_config_field(
+                        tx,
+                        SyncEntityKind::SpeakerProfile,
+                        &record.id,
+                        &field,
+                        value,
+                        now_ms,
+                        prev_scope,
+                    )?;
+                }
+            }
+        }
     }
     Ok(())
 }

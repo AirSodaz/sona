@@ -1718,7 +1718,7 @@
       "scope_module_projects_history": "專案、歷史紀錄與逐字稿",
       "scope_module_projects_history_desc": "專案中繼資料、輕量逐字稿、摘要與編輯紀錄（不含音訊）。",
       "scope_module_speakers": "說話人設定",
-      "scope_module_speakers_desc": "說話人名稱、備註與中繼資料（不含聲紋音訊樣本）。",
+      "scope_module_speakers_desc": "說話人名稱、備註、中繼資料及加密聲紋音訊樣本（單個上限 16 MB）。",
       "scope_module_templates": "摘要與潤飾範本",
       "scope_module_templates_desc": "自訂 AI 摘要範本與潤飾預設提示詞。",
       "scope_module_vocabularies": "詞庫與文字替換規則",

@@ -182,6 +182,34 @@ pub fn change_master_password(
     Ok(changed)
 }
 
+pub fn seal_compressed_blob(
+    vault_key: &[u8],
+    aad: &[u8],
+    plaintext: &[u8],
+    max_plaintext_bytes: usize,
+) -> Result<Vec<u8>, SyncError> {
+    require_vault_key(vault_key)?;
+    if plaintext.len() > max_plaintext_bytes {
+        return Err(crypto_error(
+            "Sync blob plaintext exceeds the supported limit.",
+        ));
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(plaintext)
+        .map_err(|error| crypto_error(format!("Sync blob compression failed: {error}")))?;
+    finish_envelope(vault_key, aad, encoder)
+}
+
+pub fn open_compressed_blob(
+    vault_key: &[u8],
+    aad: &[u8],
+    envelope: &[u8],
+    max_plaintext_bytes: usize,
+) -> Result<Vec<u8>, SyncError> {
+    open_plaintext(vault_key, aad, envelope, max_plaintext_bytes)
+}
+
 pub fn seal_json<T: Serialize>(
     vault_key: &[u8],
     aad: &[u8],
@@ -341,7 +369,7 @@ pub(crate) fn open_plaintext(
     let mut json = Vec::new();
     decoder
         .by_ref()
-        .take((max_plaintext_bytes + 1) as u64)
+        .take(max_plaintext_bytes.saturating_add(1) as u64)
         .read_to_end(&mut json)
         .map_err(|error| crypto_error(format!("Sync decompression failed: {error}")))?;
     if json.len() > max_plaintext_bytes {
