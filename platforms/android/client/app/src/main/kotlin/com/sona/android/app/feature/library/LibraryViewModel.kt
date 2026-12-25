@@ -1856,10 +1856,15 @@ class LibraryViewModel(
                     is CommitTranscriptEditResult.Committed -> {
                         val next = detail.copy(segments = updated)
                         val keepOpen = state.value.speakerReview === panel && panel.target == null
+                        val refreshedSnapshots = runCatching {
+                            library.listSnapshots(detail.historyId)
+                        }.getOrNull()
                         mutableState.update {
                             it.copy(
                                 detail = next,
-                                snapshots = result.snapshot?.let { snap -> listOf(snap) + it.snapshots } ?: it.snapshots,
+                                snapshots = refreshedSnapshots
+                                    ?: result.snapshot?.let { snap -> listOf(snap) + it.snapshots }
+                                    ?: it.snapshots,
                                 speakerReview = null,
                             )
                         }

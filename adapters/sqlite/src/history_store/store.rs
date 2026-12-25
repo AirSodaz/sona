@@ -2299,7 +2299,7 @@ where
                 let snapshot_reason_str = snapshot_reason.as_str();
                 let snapshot_id = format!("{snapshot_prefix}-{edit_session_id}");
                 let mut statement = tx.prepare_cached(
-                    "SELECT created_at, segment_count, label, pinned
+                    "SELECT created_at, segment_count, label, pinned, segments
                      FROM transcript_snapshots
                      WHERE history_id = ?1 AND id = ?2",
                 )?;
@@ -2311,19 +2311,32 @@ where
                             row.get::<_, i64>(1)?,
                             row.get::<_, Option<String>>(2)?,
                             row.get::<_, i64>(3)?,
+                            row.get::<_, String>(4)?,
                         ))
                     },
                 ) {
-                    Ok((created_at, segment_count, label, pinned)) => TranscriptSnapshotMetadata {
-                        id: snapshot_id.clone(),
-                        history_id: history_id.to_string(),
-                        reason: snapshot_reason,
-                        created_at: created_at.max(0) as u64,
-                        segment_count: segment_count.max(0) as u64,
-                        label,
-                        pinned: pinned != 0,
-                        matches_current: true,
-                    },
+                    Ok((created_at, segment_count, label, pinned, stored_segments)) => {
+                        let segment_count = segment_count.max(0) as u64;
+                        let current = (
+                            edited_segments_json.clone(),
+                            edited_transcript.segments.clone(),
+                        );
+                        let matches_current = snapshot_matches_current(
+                            &stored_segments,
+                            segment_count,
+                            Some(&current),
+                        )?;
+                        TranscriptSnapshotMetadata {
+                            id: snapshot_id.clone(),
+                            history_id: history_id.to_string(),
+                            reason: snapshot_reason,
+                            created_at: created_at.max(0) as u64,
+                            segment_count,
+                            label,
+                            pinned: pinned != 0,
+                            matches_current,
+                        }
+                    }
                     Err(rusqlite::Error::QueryReturnedNoRows) => {
                         if let Some(mut existing) = find_latest_identical_snapshot(
                             tx,

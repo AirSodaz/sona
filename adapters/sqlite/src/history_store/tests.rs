@@ -1184,6 +1184,7 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
         other => panic!("expected committed edit, got {other:?}"),
     };
     assert_eq!(repeated_snapshot.id, polish_snapshot.id);
+    assert!(!repeated_snapshot.matches_current);
     assert_eq!(
         store
             .list_transcript_snapshots(&recording.id)

@@ -226,12 +226,19 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
             if (stream) {
               initialSegments = stream.buildInitialSegments(segments);
             } else if (snapshot) {
-              const replacementSets = resolveEffectivePipelineReplacementSets(
-                snapshot.config.dictionaryContent,
-                snapshot.config.textReplacementSets,
-                snapshot.pipeline,
-                snapshot.projectId
-              );
+              const willRunPipeline =
+                snapshot.pipeline.autoPolish ||
+                snapshot.pipeline.autoTranslate ||
+                snapshot.pipeline.autoSummary ||
+                (snapshot.pipeline.enabled && snapshot.pipeline.autoExport);
+              const replacementSets = willRunPipeline
+                ? resolveEffectivePipelineReplacementSets(
+                    snapshot.config.dictionaryContent,
+                    snapshot.config.textReplacementSets,
+                    snapshot.pipeline,
+                    snapshot.projectId
+                  )
+                : [];
               const hasTranslation = segments.some(
                 (seg) => seg.translation !== undefined || seg.draftTranslation !== undefined
               );
@@ -420,14 +427,25 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
           recordingInitialSegmentsRef.current.delete(historyId);
           const effectiveTargetLanguage =
             stream?.translation.targetLanguage ||
+            (effectiveConfig.realtimeTranslationEnabled &&
+              effectiveConfig.realtimeTranslationTargetLanguage) ||
             pipeline.targetLanguage ||
             effectiveConfig.translationLanguage ||
             'zh';
           const effectivePolishPresetId = pipeline.polishPresetId || effectiveConfig.polishPresetId;
+          const allowPolishSnapshot = Boolean(stream || pipeline.autoPolish);
+          const allowTranslateSnapshot = Boolean(
+            stream?.translation.enabled ||
+              drain ||
+              pipeline.autoTranslate ||
+              effectiveConfig.realtimeTranslationEnabled
+          );
+          let milestonesRecorded = false;
           const recordMilestones = async (finalSegments: TranscriptSegment[]) => {
-            if (!initialBaseline || finalSegments.length === 0) {
+            if (milestonesRecorded || !initialBaseline || finalSegments.length === 0) {
               return;
             }
+            milestonesRecorded = true;
             try {
               await recordAutoPostProcessSnapshots({
                 historyId,
@@ -438,6 +456,8 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
                   effectiveConfig.polishCustomPresets
                 ),
                 translateLabel: formatTranslationSnapshotLabel(effectiveTargetLanguage),
+                allowPolish: allowPolishSnapshot,
+                allowTranslate: allowTranslateSnapshot,
                 createSnapshot: transcriptSnapshotService.createSnapshot,
               });
             } catch (snapshotError) {
@@ -481,6 +501,9 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
               baseFileName: `Recording-${historyId}`,
               onSegmentsUpdated: (updatedSegments) => {
                 setSegmentsForHistory(historyId, updatedSegments);
+              },
+              onTranscriptPostProcessSettled: async (settledSegments) => {
+                await recordMilestones(settledSegments);
               },
             });
             await recordMilestones(result.segments);

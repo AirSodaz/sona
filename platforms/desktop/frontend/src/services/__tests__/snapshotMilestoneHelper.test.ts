@@ -98,4 +98,24 @@ describe('recordAutoPostProcessSnapshots', () => {
       label: 'English',
     });
   });
+
+  it('skips polish snapshot when allowPolish is false despite non-polish text or segment count diffs', async () => {
+    const createSnapshot = vi.fn().mockResolvedValue(null);
+    const initial = [segment('s1', 'replaced text')];
+    const final = [segment('s1', 'raw text', 'translated'), segment('s2', 'late segment')];
+
+    await recordAutoPostProcessSnapshots({
+      historyId: 'h-1',
+      initialSegments: initial,
+      finalSegments: final,
+      polishLabel: 'Clean Spoken',
+      translateLabel: 'English',
+      allowPolish: false,
+      allowTranslate: true,
+      createSnapshot,
+    });
+
+    expect(createSnapshot).toHaveBeenCalledTimes(1);
+    expect(createSnapshot).toHaveBeenCalledWith('h-1', 'translate', final, { label: 'English' });
+  });
 });

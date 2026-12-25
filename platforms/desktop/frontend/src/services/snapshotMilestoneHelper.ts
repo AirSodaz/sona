@@ -164,6 +164,8 @@ export interface RecordAutoPostProcessSnapshotsOptions {
   finalSegments: TranscriptSegment[];
   polishLabel?: string;
   translateLabel?: string;
+  allowPolish?: boolean;
+  allowTranslate?: boolean;
   createSnapshot: (
     historyId: string,
     reason: TranscriptSnapshotReason,
@@ -181,14 +183,22 @@ export interface RecordAutoPostProcessSnapshotsOptions {
 export async function recordAutoPostProcessSnapshots(
   options: RecordAutoPostProcessSnapshotsOptions
 ): Promise<void> {
-  const { historyId, initialSegments, finalSegments, polishLabel, translateLabel, createSnapshot } =
-    options;
+  const {
+    historyId,
+    initialSegments,
+    finalSegments,
+    polishLabel,
+    translateLabel,
+    allowPolish = true,
+    allowTranslate = true,
+    createSnapshot,
+  } = options;
   if (!historyId || finalSegments.length === 0) {
     return;
   }
 
-  const didPolish = hasTextMutation(initialSegments, finalSegments);
-  const didTranslate = hasAddedTranslation(initialSegments, finalSegments);
+  const didPolish = allowPolish && hasTextMutation(initialSegments, finalSegments);
+  const didTranslate = allowTranslate && hasAddedTranslation(initialSegments, finalSegments);
 
   if (didPolish) {
     const polishSegments = didTranslate ? stripSegmentTranslations(finalSegments) : finalSegments;

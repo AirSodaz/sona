@@ -42,6 +42,7 @@ import {
 } from './task/taskTarget';
 import { toggleLiveTranslation } from './tauri/recognizer';
 import { transcriptAutoSaveRuntime } from './transcriptAutoSaveRuntime';
+import { transcriptSnapshotService } from './transcriptSnapshotService';
 
 interface RetryTranslateTranscriptJobOptions {
   segments: TranscriptSegment[];
@@ -381,6 +382,16 @@ export class TranslationService {
                 this.ports.commitSystemTranscriptUpdate ??
                 useHistoryStore.getState().commitSystemTranscriptUpdate;
               await commitUpdate(completedHistoryId, merged);
+              try {
+                await transcriptSnapshotService.createSnapshot(
+                  completedHistoryId,
+                  'translate',
+                  merged,
+                  snapshotLabel ? { label: snapshotLabel } : undefined
+                );
+              } catch {
+                // Non-fatal: transcript update already persisted.
+              }
               this.ports
                 .getTranscriptSidecarStore()
                 .updateLlmState({ isTranslationVisible: true }, completedHistoryId);

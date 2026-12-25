@@ -32,6 +32,7 @@ import {
   type TaskTarget,
 } from './task/taskTarget';
 import { transcriptAutoSaveRuntime } from './transcriptAutoSaveRuntime';
+import { transcriptSnapshotService } from './transcriptSnapshotService';
 
 interface RetryPolishTranscriptJobOptions {
   segments: TranscriptSegment[];
@@ -239,6 +240,16 @@ export class PolishService {
                 this.ports.commitSystemTranscriptUpdate ??
                 useHistoryStore.getState().commitSystemTranscriptUpdate;
               await commitUpdate(completedHistoryId, merged);
+              try {
+                await transcriptSnapshotService.createSnapshot(
+                  completedHistoryId,
+                  'polish',
+                  merged,
+                  snapshotLabel ? { label: snapshotLabel } : undefined
+                );
+              } catch {
+                // Non-fatal: transcript update already persisted.
+              }
               return;
             }
 

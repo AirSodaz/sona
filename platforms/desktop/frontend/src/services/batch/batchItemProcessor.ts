@@ -646,62 +646,28 @@ export class BatchItemProcessor {
       await ensureHistorySaved(initialSegments);
       await persistHistorySnapshot();
 
-      const engine = this.ports.pipelineExecutionEngine ?? pipelineExecutionEngine;
-
-      const pipelineResult = await engine.execute({
-        streamingProcessed: true,
-        historyId: savedHistoryId || '',
-        sessionId: item.id,
-        sourceLanguage: sourceLanguage === 'auto' ? undefined : sourceLanguage,
-        projectId: item.projectId,
-        segments: currentSegments,
-        pipeline: {
-          ...pipeline,
-          autoExport: pipeline.autoExport || Boolean(item.exportConfig),
-          autoTranslate: Boolean(mediaContext) || pipeline.autoTranslate,
-          targetLanguage: resolvedTargetLanguage,
-          exportDirectory: item.exportConfig?.directory || pipeline.exportDirectory,
-          exportFormat:
-            (item.exportConfig?.format as ExportFormat | undefined) || pipeline.exportFormat,
-          exportFileNamePrefix: item.exportFileNamePrefix || pipeline.exportFileNamePrefix,
-        },
-        exportMode: pipeline.exportMode ?? item.exportConfig?.mode,
-        globalConfig: config,
-        baseFileName: this.buildAutomationExportBaseName(item),
-        onProgress: (stage, progress) => {
-          callbacks.updateStatus(
-            'processing',
-            progress,
-            stage === 'summarizing' ? undefined : stage
-          );
-        },
-        onSegmentsUpdated: async (updatedSegments) => {
-          setCurrentSegments(updatedSegments);
-        },
-        onExportComplete: (exportPath) => {
-          callbacks.onExportComplete(exportPath);
-        },
-        isCancelRequested: () => callbacks.isCancelRequested(),
-      });
-
-      if (pipelineResult.segments) {
-        setCurrentSegments(pipelineResult.segments);
-      }
-      if (
-        savedHistoryId &&
-        currentSegments.length > 0 &&
-        typeof this.ports.historyService.createTranscriptSnapshot === 'function'
-      ) {
+      let milestonesRecorded = false;
+      const recordBatchMilestones = async (finalSegments: TranscriptSegment[]) => {
+        if (
+          milestonesRecorded ||
+          !savedHistoryId ||
+          finalSegments.length === 0 ||
+          typeof this.ports.historyService.createTranscriptSnapshot !== 'function'
+        ) {
+          return;
+        }
+        milestonesRecorded = true;
         try {
           await recordAutoPostProcessSnapshots({
             historyId: savedHistoryId,
             initialSegments,
-            finalSegments: currentSegments,
+            finalSegments,
             polishLabel: formatPolishSnapshotLabel(
               pipeline.polishPresetId || config.polishPresetId,
               config.polishCustomPresets
             ),
             translateLabel: formatTranslationSnapshotLabel(resolvedTargetLanguage),
+            allowPolish: Boolean(pipeline.autoPolish),
             createSnapshot: (historyId, reason, segments, options) =>
               this.ports.historyService.createTranscriptSnapshot(
                 historyId,
@@ -716,7 +682,59 @@ export class BatchItemProcessor {
             snapshotError
           );
         }
+      };
+
+      const engine = this.ports.pipelineExecutionEngine ?? pipelineExecutionEngine;
+
+      let pipelineResult: { segments?: TranscriptSegment[] };
+      try {
+        pipelineResult = await engine.execute({
+          streamingProcessed: true,
+          historyId: savedHistoryId || '',
+          sessionId: item.id,
+          sourceLanguage: sourceLanguage === 'auto' ? undefined : sourceLanguage,
+          projectId: item.projectId,
+          segments: currentSegments,
+          pipeline: {
+            ...pipeline,
+            autoExport: pipeline.autoExport || Boolean(item.exportConfig),
+            autoTranslate: Boolean(mediaContext) || pipeline.autoTranslate,
+            targetLanguage: resolvedTargetLanguage,
+            exportDirectory: item.exportConfig?.directory || pipeline.exportDirectory,
+            exportFormat:
+              (item.exportConfig?.format as ExportFormat | undefined) || pipeline.exportFormat,
+            exportFileNamePrefix: item.exportFileNamePrefix || pipeline.exportFileNamePrefix,
+          },
+          exportMode: pipeline.exportMode ?? item.exportConfig?.mode,
+          globalConfig: config,
+          baseFileName: this.buildAutomationExportBaseName(item),
+          onProgress: (stage, progress) => {
+            callbacks.updateStatus(
+              'processing',
+              progress,
+              stage === 'summarizing' ? undefined : stage
+            );
+          },
+          onSegmentsUpdated: async (updatedSegments) => {
+            setCurrentSegments(updatedSegments);
+          },
+          onTranscriptPostProcessSettled: async (settledSegments) => {
+            await recordBatchMilestones(settledSegments);
+          },
+          onExportComplete: (exportPath) => {
+            callbacks.onExportComplete(exportPath);
+          },
+          isCancelRequested: () => callbacks.isCancelRequested(),
+        });
+      } catch (pipelineError) {
+        await recordBatchMilestones(currentSegments);
+        throw pipelineError;
       }
+
+      if (pipelineResult.segments) {
+        setCurrentSegments(pipelineResult.segments);
+      }
+      await recordBatchMilestones(currentSegments);
       if (savedHistoryId && callbacks.isActiveItem()) {
         await this.ports.summaryService.persistSummary(savedHistoryId);
       }
