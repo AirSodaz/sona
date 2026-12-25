@@ -2,8 +2,6 @@
 
 User-facing changes for Sona. Entries are drafted from Conventional Commits via `pnpm run changelog:draft -- --version <X.Y.Z> --write` and can be curated before tagging. Release dates are published in release manifests by CI.
 
-## [Unreleased]
-
 ## [0.10.13]
 
 ### Features
