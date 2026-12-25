@@ -9,7 +9,6 @@ const WHATS_NEW_DISMISSED_KEY = 'sona_updater_whats_new_dismissed';
 const REPO_BASE_URL = 'https://github.com/AirSodaz/sona';
 const SHORT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 const NIGHTLY_META_COMMENT_PATTERN = /<!--\s*sona-nightly:\s*([^>]+?)\s*-->/gi;
-const ANY_HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
 const FULL_CHANGELOG_LINE_PATTERN =
   /^[ \t\r]*\*\*Full Changelog\*\*:[ \t\r]*(https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/compare\/([0-9a-fA-F]{7,40})\.\.\.([0-9a-fA-F]{7,40}))[ \t\r]*$/gm;
 
@@ -225,6 +224,22 @@ function isPlaceholderReleaseNotes(trimmed: string): boolean {
   return false;
 }
 
+function stripHtmlComments(input: string): string {
+  let result = input;
+  for (;;) {
+    const start = result.indexOf('<!--');
+    if (start === -1) {
+      break;
+    }
+    const end = result.indexOf('-->', start + 4);
+    if (end === -1) {
+      break;
+    }
+    result = result.slice(0, start) + result.slice(end + 3);
+  }
+  return result;
+}
+
 /**
  * Parses embedded nightly metadata comments and trailing Full Changelog compare links,
  * returning both structured metadata and the cleaned Markdown body ready for rendering.
@@ -286,8 +301,7 @@ export function parseReleaseNotesMetadata(body?: string | null): ParsedReleaseNo
     meta.compareUrl = `${REPO_BASE_URL}/compare/${shortSha(meta.fromSha)}...${shortSha(meta.toSha)}`;
   }
 
-  const stripped = body
-    .replace(ANY_HTML_COMMENT_PATTERN, '')
+  const stripped = stripHtmlComments(body)
     .replace(FULL_CHANGELOG_LINE_PATTERN, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

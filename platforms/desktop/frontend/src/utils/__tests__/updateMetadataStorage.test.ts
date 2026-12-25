@@ -313,4 +313,11 @@ describe('updateMetadataStorage helpers', () => {
       expect(readWhatsNewDismissedVersion()).toBeNull();
     });
   });
+
+  describe('sanitizeReleaseNotes nested comments', () => {
+    it('iteratively strips nested HTML comment fragments without leaving comment markers', () => {
+      const notes = '<!<!-- inner -->-- outer -->### Features\n\n- Keep visible bullet';
+      expect(sanitizeReleaseNotes(notes)).toBe('### Features\n\n- Keep visible bullet');
+    });
+  });
 });
