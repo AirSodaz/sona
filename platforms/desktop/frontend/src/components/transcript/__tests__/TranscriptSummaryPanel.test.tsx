@@ -92,18 +92,18 @@ describe('TranscriptSummaryPanel', () => {
     expect(screen.queryByText('summary.title')).toBeNull();
   });
 
-  it('renders content when isOpen is true and supports template switching, generating, and copying', async () => {
+  it('renders Markdown preview by default without stale status, and supports template switching, generating, and copying', async () => {
     useTranscriptStore.setState({
       sourceHistoryId: 'history-1',
-      segments: [{ id: '1', text: 'Transcript text', start: 0, end: 1, isFinal: true }],
+      segments: [{ id: '1', text: 'Modified transcript text', start: 0, end: 1, isFinal: true }],
       summaryStates: {
         'history-1': {
           activeTemplateId: 'general',
           record: {
             templateId: 'general',
-            content: 'History summary',
+            content: '## History summary\n\n- **Key point**',
             generatedAt: '2026-04-22T10:00:00.000Z',
-            sourceFingerprint: '1:Transcript text:0:1:true',
+            sourceFingerprint: '1:Old transcript text:0:1:true',
           },
           streamingContent: undefined,
           isGenerating: false,
@@ -119,7 +119,14 @@ describe('TranscriptSummaryPanel', () => {
     });
 
     screen.getByText('summary.title');
-    screen.getByDisplayValue('History summary');
+    expect(screen.queryByText('summary.stale')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(document.querySelector('.summary-markdown-content h5')?.textContent).toBe(
+      'History summary'
+    );
+    expect(document.querySelector('.summary-markdown-content strong')?.textContent).toBe(
+      'Key point'
+    );
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'summary.templates.general' }));
@@ -147,7 +154,9 @@ describe('TranscriptSummaryPanel', () => {
       fireEvent.click(screen.getByText('summary.copy'));
     });
 
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('History summary');
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      '## History summary\n\n- **Key point**'
+    );
     await waitFor(() => {
       screen.getByText('summary.copied');
     });
@@ -158,7 +167,7 @@ describe('TranscriptSummaryPanel', () => {
     expect(mockOnClose).toHaveBeenCalled();
   });
 
-  it('auto-saves draft edits on blur, before template switches, before regenerate, and before close', async () => {
+  it('toggles into edit mode and auto-saves draft edits on blur, done, before template switches, before regenerate, and before close', async () => {
     useTranscriptStore.setState({
       sourceHistoryId: 'history-1',
       segments: [{ id: '1', text: 'Transcript text', start: 0, end: 1, isFinal: true }],
@@ -179,6 +188,11 @@ describe('TranscriptSummaryPanel', () => {
     });
 
     render(<TranscriptSummaryPanel isOpen={true} onClose={mockOnClose} />);
+
+    // Enter edit mode via the Edit toggle button
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'summary.edit' }));
+    });
 
     const textarea = screen.getByRole('textbox');
 
@@ -229,6 +243,10 @@ describe('TranscriptSummaryPanel', () => {
       });
     });
 
+    // Re-enter edit mode to verify save-on-close
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'summary.edit' }));
+    });
     await act(async () => {
       fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Close draft' } });
       fireEvent.click(screen.getByLabelText('common.close'));
@@ -242,14 +260,14 @@ describe('TranscriptSummaryPanel', () => {
     });
   });
 
-  it('shows generating status and progress', async () => {
+  it('shows generating status, renders streamed Markdown live, and disables editing while generating', async () => {
     useTranscriptStore.setState({
       segments: [{ id: '1', text: 'Transcript text', start: 0, end: 1, isFinal: true }],
       summaryStates: {
         'session:default': {
           activeTemplateId: 'general',
           record: undefined,
-          streamingContent: 'Streaming summary text',
+          streamingContent: '### Streaming summary text',
           isGenerating: true,
           generationProgress: 42,
         },
@@ -267,12 +285,15 @@ describe('TranscriptSummaryPanel', () => {
       (screen.getByRole('button', { name: 'summary.generating_short' }) as HTMLButtonElement)
         .disabled
     ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'summary.edit' }) as HTMLButtonElement).disabled
+    ).toBe(true);
     await waitFor(() => {
-      screen.getByDisplayValue('Streaming summary text');
+      screen.getByText('Streaming summary text');
     });
   });
 
-  it('shows a textarea immediately when no record exists', async () => {
+  it('shows empty state with a Write Summary button when no record exists, and enters edit mode on click', async () => {
     useTranscriptStore.setState({
       segments: [{ id: '1', text: 'Transcript text', start: 0, end: 1, isFinal: true }],
       summaryStates: {
@@ -288,11 +309,15 @@ describe('TranscriptSummaryPanel', () => {
 
     render(<TranscriptSummaryPanel isOpen={true} onClose={mockOnClose} />);
 
+    expect(screen.queryByRole('textbox')).toBeNull();
+    const startBtn = screen.getByRole('button', { name: 'summary.start_writing' });
+    await act(async () => {
+      fireEvent.click(startBtn);
+    });
     screen.getByRole('textbox');
-    expect(screen.queryByRole('button', { name: 'summary.start_writing' })).toBeNull();
   });
 
-  it('keeps unsaved streamed content visible after generation stops', async () => {
+  it('keeps unsaved streamed content visible in Markdown preview after generation stops', async () => {
     useTranscriptStore.setState({
       segments: [{ id: '1', text: 'Transcript text', start: 0, end: 1, isFinal: true }],
       summaryStates: {
@@ -312,11 +337,11 @@ describe('TranscriptSummaryPanel', () => {
     });
 
     await waitFor(() => {
-      screen.getByDisplayValue('Recoverable streamed summary');
+      screen.getByText('Recoverable streamed summary');
     });
   });
 
-  it('keeps the panel open for manual editing when summary generation is unavailable', () => {
+  it('keeps the panel open for manual editing when summary generation is unavailable', async () => {
     const readyConfig = createSummaryReadyConfig();
     useTranscriptStore.setState({
       segments: [{ id: '1', text: 'Transcript text', start: 0, end: 1, isFinal: true }],
@@ -335,6 +360,9 @@ describe('TranscriptSummaryPanel', () => {
     expect(
       (screen.getByRole('button', { name: 'summary.generate' }) as HTMLButtonElement).disabled
     ).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'summary.start_writing' }));
+    });
     screen.getByRole('textbox');
   });
 

@@ -27,7 +27,7 @@ data class CommitTranscriptEditRequest(
 
 sealed interface CommitTranscriptEditResult {
     data object Unchanged : CommitTranscriptEditResult
-    data class Committed(val snapshot: TranscriptSnapshot) : CommitTranscriptEditResult
+    data class Committed(val snapshot: TranscriptSnapshot? = null) : CommitTranscriptEditResult
     data class Conflict(val currentSegments: List<TranscriptSegment>) : CommitTranscriptEditResult
 }
 

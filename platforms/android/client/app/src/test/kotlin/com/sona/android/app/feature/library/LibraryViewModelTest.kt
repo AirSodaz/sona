@@ -1262,7 +1262,6 @@ class LibraryViewModelTest {
         }
         val llmHistoryPort = object : LlmHistorySummaryPort {
             override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>) = error("Unexpected summary edit")
-            override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>) = false
             override suspend fun loadSummary(historyId: String): LlmSummary? = null
             override suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean = error("Unexpected batch")
             override suspend fun saveSummary(historyId: String, summary: LlmSummary) = Unit

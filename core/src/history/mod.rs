@@ -295,6 +295,10 @@ pub struct HistorySaveImportedFileRequest {
     pub audio: Option<HistoryImportedAudio>,
     #[serde(default)]
     pub draft: bool,
+    /// Optional pure first-transcription baseline for the pinned `initial` snapshot
+    /// when `segments` already includes streaming post-processing (polish/translation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_segments: Option<Vec<TranscriptSegment>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -363,6 +367,13 @@ pub enum TranscriptSnapshotReason {
 }
 
 impl TranscriptSnapshotReason {
+    pub const fn creates_automatic_snapshot(self) -> bool {
+        matches!(
+            self,
+            Self::Polish | Self::Translate | Self::Retranscribe | Self::Restore
+        )
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Initial => "initial",

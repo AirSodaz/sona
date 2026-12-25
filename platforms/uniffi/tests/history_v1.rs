@@ -1,22 +1,25 @@
 use sona_uniffi_bind::{
     FfiAudioSourceV1, FfiHistoryCompleteLiveDraftRequestV1, FfiHistoryCreateLiveDraftRequestV1,
     FfiHistoryCreateTranscriptSnapshotRequestV1, FfiHistoryDeleteItemsRequestV1,
-    FfiHistoryDraftSourcePatchV1, FfiHistoryDraftSourceV1, FfiHistoryItemMetaPatchV1,
-    FfiHistoryItemStatusV1, FfiHistorySaveImportedFileRequestV1, FfiHistorySaveRecordingRequestV1,
+    FfiHistoryDeleteTranscriptSnapshotRequestV1, FfiHistoryDraftSourcePatchV1,
+    FfiHistoryDraftSourceV1, FfiHistoryItemMetaPatchV1, FfiHistoryItemStatusV1,
+    FfiHistorySaveImportedFileRequestV1, FfiHistorySaveRecordingRequestV1,
     FfiHistoryTrashItemsRequestV1, FfiHistoryUpdateItemMetaRequestV1,
     FfiHistoryUpdateProjectAssignmentsRequestV1, FfiHistoryUpdateTranscriptRequestV1,
-    FfiHistoryWorkspaceDateFilterV1, FfiHistoryWorkspaceFilterTypeV1,
-    FfiHistoryWorkspaceQueryRequestV1, FfiHistoryWorkspaceScopeV1, FfiHistoryWorkspaceSortOrderV1,
-    FfiProjectCreateInputV1, FfiSpeakerAttribution, FfiSpeakerCandidate, FfiSpeakerTag,
-    FfiStringPatchV1, FfiTranscriptSegment, FfiTranscriptSnapshotReasonV1, FfiTranscriptTiming,
-    FfiTranscriptTimingLevel, FfiTranscriptTimingSource, FfiTranscriptTimingUnit,
-    SonaCoreBindingError, complete_history_live_draft_v1, create_history_live_draft_v1,
-    create_history_transcript_snapshot_v1, create_project_v1, list_history_items_v1,
+    FfiHistoryUpdateTranscriptSnapshotMetaRequestV1, FfiHistoryWorkspaceDateFilterV1,
+    FfiHistoryWorkspaceFilterTypeV1, FfiHistoryWorkspaceQueryRequestV1, FfiHistoryWorkspaceScopeV1,
+    FfiHistoryWorkspaceSortOrderV1, FfiProjectCreateInputV1, FfiSpeakerAttribution,
+    FfiSpeakerCandidate, FfiSpeakerTag, FfiStringPatchV1, FfiTranscriptSegment,
+    FfiTranscriptSnapshotReasonV1, FfiTranscriptTiming, FfiTranscriptTimingLevel,
+    FfiTranscriptTimingSource, FfiTranscriptTimingUnit, SonaCoreBindingError,
+    complete_history_live_draft_v1, create_history_live_draft_v1,
+    create_history_transcript_snapshot_v1, create_project_v1,
+    delete_history_transcript_snapshot_v1, list_history_items_v1,
     list_history_transcript_snapshots_v1, load_history_transcript_snapshot_v1,
     load_history_transcript_v1, purge_history_items_v1, query_history_workspace_v1,
     restore_history_items_v1, save_history_imported_file_v1, save_history_recording_v1,
     trash_history_items_v1, update_history_item_meta_v1, update_history_project_assignments_v1,
-    update_history_transcript_v1,
+    update_history_transcript_snapshot_meta_v1, update_history_transcript_v1,
 };
 
 fn segment() -> FfiTranscriptSegment {
@@ -244,8 +247,11 @@ async fn history_v1_exposes_typed_lists_and_transcript_snapshots() {
         app_data_dir.clone(),
         FfiHistoryCreateTranscriptSnapshotRequestV1 {
             history_id: item.id.clone(),
-            reason: FfiTranscriptSnapshotReasonV1::Polish,
+            reason: FfiTranscriptSnapshotReasonV1::ManualCheckpoint,
             segments: vec![segment()],
+            label: Some("Saved version".to_string()),
+            pinned: false,
+            allow_duplicate: true,
         },
     )
     .await
@@ -266,7 +272,7 @@ async fn history_v1_exposes_typed_lists_and_transcript_snapshots() {
     .unwrap()
     .unwrap();
     let missing = load_history_transcript_snapshot_v1(
-        app_data_dir,
+        app_data_dir.clone(),
         item.id.clone(),
         "missing-snapshot".to_string(),
     )
@@ -274,10 +280,46 @@ async fn history_v1_exposes_typed_lists_and_transcript_snapshots() {
     .unwrap();
 
     assert_eq!(items[0].id, item.id);
-    assert_eq!(snapshots, vec![snapshot.clone()]);
+    assert_eq!(snapshots.len(), 2);
+    assert!(
+        snapshots
+            .iter()
+            .any(|s| s.reason == FfiTranscriptSnapshotReasonV1::Initial && s.pinned)
+    );
+    assert!(
+        snapshots
+            .iter()
+            .any(|s| s.id == snapshot.id && s.label.as_deref() == Some("Saved version"))
+    );
     assert_eq!(loaded.metadata, snapshot);
     assert_eq!(loaded.segments[0].text, "Hello mobile history");
     assert!(missing.is_none());
+
+    // Update snapshot meta (pin & rename) and delete snapshot via UniFFI v1 bindings.
+    let updated_meta = update_history_transcript_snapshot_meta_v1(
+        app_data_dir.clone(),
+        FfiHistoryUpdateTranscriptSnapshotMetaRequestV1 {
+            history_id: item.id.clone(),
+            snapshot_id: snapshot.id.clone(),
+            label: FfiStringPatchV1::Set {
+                value: "Renamed checkpoint".to_string(),
+            },
+            pinned: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated_meta.label.as_deref(), Some("Renamed checkpoint"));
+    assert!(updated_meta.pinned);
+    delete_history_transcript_snapshot_v1(
+        app_data_dir,
+        FfiHistoryDeleteTranscriptSnapshotRequestV1 {
+            history_id: item.id.clone(),
+            snapshot_id: snapshot.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -533,8 +575,9 @@ async fn speaker_edits_invalidate_pending_summaries_and_restore_original_attribu
     )
     .await
     .unwrap() else {
-        panic!("speaker edit did not create a snapshot")
+        panic!("speaker edit did not commit")
     };
+    assert!(snapshot.is_none());
     let edited = load().await.unwrap().unwrap();
     assert_eq!(edited[0].speaker.as_ref().unwrap().label, "Guest");
     assert_eq!(edited[0].translation, before[0].translation);
@@ -542,11 +585,21 @@ async fn speaker_edits_invalidate_pending_summaries_and_restore_original_attribu
     let publish =
         || save_missing_history_summary_v1(app_data_dir.clone(), item.id.clone(), proposal.clone());
     assert!(!publish().await.unwrap());
-    let undo =
-        load_history_transcript_snapshot_v1(app_data_dir.clone(), item.id.clone(), snapshot.id)
+    let initial_snapshot =
+        list_history_transcript_snapshots_v1(app_data_dir.clone(), item.id.clone())
             .await
             .unwrap()
-            .unwrap();
+            .into_iter()
+            .find(|s| s.reason == FfiTranscriptSnapshotReasonV1::Initial)
+            .expect("initial snapshot exists");
+    let undo = load_history_transcript_snapshot_v1(
+        app_data_dir.clone(),
+        item.id.clone(),
+        initial_snapshot.id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(matches!(
         commit_history_transcript_change_v1(
             app_data_dir.clone(),
@@ -557,7 +610,10 @@ async fn speaker_edits_invalidate_pending_summaries_and_restore_original_attribu
         )
         .await
         .unwrap(),
-        Committed { .. }
+        Committed {
+            snapshot: Some(_),
+            ..
+        }
     ));
     assert_eq!(load().await.unwrap().unwrap(), before);
     assert!(publish().await.unwrap());

@@ -159,6 +159,10 @@ internal fun LibraryDetailScreen(
     onUpdateProject: (String?) -> Unit,
     onCreateProject: (ProjectFields) -> Unit,
     onLoadSnapshot: (String) -> Unit,
+    onCreateSnapshot: (String?) -> Unit = {},
+    onToggleSnapshotPin: (TranscriptSnapshot) -> Unit = {},
+    onUpdateSnapshotLabel: (String, String?) -> Unit = { _, _ -> },
+    onDeleteSnapshot: (String) -> Unit = {},
     onCloseSnapshot: () -> Unit,
     onExportTranscript: (String, TranscriptExportFormat, TranscriptExportMode) -> Unit,
     onExportAudio: (String, String) -> Unit,
@@ -607,7 +611,13 @@ internal fun LibraryDetailScreen(
     if (snapshotsSheetVisible) {
         DetailSnapshotsSheet(
             snapshots = snapshots,
+            canCreateSnapshot = canApplyTranscriptChange && resolvedDetail is LibraryDetailUiState.Ready && resolvedDetail.segments.isNotEmpty(),
+            busy = operationInProgress,
             onSelectSnapshot = { snapshotId -> onLoadSnapshot(snapshotId) },
+            onCreateSnapshot = onCreateSnapshot,
+            onTogglePin = onToggleSnapshotPin,
+            onUpdateLabel = onUpdateSnapshotLabel,
+            onDeleteSnapshot = onDeleteSnapshot,
             onDismiss = { snapshotsSheetVisible = false },
         )
     }

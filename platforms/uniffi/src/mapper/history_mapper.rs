@@ -7,9 +7,9 @@ use crate::{
 use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
     HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
-    HistoryDeleteItemsRequest, HistoryItemMetaPatch, HistoryTrashItemsRequest,
-    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
-    HistoryUpdateTranscriptRequest,
+    HistoryDeleteItemsRequest, HistoryDeleteTranscriptSnapshotRequest, HistoryItemMetaPatch,
+    HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest, HistoryUpdateTranscriptSnapshotMetaRequest,
 };
 use sona_core::history::transcript_edit::TranscriptEditOperation;
 use sona_core::history::{
@@ -72,11 +72,14 @@ pub enum FfiHistoryDraftSourcePatchV1 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiTranscriptSnapshotReasonV1 {
+    Initial,
     Polish,
     Translate,
     Retranscribe,
     Restore,
     ManualEdit,
+    SpeakerEdit,
+    ManualCheckpoint,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -225,7 +228,7 @@ pub enum FfiHistoryCommitTranscriptEditResultV1 {
     Unchanged,
     Committed {
         item: FfiHistoryItemRecordV1,
-        snapshot: FfiTranscriptSnapshotMetadataV1,
+        snapshot: Option<FfiTranscriptSnapshotMetadataV1>,
     },
     Conflict {
         current_segments: Vec<FfiTranscriptSegment>,
@@ -284,6 +287,23 @@ pub struct FfiHistoryCreateTranscriptSnapshotRequestV1 {
     pub history_id: String,
     pub reason: FfiTranscriptSnapshotReasonV1,
     pub segments: Vec<FfiTranscriptSegment>,
+    pub label: Option<String>,
+    pub pinned: bool,
+    pub allow_duplicate: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHistoryUpdateTranscriptSnapshotMetaRequestV1 {
+    pub history_id: String,
+    pub snapshot_id: String,
+    pub label: FfiStringPatchV1,
+    pub pinned: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHistoryDeleteTranscriptSnapshotRequestV1 {
+    pub history_id: String,
+    pub snapshot_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -321,6 +341,8 @@ pub struct FfiTranscriptSnapshotMetadataV1 {
     pub reason: FfiTranscriptSnapshotReasonV1,
     pub created_at: u64,
     pub segment_count: u64,
+    pub label: Option<String>,
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -435,6 +457,7 @@ impl TryFrom<FfiHistoryCompleteLiveDraftRequestV1> for HistoryCompleteLiveDraftR
             history_id: value.history_id,
             segments: history_transcript_segments_from_ffi(value.segments)?,
             duration: value.duration,
+            initial_segments: None,
         })
     }
 }
@@ -520,7 +543,7 @@ impl From<HistoryCommitTranscriptEditResult> for FfiHistoryCommitTranscriptEditR
             HistoryCommitTranscriptEditResult::Unchanged => Self::Unchanged,
             HistoryCommitTranscriptEditResult::Committed { item, snapshot } => Self::Committed {
                 item: (*item).into(),
-                snapshot: snapshot.into(),
+                snapshot: snapshot.map(Into::into),
             },
             HistoryCommitTranscriptEditResult::Conflict { current_segments } => Self::Conflict {
                 current_segments: history_transcript_segments_to_ffi(current_segments),
@@ -568,6 +591,7 @@ impl TryFrom<FfiHistorySaveImportedFileRequestV1> for HistorySaveImportedFileReq
             duration: value.duration,
             project_id: value.project_id,
             converted_source_path: value.converted_source_path,
+            initial_segments: None,
         })
     }
 }
@@ -591,10 +615,32 @@ impl TryFrom<FfiHistoryCreateTranscriptSnapshotRequestV1>
             history_id: value.history_id,
             reason: value.reason.into(),
             segments: history_transcript_segments_from_ffi(value.segments)?,
-            label: None,
-            pinned: false,
-            allow_duplicate: false,
+            label: value.label,
+            pinned: value.pinned,
+            allow_duplicate: value.allow_duplicate,
         })
+    }
+}
+
+impl From<FfiHistoryUpdateTranscriptSnapshotMetaRequestV1>
+    for HistoryUpdateTranscriptSnapshotMetaRequest
+{
+    fn from(value: FfiHistoryUpdateTranscriptSnapshotMetaRequestV1) -> Self {
+        Self {
+            history_id: value.history_id,
+            snapshot_id: value.snapshot_id,
+            label: value.label.into_core(),
+            pinned: value.pinned,
+        }
+    }
+}
+
+impl From<FfiHistoryDeleteTranscriptSnapshotRequestV1> for HistoryDeleteTranscriptSnapshotRequest {
+    fn from(value: FfiHistoryDeleteTranscriptSnapshotRequestV1) -> Self {
+        Self {
+            history_id: value.history_id,
+            snapshot_id: value.snapshot_id,
+        }
     }
 }
 
@@ -798,11 +844,14 @@ impl From<FfiHistoryDraftSourceV1> for HistoryDraftSource {
 impl From<FfiTranscriptSnapshotReasonV1> for TranscriptSnapshotReason {
     fn from(value: FfiTranscriptSnapshotReasonV1) -> Self {
         match value {
+            FfiTranscriptSnapshotReasonV1::Initial => Self::Initial,
             FfiTranscriptSnapshotReasonV1::Polish => Self::Polish,
             FfiTranscriptSnapshotReasonV1::Translate => Self::Translate,
             FfiTranscriptSnapshotReasonV1::Retranscribe => Self::Retranscribe,
             FfiTranscriptSnapshotReasonV1::Restore => Self::Restore,
             FfiTranscriptSnapshotReasonV1::ManualEdit => Self::ManualEdit,
+            FfiTranscriptSnapshotReasonV1::SpeakerEdit => Self::SpeakerEdit,
+            FfiTranscriptSnapshotReasonV1::ManualCheckpoint => Self::ManualCheckpoint,
         }
     }
 }
@@ -810,14 +859,14 @@ impl From<FfiTranscriptSnapshotReasonV1> for TranscriptSnapshotReason {
 impl From<TranscriptSnapshotReason> for FfiTranscriptSnapshotReasonV1 {
     fn from(value: TranscriptSnapshotReason) -> Self {
         match value {
+            TranscriptSnapshotReason::Initial => Self::Initial,
             TranscriptSnapshotReason::Polish => Self::Polish,
             TranscriptSnapshotReason::Translate => Self::Translate,
             TranscriptSnapshotReason::Retranscribe => Self::Retranscribe,
             TranscriptSnapshotReason::Restore => Self::Restore,
-            TranscriptSnapshotReason::Initial
-            | TranscriptSnapshotReason::ManualEdit
-            | TranscriptSnapshotReason::SpeakerEdit
-            | TranscriptSnapshotReason::ManualCheckpoint => Self::ManualEdit,
+            TranscriptSnapshotReason::ManualEdit => Self::ManualEdit,
+            TranscriptSnapshotReason::SpeakerEdit => Self::SpeakerEdit,
+            TranscriptSnapshotReason::ManualCheckpoint => Self::ManualCheckpoint,
         }
     }
 }
@@ -830,6 +879,8 @@ impl From<TranscriptSnapshotMetadata> for FfiTranscriptSnapshotMetadataV1 {
             reason: value.reason.into(),
             created_at: value.created_at,
             segment_count: value.segment_count,
+            label: value.label,
+            pinned: value.pinned,
         }
     }
 }

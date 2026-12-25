@@ -48,7 +48,7 @@ export interface LiveRecordingDraftHandle {
 
 export type TranscriptEditCommitResult =
   | { status: 'unchanged' }
-  | { status: 'committed'; item: HistoryItem; snapshot: TranscriptSnapshotMetadata }
+  | { status: 'committed'; item: HistoryItem; snapshot?: TranscriptSnapshotMetadata | null }
   | { status: 'conflict'; currentSegments: TranscriptSegment[] };
 
 interface SaveRecordingInternalRequest {
@@ -65,6 +65,7 @@ interface SaveImportedFileInternalRequest {
   draft?: boolean;
   sourcePath: string;
   segments: TranscriptSegment[];
+  initialSegments?: TranscriptSegment[] | null;
   duration: number;
   projectId?: string | null;
   convertedSourcePath?: string | null;
@@ -84,7 +85,8 @@ export interface IHistoryOperations {
   completeLiveDraft: (
     historyId: string,
     segments: TranscriptSegment[],
-    duration: number
+    duration: number,
+    initialSegments?: TranscriptSegment[] | null
   ) => Promise<unknown>;
   cleanupAudio: (request: {
     retentionDays: number | null;
@@ -162,7 +164,8 @@ export interface HistoryServiceLegacyPorts {
   historyCompleteLiveDraft: (
     historyId: string,
     segments: TranscriptSegment[],
-    duration: number
+    duration: number,
+    initialSegments?: TranscriptSegment[] | null
   ) => Promise<unknown>;
   historyCleanupAudio: (request: {
     retentionDays: number | null;
@@ -197,7 +200,7 @@ export interface HistoryServiceLegacyPorts {
     | {
         status: 'committed';
         item: HistoryItemRecord;
-        snapshot: TranscriptSnapshotMetadata;
+        snapshot?: TranscriptSnapshotMetadata | null;
       }
     | { status: 'conflict'; currentSegments: TranscriptSegment[] }
   >;
@@ -254,8 +257,8 @@ function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHis
     listItems: (opts) => ports.historyListItems(opts),
     createLiveDraft: (id, audioExtension, projectId, icon) =>
       ports.historyCreateLiveDraft(id, audioExtension, projectId, icon),
-    completeLiveDraft: (historyId, segments, duration) =>
-      ports.historyCompleteLiveDraft(historyId, segments, duration),
+    completeLiveDraft: (historyId, segments, duration, initialSegments) =>
+      ports.historyCompleteLiveDraft(historyId, segments, duration, initialSegments),
     cleanupAudio: (request) => ports.historyCleanupAudio(request),
     deleteItems: (ids) => ports.historyDeleteItems(ids),
     purgeItems: (ids) => ports.historyPurgeItems(ids),
@@ -339,11 +342,14 @@ function createOperationsFromTransport(
         projectId,
         icon,
       }),
-    completeLiveDraft: (historyId, segments, duration) =>
+    completeLiveDraft: (historyId, segments, duration, initialSegments) =>
       transport.invoke(TauriCommand.history.completeLiveDraft, {
         historyId,
         segments: segments.map(toTranscriptSegmentTransport),
         duration,
+        ...(initialSegments && initialSegments.length > 0
+          ? { initialSegments: initialSegments.map(toTranscriptSegmentTransport) }
+          : {}),
       }),
     cleanupAudio: (request) => transport.invoke(TauriCommand.history.cleanupAudio, request),
     deleteItems: (ids) => transport.invoke(TauriCommand.history.deleteItems, { ids }),
@@ -402,13 +408,13 @@ function createOperationsFromTransport(
         };
       }
       if (result.status === 'committed') {
-        if (!result.item || !result.snapshot) {
-          throw new Error('Committed edit result missing item or snapshot');
+        if (!result.item) {
+          throw new Error('Committed edit result missing item');
         }
         return {
           status: 'committed',
           item: normalizeHistoryItem(result.item as Partial<HistoryItemRecord>),
-          snapshot: result.snapshot,
+          snapshot: result.snapshot ?? null,
         };
       }
       return { status: 'unchanged' };
@@ -468,25 +474,36 @@ function createOperationsFromTransport(
     prepareAudio: () => transport.invoke(TauriCommand.history.prepareAudio),
     discardAudio: (token) => transport.invoke(TauriCommand.history.discardAudio, { token }),
     saveImportedFile: (request) => {
-      const { projectId, ...rest } = request;
+      const { projectId, initialSegments, ...rest } = request;
+      const mappedInitial =
+        initialSegments && initialSegments.length > 0
+          ? { initialSegments: initialSegments.map(toTranscriptSegmentTransport) }
+          : {};
       if (projectId !== undefined) {
         return transport.invoke(TauriCommand.history.saveImportedFileToProject, {
           ...rest,
           projectId: projectId ?? null,
           segments: rest.segments.map(toTranscriptSegmentTransport),
+          ...mappedInitial,
         });
       }
       return transport.invoke(TauriCommand.history.saveImportedFile, {
         ...rest,
         projectId: null,
         segments: rest.segments.map(toTranscriptSegmentTransport),
+        ...mappedInitial,
       });
     },
-    saveImportedFileToProject: (request) =>
-      transport.invoke(TauriCommand.history.saveImportedFileToProject, {
-        ...request,
-        segments: request.segments.map(toTranscriptSegmentTransport),
-      }),
+    saveImportedFileToProject: (request) => {
+      const { initialSegments, ...rest } = request;
+      return transport.invoke(TauriCommand.history.saveImportedFileToProject, {
+        ...rest,
+        segments: rest.segments.map(toTranscriptSegmentTransport),
+        ...(initialSegments && initialSegments.length > 0
+          ? { initialSegments: initialSegments.map(toTranscriptSegmentTransport) }
+          : {}),
+      });
+    },
     saveRecording: (request) => {
       const { projectId, ...rest } = request;
       if (projectId !== undefined) {
@@ -572,9 +589,10 @@ export class HistoryService {
   async completeLiveRecordingDraft(
     historyId: string,
     segments: TranscriptSegment[],
-    duration: number
+    duration: number,
+    initialSegments?: TranscriptSegment[] | null
   ): Promise<HistoryItem> {
-    const item = await this.ops.completeLiveDraft(historyId, segments, duration);
+    const item = await this.ops.completeLiveDraft(historyId, segments, duration, initialSegments);
     return normalizeHistoryItem(item as Partial<HistoryItemRecord>);
   }
 
@@ -677,7 +695,8 @@ export class HistoryService {
     convertedFilePath?: string,
     projectId: string | null = null,
     id?: string,
-    audio?: HistoryImportedAudio
+    audio?: HistoryImportedAudio,
+    initialSegments?: TranscriptSegment[] | null
   ): Promise<HistoryItem | null> {
     logger.info('[History] Saving imported file...', { filePath, segments: segments.length });
     if (!segments || segments.length === 0) {
@@ -688,6 +707,7 @@ export class HistoryService {
       audio,
       sourcePath: filePath,
       segments,
+      ...(initialSegments && initialSegments.length > 0 ? { initialSegments } : {}),
       duration,
       projectId,
       convertedSourcePath: convertedFilePath,
@@ -703,7 +723,8 @@ export class HistoryService {
     convertedFilePath: string | undefined,
     projectId: string | null,
     id?: string,
-    audio?: HistoryImportedAudio
+    audio?: HistoryImportedAudio,
+    initialSegments?: TranscriptSegment[] | null
   ): Promise<HistoryItem | null> {
     if (this.ops.saveImportedFileToProject) {
       const res = await this.ops.saveImportedFileToProject({
@@ -711,6 +732,7 @@ export class HistoryService {
         audio,
         sourcePath: filePath,
         segments,
+        ...(initialSegments && initialSegments.length > 0 ? { initialSegments } : {}),
         duration,
         projectId,
         convertedSourcePath: convertedFilePath,
@@ -724,7 +746,8 @@ export class HistoryService {
       convertedFilePath,
       projectId,
       id,
-      audio
+      audio,
+      initialSegments
     );
   }
 

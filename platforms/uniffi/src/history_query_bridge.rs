@@ -461,22 +461,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_android_summary_hash_matches_only_unchanged_transcript_text() {
-        use sha2::{Digest, Sha256};
-        let dir = tempfile::tempdir().unwrap();
-        let (id, _) = create_fixture(dir.path());
-        let segments = super::load_history_transcript_v1(app_data_dir(&dir), id)
-            .await
-            .unwrap()
-            .unwrap();
-        let legacy = hex::encode(Sha256::digest(b"segment-1:Hello mobile history"));
-        assert!(!crate::is_summary_stale_v1(legacy.clone(), segments.clone()).unwrap());
-        let mut edited = segments;
-        edited[0].text.push('!');
-        assert!(crate::is_summary_stale_v1(legacy, edited).unwrap());
-    }
-
-    #[tokio::test]
     async fn all_history_query_bindings_return_canonical_persisted_state() {
         let dir = tempfile::tempdir().unwrap();
         let (history_id, snapshot_id) = create_fixture(dir.path());

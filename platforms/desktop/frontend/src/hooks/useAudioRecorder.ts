@@ -45,6 +45,8 @@ import { DEFAULT_SESSION_DATA, useTranscriptStore } from '../stores/transcriptSt
 import type { TranscriptSegment, TranscriptUpdate } from '../types/transcript';
 import { logger } from '../utils/logger';
 import { getResumeOnboardingStep } from '../utils/onboarding';
+import { applyTextReplacements } from '../utils/textProcessing';
+import { resolveEffectivePipelineReplacementSets } from '../utils/yamlDictionaryParser';
 import { createAudioRecorderCapture, getSupportedMimeType } from './audioRecorder/capture';
 import { createRecordingPersistence } from './audioRecorder/persistence';
 import { createRecordController } from './audioRecorder/recordController';
@@ -210,8 +212,51 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
             }
             return draft;
           },
-          completeLiveRecordingDraft: (...args) =>
-            historyService.completeLiveRecordingDraft(...args),
+          completeLiveRecordingDraft: (historyId, segments, duration) => {
+            const stream = streamsRef.current.get(historyId);
+            const snapshot = recordingSnapshotsRef.current.get(historyId);
+            let initialSegments: TranscriptSegment[] | undefined;
+            if (stream) {
+              initialSegments = stream.buildInitialSegments(segments);
+            } else if (snapshot) {
+              const replacementSets = resolveEffectivePipelineReplacementSets(
+                snapshot.config.dictionaryContent,
+                snapshot.config.textReplacementSets,
+                snapshot.pipeline,
+                snapshot.projectId
+              );
+              const hasTranslation = segments.some(
+                (seg) => seg.translation !== undefined || seg.draftTranslation !== undefined
+              );
+              if (replacementSets.length > 0 || hasTranslation) {
+                initialSegments = segments.map((seg) => {
+                  const text =
+                    replacementSets.length > 0
+                      ? applyTextReplacements(seg.text, replacementSets)
+                      : seg.text;
+                  if (
+                    text === seg.text &&
+                    seg.translation === undefined &&
+                    seg.draftTranslation === undefined
+                  ) {
+                    return seg;
+                  }
+                  return {
+                    ...seg,
+                    text,
+                    translation: undefined,
+                    draftTranslation: undefined,
+                  };
+                });
+              }
+            }
+            return historyService.completeLiveRecordingDraft(
+              historyId,
+              segments,
+              duration,
+              initialSegments
+            );
+          },
           discardLiveRecordingDraft: async (...args) => {
             try {
               await historyService.discardLiveRecordingDraft(...args);

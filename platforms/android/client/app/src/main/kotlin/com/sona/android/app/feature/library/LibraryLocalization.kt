@@ -34,11 +34,14 @@ fun HistorySortOrder.labelRes(): Int = when (this) {
 
 @StringRes
 fun TranscriptSnapshotReason.labelRes(): Int = when (this) {
+    TranscriptSnapshotReason.INITIAL -> R.string.snapshot_reason_initial
     TranscriptSnapshotReason.POLISH -> R.string.snapshot_reason_polish
     TranscriptSnapshotReason.TRANSLATE -> R.string.snapshot_reason_translate
     TranscriptSnapshotReason.RETRANSCRIBE -> R.string.snapshot_reason_retranscribe
     TranscriptSnapshotReason.RESTORE -> R.string.snapshot_reason_restore
     TranscriptSnapshotReason.MANUAL_EDIT -> R.string.snapshot_reason_manual_edit
+    TranscriptSnapshotReason.SPEAKER_EDIT -> R.string.snapshot_reason_speaker_edit
+    TranscriptSnapshotReason.MANUAL_CHECKPOINT -> R.string.snapshot_reason_manual_checkpoint
 }
 
 @StringRes

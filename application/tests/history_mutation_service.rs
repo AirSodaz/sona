@@ -249,6 +249,7 @@ fn imported_file_request() -> HistorySaveImportedFileRequest {
         duration: 1.0,
         project_id: Some("project-1".to_string()),
         converted_source_path: None,
+        initial_segments: None,
     }
 }
 
@@ -270,6 +271,7 @@ fn service_routes_every_history_mutation_through_the_focused_port() {
             history_id: "draft-1".to_string(),
             segments: segments(),
             duration: 1.0,
+            initial_segments: None,
         })
         .unwrap();
     service.save_recording(recording_request()).unwrap();
@@ -539,6 +541,7 @@ fn service_rejects_invalid_durations_transcripts_and_recording_sources() {
                 history_id: "history-1".to_string(),
                 segments: segments(),
                 duration: f64::NAN,
+                initial_segments: None,
             })
             .unwrap_err(),
         service

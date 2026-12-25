@@ -857,6 +857,9 @@ where
         let mut verified_updates = Vec::new();
 
         for (mut item, segments_val) in draft_items {
+            if self.get_db()?.is_active_live_draft(&item.id) {
+                continue;
+            }
             let Some(audio_path) = optional_history_child_path(&history_dir, &item.audio_path)
             else {
                 continue;
@@ -1196,6 +1199,7 @@ where
             Self::insert_history_item_and_transcript(tx, &item, "[]")?;
             Ok(())
         })?;
+        self.get_db()?.register_active_live_draft(&item.id);
 
         Ok(LiveRecordingDraftResult {
             item,
@@ -1208,12 +1212,20 @@ where
         history_id: &str,
         segments: Vec<TranscriptSegment>,
         duration: f64,
+        initial_segments: Option<Vec<TranscriptSegment>>,
     ) -> Result<HistoryItemRecord, HistoryMutationError> {
         let normalized_transcript = canonicalize_history_transcript_segments(segments);
         let segments_str = serde_json::to_string(&normalized_transcript.segments)?;
+        let initial_transcript = initial_segments
+            .filter(|segs| !segs.is_empty())
+            .map(canonicalize_history_transcript_segments);
+        let (initial_segs, initial_segs_str) = match &initial_transcript {
+            Some(initial) => (&initial.segments, serde_json::to_string(&initial.segments)?),
+            None => (&normalized_transcript.segments, segments_str.clone()),
+        };
 
         let now_ms = self.mutation_now_ms()?;
-        Ok(self.get_db()?.with_rw_transaction(|tx| {
+        let item = self.get_db()?.with_rw_transaction(|tx| {
             let previous_status: String = match tx.query_row(
                 "SELECT status FROM history_items WHERE id = ?1",
                 [history_id],
@@ -1240,7 +1252,17 @@ where
                 ],
             )?;
 
-            if previous_status == "draft" {
+            let should_reset_snapshots = if previous_status == "draft" {
+                true
+            } else {
+                let has_non_initial: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM transcript_snapshots WHERE history_id = ?1 AND reason != 'initial')",
+                    [history_id],
+                    |row| row.get(0),
+                )?;
+                !has_non_initial
+            };
+            if should_reset_snapshots {
                 tx.execute(
                     "DELETE FROM transcript_snapshots WHERE history_id = ?1",
                     [history_id],
@@ -1267,11 +1289,13 @@ where
                 tx,
                 history_id,
                 now_ms,
-                &normalized_transcript.segments,
-                &segments_str,
+                initial_segs,
+                &initial_segs_str,
             )?;
             Ok(item)
-        })?)
+        })?;
+        self.get_db()?.unregister_active_live_draft(history_id);
+        Ok(item)
     }
 
     fn save_recording(
@@ -1400,6 +1424,10 @@ where
             }
         }
         let normalized = canonicalize_history_transcript_segments(request.segments);
+        let initial_normalized = request
+            .initial_segments
+            .filter(|segs| !segs.is_empty())
+            .map(canonicalize_history_transcript_segments);
         let mut item = match existing.as_ref() {
             Some(existing) => existing.clone(),
             None => {
@@ -1457,6 +1485,10 @@ where
         }
         let promoted = Cell::new(false);
         let serialized = serde_json::to_string(&normalized.segments)?;
+        let (initial_segs, initial_serialized) = match &initial_normalized {
+            Some(initial) => (&initial.segments, serde_json::to_string(&initial.segments)?),
+            None => (&normalized.segments, serialized.clone()),
+        };
         let result: Result<(), DatabaseError> = self.get_db()?.with_transaction(|tx| {
             if let (Some(source), Some(target)) = (&source, &target) {
                 if target.exists() {
@@ -1516,8 +1548,8 @@ where
                     tx,
                     &item.id,
                     item.timestamp,
-                    &normalized.segments,
-                    &serialized,
+                    initial_segs,
+                    &initial_serialized,
                 )?;
             }
             Ok(())
@@ -1555,11 +1587,15 @@ where
             converted_source_path,
             audio: _,
             draft: _,
+            initial_segments,
         } = request;
 
         let is_url_stream =
             sona_core::history::is_network_url(&source_path) && converted_source_path.is_none();
         let normalized_transcript = canonicalize_history_transcript_segments(segments);
+        let initial_transcript = initial_segments
+            .filter(|segs| !segs.is_empty())
+            .map(canonicalize_history_transcript_segments);
         let generated = self.generated_values()?;
         let imported = sona_core::history::item_factory::create_imported_file_item(
             id,
@@ -1572,11 +1608,14 @@ where
         let mut item = imported.item;
         item.preview_text = normalized_transcript.preview_text;
         item.search_content = normalized_transcript.search_content;
+        let segments_str = serde_json::to_string(&normalized_transcript.segments)?;
+        let (initial_segs, initial_segs_str) = match &initial_transcript {
+            Some(initial) => (&initial.segments, serde_json::to_string(&initial.segments)?),
+            None => (&normalized_transcript.segments, segments_str.clone()),
+        };
         if is_url_stream {
             item.audio_path = String::new();
             item.audio_status = HistoryAudioStatus::Removed;
-
-            let segments_str = serde_json::to_string(&normalized_transcript.segments)?;
 
             let save_result: Result<(), DatabaseError> = self.get_db()?.with_transaction(|tx| {
                 Self::insert_history_item_and_transcript(tx, &item, &segments_str)?;
@@ -1586,6 +1625,13 @@ where
                     &item.id,
                     &normalized_transcript.segments,
                     item.timestamp,
+                )?;
+                ensure_initial_snapshot_in_transaction(
+                    tx,
+                    &item.id,
+                    item.timestamp,
+                    initial_segs,
+                    &initial_segs_str,
                 )?;
                 Ok(())
             });
@@ -1607,7 +1653,6 @@ where
 
         let target_path = self.audio_path(&item.audio_path)?;
         let staged_audio = self.stage_audio_copy(&source, target_path)?;
-        let segments_str = serde_json::to_string(&normalized_transcript.segments)?;
 
         let promoted = Cell::new(false);
         // The large write/copy into a staging file has already completed.
@@ -1626,8 +1671,8 @@ where
                 tx,
                 &item.id,
                 item.timestamp,
-                &normalized_transcript.segments,
-                &segments_str,
+                initial_segs,
+                &initial_segs_str,
             )?;
             staged_audio.promote()?;
             promoted.set(true);
@@ -1654,7 +1699,7 @@ where
             HistoryMutationError::InvalidRequest("deletedAt exceeds SQLite range".to_string())
         })?;
         let now_ms = self.mutation_now_ms()?;
-        Ok(self.get_db()?.with_transaction(|tx| {
+        self.get_db()?.with_transaction(|tx| {
             let mut statement = tx.prepare_cached(
                 "UPDATE history_items SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
             )?;
@@ -1671,7 +1716,12 @@ where
                 }
             }
             Ok(())
-        })?)
+        })?;
+        let db = self.get_db()?;
+        for id in ids {
+            db.unregister_active_live_draft(id);
+        }
+        Ok(())
     }
 
     fn restore_items(&self, ids: &[String]) -> Result<(), HistoryMutationError> {
@@ -1758,6 +1808,11 @@ where
             }
             Ok(audio_paths)
         })?;
+
+        let db = self.get_db()?;
+        for id in ids {
+            db.unregister_active_live_draft(id);
+        }
 
         for audio_path_str in audio_paths {
             if let Some(path) = optional_history_child_path(&self.history_dir(), &audio_path_str)
@@ -2075,10 +2130,7 @@ where
         let base_segments = normalize_transcript_segments(base_segments);
         let edited_transcript = canonicalize_history_transcript_segments(edited_segments);
         let now_ms = self.mutation_now_ms()?;
-        let snapshot_reason = reason.unwrap_or(TranscriptSnapshotReason::ManualEdit);
-        let snapshot_prefix = snapshot_reason.snapshot_id_prefix();
-        let snapshot_reason_str = snapshot_reason.as_str();
-        let snapshot_id = format!("{snapshot_prefix}-{edit_session_id}");
+        let auto_snapshot_reason = reason.filter(|r| r.creates_automatic_snapshot());
         Ok(self.get_db()?.with_rw_transaction(|tx| {
             let current_segments = {
                 let mut statement = tx.prepare_cached(
@@ -2111,20 +2163,26 @@ where
                 return Ok(HistoryCommitTranscriptEditResult::Unchanged);
             }
 
-            let snapshot = {
+            let snapshot = if let Some(snapshot_reason) = auto_snapshot_reason {
+                let snapshot_prefix = snapshot_reason.snapshot_id_prefix();
+                let snapshot_reason_str = snapshot_reason.as_str();
+                let snapshot_id = format!("{snapshot_prefix}-{edit_session_id}");
                 let mut statement = tx.prepare_cached(
                     "SELECT created_at, segment_count, label, pinned
                      FROM transcript_snapshots
                      WHERE history_id = ?1 AND id = ?2",
                 )?;
-                match statement.query_row(rusqlite::params![history_id, snapshot_id], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, i64>(3)?,
-                    ))
-                }) {
+                let metadata = match statement.query_row(
+                    rusqlite::params![history_id, snapshot_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, i64>(3)?,
+                        ))
+                    },
+                ) {
                     Ok((created_at, segment_count, label, pinned)) => TranscriptSnapshotMetadata {
                         id: snapshot_id.clone(),
                         history_id: history_id.to_string(),
@@ -2167,7 +2225,10 @@ where
                         }
                     }
                     Err(error) => return Err(error.into()),
-                }
+                };
+                Some(metadata)
+            } else {
+                None
             };
 
             let edited_segments_json = serde_json::to_string(&edited_transcript.segments)?;
@@ -2656,6 +2717,7 @@ where
             &request.history_id,
             request.segments,
             request.duration,
+            request.initial_segments,
         )
     }
 

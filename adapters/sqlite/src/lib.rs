@@ -66,6 +66,7 @@ pub type SqliteTransaction<'a> = rusqlite::Transaction<'a>;
 
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::ops::{Deref, DerefMut};
@@ -347,6 +348,7 @@ pub struct Database {
     app_local_data_dir: Option<PathBuf>,
     _read_only_snapshot: Option<tempfile::TempDir>,
     slow_query_threshold_us: AtomicI64,
+    active_live_draft_ids: Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for Database {
@@ -415,6 +417,7 @@ impl Database {
             app_local_data_dir: Some(app_local_data_dir.to_path_buf()),
             _read_only_snapshot: None,
             slow_query_threshold_us: AtomicI64::new(0),
+            active_live_draft_ids: Mutex::new(HashSet::new()),
         };
 
         schema::run_migrations(&db)?;
@@ -545,6 +548,7 @@ impl Database {
                 app_local_data_dir: Some(app_local_data_dir),
                 _read_only_snapshot: Some(snapshot_dir),
                 slow_query_threshold_us: AtomicI64::new(0),
+                active_live_draft_ids: Mutex::new(HashSet::new()),
             });
         }
 
@@ -572,6 +576,7 @@ impl Database {
             app_local_data_dir: None,
             _read_only_snapshot: None,
             slow_query_threshold_us: AtomicI64::new(0),
+            active_live_draft_ids: Mutex::new(HashSet::new()),
         };
 
         schema::run_migrations(&db)?;
@@ -583,6 +588,27 @@ impl Database {
         self.app_local_data_dir
             .as_deref()
             .is_some_and(|database_dir| same_directory(database_dir, app_local_data_dir))
+    }
+
+    pub fn register_active_live_draft(&self, history_id: &str) {
+        self.active_live_draft_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(history_id.to_string());
+    }
+
+    pub fn unregister_active_live_draft(&self, history_id: &str) {
+        self.active_live_draft_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(history_id);
+    }
+
+    pub fn is_active_live_draft(&self, history_id: &str) -> bool {
+        self.active_live_draft_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(history_id)
     }
 
     fn open_connection(db_path: &Path) -> Result<Connection, DatabaseError> {

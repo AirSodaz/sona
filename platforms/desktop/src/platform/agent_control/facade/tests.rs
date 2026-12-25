@@ -312,6 +312,7 @@ async fn test_summary_and_trash() {
                 duration: 1.0,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await
@@ -410,6 +411,7 @@ async fn test_patch_segments() {
                 duration: 4.0,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await
@@ -442,7 +444,8 @@ async fn test_patch_segments() {
         .unwrap();
 
     assert!(patch_result.success);
-    assert!(patch_result.snapshot_id.starts_with("polish-"));
+    // First polish deduplicates against the pinned Initial snapshot.
+    assert!(patch_result.snapshot_id.starts_with("initial-"));
     assert_eq!(patch_result.updated_count, 2);
     assert_eq!(patch_result.total_segments, 2);
 
@@ -508,6 +511,7 @@ async fn test_update_translations() {
                 duration: 2.0,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await
@@ -598,6 +602,7 @@ async fn test_summary_edit_and_delete() {
                 duration: 1.0,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await
@@ -735,6 +740,7 @@ async fn test_recording_pause_and_resume() {
                 duration: 1.0,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await
@@ -966,6 +972,7 @@ async fn test_history_meta_update() {
                 duration: 1.0,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await
@@ -1048,6 +1055,7 @@ async fn test_snapshot_revert() {
                 duration: 2.0,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await
@@ -1175,6 +1183,7 @@ async fn test_edit_transcript_preserves_speaker_and_timestamps() {
                 duration: 3.5,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await
@@ -1397,6 +1406,7 @@ async fn test_read_transcript_windowing_pagination_and_task_status() {
                 duration: 10.0,
                 project_id: None,
                 converted_source_path: None,
+                initial_segments: None,
             })
         })
         .await

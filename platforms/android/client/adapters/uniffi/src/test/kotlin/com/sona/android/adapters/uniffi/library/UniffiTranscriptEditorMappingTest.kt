@@ -26,16 +26,31 @@ class UniffiTranscriptEditorMappingTest {
     }
 
     @Test
-    fun `manual edit snapshot reason maps to application`() {
+    fun `snapshot metadata reasons, labels, and pin state map to application`() {
         val mapped = FfiTranscriptSnapshotMetadataV1(
             id = "snapshot-1",
             historyId = "history-1",
-            reason = FfiTranscriptSnapshotReasonV1.MANUAL_EDIT,
+            reason = FfiTranscriptSnapshotReasonV1.MANUAL_CHECKPOINT,
             createdAt = 10u,
             segmentCount = 2u,
+            label = "Milestone",
+            pinned = true,
         ).toApplication()
 
-        assertEquals(TranscriptSnapshotReason.MANUAL_EDIT, mapped.reason)
+        assertEquals(TranscriptSnapshotReason.MANUAL_CHECKPOINT, mapped.reason)
         assertEquals(2L, mapped.segmentCount)
+        assertEquals("Milestone", mapped.label)
+        assertTrue(mapped.pinned)
+
+        val initial = FfiTranscriptSnapshotMetadataV1(
+            id = "initial-history-1",
+            historyId = "history-1",
+            reason = FfiTranscriptSnapshotReasonV1.INITIAL,
+            createdAt = 5u,
+            segmentCount = 2u,
+            label = null,
+            pinned = true,
+        ).toApplication()
+        assertEquals(TranscriptSnapshotReason.INITIAL, initial.reason)
     }
 }

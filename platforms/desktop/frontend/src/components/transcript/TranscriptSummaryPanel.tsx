@@ -1,3 +1,4 @@
+import { Check, Pencil } from 'lucide-react';
 import type React from 'react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,7 +6,7 @@ import { useBoundSessionId } from '../../contexts/TranscriptSessionContext';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useModalBackdropOwner } from '../../hooks/useModalBackdropOwner';
 import { isSummaryLlmConfigComplete } from '../../services/llm/configUtils';
-import { isSummaryRecordStale, summaryService } from '../../services/summaryService';
+import { summaryService } from '../../services/summaryService';
 import { useConfigStore } from '../../stores/configStore';
 import { useDialogStore } from '../../stores/dialogStore';
 import { useEffectiveConfigStore } from '../../stores/effectiveConfigStore';
@@ -19,6 +20,7 @@ import { ProcessingIcon, SummaryIcon, XIcon } from '../Icons';
 import { ModalPortal } from '../ModalPortal';
 import { ModalDragStrip } from '../titlebar/ModalDragStrip';
 import { Button, IconButton } from '../ui/Button';
+import { SummaryMarkdownContent } from './SummaryMarkdownContent';
 
 interface TranscriptSummaryPanelProps {
   isOpen: boolean;
@@ -43,7 +45,6 @@ export function TranscriptSummaryPanel({
   useModalBackdropOwner(overlayRef, isOpen);
 
   const boundSessionId = useBoundSessionId();
-  const segments = useTranscriptSessionStore((state) => state.segments);
   const sourceHistoryId = useTranscriptSessionStore((state) => state.sourceHistoryId);
   const sidecarKey = resolveSidecarKey(boundSessionId, sourceHistoryId);
   const config = useEffectiveConfigStore((state) => state.config);
@@ -53,6 +54,7 @@ export function TranscriptSummaryPanel({
 
   const [copied, setCopied] = useState(false);
   const [editContent, setEditContent] = useState('');
+  const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isManualHintDismissed, setIsManualHintDismissed] = useState<boolean>(() => {
     try {
@@ -95,7 +97,6 @@ export function TranscriptSummaryPanel({
   const isGenerating = summaryState?.isGenerating || false;
   const activeThought = isGenerating ? streamingThought : record?.thought || '';
   const generationProgress = summaryState?.generationProgress || 0;
-  const isStale = useMemo(() => isSummaryRecordStale(record, segments), [record, segments]);
   const displayContent = isGenerating ? streamingContent : record?.content || streamingContent;
   const persistDraftIfNeeded = useCallback(async () => {
     if (saveInFlightRef.current) {
@@ -129,8 +130,21 @@ export function TranscriptSummaryPanel({
 
   const handleCloseRequest = useCallback(async () => {
     await persistDraftIfNeeded();
+    setIsEditing(false);
     onClose();
   }, [onClose, persistDraftIfNeeded]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setIsEditing(false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isGenerating && isEditing) {
+      setIsEditing(false);
+    }
+  }, [isEditing, isGenerating]);
 
   useEffect(() => {
     editContentRef.current = displayContent;
@@ -154,12 +168,12 @@ export function TranscriptSummaryPanel({
   }, [isOpen, sourceHistoryId]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && isEditing) {
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
       });
     }
-  }, [isOpen]);
+  }, [isEditing, isOpen]);
 
   useEscapeKey(
     (e) => {
@@ -231,6 +245,7 @@ export function TranscriptSummaryPanel({
 
   const handleGenerate = async () => {
     await persistDraftIfNeeded();
+    setIsEditing(false);
     if (!summaryConfigComplete) {
       await showError({
         code: 'config.summary_model_missing',
@@ -272,6 +287,18 @@ export function TranscriptSummaryPanel({
     }, 1600);
   };
 
+  const handleToggleEditing = async () => {
+    if (isGenerating) {
+      return;
+    }
+    if (isEditing) {
+      await persistDraftIfNeeded();
+      setIsEditing(false);
+    } else {
+      setIsEditing(true);
+    }
+  };
+
   const handleContentChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setEditContent(e.target.value);
   };
@@ -288,9 +315,7 @@ export function TranscriptSummaryPanel({
         : t('summary.generating_short')
     : isSaving
       ? t('summary.saving')
-      : record && isStale
-        ? t('summary.stale')
-        : null;
+      : null;
 
   return (
     <ModalPortal>
@@ -442,6 +467,22 @@ export function TranscriptSummaryPanel({
               <Button
                 tier="secondary"
                 size="sm"
+                className="transcript-summary-edit-button"
+                leftIcon={isEditing ? <Check size={14} /> : <Pencil size={14} />}
+                onClick={() => {
+                  void handleToggleEditing();
+                }}
+                disabled={isGenerating}
+                aria-pressed={isEditing}
+              >
+                {isEditing
+                  ? t('summary.done', { defaultValue: 'Done' })
+                  : t('summary.edit', { defaultValue: 'Edit' })}
+              </Button>
+
+              <Button
+                tier="secondary"
+                size="sm"
                 feedback={copied ? 'success' : 'idle'}
                 className="transcript-summary-copy-button"
                 onClick={handleCopy}
@@ -553,28 +594,62 @@ export function TranscriptSummaryPanel({
                 </div>
               </details>
             )}
-            <textarea
-              ref={textareaRef}
-              className="transcript-summary-content-text"
-              value={editContent}
-              onChange={handleContentChange}
-              onBlur={() => {
-                void handleBlur();
-              }}
-              placeholder={t('summary.placeholder')}
-              style={{
-                flex: 1,
-                width: '100%',
-                border: 'none',
-                outline: 'none',
-                resize: 'none',
-                background: 'transparent',
-                padding: 0,
-                margin: 0,
-                display: 'block',
-                minHeight: '400px',
-              }}
-            />
+            {isEditing ? (
+              <textarea
+                ref={textareaRef}
+                className="transcript-summary-content-text"
+                aria-label={t('summary.title')}
+                value={editContent}
+                onChange={handleContentChange}
+                onBlur={() => {
+                  void handleBlur();
+                }}
+                placeholder={t('summary.placeholder')}
+                style={{
+                  flex: 1,
+                  width: '100%',
+                  border: 'none',
+                  outline: 'none',
+                  resize: 'none',
+                  background: 'transparent',
+                  padding: 0,
+                  margin: 0,
+                  display: 'block',
+                  minHeight: '400px',
+                }}
+              />
+            ) : editContent.trim() ? (
+              <div
+                className="transcript-summary-markdown-view"
+                style={{ flex: 1, minHeight: '400px' }}
+              >
+                <SummaryMarkdownContent
+                  markdown={editContent}
+                  tableRegionLabel={t('summary.table_region', { defaultValue: 'Summary table' })}
+                />
+              </div>
+            ) : (
+              <div
+                className="transcript-summary-empty-state"
+                style={{ flex: 1, minHeight: '400px' }}
+              >
+                <p>
+                  {isGenerating
+                    ? t('summary.generating_short')
+                    : t('summary.empty_state', { template: activeTemplate.name })}
+                </p>
+                {!isGenerating && (
+                  <Button
+                    tier="secondary"
+                    size="sm"
+                    leftIcon={<Pencil size={14} />}
+                    onClick={() => setIsEditing(true)}
+                  >
+                    {t('summary.start_writing')}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

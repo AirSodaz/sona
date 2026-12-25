@@ -30,6 +30,14 @@ pub trait Database: Send + Sync + 'static {
     fn vacuum(&self) -> Result<(), DatabaseError>;
 
     fn is_for_app_local_data_dir(&self, app_local_data_dir: &Path) -> bool;
+
+    fn register_active_live_draft(&self, _history_id: &str) {}
+
+    fn unregister_active_live_draft(&self, _history_id: &str) {}
+
+    fn is_active_live_draft(&self, _history_id: &str) -> bool {
+        false
+    }
 }
 
 impl Database for super::Database {
@@ -78,5 +86,17 @@ impl Database for super::Database {
 
     fn is_for_app_local_data_dir(&self, app_local_data_dir: &Path) -> bool {
         super::Database::is_for_app_local_data_dir(self, app_local_data_dir)
+    }
+
+    fn register_active_live_draft(&self, history_id: &str) {
+        super::Database::register_active_live_draft(self, history_id);
+    }
+
+    fn unregister_active_live_draft(&self, history_id: &str) {
+        super::Database::unregister_active_live_draft(self, history_id);
+    }
+
+    fn is_active_live_draft(&self, history_id: &str) -> bool {
+        super::Database::is_active_live_draft(self, history_id)
     }
 }

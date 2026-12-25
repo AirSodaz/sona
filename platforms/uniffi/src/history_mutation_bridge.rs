@@ -4,11 +4,13 @@ use crate::{
     FfiHistoryCommitTranscriptEditRequestV1, FfiHistoryCommitTranscriptEditResultV1,
     FfiHistoryCompleteLiveDraftRequestV1, FfiHistoryCreateLiveDraftRequestV1,
     FfiHistoryCreateTranscriptSnapshotRequestV1, FfiHistoryDeleteItemsRequestV1,
-    FfiHistoryItemRecordV1, FfiHistorySaveImportedFileRequestV1, FfiHistorySaveRecordingRequestV1,
+    FfiHistoryDeleteTranscriptSnapshotRequestV1, FfiHistoryItemRecordV1,
+    FfiHistorySaveImportedFileRequestV1, FfiHistorySaveRecordingRequestV1,
     FfiHistorySummaryPayloadV1, FfiHistoryTrashItemsRequestV1, FfiHistoryUpdateItemMetaRequestV1,
     FfiHistoryUpdateProjectAssignmentsRequestV1, FfiHistoryUpdateTranscriptRequestV1,
-    FfiLiveRecordingDraftResultV1, FfiTranscriptEditOperationV1, FfiTranscriptSegment,
-    FfiTranscriptSnapshotMetadataV1, SonaCoreBindingError, SonaCoreBindingResult,
+    FfiHistoryUpdateTranscriptSnapshotMetaRequestV1, FfiLiveRecordingDraftResultV1,
+    FfiTranscriptEditOperationV1, FfiTranscriptSegment, FfiTranscriptSnapshotMetadataV1,
+    SonaCoreBindingError, SonaCoreBindingResult,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -115,6 +117,7 @@ pub(crate) async fn complete_history_live_draft_json(
         history_id: request.history_id,
         segments: parse_legacy_segments(request.segments)?,
         duration: request.duration,
+        initial_segments: None,
     };
     run_mutation(context, move |service| service.complete_live_draft(request)).await
 }
@@ -171,6 +174,7 @@ pub(crate) async fn save_history_imported_file_json(
         duration: request.duration,
         project_id: request.project_id,
         converted_source_path: request.converted_source_path,
+        initial_segments: None,
     };
     run_mutation(context, move |service| service.save_imported_file(request)).await
 }
@@ -404,6 +408,27 @@ pub(crate) async fn create_history_transcript_snapshot_v1(
     })
     .await
     .map(Into::into)
+}
+
+pub(crate) async fn update_history_transcript_snapshot_meta_v1(
+    context: impl Into<ContextSource>,
+    request: FfiHistoryUpdateTranscriptSnapshotMetaRequestV1,
+) -> SonaCoreBindingResult<FfiTranscriptSnapshotMetadataV1> {
+    run_typed_mutation(context, move |service| {
+        service.update_transcript_snapshot_meta(request.into())
+    })
+    .await
+    .map(Into::into)
+}
+
+pub(crate) async fn delete_history_transcript_snapshot_v1(
+    context: impl Into<ContextSource>,
+    request: FfiHistoryDeleteTranscriptSnapshotRequestV1,
+) -> SonaCoreBindingResult<()> {
+    run_typed_mutation(context, move |service| {
+        service.delete_transcript_snapshot(request.into())
+    })
+    .await
 }
 
 fn transcript_diff(
@@ -899,10 +924,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(restored, vec![original[0].clone(), translated[1].clone()]);
-        let Commit::Committed { snapshot, .. } =
-            commit(Reason::Restore, translated.clone(), restored.clone())
-                .await
-                .unwrap()
+        let Commit::Committed {
+            snapshot: Some(snapshot),
+            ..
+        } = commit(Reason::Restore, translated.clone(), restored.clone())
+            .await
+            .unwrap()
         else {
             panic!("restore failed")
         };

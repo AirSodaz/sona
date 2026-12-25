@@ -22,6 +22,7 @@ import com.sona.android.application.library.HistoryWorkspaceSummary
 import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.ProjectWorkspacePort
+import com.sona.android.application.library.SnapshotLabelPatch
 import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.llm.LlmConfig
@@ -124,7 +125,6 @@ class LibraryViewModelAiTest {
             assertEquals("My notes", llmHistory.savedSummary?.content)
             assertEquals("raw sona", llmHistory.savedSummary?.sourceFingerprint)
             assertEquals(null, llmTasks.lastSummaryTemplate)
-            assertFalse(vm.state.value.llm.summaryStale)
 
             // Enable summary & polish slots
             llmConfig.enableSummaryAndPolish()
@@ -162,8 +162,6 @@ class LibraryViewModelAiTest {
             assertEquals("Sona", llmTasks.lastTranslateKeywords)
             assertEquals(1, llmTasks.lastTranslateReplacements.size)
 
-            assertFalse(vm.state.value.llm.summaryStale)
-
             // Select formal preset & polish
             vm.selectPolishPreset("formal")
             vm.polishCurrent()
@@ -172,10 +170,8 @@ class LibraryViewModelAiTest {
             assertEquals("UniFFI", llmTasks.lastPolishKeywords)
             assertEquals(listOf(TranscriptSnapshotReason.TRANSLATE, TranscriptSnapshotReason.POLISH), historyWorkspace.reasons)
 
-            assertTrue(vm.state.value.llm.summaryStale)
             vm.updateSummaryContent("Revised notes")
             advanceUntilIdle()
-            assertFalse(vm.state.value.llm.summaryStale)
             assertEquals("Polished Sona", llmHistory.savedSummary?.sourceFingerprint)
             llmHistory.rejectDeletion = true
             vm.deleteSummary()
@@ -194,8 +190,28 @@ class LibraryViewModelAiTest {
             advanceUntilIdle()
             assertEquals(null, llmHistory.savedSummary)
             assertEquals(null, vm.state.value.llm.summary)
-            assertFalse(vm.state.value.llm.summaryStale)
             assertFalse(vm.state.value.llm.summarySaving)
+
+            // Manual snapshot lifecycle: create, pin, rename, and delete
+            vm.createManualSnapshot("h-1", "Before review")
+            advanceUntilIdle()
+            assertEquals(1, vm.state.value.snapshots.size)
+            val createdSnap = vm.state.value.snapshots.single()
+            assertEquals(TranscriptSnapshotReason.MANUAL_CHECKPOINT, createdSnap.reason)
+            assertEquals("Before review", createdSnap.label)
+            assertFalse(createdSnap.pinned)
+
+            vm.toggleSnapshotPin("h-1", createdSnap)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.snapshots.single().pinned)
+
+            vm.updateSnapshotLabel("h-1", createdSnap.id, "Reviewed v1")
+            advanceUntilIdle()
+            assertEquals("Reviewed v1", vm.state.value.snapshots.single().label)
+
+            vm.deleteSnapshot("h-1", createdSnap.id)
+            advanceUntilIdle()
+            assertTrue(vm.state.value.snapshots.isEmpty())
 
             // AI Workspace selections persist back to VocabularyConfigPort, and external updates propagate
             assertEquals("tpl-custom", vocabConfig.settingsFlow.value.summaryTemplateId)
@@ -280,9 +296,49 @@ private class FakeHistoryWorkspace(
             audioAvailable = false,
         )
     } else null
+    val snapshots = mutableListOf<TranscriptSnapshot>()
     override suspend fun loadTranscript(historyId: String): List<TranscriptSegment> = segments
-    override suspend fun listSnapshots(historyId: String): List<TranscriptSnapshot> = emptyList()
+    override suspend fun listSnapshots(historyId: String): List<TranscriptSnapshot> = snapshots.toList()
     override suspend fun loadSnapshot(historyId: String, snapshotId: String) = null
+    override suspend fun createManualSnapshot(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        label: String?,
+        pinned: Boolean,
+    ): TranscriptSnapshot {
+        val snap = TranscriptSnapshot(
+            id = "manual-${snapshots.size + 1}",
+            historyId = historyId,
+            reason = TranscriptSnapshotReason.MANUAL_CHECKPOINT,
+            createdAtEpochMillis = 100L + snapshots.size,
+            segmentCount = segments.size.toLong(),
+            label = label,
+            pinned = pinned,
+        )
+        snapshots.add(0, snap)
+        return snap
+    }
+    override suspend fun updateSnapshotMeta(
+        historyId: String,
+        snapshotId: String,
+        label: SnapshotLabelPatch,
+        pinned: Boolean?,
+    ): TranscriptSnapshot {
+        val idx = snapshots.indexOfFirst { it.id == snapshotId }
+        val existing = snapshots[idx]
+        val next = existing.copy(
+            label = when (label) {
+                SnapshotLabelPatch.Unchanged -> existing.label
+                is SnapshotLabelPatch.Set -> label.value
+            },
+            pinned = pinned ?: existing.pinned,
+        )
+        snapshots[idx] = next
+        return next
+    }
+    override suspend fun deleteSnapshot(historyId: String, snapshotId: String) {
+        snapshots.removeAll { it.id == snapshotId }
+    }
     override suspend fun updateTitle(historyId: String, title: String) {}
     override suspend fun updateProjectAssignment(ids: List<String>, projectId: String?) {}
     override suspend fun trash(ids: List<String>, deletedAtEpochMillis: Long) {}
@@ -293,8 +349,6 @@ private class FakeHistoryWorkspace(
 internal class FakeLlmHistoryPort : LlmHistorySummaryPort {
     var savedSummary: LlmSummary? = null
     override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>) = segments.single().text
-    override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>) =
-        segments.single().text != fingerprint
     override suspend fun loadSummary(historyId: String): LlmSummary? = savedSummary
     override suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean {
         if (savedSummary != null) return false

@@ -954,6 +954,21 @@ impl SonaContext {
         history_mutation_bridge::create_history_transcript_snapshot_v1(self.source(), request).await
     }
 
+    pub async fn update_history_transcript_snapshot_meta_v1(
+        &self,
+        request: FfiHistoryUpdateTranscriptSnapshotMetaRequestV1,
+    ) -> SonaCoreBindingResult<FfiTranscriptSnapshotMetadataV1> {
+        history_mutation_bridge::update_history_transcript_snapshot_meta_v1(self.source(), request)
+            .await
+    }
+
+    pub async fn delete_history_transcript_snapshot_v1(
+        &self,
+        request: FfiHistoryDeleteTranscriptSnapshotRequestV1,
+    ) -> SonaCoreBindingResult<()> {
+        history_mutation_bridge::delete_history_transcript_snapshot_v1(self.source(), request).await
+    }
+
     pub async fn commit_history_transcript_change_v1(
         &self,
         history_id: String,

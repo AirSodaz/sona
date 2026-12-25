@@ -9,7 +9,16 @@ enum class HistoryItemKind { RECORDING, BATCH }
 enum class HistoryFilterType { ALL, RECORDING, BATCH }
 enum class HistoryDateFilter { ALL, TODAY, WEEK, MONTH }
 enum class HistorySortOrder { NEWEST, OLDEST, DURATION_DESC, DURATION_ASC, TITLE_ASC }
-enum class TranscriptSnapshotReason { POLISH, TRANSLATE, RETRANSCRIBE, RESTORE, MANUAL_EDIT }
+enum class TranscriptSnapshotReason {
+    INITIAL,
+    POLISH,
+    TRANSLATE,
+    RETRANSCRIBE,
+    RESTORE,
+    MANUAL_EDIT,
+    SPEAKER_EDIT,
+    MANUAL_CHECKPOINT,
+}
 
 sealed interface HistoryScope {
     data object All : HistoryScope
@@ -79,7 +88,14 @@ data class TranscriptSnapshot(
     val reason: TranscriptSnapshotReason,
     val createdAtEpochMillis: Long,
     val segmentCount: Long,
+    val label: String? = null,
+    val pinned: Boolean = false,
 )
+
+sealed interface SnapshotLabelPatch {
+    data object Unchanged : SnapshotLabelPatch
+    data class Set(val value: String?) : SnapshotLabelPatch
+}
 
 data class TranscriptSnapshotDetail(
     val metadata: TranscriptSnapshot,
@@ -97,6 +113,21 @@ interface HistoryWorkspacePort : TranscriptChangePort {
     suspend fun purge(ids: List<String>)
     suspend fun listSnapshots(historyId: String): List<TranscriptSnapshot>
     suspend fun loadSnapshot(historyId: String, snapshotId: String): TranscriptSnapshotDetail?
+    suspend fun createManualSnapshot(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        label: String? = null,
+        pinned: Boolean = false,
+    ): TranscriptSnapshot = error("Manual snapshot creation is unavailable")
+    suspend fun updateSnapshotMeta(
+        historyId: String,
+        snapshotId: String,
+        label: SnapshotLabelPatch = SnapshotLabelPatch.Unchanged,
+        pinned: Boolean? = null,
+    ): TranscriptSnapshot = error("Snapshot metadata update is unavailable")
+    suspend fun deleteSnapshot(historyId: String, snapshotId: String) {
+        error("Snapshot deletion is unavailable")
+    }
 }
 
 /** Page through the shared workspace query, never a separately filtered Android list.

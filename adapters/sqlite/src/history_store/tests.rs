@@ -649,6 +649,7 @@ fn save_imported_file_rolls_back_db_and_cleans_staging_when_promote_fails() {
         segments: vec![segment_value("seg-promote", "Promote failure", 0.0, 1.0)],
         duration: 1.0,
         project_id: None,
+        initial_segments: None,
     });
 
     assert!(
@@ -1051,30 +1052,63 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
         HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => snapshot,
         other => panic!("expected committed edit, got {other:?}"),
     };
-    assert_eq!(snapshot.reason, TranscriptSnapshotReason::ManualEdit);
+    assert!(snapshot.is_none());
     assert_eq!(
         store.load_transcript(&recording.id).unwrap().unwrap()[0].text,
         "Manual edit"
     );
     assert_eq!(
         store
-            .load_transcript_snapshot(&recording.id, &snapshot.id)
+            .list_transcript_snapshots(&recording.id)
             .unwrap()
-            .unwrap()
-            .segments,
-        current_after_external
+            .len(),
+        1
     );
-    assert!(outbox_count() > before_conflict);
+    // Manual edit compacts onto existing transcript outbox rows without creating a snapshot row.
+    assert_eq!(outbox_count(), before_conflict);
 
-    let edited_again = vec![segment_value("seg-1", "Manual edit again", 0.0, 1.0)];
-    let committed_again = store
-        .commit_transcript_edit(&recording.id, "session-1", edited, edited_again, None)
+    // Speaker edits also avoid creating automatic snapshots while preserving conflict checks.
+    let speaker_edited = vec![segment_value("seg-1", "Speaker edit", 0.0, 1.0)];
+    let committed_speaker = store
+        .commit_transcript_edit(
+            &recording.id,
+            "session-speaker",
+            edited,
+            speaker_edited.clone(),
+            Some(TranscriptSnapshotReason::SpeakerEdit),
+        )
         .unwrap();
-    let repeated_snapshot = match committed_again {
-        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => snapshot,
-        other => panic!("expected committed edit, got {other:?}"),
+    assert!(matches!(
+        committed_speaker,
+        HistoryCommitTranscriptEditResult::Committed { snapshot: None, .. }
+    ));
+    assert_eq!(
+        store
+            .list_transcript_snapshots(&recording.id)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Special actions (Polish / Translate / Retranscribe / Restore) create a pre-action snapshot.
+    let polished = vec![segment_value("seg-1", "Polished text", 0.0, 1.0)];
+    let committed_polish = store
+        .commit_transcript_edit(
+            &recording.id,
+            "session-polish",
+            speaker_edited.clone(),
+            polished.clone(),
+            Some(TranscriptSnapshotReason::Polish),
+        )
+        .unwrap();
+    let polish_snapshot = match committed_polish {
+        HistoryCommitTranscriptEditResult::Committed {
+            snapshot: Some(snapshot),
+            ..
+        } => snapshot,
+        other => panic!("expected committed polish with snapshot, got {other:?}"),
     };
-    assert_eq!(repeated_snapshot.id, snapshot.id);
+    assert_eq!(polish_snapshot.reason, TranscriptSnapshotReason::Polish);
     assert_eq!(
         store
             .list_transcript_snapshots(&recording.id)
@@ -1084,11 +1118,39 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
     );
     assert_eq!(
         store
-            .load_transcript_snapshot(&recording.id, &snapshot.id)
+            .load_transcript_snapshot(&recording.id, &polish_snapshot.id)
             .unwrap()
             .unwrap()
             .segments,
-        current_after_external
+        normalize_transcript_segments(speaker_edited)
+    );
+    assert!(outbox_count() > before_conflict);
+
+    // Reusing the same edit_session_id reuses the snapshot without creating duplicates.
+    let polished_again = vec![segment_value("seg-1", "Polished again", 0.0, 1.0)];
+    let committed_again = store
+        .commit_transcript_edit(
+            &recording.id,
+            "session-polish",
+            polished,
+            polished_again,
+            Some(TranscriptSnapshotReason::Polish),
+        )
+        .unwrap();
+    let repeated_snapshot = match committed_again {
+        HistoryCommitTranscriptEditResult::Committed {
+            snapshot: Some(snapshot),
+            ..
+        } => snapshot,
+        other => panic!("expected committed edit, got {other:?}"),
+    };
+    assert_eq!(repeated_snapshot.id, polish_snapshot.id);
+    assert_eq!(
+        store
+            .list_transcript_snapshots(&recording.id)
+            .unwrap()
+            .len(),
+        2
     );
 }
 
@@ -1104,6 +1166,7 @@ fn complete_live_draft_missing_history_returns_not_found() {
             "missing-history",
             vec![segment_value("seg-1", "Missing", 0.0, 1.0)],
             1.0,
+            None,
         ),
         "missing-history",
     );
@@ -1167,6 +1230,7 @@ fn save_imported_file_duplicate_id_does_not_overwrite_existing_audio() {
             duration: 1.0,
             project_id: None,
             converted_source_path: None,
+            initial_segments: None,
         })
         .unwrap();
     let audio_path = root.path().join("history").join(&item.audio_path);
@@ -1181,6 +1245,7 @@ fn save_imported_file_duplicate_id_does_not_overwrite_existing_audio() {
         duration: 1.0,
         project_id: None,
         converted_source_path: None,
+        initial_segments: None,
     });
 
     assert!(duplicate.is_err());
@@ -1205,6 +1270,7 @@ fn test_save_imported_stream_url_without_audio_file() {
             duration: 5.0,
             project_id: None,
             converted_source_path: None,
+            initial_segments: None,
         })
         .unwrap();
     assert_eq!(item.id, "stream-1");
@@ -1232,6 +1298,13 @@ fn test_save_imported_stream_url_without_audio_file() {
     assert_eq!(segments.len(), 1);
     assert_eq!(segments[0].text, "Stream transcript text");
     assert_eq!(store.resolve_audio_path("stream-1").unwrap(), None);
+    let stream_snapshots = store.list_transcript_snapshots("stream-1").unwrap();
+    assert_eq!(stream_snapshots.len(), 1);
+    assert_eq!(
+        stream_snapshots[0].reason,
+        TranscriptSnapshotReason::Initial
+    );
+    assert!(stream_snapshots[0].pinned);
 }
 
 #[test]
@@ -1255,6 +1328,7 @@ fn test_save_imported_stream_url_with_retained_audio_file() {
             duration: 5.0,
             project_id: None,
             converted_source_path: Some(temp_wav_path.to_string_lossy().to_string()),
+            initial_segments: None,
         })
         .unwrap();
 
@@ -1527,6 +1601,7 @@ fn test_sqlite_store_workspace_query() {
             duration: 20.0,
             project_id: Some("project-1".to_string()),
             converted_source_path: None,
+            initial_segments: None,
         })
         .unwrap();
 
@@ -1869,7 +1944,34 @@ fn test_workspace_query_with_reconciliation() {
         })
         .unwrap();
 
-    // 4. Query workspace again, which should trigger reconciliation
+    // 4. Query workspace while the live draft is still active in this process:
+    //    reconcile_live_drafts MUST skip it so an in-progress recording never gets
+    //    prematurely finalized with a truncated initial snapshot.
+    let active_result = store
+        .query_workspace(HistoryWorkspaceQueryRequest {
+            scope: HistoryWorkspaceScope::All,
+            query: "reconciled".to_string(),
+            filter_type: HistoryWorkspaceFilterType::All,
+            date_filter: HistoryWorkspaceDateFilter::All,
+            sort_order: HistoryWorkspaceSortOrder::Newest,
+            limit: 100,
+            offset: 0,
+        })
+        .unwrap();
+    assert!(active_result.filtered_items.is_empty());
+    assert!(
+        store
+            .list_transcript_snapshots(&draft_res.item.id)
+            .unwrap()
+            .is_empty()
+    );
+
+    // 5. Simulate an app restart after crash (active live drafts map is empty)
+    //    and verify reconcile_live_drafts recovers the orphaned draft.
+    store
+        .get_db()
+        .unwrap()
+        .unregister_active_live_draft(&draft_res.item.id);
     let result = store
         .query_workspace(HistoryWorkspaceQueryRequest {
             scope: HistoryWorkspaceScope::All,
@@ -1887,6 +1989,12 @@ fn test_workspace_query_with_reconciliation() {
     assert_eq!(
         result.filtered_items[0].preview_text,
         "Hello world from reconciled draft..."
+    );
+    let recovered_snapshots = store.list_transcript_snapshots(&draft_res.item.id).unwrap();
+    assert_eq!(recovered_snapshots.len(), 1);
+    assert_eq!(
+        recovered_snapshots[0].reason,
+        TranscriptSnapshotReason::Initial
     );
 }
 
@@ -2118,6 +2226,7 @@ fn processed_import_request(
         project_id: None,
         audio: Some(audio),
         draft: false,
+        initial_segments: None,
     }
 }
 
@@ -2707,8 +2816,15 @@ fn first_completed_transcription_creates_protected_initial_snapshot() {
     store
         .complete_live_draft(
             &draft.item.id,
-            vec![segment_value("s1", "First live transcription", 0.0, 2.0)],
-            2.0,
+            vec![
+                segment_value("s1", "First live transcription (polished)", 0.0, 2.0),
+                segment_value("s2", "Second live transcription (polished)", 2.0, 4.0),
+            ],
+            4.0,
+            Some(vec![
+                segment_value("s1", "First live transcription", 0.0, 2.0),
+                segment_value("s2", "Second live transcription", 2.0, 4.0),
+            ]),
         )
         .unwrap();
     let live_snapshots = store.list_transcript_snapshots(&draft.item.id).unwrap();
@@ -2719,7 +2835,11 @@ fn first_completed_transcription_creates_protected_initial_snapshot() {
         .load_transcript_snapshot(&draft.item.id, &live_snapshots[0].id)
         .unwrap()
         .unwrap();
+    assert_eq!(loaded.segments.len(), 2);
     assert_eq!(loaded.segments[0].text, "First live transcription");
+    assert_eq!(loaded.segments[1].text, "Second live transcription");
+    let current_live = store.load_transcript(&draft.item.id).unwrap().unwrap();
+    assert_eq!(current_live[0].text, "First live transcription (polished)");
 
     // 2) Direct recording save creates a pinned Initial snapshot immediately.
     let rec = store

@@ -43,8 +43,12 @@ type HistorySaveRecordingRequest = Omit<CoreHistorySaveRecordingRequest, 'segmen
   segments: TranscriptSegment[];
   projectId?: string | null;
 };
-type HistorySaveImportedFileRequest = Omit<CoreHistorySaveImportedFileRequest, 'segments'> & {
+type HistorySaveImportedFileRequest = Omit<
+  CoreHistorySaveImportedFileRequest,
+  'segments' | 'initialSegments'
+> & {
   segments: TranscriptSegment[];
+  initialSegments?: TranscriptSegment[] | null;
   projectId?: string | null;
 };
 type HistoryAudioCleanupRequest = TauriCommandArgs<typeof TauriCommand.history.cleanupAudio>;
@@ -103,12 +107,16 @@ export async function historyCreateLiveDraft(
 export async function historyCompleteLiveDraft(
   historyId: string,
   segments: TranscriptSegment[],
-  duration: number
+  duration: number,
+  initialSegments?: TranscriptSegment[] | null
 ): Promise<HistoryItemRecord> {
   return invokeTauri(TauriCommand.history.completeLiveDraft, {
     historyId,
     segments: segments.map(toTranscriptSegmentTransport),
     duration,
+    ...(initialSegments && initialSegments.length > 0
+      ? { initialSegments: initialSegments.map(toTranscriptSegmentTransport) }
+      : {}),
   });
 }
 
@@ -128,13 +136,20 @@ export async function historySaveRecording(
 export async function historySaveImportedFile(
   request: HistorySaveImportedFileRequest
 ): Promise<HistoryItemRecord> {
-  const { projectId, ...rest } = request;
+  const { projectId, initialSegments, ...rest } = request;
   if (projectId !== undefined)
-    return historySaveImportedFileToProject({ ...rest, projectId: projectId ?? null });
+    return historySaveImportedFileToProject({
+      ...rest,
+      projectId: projectId ?? null,
+      initialSegments,
+    });
   return invokeTauri(TauriCommand.history.saveImportedFile, {
     ...rest,
     projectId: null,
     segments: rest.segments.map(toTranscriptSegmentTransport),
+    ...(initialSegments && initialSegments.length > 0
+      ? { initialSegments: initialSegments.map(toTranscriptSegmentTransport) }
+      : {}),
   });
 }
 
@@ -189,13 +204,18 @@ export async function historySaveImportedFileToProject(request: {
   id?: string | null;
   sourcePath: string;
   segments: TranscriptSegment[];
+  initialSegments?: TranscriptSegment[] | null;
   duration: number;
   projectId: string | null;
   convertedSourcePath?: string | null;
 }): Promise<HistoryItemRecord> {
+  const { initialSegments, ...rest } = request;
   return invokeTauri(TauriCommand.history.saveImportedFileToProject, {
-    ...request,
-    segments: request.segments.map(toTranscriptSegmentTransport),
+    ...rest,
+    segments: rest.segments.map(toTranscriptSegmentTransport),
+    ...(initialSegments && initialSegments.length > 0
+      ? { initialSegments: initialSegments.map(toTranscriptSegmentTransport) }
+      : {}),
   });
 }
 
@@ -204,7 +224,7 @@ export type HistoryCommitTranscriptEditResult =
   | {
       status: 'committed';
       item: HistoryItemRecord;
-      snapshot: TranscriptSnapshotMetadata;
+      snapshot?: TranscriptSnapshotMetadata | null;
     }
   | { status: 'conflict'; currentSegments: TranscriptSegment[] };
 

@@ -56,7 +56,7 @@ export type RetranscribeResult =
   | {
       status: 'committed';
       historyId: string;
-      snapshot: TranscriptSnapshotMetadata;
+      snapshot?: TranscriptSnapshotMetadata | null;
     }
   | {
       status: 'unchanged';

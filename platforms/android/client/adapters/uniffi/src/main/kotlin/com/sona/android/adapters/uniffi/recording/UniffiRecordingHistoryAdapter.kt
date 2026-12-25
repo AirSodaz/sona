@@ -17,6 +17,7 @@ import com.sona.android.application.library.HistoryWorkspacePort
 import com.sona.android.application.library.HistoryWorkspaceQuery
 import com.sona.android.application.library.HistoryWorkspaceSummary
 import com.sona.android.application.library.MAX_LIBRARY_PAGE_SIZE
+import com.sona.android.application.library.SnapshotLabelPatch
 import com.sona.android.application.library.TranscriptSnapshot
 import com.sona.android.application.library.TranscriptSnapshotDetail
 import com.sona.android.application.library.TranscriptSnapshotReason
@@ -38,7 +39,9 @@ import kotlinx.coroutines.withContext
 import uniffi.sona_uniffi_bind.FfiHistoryAudioStatusV1
 import uniffi.sona_uniffi_bind.FfiHistoryCompleteLiveDraftRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryCreateLiveDraftRequestV1
+import uniffi.sona_uniffi_bind.FfiHistoryCreateTranscriptSnapshotRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryDeleteItemsRequestV1
+import uniffi.sona_uniffi_bind.FfiHistoryDeleteTranscriptSnapshotRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryDraftSourcePatchV1
 import uniffi.sona_uniffi_bind.FfiHistoryItemKindV1
 import uniffi.sona_uniffi_bind.FfiHistoryItemMetaPatchV1
@@ -50,6 +53,7 @@ import uniffi.sona_uniffi_bind.FfiHistoryTrashItemsRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryUpdateItemMetaRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryUpdateProjectAssignmentsRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryUpdateTranscriptRequestV1
+import uniffi.sona_uniffi_bind.FfiHistoryUpdateTranscriptSnapshotMetaRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceDateFilterV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceFilterTypeV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceQueryRequestV1
@@ -60,7 +64,6 @@ import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotMetadataV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1
 import uniffi.sona_uniffi_bind.FfiTranscriptSummaryRecordV1
-import uniffi.sona_uniffi_bind.isSummaryStaleV1
 import uniffi.sona_uniffi_bind.resolveHistoryAudioSourceV1
 import uniffi.sona_uniffi_bind.summarySourceFingerprintFromTranscriptV1
 
@@ -315,11 +318,72 @@ class UniffiRecordingHistoryAdapter internal constructor(
             }
         }
 
+    override suspend fun createManualSnapshot(
+        historyId: String,
+        segments: List<TranscriptSegment>,
+        label: String?,
+        pinned: Boolean,
+    ): TranscriptSnapshot {
+        val created = withContext(ioDispatcher) {
+            bindings.createSnapshot(
+                appDataDir,
+                FfiHistoryCreateTranscriptSnapshotRequestV1(
+                    historyId = historyId,
+                    reason = FfiTranscriptSnapshotReasonV1.MANUAL_CHECKPOINT,
+                    segments = segments.map(TranscriptSegment::toFfi),
+                    label = label?.trim()?.takeIf(String::isNotEmpty),
+                    pinned = pinned,
+                    allowDuplicate = true,
+                ),
+            ).toApplication()
+        }
+        onLocalChange()
+        return created
+    }
+
+    override suspend fun updateSnapshotMeta(
+        historyId: String,
+        snapshotId: String,
+        label: SnapshotLabelPatch,
+        pinned: Boolean?,
+    ): TranscriptSnapshot {
+        val labelPatch = when (label) {
+            SnapshotLabelPatch.Unchanged -> FfiStringPatchV1.Unchanged
+            is SnapshotLabelPatch.Set -> {
+                val trimmed = label.value?.trim()?.takeIf(String::isNotEmpty)
+                if (trimmed == null) FfiStringPatchV1.Clear else FfiStringPatchV1.Set(trimmed)
+            }
+        }
+        val updated = withContext(ioDispatcher) {
+            bindings.updateSnapshotMeta(
+                appDataDir,
+                FfiHistoryUpdateTranscriptSnapshotMetaRequestV1(
+                    historyId = historyId,
+                    snapshotId = snapshotId,
+                    label = labelPatch,
+                    pinned = pinned,
+                ),
+            ).toApplication()
+        }
+        onLocalChange()
+        return updated
+    }
+
+    override suspend fun deleteSnapshot(historyId: String, snapshotId: String) {
+        withContext(ioDispatcher) {
+            bindings.deleteSnapshot(
+                appDataDir,
+                FfiHistoryDeleteTranscriptSnapshotRequestV1(
+                    historyId = historyId,
+                    snapshotId = snapshotId,
+                ),
+            )
+        }
+        onLocalChange()
+    }
+
     override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>): String =
         withContext(ioDispatcher) { summarySourceFingerprintFromTranscriptV1(segments.map(TranscriptSegment::toFfi)) }
-
-    override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>): Boolean =
-        withContext(ioDispatcher) { isSummaryStaleV1(fingerprint, segments.map(TranscriptSegment::toFfi)) }
 
     override suspend fun loadSummary(historyId: String): LlmSummary? =
         withContext(ioDispatcher) {
@@ -368,11 +432,14 @@ class UniffiRecordingHistoryAdapter internal constructor(
 }
 
 private fun TranscriptSnapshotReason.toFfi() = when (this) {
+    TranscriptSnapshotReason.INITIAL -> FfiTranscriptSnapshotReasonV1.INITIAL
     TranscriptSnapshotReason.POLISH -> FfiTranscriptSnapshotReasonV1.POLISH
     TranscriptSnapshotReason.TRANSLATE -> FfiTranscriptSnapshotReasonV1.TRANSLATE
     TranscriptSnapshotReason.RETRANSCRIBE -> FfiTranscriptSnapshotReasonV1.RETRANSCRIBE
     TranscriptSnapshotReason.RESTORE -> FfiTranscriptSnapshotReasonV1.RESTORE
     TranscriptSnapshotReason.MANUAL_EDIT -> FfiTranscriptSnapshotReasonV1.MANUAL_EDIT
+    TranscriptSnapshotReason.SPEAKER_EDIT -> FfiTranscriptSnapshotReasonV1.SPEAKER_EDIT
+    TranscriptSnapshotReason.MANUAL_CHECKPOINT -> FfiTranscriptSnapshotReasonV1.MANUAL_CHECKPOINT
 }
 
 private fun FfiHistoryItemRecordV1.toApplication(searchMatch: HistorySearchMatch? = null): HistoryItem = HistoryItem(
