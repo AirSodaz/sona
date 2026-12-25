@@ -72,7 +72,7 @@ export const UPTODATE_RESET_DELAY_MS = 6000;
 let uptodateResetTimer: NodeJS.Timeout | number | null = null;
 let installInFlight = false;
 let relaunchInFlight = false;
-let cancelRequested = false;
+let cancelledInstallSeq: number | null = null;
 let activeInstallPromise: Promise<void> | null = null;
 let activeInstallSeq = 0;
 let activeCheckSeq = 0;
@@ -453,8 +453,8 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     }
 
     installInFlight = true;
-    cancelRequested = false;
     const runId = ++activeInstallSeq;
+    const isRunCancelled = () => cancelledInstallSeq === runId;
     const runPromise = (async () => {
       try {
         if (silent) {
@@ -495,7 +495,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         }));
 
         const handleEvent = (event: AppUpdateDownloadEvent) => {
-          if (cancelRequested) {
+          if (isRunCancelled()) {
             return;
           }
           if (event.event === 'Started') {
@@ -548,7 +548,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
           });
         }
 
-        const didCancel = result ? Boolean(result.cancelled) : cancelRequested;
+        const didCancel = result ? Boolean(result.cancelled) : isRunCancelled();
         if (didCancel) {
           set((state) => ({
             status: state.updateInfo ? 'available' : 'idle',
@@ -571,7 +571,7 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
           lastApplyError: null,
         });
       } catch (error) {
-        if (cancelRequested) {
+        if (isRunCancelled()) {
           set((state) => ({
             status: state.updateInfo ? 'available' : 'idle',
             error: null,
@@ -598,7 +598,9 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         }
       } finally {
         installInFlight = false;
-        cancelRequested = false;
+        if (cancelledInstallSeq === runId) {
+          cancelledInstallSeq = null;
+        }
         if (activeInstallSeq === runId) {
           activeInstallPromise = null;
         }
@@ -612,6 +614,8 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     if (get().status !== 'downloading' || get().isVerifying) {
       return;
     }
+    const targetSeq = activeInstallSeq;
+    const targetPromise = activeInstallPromise;
     let cancelled = false;
     try {
       cancelled = await cancelAppUpdateDownload();
@@ -623,14 +627,17 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
       // Backend already entered verifying/staging or download ended; do not roll back UI state.
       return;
     }
-    cancelRequested = true;
-    const inFlight = activeInstallPromise;
-    if (inFlight) {
-      await inFlight.catch(() => undefined);
+    if (activeInstallSeq !== targetSeq) {
+      // Original download already settled and a newer download has started.
+      return;
+    }
+    cancelledInstallSeq = targetSeq;
+    if (targetPromise) {
+      await targetPromise.catch(() => undefined);
       // Let installUpdate apply the authoritative backend outcome.
       return;
     }
-    cancelRequested = false;
+    cancelledInstallSeq = null;
     set((state) => ({
       status: state.updateInfo ? 'available' : 'idle',
       error: null,

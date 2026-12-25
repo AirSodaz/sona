@@ -149,4 +149,25 @@ describe('ReleaseNotesContent', () => {
     expect(container.querySelector('.release-notes-section-fixes')).toBeNull();
     expect(screen.getByRole('heading', { level: 4, name: 'Prefix handling' })).toBeDefined();
   });
+
+  it('renders fenced code blocks without parsing inner headings or bullets', () => {
+    const markdown = [
+      '### Features',
+      '',
+      '- Run the CLI with:',
+      '',
+      '```bash',
+      '# Not a heading',
+      '- not a bullet',
+      'sona --version',
+      '```',
+    ].join('\n');
+
+    const { container } = render(<ReleaseNotesContent body={markdown} />);
+
+    expect(screen.queryByRole('heading', { name: 'Not a heading' })).toBeNull();
+    const pre = container.querySelector('pre.release-notes-code-block');
+    expect(pre).not.toBeNull();
+    expect(pre?.textContent).toBe('# Not a heading\n- not a bullet\nsona --version');
+  });
 });

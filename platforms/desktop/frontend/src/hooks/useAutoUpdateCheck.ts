@@ -33,12 +33,20 @@ export function useAutoUpdateCheck(isLoaded: boolean) {
     let periodicTimer: number | undefined;
 
     const maybeCheckIfStale = () => {
-      if (!canRunAutoUpdateCheck()) {
-        return;
-      }
-      const lastCheckedAt = useAppUpdaterStore.getState().lastCheckedAt ?? 0;
-      if (Date.now() - lastCheckedAt >= AUTO_UPDATE_CHECK_INTERVAL_MS) {
-        void checkUpdate(false, { allowRepeat: true });
+      const runIfStale = () => {
+        if (cancelled || !canRunAutoUpdateCheck()) {
+          return;
+        }
+        const lastCheckedAt = useAppUpdaterStore.getState().lastCheckedAt ?? 0;
+        if (Date.now() - lastCheckedAt >= AUTO_UPDATE_CHECK_INTERVAL_MS) {
+          void checkUpdate(false, { allowRepeat: true });
+        }
+      };
+      const pendingHydration = hydrationPromiseRef.current;
+      if (pendingHydration) {
+        void pendingHydration.catch(() => undefined).finally(runIfStale);
+      } else {
+        runIfStale();
       }
     };
 

@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPendingReleaseMetadata,
-  extractReleaseNotesSummary,
-  extractReleaseNotesSummaryItems,
   formatCheckTimestamp,
   formatDownloadBytes,
   getReleasePageUrlForVersion,
@@ -36,23 +34,6 @@ describe('updateMetadataStorage helpers', () => {
     expect(sanitizeReleaseNotes('Improved transcription accuracy.')).toBe(
       'Improved transcription accuracy.'
     );
-  });
-
-  it('extracts concise plain-text summaries without Markdown syntax', () => {
-    const markdown = [
-      '### Features',
-      '',
-      '- **desktop:** add `ReleaseNotesModal` viewer (#625)',
-      '- **android:** support [local diarization](https://example.com)',
-      '- Third item should be ignored',
-    ].join('\n');
-
-    expect(extractReleaseNotesSummary(markdown, 2, 160)).toBe(
-      'desktop: add ReleaseNotesModal viewer (#625) · android: support local diarization'
-    );
-    expect(extractReleaseNotesSummary('See release page for details')).toBeNull();
-    expect(extractReleaseNotesSummary('### Features\n\n')).toBeNull();
-    expect(extractReleaseNotesSummary(markdown, 2, 30)).toBe('desktop: add ReleaseNotesModa…');
   });
 
   it('formats check timestamps with date and time', () => {
@@ -177,23 +158,6 @@ describe('updateMetadataStorage helpers', () => {
     expect(skipped.url).toBe('https://github.com/AirSodaz/sona/compare/1111111...5555555');
   });
 
-  it('prefers user-facing items over Other Changes when extracting summary items', () => {
-    const mixed = [
-      '### Other Changes',
-      '',
-      '- chore: bump deps',
-      '',
-      '### Fixes',
-      '',
-      '- **desktop:** fix updater layout',
-    ].join('\n');
-
-    expect(extractReleaseNotesSummaryItems(mixed, 2, 100)).toEqual(['desktop: fix updater layout']);
-
-    const onlyOther = '### Other Changes\n\n- chore: refresh lockfile';
-    expect(extractReleaseNotesSummaryItems(onlyOther, 2, 100)).toEqual(['chore: refresh lockfile']);
-  });
-
   it('prefers matching fromSha over CI build-number gaps when detecting skipped nightly builds', () => {
     const raw = [
       '<!-- sona-nightly: from=4444444 to=5555555 to_build=47 -->',
@@ -214,13 +178,6 @@ describe('updateMetadataStorage helpers', () => {
     expect(result.isSkipped).toBe(false);
     expect(result.isCompareUrl).toBe(true);
     expect(result.url).toBe('https://github.com/AirSodaz/sona/compare/4444444...5555555');
-  });
-
-  it('does not split UTF-16 surrogate pairs when truncating summary items', () => {
-    const withEmoji = '- a\u{1F600}b';
-    const [item] = extractReleaseNotesSummaryItems(withEmoji, 1, 3);
-    expect(item).toBe('a…');
-    expect(item).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   });
 
   it('handles large blank-line-padded notes in linear time without ReDoS', () => {

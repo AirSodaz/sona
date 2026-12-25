@@ -976,6 +976,7 @@ enum StreamOutcome {
     Completed,
     Cancelled,
     SwitchCandidate(DownloadError),
+    RejectCandidate(DownloadError),
     RetrySameCandidate {
         error: DownloadError,
         made_progress: bool,
@@ -1015,7 +1016,7 @@ async fn stream_response_to_file(
     if let Some(max_bytes) = policy.max_bytes
         && total_size > max_bytes
     {
-        return StreamOutcome::Fatal(DownloadError::Validation(format!(
+        return StreamOutcome::RejectCandidate(DownloadError::Validation(format!(
             "Download exceeds maximum allowed size of {max_bytes} bytes"
         )));
     }
@@ -1024,7 +1025,7 @@ async fn stream_response_to_file(
         if let Some(max_bytes) = policy.max_bytes
             && existing_size > max_bytes
         {
-            return StreamOutcome::Fatal(DownloadError::Validation(format!(
+            return StreamOutcome::RejectCandidate(DownloadError::Validation(format!(
                 "Download exceeds maximum allowed size of {max_bytes} bytes"
             )));
         }
@@ -1090,9 +1091,11 @@ async fn stream_response_to_file(
                             if let Some(max_bytes) = policy.max_bytes
                                 && next_downloaded > max_bytes
                             {
-                                outcome = StreamOutcome::Fatal(DownloadError::Validation(format!(
-                                    "Download exceeds maximum allowed size of {max_bytes} bytes"
-                                )));
+                                outcome = StreamOutcome::RejectCandidate(DownloadError::Validation(
+                                    format!(
+                                        "Download exceeds maximum allowed size of {max_bytes} bytes"
+                                    ),
+                                ));
                                 break;
                             }
                             if let Err(err) = writer.write_all(&chunk).await {
@@ -1132,9 +1135,11 @@ async fn stream_response_to_file(
                             if let Some(max_bytes) = policy.max_bytes
                                 && next_downloaded > max_bytes
                             {
-                                outcome = StreamOutcome::Fatal(DownloadError::Validation(format!(
-                                    "Download exceeds maximum allowed size of {max_bytes} bytes"
-                                )));
+                                outcome = StreamOutcome::RejectCandidate(DownloadError::Validation(
+                                    format!(
+                                        "Download exceeds maximum allowed size of {max_bytes} bytes"
+                                    ),
+                                ));
                                 break;
                             }
                             if let Err(err) = writer.write_all(&chunk).await {
@@ -1172,14 +1177,19 @@ async fn stream_response_to_file(
         };
     }
 
-    if let Err(err) = writer.flush().await {
-        return StreamOutcome::Fatal(DownloadError::Io(err));
-    }
-    drop(writer);
-    if !matches!(outcome, StreamOutcome::Cancelled)
-        && let Err(err) = file.sync_all().await
-    {
-        return StreamOutcome::Fatal(DownloadError::Io(err));
+    if !matches!(
+        outcome,
+        StreamOutcome::Cancelled | StreamOutcome::RejectCandidate(_)
+    ) {
+        if let Err(err) = writer.flush().await {
+            return StreamOutcome::Fatal(DownloadError::Io(err));
+        }
+        drop(writer);
+        if let Err(err) = file.sync_all().await {
+            return StreamOutcome::Fatal(DownloadError::Io(err));
+        }
+    } else {
+        drop(writer);
     }
 
     outcome
@@ -1585,6 +1595,18 @@ where
                 }
                 StreamOutcome::Cancelled => return Err(DownloadError::Cancelled),
                 StreamOutcome::Fatal(err) => return Err(err),
+                StreamOutcome::RejectCandidate(err) => {
+                    log::warn!(
+                        "[ModelDownload] Rejecting {} due to validation failure: {}",
+                        redacted_endpoint(&winner_url),
+                        sanitize_log_text(&err.to_string())
+                    );
+                    drop(locked_file.take());
+                    remove_download_file(temp_path).await;
+                    resume_source = None;
+                    last_error = Some(err);
+                    break;
+                }
                 StreamOutcome::SwitchCandidate(err) => {
                     soft_aborted = true;
                     last_error = Some(err);
@@ -3945,5 +3967,64 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, DownloadError::Validation(_)), "got {err:?}");
         assert!(err.to_string().contains("512"));
+        assert!(!chunked_path.exists());
+
+        // An oversized mirror must fail over to a healthy backup candidate instead of aborting.
+        let good_payload = vec![b'g'; 256];
+        let good_clone = good_payload.clone();
+        let good_server = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let payload = good_clone.clone();
+                async move { Body::from(payload) }
+            }),
+        ))
+        .await;
+
+        let failover_header_path = temp.path().join("failover_header.download");
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &[
+                format!("{oversized_header}/file"),
+                format!("{good_server}/file"),
+            ],
+            &failover_header_path,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |_| async { Ok(()) },
+        )
+        .await
+        .expect("should fail over past oversized header mirror");
+        assert_eq!(winner, format!("{good_server}/file"));
+        assert_eq!(std::fs::read(&failover_header_path).unwrap(), good_payload);
+
+        let failover_chunked_path = temp.path().join("failover_chunked.download");
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &[
+                format!("{oversized_chunked}/file"),
+                format!("{good_server}/file"),
+            ],
+            &failover_chunked_path,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |_| async { Ok(()) },
+        )
+        .await
+        .expect("should fail over past oversized streaming mirror");
+        assert_eq!(winner, format!("{good_server}/file"));
+        assert_eq!(std::fs::read(&failover_chunked_path).unwrap(), good_payload);
     }
 }

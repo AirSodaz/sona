@@ -43,12 +43,113 @@ struct ActiveDownloadState {
     cancellable: Arc<AtomicBool>,
 }
 
+const UPDATE_PROGRESS_EMIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+struct UpdateProgressThrottle {
+    last_emit: Option<std::time::Instant>,
+    last_downloaded: u64,
+}
+
+impl UpdateProgressThrottle {
+    fn new() -> Self {
+        Self {
+            last_emit: None,
+            last_downloaded: 0,
+        }
+    }
+
+    fn should_emit(&mut self, downloaded: u64, total: u64, now: std::time::Instant) -> bool {
+        let is_first = self.last_emit.is_none();
+        let is_complete = total > 0 && downloaded >= total && downloaded != self.last_downloaded;
+        let restarted = downloaded < self.last_downloaded;
+        let interval_elapsed = self.last_emit.is_some_and(|prev| {
+            now.saturating_duration_since(prev) >= UPDATE_PROGRESS_EMIT_INTERVAL
+        });
+        if is_first || is_complete || restarted || interval_elapsed {
+            self.last_emit = Some(now);
+            self.last_downloaded = downloaded;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct StartupRecoveryGate {
+    done: Mutex<bool>,
+    condvar: std::sync::Condvar,
+    notify: tokio::sync::Notify,
+}
+
+impl Default for StartupRecoveryGate {
+    fn default() -> Self {
+        Self {
+            done: Mutex::new(true),
+            condvar: std::sync::Condvar::new(),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+impl StartupRecoveryGate {
+    fn begin(&self) {
+        if let Ok(mut done) = self.done.lock() {
+            *done = false;
+        }
+    }
+
+    fn complete(&self) {
+        if let Ok(mut done) = self.done.lock() {
+            *done = true;
+        }
+        self.condvar.notify_all();
+        self.notify.notify_waiters();
+    }
+
+    async fn wait_async(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.done.lock().map(|guard| *guard).unwrap_or(true) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn wait_blocking(&self) {
+        let Ok(mut done) = self.done.lock() else {
+            return;
+        };
+        while !*done {
+            match self.condvar.wait(done) {
+                Ok(next) => done = next,
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+struct StartupRecoveryGuard {
+    app: tauri::AppHandle,
+}
+
+impl Drop for StartupRecoveryGuard {
+    fn drop(&mut self) {
+        if let Some(pending) = self.app.try_state::<PendingAppUpdateState>() {
+            pending.finish_startup_recovery();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PendingAppUpdateState {
     pending: Mutex<Option<tauri_plugin_updater::Update>>,
     staged: Mutex<Option<StagedAppUpdate>>,
     active_download: Mutex<Option<ActiveDownloadState>>,
     lifecycle_lock: Mutex<()>,
+    startup_recovery: StartupRecoveryGate,
     downloading: AtomicBool,
     applying: AtomicBool,
     restart_requested: AtomicBool,
@@ -234,8 +335,35 @@ impl PendingAppUpdateState {
         }
     }
 
-    pub fn mark_restart_requested(&self) {
-        self.restart_requested.store(true, Ordering::SeqCst);
+    fn begin_startup_recovery(&self) {
+        self.startup_recovery.begin();
+    }
+
+    fn finish_startup_recovery(&self) {
+        self.startup_recovery.complete();
+    }
+
+    async fn wait_for_startup_recovery(&self) {
+        self.startup_recovery.wait_async().await;
+    }
+
+    fn wait_for_startup_recovery_blocking(&self) {
+        self.startup_recovery.wait_blocking();
+    }
+
+    fn install_recovered_staged(&self, staged: StagedAppUpdate) {
+        let Ok(_lifecycle) = self.lifecycle_lock.lock() else {
+            return;
+        };
+        if self.is_busy() {
+            return;
+        }
+        self.set(Some(staged.update.clone()));
+        self.set_staged(Some(staged));
+    }
+
+    pub fn set_restart_requested(&self, requested: bool) {
+        self.restart_requested.store(requested, Ordering::SeqCst);
     }
 
     fn is_restart_requested(&self) -> bool {
@@ -399,6 +527,7 @@ pub fn apply_staged_update_on_exit(app: &tauri::AppHandle) {
     let Some(pending) = app.try_state::<PendingAppUpdateState>() else {
         return;
     };
+    pending.wait_for_startup_recovery_blocking();
     let restart_after_install = pending.is_restart_requested();
     if let Err(err) = apply_staged_update_inner(&pending, restart_after_install) {
         log::error!("[Updater] Failed to apply staged update on exit: {err}");
@@ -406,6 +535,19 @@ pub fn apply_staged_update_on_exit(app: &tauri::AppHandle) {
 }
 
 pub fn restore_or_cleanup_pending_update(app: &tauri::AppHandle) {
+    if let Some(pending) = app.try_state::<PendingAppUpdateState>() {
+        pending.begin_startup_recovery();
+    }
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = StartupRecoveryGuard {
+            app: app_handle.clone(),
+        };
+        restore_or_cleanup_pending_update_blocking(&app_handle);
+    });
+}
+
+fn restore_or_cleanup_pending_update_blocking(app: &tauri::AppHandle) {
     let Ok(dir) = pending_updates_dir(app) else {
         return;
     };
@@ -471,7 +613,7 @@ pub fn restore_or_cleanup_pending_update(app: &tauri::AppHandle) {
     }
 
     if let Some(pending) = app.try_state::<PendingAppUpdateState>() {
-        pending.set_staged(Some(StagedAppUpdate {
+        pending.install_recovered_staged(StagedAppUpdate {
             update: restored,
             staging_dir: dir,
             package_path,
@@ -479,7 +621,7 @@ pub fn restore_or_cleanup_pending_update(app: &tauri::AppHandle) {
             date: metadata.pub_date,
             body: metadata.body,
             last_apply_error: metadata.last_apply_error,
-        }));
+        });
     }
 }
 
@@ -536,19 +678,22 @@ pub async fn test_network_proxy(
 }
 
 #[tauri::command]
-pub fn get_pending_app_update(
+pub async fn get_pending_app_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingAppUpdateState>,
-) -> Option<PendingAppUpdateDto> {
-    let staged = pending.staged_snapshot()?;
-    Some(PendingAppUpdateDto {
+) -> Result<Option<PendingAppUpdateDto>, String> {
+    pending.wait_for_startup_recovery().await;
+    let Some(staged) = pending.staged_snapshot() else {
+        return Ok(None);
+    };
+    Ok(Some(PendingAppUpdateDto {
         version: staged.version,
         current_version: app.package_info().version.to_string(),
         date: staged.date,
         body: staged.body,
         install_deferred: true,
         last_apply_error: staged.last_apply_error,
-    })
+    }))
 }
 
 #[tauri::command]
@@ -565,6 +710,7 @@ pub async fn check_app_update_with_network(
     github_custom_mirror_url: Option<String>,
     proxy: Option<NetworkProxyConfig>,
 ) -> Result<AppUpdateCheckDto, String> {
+    pending.wait_for_startup_recovery().await;
     if pending.is_busy() {
         return Err("An update download or installation is already in progress.".to_string());
     }
@@ -679,6 +825,7 @@ pub async fn download_and_install_app_update(
     github_custom_mirror_url: Option<String>,
     proxy: Option<NetworkProxyConfig>,
 ) -> Result<AppUpdateDownloadResult, String> {
+    pending.wait_for_startup_recovery().await;
     let (active_download, download_guard) = pending.try_begin_download()?;
     let update = pending.get().ok_or_else(|| {
         "No pending update available. Please check for updates first.".to_string()
@@ -695,6 +842,7 @@ pub async fn download_and_install_app_update(
     let target_file = staging_dir.join(&package_file);
 
     let started = Arc::new(AtomicBool::new(false));
+    let mut progress_throttle = UpdateProgressThrottle::new();
     let progress_channel = on_event.clone();
     let verifying_channel = on_event.clone();
     let cancel_for_verify = active_download.cancel.clone();
@@ -713,10 +861,16 @@ pub async fn download_and_install_app_update(
                     content_length: total,
                 });
             }
-            let _ = progress_channel.send(AppUpdateDownloadEvent::Progress {
+            if progress_throttle.should_emit(
                 downloaded_bytes,
-                total_bytes: total,
-            });
+                total_bytes,
+                std::time::Instant::now(),
+            ) {
+                let _ = progress_channel.send(AppUpdateDownloadEvent::Progress {
+                    downloaded_bytes,
+                    total_bytes: total,
+                });
+            }
         })),
         Some(Box::new(move || {
             // Do not cut off cancellation here: failover invokes this callback before
@@ -758,6 +912,13 @@ pub async fn download_and_install_app_update(
             }
         }
         Err(DownloadError::Cancelled) => {
+            cleanup_pending_updates_dir(&staging_dir);
+            return Ok(AppUpdateDownloadResult {
+                install_deferred: false,
+                cancelled: true,
+            });
+        }
+        Err(_) if download_guard.cancel.is_cancelled() => {
             cleanup_pending_updates_dir(&staging_dir);
             return Ok(AppUpdateDownloadResult {
                 install_deferred: false,
@@ -820,6 +981,7 @@ pub async fn apply_pending_app_update(
         let Some(pending) = app.try_state::<PendingAppUpdateState>() else {
             return Ok(());
         };
+        pending.wait_for_startup_recovery_blocking();
         match apply_staged_update_inner(&pending, restart_after_install)? {
             ApplyOutcome::Applied => Ok(()),
             ApplyOutcome::NotStaged => Err("No staged update is available to install.".to_string()),
@@ -955,5 +1117,63 @@ mod tests {
         assert_eq!(state.try_begin_apply(), ApplyOutcome::Applied);
         assert_eq!(state.try_begin_apply(), ApplyOutcome::AlreadyApplying);
         assert!(state.try_begin_download().is_err());
+    }
+
+    #[test]
+    fn restart_requested_resets_when_subsequent_exit_is_normal() {
+        let state = PendingAppUpdateState::default();
+        assert!(!state.is_restart_requested());
+
+        state.set_restart_requested(true);
+        assert!(state.is_restart_requested());
+
+        state.set_restart_requested(false);
+        assert!(!state.is_restart_requested());
+    }
+
+    #[test]
+    fn update_progress_throttle_limits_bursts_but_emits_first_complete_and_restart() {
+        let mut throttle = UpdateProgressThrottle::new();
+        let t0 = std::time::Instant::now();
+
+        assert!(throttle.should_emit(1024, 10_000, t0));
+        assert!(!throttle.should_emit(2048, 10_000, t0 + std::time::Duration::from_millis(20)));
+        assert!(throttle.should_emit(4096, 10_000, t0 + UPDATE_PROGRESS_EMIT_INTERVAL));
+        // Completion emits immediately even within the throttle window.
+        assert!(throttle.should_emit(
+            10_000,
+            10_000,
+            t0 + UPDATE_PROGRESS_EMIT_INTERVAL + std::time::Duration::from_millis(10)
+        ));
+        // Mirror failover restart (bytes reset) emits immediately.
+        assert!(throttle.should_emit(
+            512,
+            10_000,
+            t0 + UPDATE_PROGRESS_EMIT_INTERVAL + std::time::Duration::from_millis(20)
+        ));
+    }
+
+    #[tokio::test]
+    async fn startup_recovery_gate_unblocks_async_and_blocking_waiters() {
+        let gate = Arc::new(StartupRecoveryGate::default());
+        gate.begin();
+
+        let gate_for_async = gate.clone();
+        let async_waiter = tokio::spawn(async move {
+            gate_for_async.wait_async().await;
+        });
+
+        let gate_for_blocking = gate.clone();
+        let blocking_waiter = tokio::task::spawn_blocking(move || {
+            gate_for_blocking.wait_blocking();
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        assert!(!async_waiter.is_finished());
+        assert!(!blocking_waiter.is_finished());
+
+        gate.complete();
+        async_waiter.await.expect("async waiter completes");
+        blocking_waiter.await.expect("blocking waiter completes");
     }
 }

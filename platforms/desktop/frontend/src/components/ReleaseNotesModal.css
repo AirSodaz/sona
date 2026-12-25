@@ -258,6 +258,24 @@
   vertical-align: baseline;
 }
 
+.release-notes-code-block {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.release-notes-code-block code {
+  font-family: inherit;
+}
+
 .release-notes-link {
   background: none;
   border: none;

@@ -176,11 +176,10 @@ pub fn run_app() -> Result<(), tauri::Error> {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::ExitRequested { code, .. } = &event
-            && *code == Some(tauri::RESTART_EXIT_CODE)
             && let Some(pending) =
                 app_handle.try_state::<crate::commands::network::PendingAppUpdateState>()
         {
-            pending.mark_restart_requested();
+            pending.set_restart_requested(*code == Some(tauri::RESTART_EXIT_CODE));
         }
         if matches!(event, tauri::RunEvent::Exit) {
             crate::commands::network::apply_staged_update_on_exit(app_handle);

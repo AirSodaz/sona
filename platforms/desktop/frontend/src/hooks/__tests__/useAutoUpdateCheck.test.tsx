@@ -162,9 +162,45 @@ describe('useAutoUpdateCheck', () => {
 
     renderHook(() => useAutoUpdateCheck(true));
     window.dispatchEvent(new Event('online'));
-    await Promise.resolve();
+    await vi.waitFor(() => expect(checkMock).toHaveBeenCalledTimes(1));
+  });
 
-    expect(checkMock).toHaveBeenCalledTimes(1);
+  it('waits for hydration before running online or visibility catch-up checks', async () => {
+    const { getPendingAppUpdate } = await import('../../services/tauri/network');
+    let resolveHydrate!: (value: any) => void;
+    vi.mocked(getPendingAppUpdate).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveHydrate = resolve;
+        })
+    );
+    checkMock.mockResolvedValue(makeUpdate('1.2.3'));
+    useAppUpdaterStore.setState({
+      hasAutoCheckedThisSession: true,
+      lastCheckedAt: Date.now() - AUTO_UPDATE_CHECK_INTERVAL_MS - 1000,
+    });
+
+    renderHook(() => useAutoUpdateCheck(true));
+
+    window.dispatchEvent(new Event('online'));
+    Object.defineProperty(document, 'visibilityState', {
+      value: 'visible',
+      configurable: true,
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await Promise.resolve();
+    expect(checkMock).not.toHaveBeenCalled();
+
+    resolveHydrate({
+      version: '1.2.3',
+      currentVersion: '0.6.0',
+      date: null,
+      body: 'Staged notes',
+      installDeferred: true,
+      lastApplyError: null,
+    });
+    await vi.waitFor(() => expect(useAppUpdaterStore.getState().status).toBe('downloaded'));
+    expect(checkMock).not.toHaveBeenCalled();
   });
 
   it('skips startup, periodic, online, and visibility checks when an update is already downloaded', async () => {

@@ -150,4 +150,44 @@ describe('ReleaseNotesModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Compare changes on GitHub' }));
     expect(openUrlMock).toHaveBeenCalledTimes(2);
   });
+
+  it('resets collapsed Other Changes state when switching to another release version', () => {
+    const body = [
+      '### Features',
+      '',
+      '- **desktop:** primary feature',
+      '',
+      '### Other Changes',
+      '',
+      '- chore: internal cleanup',
+    ].join('\n');
+
+    useAppUpdaterStore.setState({
+      status: 'available',
+      releaseNotesModal: {
+        version: '0.10.14',
+        body,
+        date: null,
+        source: 'update',
+      },
+    });
+
+    const { rerender } = render(<ReleaseNotesModal />);
+    const toggle = screen.getByRole('button', { name: /Other Changes \(1\)/ });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    useAppUpdaterStore.setState({
+      releaseNotesModal: {
+        version: '0.10.15',
+        body,
+        date: null,
+        source: 'update',
+      },
+    });
+    rerender(<ReleaseNotesModal />);
+
+    const nextToggle = screen.getByRole('button', { name: /Other Changes \(1\)/ });
+    expect(nextToggle.getAttribute('aria-expanded')).toBe('false');
+  });
 });

@@ -164,6 +164,7 @@ export function ReleaseNotesModal(): JSX.Element | null {
         </div>
       ) : null}
       <ReleaseNotesContent
+        key={`${source}:${version}`}
         body={body}
         emptyText={t('settings.update_release_notes_empty', {
           defaultValue: 'No release notes are available for this version.',

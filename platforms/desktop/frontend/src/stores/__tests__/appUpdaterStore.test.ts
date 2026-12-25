@@ -986,4 +986,71 @@ describe('appUpdaterStore', () => {
     expect(useAppUpdaterStore.getState().progress).toBe(0);
     expect(useAppUpdaterStore.getState().lastApplyError).toBeNull();
   });
+
+  it('ignores a stale cancelDownload response after a newer installUpdate has started', async () => {
+    const { getNetworkStatus } = await import('../../services/tauri/network');
+    vi.mocked(getNetworkStatus).mockResolvedValue({ isMetered: false, source: 'windows' });
+
+    let resolveFirstDownload!: (value: { installDeferred: boolean; cancelled: boolean }) => void;
+    let resolveSecondDownload!: (value: { installDeferred: boolean; cancelled: boolean }) => void;
+    let emitSecondEvent!: (event: any) => void;
+    const downloadAndInstall = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ installDeferred: boolean; cancelled: boolean }>((resolve) => {
+            resolveFirstDownload = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        (cb: (event: any) => void) =>
+          new Promise<{ installDeferred: boolean; cancelled: boolean }>((resolve) => {
+            emitSecondEvent = cb;
+            resolveSecondDownload = resolve;
+          })
+      );
+
+    let resolveStaleCancel!: (value: boolean) => void;
+    cancelAppUpdateDownloadMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveStaleCancel = resolve;
+        })
+    );
+
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: makeUpdate('2.0.0', { downloadAndInstall }) as any,
+      notificationVisible: true,
+    });
+
+    const firstInstall = useAppUpdaterStore.getState().installUpdate();
+    await vi.waitFor(() => expect(useAppUpdaterStore.getState().status).toBe('downloading'));
+
+    const staleCancel = useAppUpdaterStore.getState().cancelDownload();
+    await vi.waitFor(() => expect(cancelAppUpdateDownloadMock).toHaveBeenCalledTimes(1));
+
+    // First download finishes cancelled before the stale cancel IPC promise resolves.
+    resolveFirstDownload({ installDeferred: false, cancelled: true });
+    await firstInstall;
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+
+    // User starts a second download; the stale cancel resolves true afterwards.
+    const secondInstall = useAppUpdaterStore.getState().installUpdate();
+    await vi.waitFor(() => expect(useAppUpdaterStore.getState().status).toBe('downloading'));
+
+    resolveStaleCancel(true);
+    await staleCancel;
+
+    // Progress events for the second download must NOT be suppressed.
+    emitSecondEvent({
+      event: 'Progress',
+      data: { downloadedBytes: 500, totalBytes: 1000 },
+    });
+    expect(useAppUpdaterStore.getState().progress).toBe(50);
+
+    resolveSecondDownload({ installDeferred: true, cancelled: false });
+    await secondInstall;
+    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
+  });
 });

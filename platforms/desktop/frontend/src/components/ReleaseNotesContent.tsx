@@ -214,7 +214,10 @@ function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
-type ContentBlock = { type: 'list'; items: string[] } | { type: 'paragraph'; text: string };
+type ContentBlock =
+  | { type: 'list'; items: string[] }
+  | { type: 'paragraph'; text: string }
+  | { type: 'code'; text: string };
 
 type SectionKind = 'breaking' | 'features' | 'fixes' | 'performance' | 'other' | 'default';
 
@@ -264,6 +267,9 @@ function parseMarkdownSections(markdown: string): MarkdownSection[] {
   };
   let listItems: string[] = [];
   let paragraphLines: string[] = [];
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+  let codeLines: string[] = [];
 
   const flushList = () => {
     if (listItems.length > 0) {
@@ -281,15 +287,49 @@ function parseMarkdownSections(markdown: string): MarkdownSection[] {
     }
   };
 
+  const flushCode = () => {
+    if (codeLines.length > 0) {
+      current.blocks.push({ type: 'code', text: codeLines.join('\n') });
+      current.itemCount += 1;
+      codeLines = [];
+    }
+  };
+
   const commitCurrent = () => {
     flushList();
     flushParagraph();
+    flushCode();
     if (current.heading !== null || current.blocks.length > 0) {
       sections.push(current);
     }
   };
 
   for (const rawLine of lines) {
+    const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(rawLine);
+    if (fenceChar !== null) {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fenceChar &&
+        fenceMatch[1].length >= fenceLen &&
+        /^[ \t]*$/.test(fenceMatch[2])
+      ) {
+        flushCode();
+        fenceChar = null;
+        fenceLen = 0;
+      } else {
+        codeLines.push(rawLine);
+      }
+      continue;
+    }
+
+    if (fenceMatch && (fenceMatch[1][0] !== '`' || !fenceMatch[2].includes('`'))) {
+      flushList();
+      flushParagraph();
+      fenceChar = fenceMatch[1][0];
+      fenceLen = fenceMatch[1].length;
+      continue;
+    }
+
     const line = rawLine.trim();
     if (!line) {
       flushList();
@@ -395,6 +435,13 @@ export function ReleaseNotesContent({
                       );
                     })}
                   </ul>
+                );
+              }
+              if (block.type === 'code') {
+                return (
+                  <pre key={blockKey} className="release-notes-code-block">
+                    <code>{block.text}</code>
+                  </pre>
                 );
               }
               return (
