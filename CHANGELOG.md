@@ -4,14 +4,11 @@ User-facing changes for Sona. Entries are drafted from Conventional Commits via 
 
 ## [Unreleased]
 
-### Features
-
-- **history:** save pinned original snapshot on first transcription, make LLM/speaker/restore snapshots atomic and deduplicated, add manual checkpoints with notes/pin/delete, and upgrade diff visualization with inline CJK/Latin highlights and unified/split views
-
 ## [0.10.13]
 
 ### Features
 
+- **history:** improve transcript snapshots, manual checkpoints, and inline/split diff view (#623)
 - **desktop:** add CHANGELOG.md pipeline and in-app Release Notes modal (#622)
 - **desktop:** stream updates, add cancellation, recovery, tray sync, and redesign about card (#622)
 - **desktop:** unify update notifications, defer installer, and add auto-download (#622)
