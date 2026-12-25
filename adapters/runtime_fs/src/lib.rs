@@ -143,30 +143,6 @@ fn unix_millis_from_duration(duration: Duration) -> Result<u64, ClockError> {
     u64::try_from(duration.as_millis()).map_err(|error| ClockError::OutOfRange(error.to_string()))
 }
 
-#[cfg(test)]
-mod clock_tests {
-    use super::{unix_millis_from_duration, unix_millis_from_system_time};
-    use sona_core::ports::time::ClockError;
-    use std::time::{Duration, UNIX_EPOCH};
-
-    #[test]
-    fn system_time_conversion_classifies_pre_epoch_and_out_of_range_values() {
-        let before_epoch = UNIX_EPOCH.checked_sub(Duration::from_millis(1)).unwrap();
-        assert!(matches!(
-            unix_millis_from_system_time(before_epoch),
-            Err(ClockError::BeforeUnixEpoch(_))
-        ));
-
-        let too_large = Duration::from_millis(u64::MAX)
-            .checked_add(Duration::from_millis(1))
-            .unwrap();
-        assert!(matches!(
-            unix_millis_from_duration(too_large),
-            Err(ClockError::OutOfRange(_))
-        ));
-    }
-}
-
 impl FileSystemPort for RealFileSystem {
     fn create_dir_all(&self, path: &Path) -> Result<(), FileSystemError> {
         fs::create_dir_all(path)
@@ -1046,5 +1022,29 @@ fn is_preset_model_install_path_complete(model: &PresetModel, install_path: &Pat
     match install_path.metadata() {
         Ok(metadata) => model.install_path_is_complete(true, metadata.is_file(), metadata.len()),
         Err(_) => model.install_path_is_complete(false, false, 0),
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::{unix_millis_from_duration, unix_millis_from_system_time};
+    use sona_core::ports::time::ClockError;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn system_time_conversion_classifies_pre_epoch_and_out_of_range_values() {
+        let before_epoch = UNIX_EPOCH.checked_sub(Duration::from_millis(1)).unwrap();
+        assert!(matches!(
+            unix_millis_from_system_time(before_epoch),
+            Err(ClockError::BeforeUnixEpoch(_))
+        ));
+
+        let too_large = Duration::from_millis(u64::MAX)
+            .checked_add(Duration::from_millis(1))
+            .unwrap();
+        assert!(matches!(
+            unix_millis_from_duration(too_large),
+            Err(ClockError::OutOfRange(_))
+        ));
     }
 }

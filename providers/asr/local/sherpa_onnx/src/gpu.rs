@@ -243,6 +243,33 @@ pub async fn resolve_gpu_acceleration_plan(
     GpuAccelerationPlan::for_current_platform(gpu_acceleration, is_int8).await
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LocalGpuAvailabilityProvider;
+
+#[async_trait::async_trait]
+impl sona_core::ports::runtime::GpuAvailabilityPort for LocalGpuAvailabilityProvider {
+    async fn is_gpu_available(&self) -> bool {
+        check_gpu_availability().await.unwrap_or(false)
+    }
+
+    async fn gpu_backend_capabilities(&self) -> sona_core::runtime::gpu::GpuBackendCapabilities {
+        let cuda = check_gpu_availability().await.unwrap_or(false);
+        sona_core::runtime::gpu::GpuBackendCapabilities {
+            cuda,
+            vulkan: false,
+            metal: false,
+            nvidia_gpu_detected: has_nvidia_gpu().await || cuda,
+            vulkan_unavailable_reason: None,
+            llama_cpp: Default::default(),
+            onnx: sona_core::runtime::gpu::EngineGpuBackends {
+                cuda,
+                vulkan: false,
+                metal: false,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{GpuAccelerationPlan, GpuFallbackNotice, PlatformEnv};
@@ -394,32 +421,5 @@ mod tests {
             vec![Some("cuda".to_string()), Some("cpu".to_string())]
         );
         assert!(plan_auto_fp32.should_retry_after_failure("cuda"));
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LocalGpuAvailabilityProvider;
-
-#[async_trait::async_trait]
-impl sona_core::ports::runtime::GpuAvailabilityPort for LocalGpuAvailabilityProvider {
-    async fn is_gpu_available(&self) -> bool {
-        check_gpu_availability().await.unwrap_or(false)
-    }
-
-    async fn gpu_backend_capabilities(&self) -> sona_core::runtime::gpu::GpuBackendCapabilities {
-        let cuda = check_gpu_availability().await.unwrap_or(false);
-        sona_core::runtime::gpu::GpuBackendCapabilities {
-            cuda,
-            vulkan: false,
-            metal: false,
-            nvidia_gpu_detected: has_nvidia_gpu().await || cuda,
-            vulkan_unavailable_reason: None,
-            llama_cpp: Default::default(),
-            onnx: sona_core::runtime::gpu::EngineGpuBackends {
-                cuda,
-                vulkan: false,
-                metal: false,
-            },
-        }
     }
 }

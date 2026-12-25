@@ -575,7 +575,7 @@ mod tests {
                 let owned = segments.clone();
                 let tick = std::time::Instant::now();
                 let page = if copy {
-                    owned.as_slice().to_vec()
+                    owned.to_vec()
                 } else {
                     transcript_page(owned, &ReadTranscriptRequest::default()).0
                 };

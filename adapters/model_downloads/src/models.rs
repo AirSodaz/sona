@@ -756,12 +756,12 @@ async fn install_tar_bz2_archive(
 
             let mut entry_count = 0_usize;
             let mut extracted_bytes = 0_u64;
-            let entries = archive.entries().map_err(&map_extract_err)?;
+            let entries = archive.entries().map_err(map_extract_err)?;
             for entry in entries {
                 if cancel.is_cancelled() {
                     return Err(DownloadError::Cancelled);
                 }
-                let mut entry = entry.map_err(&map_extract_err)?;
+                let mut entry = entry.map_err(map_extract_err)?;
                 entry_count += 1;
                 if entry_count > MAX_ARCHIVE_ENTRIES {
                     return Err(archive_error(
@@ -779,12 +779,12 @@ async fn install_tar_bz2_archive(
                         "Model archive contains an unsupported entry",
                     ));
                 }
-                let entry_path = entry.path().map_err(&map_extract_err)?;
+                let entry_path = entry.path().map_err(map_extract_err)?;
                 validate_archive_path(&entry_path, &extraction_root)
                     .map_err(|error| archive_error(&archive_path, &staging_path, error))?;
 
                 if entry_type.is_file() {
-                    let size = entry.header().size().map_err(&map_extract_err)?;
+                    let size = entry.header().size().map_err(map_extract_err)?;
                     if size > MAX_ARCHIVE_FILE_BYTES {
                         return Err(archive_error(
                             &archive_path,
@@ -804,7 +804,7 @@ async fn install_tar_bz2_archive(
                     }
                 }
 
-                if !entry.unpack_in(&staging_path).map_err(&map_extract_err)? {
+                if !entry.unpack_in(&staging_path).map_err(map_extract_err)? {
                     return Err(archive_error(
                         &archive_path,
                         &staging_path,
