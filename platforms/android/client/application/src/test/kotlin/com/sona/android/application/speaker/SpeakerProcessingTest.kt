@@ -48,6 +48,18 @@ class SpeakerProcessingTest {
             ),
         )
         assertEquals(SpeakerProfileReadiness.READY, ready.readiness)
+
+        val pendingDownload = SpeakerProfileRecord(
+            id = "p4",
+            name = "D",
+            samples = listOf(
+                SpeakerProfileSample("s1", "/d1.wav", "d1", 10.0f),
+                SpeakerProfileSample("s2", "", "d2", 12.0f),
+            ),
+        )
+        assertEquals(1, pendingDownload.usableSamples.size)
+        assertEquals(10.0f, pendingDownload.usableDurationSeconds, 0.001f)
+        assertEquals(SpeakerProfileReadiness.LIMITED, pendingDownload.readiness)
     }
 
     @Test

@@ -460,3 +460,145 @@ async fn voiceprint_samples_sync_dedup_retry_delete_and_gc_across_devices() {
         wav_bytes
     );
 }
+
+#[tokio::test]
+async fn reconnect_to_new_vault_resyncs_existing_samples_and_stale_file_cannot_overwrite_pending_download()
+ {
+    let clock = Arc::new(MutableClock::new(100_000));
+    let remote_v1 = Arc::new(MemoryObjectStore::default());
+    create_remote_vault(
+        remote_v1.as_ref(),
+        "vault-v1",
+        SyncPresetV1::Standard,
+        MASTER_PASSWORD,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let scope = SyncScopeConfig::from_preset(SyncPresetV1::Standard);
+    let dev_a = DeviceHarness::new(Arc::clone(&remote_v1), Arc::clone(&clock));
+    dev_a
+        .app
+        .join_with_scope(provider_input(), "vault-v1", MASTER_PASSWORD, Some(scope))
+        .await
+        .unwrap();
+
+    // Sync two deduplicated samples to vault-v1.
+    let wav_v1 = b"RIFF-voiceprint-v1-bytes-0123456789".repeat(16);
+    let path_1 = dev_a.write_sample("prof-bob", "samp-1", &wav_v1);
+    let path_2 = dev_a.write_sample("prof-bob", "samp-2", &wav_v1);
+    dev_a
+        .config_store
+        .replace_speaker_profiles(
+            &[SpeakerProfileRecord {
+                id: "prof-bob".to_string(),
+                name: "Bob".to_string(),
+                enabled: true,
+                scope: "global".to_string(),
+                project_ids: vec![],
+                samples: vec![
+                    SpeakerProfileSampleRecord {
+                        id: "samp-1".to_string(),
+                        file_path: path_1,
+                        source_name: "bob1.wav".to_string(),
+                        duration_seconds: 6.0,
+                    },
+                    SpeakerProfileSampleRecord {
+                        id: "samp-2".to_string(),
+                        file_path: path_2,
+                        source_name: "bob2.wav".to_string(),
+                        duration_seconds: 6.0,
+                    },
+                ],
+            }],
+            100_000,
+        )
+        .unwrap();
+    dev_a.app.run().await.unwrap();
+    assert_eq!(remote_v1.blob_keys().len(), 1);
+
+    // Disconnect from vault-v1 and join a brand-new vault-v2 (sharing the same SQLite DB & local files).
+    dev_a.app.disconnect().await.unwrap();
+
+    let remote_v2 = Arc::new(MemoryObjectStore::default());
+    create_remote_vault(
+        remote_v2.as_ref(),
+        "vault-v2",
+        SyncPresetV1::Standard,
+        MASTER_PASSWORD,
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Re-open SyncApplication on dev_a's existing data dir pointing at remote_v2.
+    let db_a = Arc::new(Database::open(dev_a.dir.path()).unwrap());
+    let app_a_v2 = SyncApplication::new(
+        Arc::new(JsonFileSyncConfigStore::new(
+            dev_a.dir.path().join("sync.json"),
+        )),
+        Arc::new(SqliteSyncRepositoryFactory::new(
+            Arc::clone(&db_a),
+            clock.clone(),
+        )),
+        SyncProviderRegistry::new([
+            Arc::new(MemoryProviderFactory(Arc::clone(&remote_v2))) as Arc<dyn SyncProviderFactory>
+        ]),
+        Arc::new(MemorySecretStore::default()),
+        Arc::new(MutableEnv(clock.clone())),
+    )
+    .with_speaker_sample_store(Arc::new(LocalFsSpeakerSampleStore::new(dev_a.dir.path())));
+
+    clock.set(110_000);
+    app_a_v2
+        .join_with_scope(provider_input(), "vault-v2", MASTER_PASSWORD, Some(scope))
+        .await
+        .unwrap();
+    assert_eq!(remote_v2.blob_keys().len(), 1);
+
+    // Device B joins vault-v2 -> MUST receive both samples and exact WAV bytes.
+    let dev_b = DeviceHarness::new(Arc::clone(&remote_v2), Arc::clone(&clock));
+    // Place a stale leftover file on Device B at the default path for samp-1 BEFORE joining,
+    // and fail initial blob downloads so samp-1 stays pending (file_path == "") across a cycle!
+    let stale_bytes = b"STALE-OLD-WAV-CONTENT-SHOULD-NOT-WIN".repeat(8);
+    let _stale_path = dev_b.write_sample("prof-bob", "samp-1", &stale_bytes);
+    remote_v2.fail_blob_get.store(true, Ordering::SeqCst);
+
+    clock.set(120_000);
+    dev_b
+        .app
+        .join_with_scope(provider_input(), "vault-v2", MASTER_PASSWORD, Some(scope))
+        .await
+        .unwrap();
+
+    let pending_b = dev_b.config_store.load_speaker_profiles().unwrap();
+    assert_eq!(pending_b.len(), 1);
+    assert_eq!(pending_b[0].samples.len(), 2);
+    assert!(pending_b[0].samples.iter().all(|s| s.file_path.is_empty()));
+
+    // Next sync on Device B with blob downloads restored:
+    // 1. Pre-sync MUST NOT read the stale file for pending samp-1 and overwrite remote wav_v1.
+    // 2. Post-sync MUST download wav_v1, overwrite the stale file, and populate file_path.
+    remote_v2.fail_blob_get.store(false, Ordering::SeqCst);
+    clock.set(130_000);
+    dev_b.app.run().await.unwrap();
+
+    let final_b = dev_b.config_store.load_speaker_profiles().unwrap();
+    assert_eq!(final_b[0].samples.len(), 2);
+    for sample in &final_b[0].samples {
+        assert!(
+            !sample.file_path.is_empty(),
+            "sample {} should have materialized file_path",
+            sample.id
+        );
+        assert_eq!(
+            std::fs::read(&sample.file_path).unwrap(),
+            wav_v1,
+            "sample {} should contain remote wav_v1, not stale bytes",
+            sample.id
+        );
+    }
+    // Remote vault must still hold only the single wav_v1 blob (no stale blob uploaded).
+    assert_eq!(remote_v2.blob_keys().len(), 1);
+}

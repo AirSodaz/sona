@@ -957,6 +957,10 @@ impl SqliteSyncRepository {
                 transaction.execute("DELETE FROM sync_outbox", [])?;
                 transaction.execute("DELETE FROM sync_device_cursors", [])?;
                 transaction.execute("DELETE FROM sync_speaker_blobs", [])?;
+                transaction.execute(
+                    "UPDATE speaker_profile_samples SET content_hash = '', byte_size = 0",
+                    [],
+                )?;
                 transaction.execute("DELETE FROM sync_state", [])?;
                 Ok(())
             })
@@ -2631,6 +2635,17 @@ impl SyncLocalRepository for SqliteSyncRepository {
                 if changed == 0 {
                     return Ok(false);
                 }
+                if let Some(new_path) = file_path
+                    && !new_path.trim().is_empty()
+                {
+                    transaction.execute(
+                        "DELETE FROM sync_speaker_file_deletions
+                         WHERE profile_id = ?1
+                           AND (sample_id IS NULL
+                                OR (sample_id = ?2 AND (file_path = ?3 OR file_path = '')))",
+                        params![profile_id, sample_id, new_path],
+                    )?;
+                }
                 if record_outbox && is_safe_speaker_id(profile_id) && is_safe_speaker_id(sample_id)
                 {
                     let row: Option<(String, f64, i64)> = transaction
@@ -2820,7 +2835,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     .query_row(
                         "SELECT EXISTS(
                             SELECT 1 FROM sync_conflicts
-                            WHERE entity_kind = ?1
+                            WHERE entity_kind = ?1 AND resolved_at IS NULL
                         )",
                         [&speaker_kind],
                         |row| row.get(0),
@@ -2868,10 +2883,10 @@ impl SyncLocalRepository for SqliteSyncRepository {
                                 [hash],
                             )?;
                         }
-                    } else if uploaded_at_ms.is_some() && !remote_hashes.contains(hash.as_str()) {
-                        // Drop stale upload markers for blobs no longer referenced locally or
-                        // present remotely (e.g. GC'd by another device) so a future re-import
-                        // re-verifies/re-uploads instead of emitting a dangling reference.
+                    } else if !remote_hashes.contains(hash.as_str()) {
+                        // Drop rows for blobs neither referenced locally nor present remotely
+                        // (e.g. GC'd by another device) so stale markers never emit dangling
+                        // references or linger for a redundant 30-day GC cycle.
                         transaction.execute(
                             "DELETE FROM sync_speaker_blobs WHERE content_hash = ?1",
                             [hash],
@@ -4389,6 +4404,11 @@ fn apply_domain_field(
                     ("updatedAt", "updated_at"),
                 ],
             )?;
+            transaction.execute(
+                "DELETE FROM sync_speaker_file_deletions
+                 WHERE profile_id = ?1 AND sample_id IS NULL",
+                [entity_id],
+            )?;
             Ok(true)
         }
         SyncEntityKind::AutomationProfile => Ok(true),
@@ -4854,6 +4874,12 @@ fn apply_speaker_profile_sample_field(
         "INSERT OR IGNORE INTO speaker_profiles (id) VALUES (?1)",
         [profile_id],
     )?;
+    // Profile is live again; cancel any pending whole-profile directory deletion.
+    transaction.execute(
+        "DELETE FROM sync_speaker_file_deletions
+         WHERE profile_id = ?1 AND sample_id IS NULL",
+        [profile_id],
+    )?;
     let existing: Option<(String, String)> = transaction
         .query_row(
             "SELECT file_path, content_hash FROM speaker_profile_samples
@@ -4863,7 +4889,17 @@ fn apply_speaker_profile_sample_field(
         )
         .optional()?;
     let next_file_path = match existing {
-        Some((prev_path, prev_hash)) if prev_hash == payload.content_hash => prev_path,
+        Some((prev_path, prev_hash)) if prev_hash == payload.content_hash => {
+            if !prev_path.is_empty() {
+                transaction.execute(
+                    "DELETE FROM sync_speaker_file_deletions
+                     WHERE profile_id = ?1 AND sample_id = ?2
+                       AND (file_path = ?3 OR file_path = '')",
+                    params![profile_id, sample_id, prev_path],
+                )?;
+            }
+            prev_path
+        }
         Some((prev_path, _)) => {
             if !prev_path.is_empty() {
                 transaction.execute(

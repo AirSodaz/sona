@@ -353,6 +353,7 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
         }
     };
     let mut verified_hashes = HashSet::new();
+    let mut newly_marked_uploaded_hashes = HashSet::new();
     let mut active_cache_keys = HashSet::new();
 
     for sample in samples {
@@ -361,6 +362,11 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
                 "[Sync] Skipping speaker sample with invalid id: {}/{}",
                 sample.profile_id, sample.sample_id
             );
+            continue;
+        }
+        // Empty file_path indicates a remote sample pending local download; never treat a
+        // leftover default-named file on disk as a local edit to upload.
+        if sample.file_path.trim().is_empty() {
             continue;
         }
         let cache_key = (
@@ -464,8 +470,11 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             .is_speaker_blob_uploaded(&content_hash)
             .unwrap_or(false);
         let hash_matches = sample.content_hash == content_hash && sample.byte_size == byte_size;
+        let requires_metadata_sync = !hash_matches
+            || !already_uploaded
+            || newly_marked_uploaded_hashes.contains(&content_hash);
 
-        if already_uploaded && hash_matches && verified_hashes.contains(&content_hash) {
+        if already_uploaded && !requires_metadata_sync && verified_hashes.contains(&content_hash) {
             continue;
         }
 
@@ -543,10 +552,13 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
                 summary.had_errors = true;
                 continue;
             }
+            if !already_uploaded {
+                newly_marked_uploaded_hashes.insert(content_hash.clone());
+            }
             verified_hashes.insert(content_hash.clone());
         }
 
-        if hash_matches {
+        if !requires_metadata_sync {
             continue;
         }
 
@@ -655,7 +667,12 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
         {
             continue;
         }
-        if sample_store.sample_file_exists(&sample.profile_id, &sample.sample_id, &sample.file_path)
+        if !sample.file_path.trim().is_empty()
+            && sample_store.sample_file_exists(
+                &sample.profile_id,
+                &sample.sample_id,
+                &sample.file_path,
+            )
         {
             continue;
         }

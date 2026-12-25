@@ -713,7 +713,7 @@ pub(crate) fn is_sample_file_available(sample: &SpeakerProfileSample) -> bool {
     !trimmed.is_empty() && Path::new(trimmed).is_file()
 }
 
-fn compute_profile_sample_embedding_if_available(
+pub(crate) fn compute_profile_sample_embedding_if_available(
     embedding_index: &crate::speaker::SpeakerEmbeddingIndex,
     profile_id: &str,
     sample: &SpeakerProfileSample,
@@ -1526,7 +1526,7 @@ fn sort_cluster_candidates(candidates: &mut [ClusterCandidate]) {
     });
 }
 
-fn derive_readiness_from_durations(
+pub(crate) fn derive_readiness_from_durations(
     durations: impl IntoIterator<Item = f32>,
 ) -> SpeakerProfileReadinessState {
     let mut usable_count = 0usize;

@@ -548,6 +548,15 @@ fn save_speaker_profiles_with_created_at(
             content_hash, byte_size
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
+    let mut cancel_profile_deletion = tx.prepare_cached(
+        "DELETE FROM sync_speaker_file_deletions
+         WHERE profile_id = ?1 AND sample_id IS NULL",
+    )?;
+    let mut cancel_sample_deletion = tx.prepare_cached(
+        "DELETE FROM sync_speaker_file_deletions
+         WHERE profile_id = ?1 AND sample_id = ?2
+           AND (file_path = ?3 OR file_path = '')",
+    )?;
     for (sort_order, profile) in profiles.iter().enumerate() {
         let project_ids_json =
             serde_json::to_string(&profile.project_ids).unwrap_or_else(|_| "[]".to_string());
@@ -564,6 +573,7 @@ fn save_speaker_profiles_with_created_at(
             created_at,
             updated_at,
         ])?;
+        cancel_profile_deletion.execute([&profile.id])?;
         for (sample_order, sample) in profile.samples.iter().enumerate() {
             let (content_hash, byte_size) = existing_sample_meta
                 .and_then(|map| map.get(&(profile.id.clone(), sample.id.clone())))
@@ -582,6 +592,13 @@ fn save_speaker_profiles_with_created_at(
                 content_hash,
                 byte_size,
             ])?;
+            if !sample.file_path.trim().is_empty() {
+                cancel_sample_deletion.execute(rusqlite::params![
+                    profile.id,
+                    sample.id,
+                    sample.file_path
+                ])?;
+            }
         }
     }
     Ok(())
