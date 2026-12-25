@@ -82,13 +82,14 @@ describe('normalizeSpeakerAttribution', () => {
 });
 
 describe('speaker runtime facade', () => {
-  it('normalizes speaker profiles through the facade', () => {
+  it('normalizes speaker profiles through the facade and preserves pending-download samples', () => {
     expect(
       normalizeSpeakerProfiles([
         {
           id: ' speaker-a ',
           samples: [
             { id: ' sample-a ', filePath: ' C:/sample.wav ', durationSeconds: 12 },
+            { id: ' pending-b ', filePath: '', sourceName: 'remote.wav', durationSeconds: 12 },
             { id: '', filePath: 'C:/missing-id.wav', durationSeconds: 8 },
           ],
         },
@@ -107,9 +108,30 @@ describe('speaker runtime facade', () => {
             sourceName: 'Sample',
             durationSeconds: 12,
           },
+          {
+            id: 'pending-b',
+            filePath: '',
+            sourceName: 'remote.wav',
+            durationSeconds: 12,
+          },
         ],
       },
     ]);
+  });
+
+  it('excludes pending-download samples from readiness calculation', async () => {
+    const { deriveSpeakerProfileReadiness } = await import('./speakerNormalization');
+    const readiness = deriveSpeakerProfileReadiness({
+      id: 'speaker-a',
+      name: 'Alice',
+      enabled: true,
+      samples: [
+        { id: 's1', filePath: 'C:/s1.wav', sourceName: 's1.wav', durationSeconds: 12 },
+        { id: 's2', filePath: '', sourceName: 's2.wav', durationSeconds: 12 },
+      ],
+    });
+    expect(readiness.state).toBe('limited');
+    expect(readiness.usableSampleCount).toBe(1);
   });
 
   it('compares speaker tags by stable identity fields through the facade', () => {

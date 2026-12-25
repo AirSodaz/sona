@@ -369,7 +369,7 @@ pub(crate) fn open_plaintext(
     let mut json = Vec::new();
     decoder
         .by_ref()
-        .take((max_plaintext_bytes + 1) as u64)
+        .take(max_plaintext_bytes.saturating_add(1) as u64)
         .read_to_end(&mut json)
         .map_err(|error| crypto_error(format!("Sync decompression failed: {error}")))?;
     if json.len() > max_plaintext_bytes {

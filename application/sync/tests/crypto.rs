@@ -199,4 +199,10 @@ fn compressed_blob_round_trips_and_enforces_aad_and_limit() {
     // Plaintext exceeding max limit is rejected on both seal and open
     assert!(seal_compressed_blob(&created.vault_key, aad, &payload, 100).is_err());
     assert!(open_compressed_blob(&created.vault_key, aad, &sealed, 100).is_err());
+
+    // usize::MAX must not overflow or silently truncate to empty plaintext
+    assert_eq!(
+        open_compressed_blob(&created.vault_key, aad, &sealed, usize::MAX).unwrap(),
+        payload
+    );
 }

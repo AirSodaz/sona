@@ -117,7 +117,7 @@ export function normalizeSpeakerProfileSample(input: unknown): SpeakerProfileSam
   }
 
   const source = input as Partial<SpeakerProfileSample>;
-  if (!isNonEmptyString(source.id) || !isNonEmptyString(source.filePath)) {
+  if (!isNonEmptyString(source.id) || typeof source.filePath !== 'string') {
     return null;
   }
 
@@ -174,7 +174,9 @@ export function normalizeSpeakerProfiles(input: unknown): SpeakerProfile[] {
 }
 
 export function deriveSpeakerProfileReadiness(profile: SpeakerProfile): SpeakerProfileReadiness {
-  const usableSamples = profile.samples.filter((sample) => sample.durationSeconds >= 4);
+  const usableSamples = profile.samples.filter(
+    (sample) => sample.filePath.trim().length > 0 && sample.durationSeconds >= 4
+  );
   const usableDurationSeconds = usableSamples.reduce(
     (sum, sample) => sum + sample.durationSeconds,
     0

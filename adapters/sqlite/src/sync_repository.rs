@@ -957,7 +957,6 @@ impl SqliteSyncRepository {
                 transaction.execute("DELETE FROM sync_outbox", [])?;
                 transaction.execute("DELETE FROM sync_device_cursors", [])?;
                 transaction.execute("DELETE FROM sync_speaker_blobs", [])?;
-                transaction.execute("DELETE FROM sync_speaker_file_deletions", [])?;
                 transaction.execute("DELETE FROM sync_state", [])?;
                 Ok(())
             })
@@ -2786,7 +2785,7 @@ impl SyncLocalRepository for SqliteSyncRepository {
         self.db
             .with_rw_transaction(|transaction| {
                 let now_i64 = now_ms.min(i64::MAX as u64) as i64;
-                let live_hashes: BTreeSet<String> = {
+                let mut live_hashes: BTreeSet<String> = {
                     let mut statement = transaction.prepare_cached(
                         "SELECT DISTINCT content_hash
                          FROM speaker_profile_samples
@@ -2796,6 +2795,37 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     rows.collect::<Result<BTreeSet<_>, _>>()
                         .map_err(DatabaseError::QueryError)?
                 };
+                let speaker_kind = entity_kind_json(SyncEntityKind::SpeakerProfile)?;
+                {
+                    let mut statement = transaction.prepare_cached(
+                        "SELECT operation_json
+                         FROM sync_entity_versions
+                         WHERE entity_kind = ?1 AND field_name LIKE 'sample::%'",
+                    )?;
+                    let rows = statement.query_map([&speaker_kind], |row| row.get::<_, String>(0))?;
+                    for row in rows {
+                        let op_json = row.map_err(DatabaseError::QueryError)?;
+                        if let Ok(op) = serde_json::from_str::<SyncOperation>(&op_json)
+                            && let SyncOperationKind::SetField { value, .. } = op.kind
+                            && !value.is_null()
+                            && let Ok(payload) =
+                                serde_json::from_value::<SyncedSpeakerSamplePayload>(value)
+                            && is_valid_sha256_hex(&payload.content_hash)
+                        {
+                            live_hashes.insert(payload.content_hash);
+                        }
+                    }
+                }
+                let has_speaker_conflicts: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM sync_conflicts
+                            WHERE entity_kind = ?1
+                        )",
+                        [&speaker_kind],
+                        |row| row.get(0),
+                    )
+                    .map_err(DatabaseError::QueryError)?;
                 let mut remote_hashes = BTreeSet::new();
                 for hash in known_remote_hashes {
                     if !is_valid_sha256_hex(hash) {
@@ -2805,8 +2835,8 @@ impl SyncLocalRepository for SqliteSyncRepository {
                     transaction.execute(
                         "INSERT OR IGNORE INTO sync_speaker_blobs
                          (content_hash, byte_size, uploaded_at_ms, unreferenced_at_ms)
-                         VALUES (?1, 0, ?2, NULL)",
-                        params![hash, now_i64],
+                         VALUES (?1, 0, NULL, NULL)",
+                        params![hash],
                     )?;
                 }
                 let tracked: Vec<(String, i64, Option<i64>, Option<i64>)> = {
@@ -2823,7 +2853,16 @@ impl SyncLocalRepository for SqliteSyncRepository {
                 let mut unreferenced = Vec::new();
                 for (hash, byte_size, uploaded_at_ms, prev_unreferenced) in tracked {
                     if live_hashes.contains(&hash) {
-                        if prev_unreferenced.is_some() {
+                        if uploaded_at_ms.is_some() && !remote_hashes.contains(hash.as_str()) {
+                            // Blob is still live locally but disappeared remotely (e.g. GC'd by
+                            // another device). Clear uploaded_at_ms so the next pre-sync re-uploads.
+                            transaction.execute(
+                                "UPDATE sync_speaker_blobs
+                                 SET uploaded_at_ms = NULL, unreferenced_at_ms = NULL
+                                 WHERE content_hash = ?1",
+                                [hash],
+                            )?;
+                        } else if prev_unreferenced.is_some() {
                             transaction.execute(
                                 "UPDATE sync_speaker_blobs SET unreferenced_at_ms = NULL WHERE content_hash = ?1",
                                 [hash],
@@ -2845,11 +2884,13 @@ impl SyncLocalRepository for SqliteSyncRepository {
                                 params![effective_ts, hash],
                             )?;
                         }
-                        unreferenced.push(SpeakerSampleBlobRef {
-                            content_hash: hash,
-                            byte_size: byte_size.max(0) as u64,
-                            unreferenced_at_ms: Some(effective_ts.max(0) as u64),
-                        });
+                        if !has_speaker_conflicts {
+                            unreferenced.push(SpeakerSampleBlobRef {
+                                content_hash: hash,
+                                byte_size: byte_size.max(0) as u64,
+                                unreferenced_at_ms: Some(effective_ts.max(0) as u64),
+                            });
+                        }
                     }
                 }
                 Ok(unreferenced)
@@ -4032,6 +4073,19 @@ fn clear_beaten_domain_field(
                 [entity_id],
             )?;
         }
+        (SyncEntityKind::SpeakerProfile, field) => {
+            if is_safe_speaker_id(entity_id)
+                && let Some(sample_id) = parse_speaker_sample_field(field)
+                && is_safe_speaker_id(sample_id)
+            {
+                let _ = apply_speaker_profile_sample_field(
+                    transaction,
+                    entity_id,
+                    sample_id,
+                    &Value::Null,
+                )?;
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -4306,13 +4360,18 @@ fn apply_domain_field(
         }
         SyncEntityKind::SpeakerProfile => {
             if !is_safe_speaker_id(entity_id) {
-                return Err(DatabaseError::Internal(
-                    "Sync speaker profile id is invalid.".to_string(),
-                ));
+                log::warn!(
+                    "[Sync] Skipping remote speaker profile with invalid id '{entity_id}' to avoid cursor deadlock."
+                );
+                return Ok(false);
             }
             if let Some(sample_id) = parse_speaker_sample_field(field) {
-                apply_speaker_profile_sample_field(transaction, entity_id, sample_id, value)?;
-                return Ok(true);
+                return apply_speaker_profile_sample_field(
+                    transaction,
+                    entity_id,
+                    sample_id,
+                    value,
+                );
             }
             apply_simple_record_field(
                 transaction,
@@ -4733,11 +4792,12 @@ fn apply_speaker_profile_sample_field(
     profile_id: &str,
     sample_id: &str,
     value: &Value,
-) -> Result<(), DatabaseError> {
+) -> Result<bool, DatabaseError> {
     if !is_safe_speaker_id(sample_id) {
-        return Err(DatabaseError::Internal(
-            "Sync speaker sample id is invalid.".to_string(),
-        ));
+        log::warn!(
+            "[Sync] Skipping remote speaker sample with invalid id '{profile_id}/{sample_id}' to avoid cursor deadlock."
+        );
+        return Ok(false);
     }
     if value.is_null() {
         let existing_path: Option<String> = transaction
@@ -4747,35 +4807,47 @@ fn apply_speaker_profile_sample_field(
                 |row| row.get(0),
             )
             .optional()?;
-        transaction.execute(
-            "INSERT INTO sync_speaker_file_deletions (profile_id, sample_id, file_path)
-             VALUES (?1, ?2, ?3)",
-            params![profile_id, sample_id, existing_path.unwrap_or_default()],
-        )?;
-        transaction.execute(
-            "DELETE FROM speaker_profile_samples WHERE profile_id = ?1 AND id = ?2",
-            params![profile_id, sample_id],
-        )?;
-        return Ok(());
+        if let Some(prev_path) = existing_path {
+            transaction.execute(
+                "INSERT INTO sync_speaker_file_deletions (profile_id, sample_id, file_path)
+                 VALUES (?1, ?2, ?3)",
+                params![profile_id, sample_id, prev_path],
+            )?;
+            transaction.execute(
+                "DELETE FROM speaker_profile_samples WHERE profile_id = ?1 AND id = ?2",
+                params![profile_id, sample_id],
+            )?;
+        }
+        return Ok(true);
     }
-    let payload: SyncedSpeakerSamplePayload =
-        serde_json::from_value(value.clone()).map_err(|error| {
-            DatabaseError::Internal(format!("Invalid speaker sample payload: {error}"))
-        })?;
+    let payload: SyncedSpeakerSamplePayload = match serde_json::from_value(value.clone()) {
+        Ok(payload) => payload,
+        Err(error) => {
+            log::warn!(
+                "[Sync] Skipping invalid remote speaker sample payload '{profile_id}/{sample_id}' to avoid cursor deadlock: {error}"
+            );
+            return Ok(false);
+        }
+    };
     if !is_valid_sha256_hex(&payload.content_hash) {
-        return Err(DatabaseError::Internal(
-            "Sync speaker sample contentHash is invalid.".to_string(),
-        ));
+        log::warn!(
+            "[Sync] Skipping remote speaker sample '{profile_id}/{sample_id}' with invalid contentHash to avoid cursor deadlock."
+        );
+        return Ok(false);
     }
     if payload.byte_size == 0 || payload.byte_size > MAX_SYNC_SPEAKER_SAMPLE_BYTES as u64 {
-        return Err(DatabaseError::Internal(
-            "Sync speaker sample byteSize is out of range.".to_string(),
-        ));
+        log::warn!(
+            "[Sync] Skipping remote speaker sample '{profile_id}/{sample_id}' with out-of-range byteSize ({}) to avoid cursor deadlock.",
+            payload.byte_size
+        );
+        return Ok(false);
     }
     if !payload.duration_seconds.is_finite() || payload.duration_seconds < 0.0 {
-        return Err(DatabaseError::Internal(
-            "Sync speaker sample durationSeconds is invalid.".to_string(),
-        ));
+        log::warn!(
+            "[Sync] Skipping remote speaker sample '{profile_id}/{sample_id}' with invalid durationSeconds ({}) to avoid cursor deadlock.",
+            payload.duration_seconds
+        );
+        return Ok(false);
     }
     // Ensure parent profile row exists if sample fields arrive before profile metadata.
     transaction.execute(
@@ -4836,7 +4908,7 @@ fn apply_speaker_profile_sample_field(
             unreferenced_at_ms = NULL",
         params![payload.content_hash, byte_size_i64],
     )?;
-    Ok(())
+    Ok(true)
 }
 
 fn apply_simple_record_field(

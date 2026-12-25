@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use log::{debug, info, warn};
@@ -20,9 +20,90 @@ use crate::protocol::{
 };
 
 const SPEAKER_PROFILES_DIR: &str = "speaker-profiles";
+const OVERSIZE_SAMPLE_ERROR_PREFIX: &str = "Speaker sample exceeds sync limit";
+const MAX_SPEAKER_SAMPLE_DOWNLOADS_PER_CYCLE: usize = 32;
+const MAX_SPEAKER_SAMPLE_DOWNLOAD_BYTES_PER_CYCLE: u64 = 64 * 1024 * 1024;
+const STALE_TEMP_FILE_AGE: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) type SpeakerDigestCache =
     HashMap<(String, String, String), (SpeakerSampleFileMeta, String)>;
+
+fn normalize_path_for_prefix_check(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn has_case_collision(parent: &Path, expected_name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return false;
+    };
+    let expected_lower = expected_name.to_ascii_lowercase();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name != expected_name && name.to_ascii_lowercase() == expected_lower {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn has_case_collision(_parent: &Path, _expected_name: &str) -> bool {
+    false
+}
+
+fn sweep_stale_temp_files(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with('.') || !name_str.ends_with(".tmp") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if now
+            .duration_since(modified)
+            .is_ok_and(|age| age >= STALE_TEMP_FILE_AGE)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) {
+    if let Ok(file) = std::fs::File::open(dir) {
+        let _ = file.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) {}
 
 pub struct LocalFsSpeakerSampleStore {
     root: PathBuf,
@@ -41,6 +122,11 @@ impl LocalFsSpeakerSampleStore {
                 "Invalid speaker profile id for sample store: {profile_id}"
             )));
         }
+        if has_case_collision(&self.root, profile_id) {
+            return Err(SyncError::LocalRepository(format!(
+                "Case-colliding speaker profile id detected: {profile_id}"
+            )));
+        }
         Ok(self.root.join(profile_id))
     }
 
@@ -56,19 +142,27 @@ impl LocalFsSpeakerSampleStore {
                 "Invalid speaker sample id for sample store: {sample_id}"
             )));
         }
+        let default_name = format!("{sample_id}.wav");
+        if has_case_collision(&profile_dir, &default_name) {
+            return Err(SyncError::LocalRepository(format!(
+                "Case-colliding speaker sample id detected: {profile_id}/{sample_id}"
+            )));
+        }
         let trimmed = file_path.trim();
         if !trimmed.is_empty() {
             let candidate = Path::new(trimmed);
-            if candidate.is_absolute()
-                && !candidate
+            let normalized_candidate = normalize_path_for_prefix_check(candidate);
+            let normalized_profile_dir = normalize_path_for_prefix_check(&profile_dir);
+            if normalized_candidate.is_absolute()
+                && !normalized_candidate
                     .components()
                     .any(|component| matches!(component, Component::ParentDir))
-                && candidate.starts_with(&profile_dir)
+                && normalized_candidate.starts_with(&normalized_profile_dir)
             {
                 return Ok(candidate.to_path_buf());
             }
         }
-        Ok(profile_dir.join(format!("{sample_id}.wav")))
+        Ok(profile_dir.join(default_name))
     }
 }
 
@@ -124,7 +218,7 @@ impl SyncSpeakerSampleStorePort for LocalFsSpeakerSampleStore {
         };
         if metadata.len() > MAX_SYNC_SPEAKER_SAMPLE_BYTES as u64 {
             return Err(SyncError::LocalRepository(format!(
-                "Speaker sample exceeds sync limit ({} > {MAX_SYNC_SPEAKER_SAMPLE_BYTES} bytes).",
+                "{OVERSIZE_SAMPLE_ERROR_PREFIX} ({} > {MAX_SYNC_SPEAKER_SAMPLE_BYTES} bytes).",
                 metadata.len()
             )));
         }
@@ -145,7 +239,7 @@ impl SyncSpeakerSampleStorePort for LocalFsSpeakerSampleStore {
     ) -> Result<String, SyncError> {
         if bytes.len() > MAX_SYNC_SPEAKER_SAMPLE_BYTES {
             return Err(SyncError::LocalRepository(format!(
-                "Speaker sample exceeds sync limit ({} > {MAX_SYNC_SPEAKER_SAMPLE_BYTES} bytes).",
+                "{OVERSIZE_SAMPLE_ERROR_PREFIX} ({} > {MAX_SYNC_SPEAKER_SAMPLE_BYTES} bytes).",
                 bytes.len()
             )));
         }
@@ -161,7 +255,14 @@ impl SyncSpeakerSampleStorePort for LocalFsSpeakerSampleStore {
                 profile_dir.display()
             ))
         })?;
-        let final_path = profile_dir.join(format!("{sample_id}.wav"));
+        sweep_stale_temp_files(&profile_dir);
+        let final_name = format!("{sample_id}.wav");
+        if has_case_collision(&profile_dir, &final_name) {
+            return Err(SyncError::LocalRepository(format!(
+                "Case-colliding speaker sample id detected: {profile_id}/{sample_id}"
+            )));
+        }
+        let final_path = profile_dir.join(final_name);
         let temp_path = profile_dir.join(format!(".{sample_id}.{}.tmp", uuid::Uuid::new_v4()));
         let write_result = (|| -> std::io::Result<()> {
             let mut file = std::fs::File::create(&temp_path)?;
@@ -169,6 +270,7 @@ impl SyncSpeakerSampleStorePort for LocalFsSpeakerSampleStore {
             file.sync_all()?;
             drop(file);
             std::fs::rename(&temp_path, &final_path)?;
+            sync_dir(&profile_dir);
             Ok(())
         })();
         if let Err(error) = write_result {
@@ -250,12 +352,8 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             return summary;
         }
     };
-    let live_hashes: HashSet<String> = samples
-        .iter()
-        .filter(|sample| is_valid_sha256_hex(&sample.content_hash))
-        .map(|sample| sample.content_hash.clone())
-        .collect();
     let mut verified_hashes = HashSet::new();
+    let mut active_cache_keys = HashSet::new();
 
     for sample in samples {
         if !is_safe_speaker_id(&sample.profile_id) || !is_safe_speaker_id(&sample.sample_id) {
@@ -265,6 +363,12 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             );
             continue;
         }
+        let cache_key = (
+            sample.profile_id.clone(),
+            sample.sample_id.clone(),
+            sample.file_path.clone(),
+        );
+        active_cache_keys.insert(cache_key.clone());
         let file_meta = sample_store.sample_file_metadata(
             &sample.profile_id,
             &sample.sample_id,
@@ -289,11 +393,6 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
                 && !sample.content_hash.is_empty()
                 && sample.byte_size == meta.byte_size
             {
-                let cache_key = (
-                    sample.profile_id.clone(),
-                    sample.sample_id.clone(),
-                    sample.file_path.clone(),
-                );
                 let cached_matches = digest_cache
                     .lock()
                     .ok()
@@ -329,7 +428,7 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
                     "[Sync] Failed to read local speaker sample {}/{}: {message}",
                     sample.profile_id, sample.sample_id
                 );
-                if message.contains("exceeds sync limit") {
+                if message.starts_with(OVERSIZE_SAMPLE_ERROR_PREFIX) {
                     summary.skipped_oversize += 1;
                 } else {
                     summary.had_errors = true;
@@ -359,31 +458,21 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             && meta.byte_size == byte_size
             && let Ok(mut cache) = digest_cache.lock()
         {
-            cache.insert(
-                (
-                    sample.profile_id.clone(),
-                    sample.sample_id.clone(),
-                    sample.file_path.clone(),
-                ),
-                (meta, content_hash.clone()),
-            );
+            cache.insert(cache_key, (meta, content_hash.clone()));
         }
         let already_uploaded = repository
             .is_speaker_blob_uploaded(&content_hash)
             .unwrap_or(false);
         let hash_matches = sample.content_hash == content_hash && sample.byte_size == byte_size;
 
-        if already_uploaded && hash_matches {
+        if already_uploaded && hash_matches && verified_hashes.contains(&content_hash) {
             continue;
         }
 
-        // If this is a newly referenced hash (not already attached to any live sample and
-        // not yet verified in this cycle), confirm the blob still exists remotely even when
-        // our local table says `uploaded_at_ms IS NOT NULL` (another device may have GC'd it).
-        let needs_remote_check = !already_uploaded
-            || (!hash_matches
-                && !live_hashes.contains(&content_hash)
-                && !verified_hashes.contains(&content_hash));
+        // Whenever this hash has not yet been verified in the current cycle (or is not yet
+        // marked uploaded), confirm the blob still exists remotely even if our local table says
+        // `uploaded_at_ms IS NOT NULL` (another device may have GC'd it).
+        let needs_remote_check = !already_uploaded || !verified_hashes.contains(&content_hash);
 
         if needs_remote_check {
             let key = match speaker_sample_blob_object_key(vault_id, &content_hash) {
@@ -457,6 +546,10 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             verified_hashes.insert(content_hash.clone());
         }
 
+        if hash_matches {
+            continue;
+        }
+
         match repository.update_speaker_sample_sync_meta(SpeakerSampleSyncMetaUpdate {
             profile_id: &sample.profile_id,
             sample_id: &sample.sample_id,
@@ -483,6 +576,9 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
                 summary.had_errors = true;
             }
         }
+    }
+    if let Ok(mut cache) = digest_cache.lock() {
+        cache.retain(|key, _| active_cache_keys.contains(key));
     }
     summary
 }
@@ -549,6 +645,9 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
             return summary;
         }
     };
+    let mut downloaded_count: usize = 0;
+    let mut downloaded_bytes: u64 = 0;
+    let mut budget_deferred = false;
     for sample in samples {
         if !is_safe_speaker_id(&sample.profile_id)
             || !is_safe_speaker_id(&sample.sample_id)
@@ -559,6 +658,17 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
         if sample_store.sample_file_exists(&sample.profile_id, &sample.sample_id, &sample.file_path)
         {
             continue;
+        }
+        if downloaded_count >= MAX_SPEAKER_SAMPLE_DOWNLOADS_PER_CYCLE
+            || (downloaded_count > 0
+                && downloaded_bytes.saturating_add(sample.byte_size)
+                    > MAX_SPEAKER_SAMPLE_DOWNLOAD_BYTES_PER_CYCLE)
+        {
+            debug!(
+                "[Sync] Deferring remaining speaker sample downloads until next sync (budget reached: {downloaded_count} files, {downloaded_bytes} bytes)."
+            );
+            budget_deferred = true;
+            break;
         }
         let key = match speaker_sample_blob_object_key(vault_id, &sample.content_hash) {
             Ok(key) => key,
@@ -683,7 +793,7 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
                     "[Sync] Local speaker sample {}/{} changed during download write; rolling back new file.",
                     sample.profile_id, sample.sample_id
                 );
-                if sample.file_path.is_empty() {
+                if sample.file_path.is_empty() || written_path != sample.file_path {
                     let _ = sample_store.delete_sample_file(
                         &sample.profile_id,
                         &sample.sample_id,
@@ -697,16 +807,23 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
                     "[Sync] Failed to update local file_path for speaker sample {}/{}: {error}",
                     sample.profile_id, sample.sample_id
                 );
+                let _ = sample_store.delete_sample_file(
+                    &sample.profile_id,
+                    &sample.sample_id,
+                    &written_path,
+                );
                 summary.had_errors = true;
                 continue;
             }
         }
         let _ = repository.mark_speaker_blob_uploaded(&sample.content_hash, actual_size, now_ms);
+        downloaded_count += 1;
+        downloaded_bytes = downloaded_bytes.saturating_add(actual_size);
         summary.downloaded_blobs += 1;
     }
 
     // 3. Reference-safe delayed GC (30-day grace period).
-    if allow_gc && !summary.had_errors {
+    if allow_gc && !summary.had_errors && !budget_deferred {
         run_speaker_blob_gc(repository, remote, vault_id, now_ms, &mut summary).await;
     }
 
@@ -728,6 +845,7 @@ async fn run_speaker_blob_gc(
         }
     };
     let mut known_remote_hashes = Vec::new();
+    let mut remote_etags: HashMap<String, Option<String>> = HashMap::new();
     let mut continuation = None;
     loop {
         let page = match remote.list(&prefix, continuation.as_deref()).await {
@@ -739,6 +857,7 @@ async fn run_speaker_blob_gc(
         };
         for meta in page.objects {
             if let Ok(Some(hash)) = parse_speaker_sample_blob_key(&meta.key, vault_id) {
+                remote_etags.insert(hash.clone(), meta.etag);
                 known_remote_hashes.push(hash);
             }
         }
@@ -766,7 +885,10 @@ async fn run_speaker_blob_gc(
         let Ok(key) = speaker_sample_blob_object_key(vault_id, &blob.content_hash) else {
             continue;
         };
-        match remote.delete(&key, None).await {
+        let expected_etag = remote_etags
+            .get(&blob.content_hash)
+            .and_then(|etag| etag.as_deref());
+        match remote.delete(&key, expected_etag).await {
             Ok(SyncDeleteResult::Deleted) | Ok(SyncDeleteResult::NotFound) => {
                 let _ = repository.remove_speaker_blob_ref(&blob.content_hash);
                 summary.deleted_remote_blobs += 1;
@@ -787,6 +909,64 @@ async fn run_speaker_blob_gc(
                     blob.content_hash
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_target_path_guards_traversal_and_normalizes_windows_verbatim_prefix() {
+        let base = if cfg!(windows) {
+            PathBuf::from(r"\\?\C:\sona-data")
+        } else {
+            PathBuf::from("/tmp/sona-data")
+        };
+        let store = LocalFsSpeakerSampleStore::new(&base);
+
+        // Traversal and sibling prefix fall back to safe default {sample_id}.wav
+        let traversal = store
+            .resolve_target_path(
+                "prof-1",
+                "samp-1",
+                if cfg!(windows) {
+                    r"C:\sona-data\speaker-profiles\prof-1\..\other\evil.wav"
+                } else {
+                    "/tmp/sona-data/speaker-profiles/prof-1/../other/evil.wav"
+                },
+            )
+            .unwrap();
+        assert!(traversal.ends_with("samp-1.wav"));
+
+        let sibling = store
+            .resolve_target_path(
+                "prof-1",
+                "samp-1",
+                if cfg!(windows) {
+                    r"C:\sona-data\speaker-profiles\prof-10\evil.wav"
+                } else {
+                    "/tmp/sona-data/speaker-profiles/prof-10/evil.wav"
+                },
+            )
+            .unwrap();
+        assert!(sibling.ends_with("samp-1.wav"));
+
+        // Matching non-verbatim Windows path should be accepted against verbatim store root.
+        #[cfg(windows)]
+        {
+            let accepted = store
+                .resolve_target_path(
+                    "prof-1",
+                    "samp-1",
+                    r"C:\sona-data\speaker-profiles\prof-1\custom.wav",
+                )
+                .unwrap();
+            assert_eq!(
+                accepted,
+                PathBuf::from(r"C:\sona-data\speaker-profiles\prof-1\custom.wav")
+            );
         }
     }
 }

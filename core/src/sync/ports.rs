@@ -431,7 +431,7 @@ pub trait SyncLocalRepository: Send + Sync {
         _expected_file_path: &str,
         _expected_content_hash: &str,
     ) -> Result<bool, SyncError> {
-        Ok(true)
+        Ok(false)
     }
 
     fn list_pending_speaker_file_deletions(
