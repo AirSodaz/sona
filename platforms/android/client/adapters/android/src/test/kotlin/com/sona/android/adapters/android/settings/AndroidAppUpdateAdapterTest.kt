@@ -1,6 +1,7 @@
 package com.sona.android.adapters.android.settings
 
 import com.sona.android.application.settings.AppApkAsset
+import com.sona.android.application.settings.AppReleaseInfo
 import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.AppUpdateDownloadProgress
 import com.sona.android.application.settings.AppUpdateDownloadStage
@@ -440,6 +441,179 @@ class AndroidAppUpdateAdapterTest {
 
         assertEquals(goodBytes.toList(), File(downloadedPath).readBytes().toList())
         assertEquals(listOf("bytes=5-", null), rangeHeaders)
+    }
+
+    @Test
+    fun `downloadApk with release writes staged metadata, supports offline readStagedUpdate, apply error, and cleanup`() = runTest {
+        val updatesDir = temporaryFolder.newFolder("updates")
+        val payload = "sona-staged-apk-payload".toByteArray()
+        val sha = sha256Hex(payload)
+        val asset = AppApkAsset(
+            abi = "arm64-v8a",
+            url = "https://github.com/AirSodaz/sona/releases/download/v1.2.4/app.apk",
+            sha256 = sha,
+            sizeBytes = payload.size.toLong(),
+        )
+        val release = AppReleaseInfo(
+            versionName = "1.2.4",
+            versionCode = 42,
+            channel = AppUpdateChannel.STABLE,
+            releasePageUrl = "https://github.com/AirSodaz/sona/releases/latest",
+            pubDate = "2026-12-25T10:00:00Z",
+            notes = "### Features\n- Offline staged recovery",
+            signing = "release",
+            assets = mapOf("arm64-v8a" to asset),
+        )
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = updatesDir,
+            connectionFactory = { url ->
+                FakeConnection(
+                    url = url,
+                    response = payload,
+                    contentLengthHeader = payload.size.toString(),
+                )
+            },
+            ioDispatcher = dispatcher,
+        )
+
+        val apkPath = adapter.downloadApk(
+            release = release,
+            asset = asset,
+            mirror = MirrorPreferences(githubMirror = GitHubMirrorStrategy.DIRECT),
+            onProgress = {},
+        )
+
+        val metaFile = File(updatesDir, AndroidAppUpdateAdapter.STAGED_METADATA_FILE)
+        assertTrue(metaFile.isFile)
+
+        adapter.cleanupStaleUpdates(currentVersionCode = 41)
+        assertTrue(metaFile.isFile)
+        assertTrue(File(apkPath).isFile)
+
+        adapter.recordApplyError(42, "Package conflict")
+        val staged = adapter.readStagedUpdate(
+            currentVersionCode = 41,
+            expectedChannel = AppUpdateChannel.STABLE,
+            supportedAbis = listOf("arm64-v8a"),
+        )
+        assertNotNull(staged)
+        assertEquals("1.2.4", staged?.release?.versionName)
+        assertEquals("Package conflict", staged?.lastApplyError)
+        assertEquals(apkPath, staged?.apkPath)
+
+        // Cross-channel staged update is rejected and cleaned up.
+        assertNull(
+            adapter.readStagedUpdate(
+                currentVersionCode = 41,
+                expectedChannel = AppUpdateChannel.NIGHTLY,
+                supportedAbis = listOf("arm64-v8a"),
+            ),
+        )
+        assertFalse(metaFile.exists())
+        assertFalse(File(apkPath).exists())
+    }
+
+    @Test
+    fun `downloading newer release prunes superseded apk and ensureStagedMetadata backfills cache hit`() = runTest {
+        val updatesDir = temporaryFolder.newFolder("updates")
+        val oldApk = File(updatesDir, "sona-update-41-arm64-v8a.apk").apply { writeBytes("old".toByteArray()) }
+        val payload = "sona-v42-apk-bytes".toByteArray()
+        val sha = sha256Hex(payload)
+        val asset = AppApkAsset(
+            abi = "arm64-v8a",
+            url = "https://github.com/AirSodaz/sona/releases/download/v1.2.4/app.apk",
+            sha256 = sha,
+            sizeBytes = payload.size.toLong(),
+        )
+        val release = AppReleaseInfo(
+            versionName = "1.2.4",
+            versionCode = 42,
+            channel = AppUpdateChannel.STABLE,
+            releasePageUrl = "https://github.com/AirSodaz/sona/releases/latest",
+            assets = mapOf("arm64-v8a" to asset),
+        )
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = updatesDir,
+            connectionFactory = { url ->
+                FakeConnection(
+                    url = url,
+                    response = payload,
+                    contentLengthHeader = payload.size.toString(),
+                )
+            },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        val apkPath = adapter.downloadApk(
+            release = release,
+            asset = asset,
+            mirror = MirrorPreferences(githubMirror = GitHubMirrorStrategy.DIRECT),
+            onProgress = {},
+        )
+        assertFalse(oldApk.exists())
+        assertTrue(File(apkPath).isFile)
+
+        // Delete metadata.json to simulate pre-metadata cached APK, then backfill via ensureStagedMetadata.
+        val metaFile = File(updatesDir, AndroidAppUpdateAdapter.STAGED_METADATA_FILE)
+        assertTrue(metaFile.delete())
+        assertNull(
+            adapter.readStagedUpdate(
+                currentVersionCode = 41,
+                expectedChannel = AppUpdateChannel.STABLE,
+                supportedAbis = listOf("arm64-v8a"),
+            ),
+        )
+
+        adapter.ensureStagedMetadata(release, asset, apkPath)
+        val hydrated = adapter.readStagedUpdate(
+            currentVersionCode = 41,
+            expectedChannel = AppUpdateChannel.STABLE,
+            supportedAbis = listOf("arm64-v8a"),
+        )
+        assertNotNull(hydrated)
+        assertEquals(42, hydrated?.release?.versionCode)
+
+        adapter.cleanupStaleUpdates(currentVersionCode = 42)
+        assertFalse(metaFile.exists())
+        assertFalse(File(apkPath).exists())
+    }
+
+    @Test
+    fun `apk download aborts with verification failure when stream exceeds expected sizeBytes`() = runTest {
+        val updatesDir = temporaryFolder.newFolder("updates")
+        val oversizedPayload = ByteArray(128) { 0x5A }
+        val asset = AppApkAsset(
+            abi = "arm64-v8a",
+            url = "https://github.com/AirSodaz/sona/releases/download/v1.2.4/app.apk",
+            sha256 = "a".repeat(64),
+            sizeBytes = 32L,
+        )
+        val adapter = AndroidAppUpdateAdapter(
+            updatesDir = updatesDir,
+            connectionFactory = { url ->
+                FakeConnection(
+                    url = url,
+                    response = oversizedPayload,
+                    contentLengthHeader = "32",
+                )
+            },
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+
+        val error = try {
+            adapter.downloadApk(
+                asset = asset,
+                versionCode = 42,
+                mirror = MirrorPreferences(githubMirror = GitHubMirrorStrategy.DIRECT),
+                onProgress = {},
+            )
+            null
+        } catch (ex: AppUpdateException) {
+            ex
+        }
+        assertNotNull(error)
+        assertEquals(AppUpdateErrorCategory.VERIFICATION_FAILED, error?.category)
     }
 
     private class FakeConnection(

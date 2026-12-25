@@ -193,6 +193,7 @@ private class FakeGeneralSettingsForRecognition(
     override val settings: Flow<GeneralSettings> = mutable
     override suspend fun load(): GeneralSettings = mutable.value
     override suspend fun setAutoCheckUpdates(enabled: Boolean) = Unit
+    override suspend fun setAutoDownloadUpdates(enabled: Boolean) = Unit
     override suspend fun setIgnoredUpdateVersionCode(versionCode: Int?) = Unit
     override suspend fun setGitHubMirror(strategy: GitHubMirrorStrategy) = Unit
     override suspend fun setGitHubCustomMirrorUrl(url: String?) = Unit

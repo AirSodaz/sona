@@ -11,4 +11,5 @@
     <exclude domain="file" path="sona-analytics.db" />
     <exclude domain="file" path="sona-analytics.db-wal" />
     <exclude domain="file" path="sona-analytics.db-shm" />
+    <exclude domain="sharedpref" path="sona_app_updater.xml" />
 </full-backup-content>

@@ -286,8 +286,8 @@ jobs:
 
       - name: Build Android update manifest
         run: |
-          if [ -s changelog.md ]; then
-            NOTES_ARGS=(--notes-file changelog.md)
+          if [ -s updater_notes.md ]; then
+            NOTES_ARGS=(--notes-file updater_notes.md)
           else
             NOTES_ARGS=(--notes "Nightly build ${{ needs.prepare.outputs.version }}")
           fi

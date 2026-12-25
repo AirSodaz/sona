@@ -14,6 +14,7 @@ import com.sona.android.adapters.android.recovery.AndroidTranscriptEditRecoveryA
 import com.sona.android.adapters.android.recovery.RecoveryCoordinator
 import com.sona.android.adapters.android.settings.AndroidApkInstaller
 import com.sona.android.adapters.android.settings.AndroidAppUpdateAdapter
+import com.sona.android.adapters.android.settings.AndroidAppUpdateMetadataStore
 import com.sona.android.adapters.android.settings.AndroidFileLogger
 import com.sona.android.adapters.android.settings.AndroidLegacyDataStoreSettingsSource
 import com.sona.android.adapters.android.settings.AndroidLocalAsrDeviceCapabilities
@@ -60,11 +61,16 @@ import com.sona.android.adapters.uniffi.sync.UniffiAppCredentialBridgeRegistrar
 import com.sona.android.adapters.uniffi.sync.UniffiSyncAdapter
 import com.sona.android.adapters.uniffi.sync.UniffiSyncSecretStoreRegistrar
 import com.sona.android.adapters.uniffi.vocabulary.UniffiVocabularyConfigAdapter
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import com.sona.android.app.BuildConfig
 import com.sona.android.app.feature.recording.AndroidRecordingServiceCommandLauncher
 import com.sona.android.app.feature.recording.RecordingForegroundGateway
+import com.sona.android.app.feature.settings.AndroidAppUpdateServiceController
+import com.sona.android.app.feature.settings.AppUpdateCoordinator
 import com.sona.android.app.feature.settings.localmodels.AndroidModelDownloadServiceController
 import com.sona.android.app.feature.settings.localmodels.ModelDownloadCoordinator
+import com.sona.android.app.notification.AndroidAppUpdateNotificationManager
 import com.sona.android.app.notification.AndroidModelDownloadNotificationManager
 import com.sona.android.application.bootstrap.LoadSonaBootstrap
 import com.sona.android.application.data.LibraryFileTransferPort
@@ -85,6 +91,7 @@ import com.sona.android.application.recording.BatchCredentialResolverPort
 import com.sona.android.application.recording.BatchCredentialSettingsPort
 import com.sona.android.application.recording.LiveRecordingController
 import com.sona.android.application.recording.LiveRecordingCoordinator
+import com.sona.android.application.recording.LiveRecordingState
 import com.sona.android.application.recording.OnlineAsrCatalogPort
 import com.sona.android.application.recording.OnlineAsrConfigPort
 import com.sona.android.application.recording.OnlineAsrConnectionTestPort
@@ -93,9 +100,12 @@ import com.sona.android.application.recording.ScheduleAudioImport
 import com.sona.android.application.recording.ScheduleAudioRetranscription
 import com.sona.android.application.recovery.TranscriptEditRecoveryPort
 import com.sona.android.application.settings.ApkInstallerPort
+import com.sona.android.application.settings.AppBuildInfo
 import com.sona.android.application.settings.AppLogLevel
 import com.sona.android.application.settings.AppLogPort
+import com.sona.android.application.settings.AppUpdateChannel
 import com.sona.android.application.settings.AppUpdateDownloadPort
+import com.sona.android.application.settings.AppUpdateStateStorePort
 import com.sona.android.application.settings.AppearanceSettingsPort
 import com.sona.android.application.settings.CheckForAppUpdate
 import com.sona.android.application.settings.DiagnosticsPort
@@ -172,6 +182,7 @@ class SonaAppContainer(context: Context) {
         }
     }
     private val appUpdates = AndroidAppUpdateAdapter(appContext)
+    private val appUpdateMetadataStore: AppUpdateStateStorePort = AndroidAppUpdateMetadataStore(appContext)
     private val apkInstallerAdapter = AndroidApkInstaller(appContext)
     private val networkStatusAdapter = AndroidNetworkStatus(appContext)
     private val localAsrDeviceCapabilities = AndroidLocalAsrDeviceCapabilities.create(appContext)
@@ -271,6 +282,19 @@ class SonaAppContainer(context: Context) {
     val appearanceSettings: AppearanceSettingsPort = appearanceSettingsRepository
     val generalSettings: GeneralSettingsPort = generalSettingsRepository
     val appLogs: AppLogPort = fileLogger
+    val appBuildInfo = AppBuildInfo(
+        appName = BuildConfig.APP_NAME,
+        versionName = BuildConfig.VERSION_NAME,
+        versionCode = BuildConfig.VERSION_CODE,
+        channel = AppUpdateChannel.fromWireValue(BuildConfig.UPDATE_CHANNEL),
+        semver = BuildConfig.BUILD_SEMVER,
+        commitSha = BuildConfig.COMMIT_SHA,
+        isDirty = BuildConfig.IS_DIRTY,
+        buildNumber = BuildConfig.BUILD_NUMBER.ifEmpty { null },
+        buildTimestamp = BuildConfig.BUILD_TIMESTAMP,
+        displayVersion = BuildConfig.DISPLAY_VERSION,
+        isUpdateSupported = BuildConfig.IS_UPDATE_SUPPORTED,
+    )
     val checkForAppUpdate = CheckForAppUpdate(appUpdates)
     val appUpdateDownloader: AppUpdateDownloadPort = appUpdates
     val apkInstaller: ApkInstallerPort = apkInstallerAdapter
@@ -388,6 +412,29 @@ class SonaAppContainer(context: Context) {
     internal val recordingGateway = RecordingForegroundGateway(
         launcher = AndroidRecordingServiceCommandLauncher(appContext),
         scope = processScope,
+    )
+    val appUpdateCoordinator: AppUpdateCoordinator = AppUpdateCoordinator(
+        build = appBuildInfo,
+        scope = processScope,
+        checkForAppUpdate = checkForAppUpdate,
+        updateDownloader = appUpdateDownloader,
+        apkInstaller = apkInstaller,
+        generalSettings = generalSettingsRepository,
+        networkStatus = networkStatusAdapter,
+        notificationPort = AndroidAppUpdateNotificationManager(
+            context = appContext,
+        ),
+        stateStore = appUpdateMetadataStore,
+        serviceController = AndroidAppUpdateServiceController(appContext),
+        isAppInForeground = {
+            ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        },
+        isRecordingActive = {
+            val state = recordingGateway.state.value
+            state is LiveRecordingState.Preparing ||
+                state is LiveRecordingState.Recording ||
+                state is LiveRecordingState.Stopping
+        },
     )
 
     fun createLiveRecording(scope: CoroutineScope): LiveRecordingController =

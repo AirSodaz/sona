@@ -41,6 +41,7 @@ class AndroidGeneralSettingsRepositoryTest {
             assertEquals(GeneralSettings(), repo.load())
 
             repo.setAutoCheckUpdates(false)
+            repo.setAutoDownloadUpdates(false)
             repo.setMeteredDownloadPolicy(MeteredDownloadPolicy.BLOCK)
             repo.setIgnoredUpdateVersionCode(42)
             repo.setGitHubMirror(GitHubMirrorStrategy.CUSTOM)
@@ -52,6 +53,7 @@ class AndroidGeneralSettingsRepositoryTest {
             assertEquals(
                 GeneralSettings(
                     autoCheckUpdates = false,
+                    autoDownloadUpdates = false,
                     ignoredUpdateVersionCode = 42,
                     githubMirror = GitHubMirrorStrategy.CUSTOM,
                     githubCustomMirrorUrl = "https://gh.example.com",

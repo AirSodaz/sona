@@ -56,6 +56,11 @@
             android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
         <service
+            android:name=".feature.settings.AppUpdateDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+        <service
             android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
             android:enabled="false"
             android:exported="false">

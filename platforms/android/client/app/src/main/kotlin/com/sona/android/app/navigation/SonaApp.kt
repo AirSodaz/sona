@@ -10,9 +10,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -26,10 +28,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.ui.res.stringResource
+import com.sona.android.app.R
+import com.sona.android.app.feature.settings.ReleaseNotesSheetState
+import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.application.settings.AppBuildInfo
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -79,12 +91,18 @@ import com.sona.android.app.feature.library.LibraryDetailScreen
 import com.sona.android.app.feature.library.LibraryScreen
 import com.sona.android.app.feature.library.RetranscriptionSheet
 import com.sona.android.app.feature.library.SpeakerReviewSheet
+import com.sona.android.app.feature.library.StartupUpdateBannerStage
+import com.sona.android.app.feature.library.StartupUpdateBannerState
 import com.sona.android.app.feature.recording.RecordScreen
 import com.sona.android.app.feature.recording.RecordingCompletedToast
 import com.sona.android.app.feature.settings.AboutUpdateStatus
 import com.sona.android.app.feature.settings.AppearanceSettingsUiState
+import com.sona.android.app.feature.settings.InstallTriggerResult
+import com.sona.android.app.feature.settings.ReleaseNotesSheet
 import com.sona.android.app.feature.settings.SettingsScreen
 import com.sona.android.app.feature.settings.SettingsSection
+import com.sona.android.app.feature.settings.formatByteSize
+import com.sona.android.application.settings.ReleaseNotesParser
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.theme.SonaTheme
 import com.sona.android.application.recording.AsrModelSelection
@@ -114,6 +132,10 @@ internal fun SonaApp(
     onPendingOpenHistoryIdConsumed: () -> Unit = {},
     pendingOpenRecordingSheet: Boolean = false,
     onPendingOpenRecordingSheetConsumed: () -> Unit = {},
+    pendingOpenAppUpdate: Boolean = false,
+    onPendingOpenAppUpdateConsumed: () -> Unit = {},
+    pendingInstallAppUpdate: Boolean = false,
+    onPendingInstallAppUpdateConsumed: () -> Unit = {},
 ) {
     val recordingChrome by viewModels.recordingChromeFlow.collectAsStateWithLifecycle(
         initialValue = RecordingChromeState(),
@@ -401,6 +423,33 @@ internal fun SonaApp(
                 if (pendingOpenRecordingSheet) {
                     recordingSheetExpanded = true
                     onPendingOpenRecordingSheetConsumed()
+                }
+            }
+
+            LaunchedEffect(pendingOpenAppUpdate) {
+                if (pendingOpenAppUpdate) {
+                    onPendingOpenAppUpdateConsumed()
+                    if (isLibraryDetail && isLibraryEditorDirty) {
+                        pendingDetailDestination = settingsRoute(SettingsSection.ABOUT)
+                        detailExitRequestToken += 1
+                    } else {
+                        navigateToSettingsSection(SettingsSection.ABOUT, false)
+                    }
+                }
+            }
+
+            LaunchedEffect(pendingInstallAppUpdate) {
+                if (pendingInstallAppUpdate) {
+                    onPendingInstallAppUpdateConsumed()
+                    val result = viewModels.aboutSettingsViewModel.installDownloadedApkFromNotification()
+                    if (result == InstallTriggerResult.FAILED || result == InstallTriggerResult.NOT_READY) {
+                        if (isLibraryDetail && isLibraryEditorDirty) {
+                            pendingDetailDestination = settingsRoute(SettingsSection.ABOUT)
+                            detailExitRequestToken += 1
+                        } else {
+                            navigateToSettingsSection(SettingsSection.ABOUT, false)
+                        }
+                    }
                 }
             }
 
@@ -1150,7 +1199,200 @@ internal fun SonaApp(
                         onMinimize = { recordingSheetExpanded = false },
                     )
                 }
+
+                AppUpdateRootSheetHost(
+                    viewModels = viewModels,
+                    onNavigateToAbout = {
+                        navigateToSettingsSection(SettingsSection.ABOUT, false)
+                    },
+                )
             }
+        }
+    }
+}
+
+private data class AppUpdateRootOverlaySlice(
+    val build: AppBuildInfo,
+    val releaseNotesSheet: ReleaseNotesSheetState?,
+    val showCellularConfirmDialog: Boolean,
+    val showInstallPermissionDialog: Boolean,
+    val cellularAssetSizeBytes: Long?,
+    val sheetPrimaryStatus: AboutUpdateStatus,
+    val isError: Boolean,
+)
+
+private data class LibraryUpdateBannerSlice(
+    val banner: StartupUpdateBannerState?,
+    val hasSanitizedReleaseNotes: Boolean,
+)
+
+@Composable
+private fun AppUpdateRootSheetHost(
+    viewModels: SonaAppViewModels,
+    onNavigateToAbout: () -> Unit,
+) {
+    val aboutVm = viewModels.aboutSettingsViewModel
+    val initialSlice = remember(aboutVm) {
+        val current = aboutVm.state.value
+        AppUpdateRootOverlaySlice(
+            build = current.build,
+            releaseNotesSheet = current.releaseNotesSheet,
+            showCellularConfirmDialog = current.showCellularConfirmDialog,
+            showInstallPermissionDialog = current.showInstallPermissionDialog,
+            cellularAssetSizeBytes = (current.updateStatus as? AboutUpdateStatus.UpdateAvailable)
+                ?.matchingAsset?.sizeBytes,
+            sheetPrimaryStatus = when (val status = current.updateStatus) {
+                is AboutUpdateStatus.Downloading -> AboutUpdateStatus.Idle
+                else -> status
+            },
+            isError = current.updateStatus is AboutUpdateStatus.Error,
+        )
+    }
+    val overlayFlow = remember(aboutVm) {
+        aboutVm.state
+            .map { current ->
+                AppUpdateRootOverlaySlice(
+                    build = current.build,
+                    releaseNotesSheet = current.releaseNotesSheet,
+                    showCellularConfirmDialog = current.showCellularConfirmDialog,
+                    showInstallPermissionDialog = current.showInstallPermissionDialog,
+                    cellularAssetSizeBytes = (current.updateStatus as? AboutUpdateStatus.UpdateAvailable)
+                        ?.matchingAsset?.sizeBytes,
+                    sheetPrimaryStatus = when (val status = current.updateStatus) {
+                        is AboutUpdateStatus.Downloading -> AboutUpdateStatus.Idle
+                        else -> status
+                    },
+                    isError = current.updateStatus is AboutUpdateStatus.Error,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val overlay by overlayFlow.collectAsStateWithLifecycle(initialValue = initialSlice)
+    var navigateOnDownloadError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(overlay.isError, navigateOnDownloadError) {
+        if (navigateOnDownloadError && overlay.isError) {
+            navigateOnDownloadError = false
+            onNavigateToAbout()
+        }
+    }
+
+    overlay.releaseNotesSheet?.let { sheetState ->
+        ReleaseNotesSheet(
+            sheetState = sheetState,
+            build = overlay.build,
+            updateStatus = overlay.sheetPrimaryStatus,
+            onDismiss = aboutVm::closeReleaseNotesSheet,
+            onDownloadUpdate = {
+                navigateOnDownloadError = true
+                aboutVm.startDownload()
+            },
+            onInstallUpdate = {
+                val result = aboutVm.installDownloadedApk()
+                if (result == InstallTriggerResult.FAILED || result == InstallTriggerResult.NOT_READY) {
+                    onNavigateToAbout()
+                }
+            },
+        )
+    }
+
+    if (overlay.showCellularConfirmDialog) {
+        var pendingConfirm by remember { mutableStateOf(false) }
+        SonaSnapSheet(
+            onDismissRequest = {
+                if (pendingConfirm) {
+                    pendingConfirm = false
+                    navigateOnDownloadError = true
+                    aboutVm.confirmCellularDownload()
+                } else {
+                    navigateOnDownloadError = false
+                    aboutVm.dismissCellularConfirmDialog()
+                }
+            },
+            title = stringResource(R.string.about_cellular_confirm_title),
+            footer = { dismissWithAnimation ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = dismissWithAnimation,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            pendingConfirm = true
+                            dismissWithAnimation()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.about_cellular_confirm_action))
+                    }
+                }
+            },
+        ) {
+            val sizeBytes = overlay.cellularAssetSizeBytes
+            Text(
+                text = if (sizeBytes != null) {
+                    stringResource(
+                        R.string.about_cellular_confirm_body_size,
+                        formatByteSize(sizeBytes),
+                    )
+                } else {
+                    stringResource(R.string.about_cellular_confirm_body)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    if (overlay.showInstallPermissionDialog) {
+        var pendingOpenSettings by remember { mutableStateOf(false) }
+        SonaSnapSheet(
+            onDismissRequest = {
+                if (pendingOpenSettings) {
+                    pendingOpenSettings = false
+                    aboutVm.openInstallPermissionSettings()
+                } else {
+                    aboutVm.dismissInstallPermissionDialog()
+                }
+            },
+            title = stringResource(R.string.about_install_permission_title),
+            footer = { dismissWithAnimation ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = dismissWithAnimation,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            pendingOpenSettings = true
+                            dismissWithAnimation()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.about_install_permission_action))
+                    }
+                }
+            },
+        ) {
+            Text(
+                text = stringResource(R.string.about_install_permission_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -1172,7 +1414,65 @@ private fun LibraryTabRoute(
     val libraryState by viewModels.libraryNonPlaybackFlow.collectAsStateWithLifecycle(
         initialValue = initialLibraryState,
     )
-    val aboutState by viewModels.aboutSettingsViewModel.state.collectAsStateWithLifecycle()
+    val updateBannerFlow = remember(viewModels.aboutSettingsViewModel) {
+        viewModels.aboutSettingsViewModel.state
+            .map { aboutState ->
+                val banner = if (aboutState.showStartupBanner) {
+                    when (val update = aboutState.updateStatus) {
+                        is AboutUpdateStatus.UpdateAvailable -> StartupUpdateBannerState(
+                            versionName = update.release.versionName,
+                            stage = StartupUpdateBannerStage.AVAILABLE,
+                        )
+                        is AboutUpdateStatus.Downloading -> {
+                            val total = update.totalBytes ?: 0L
+                            val fraction = if (total > 0L) {
+                                (update.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            } else {
+                                null
+                            }
+                            val label = if (total > 0L) {
+                                val pct = ((update.downloadedBytes * 100) / total).toInt().coerceIn(0, 100)
+                                "${formatByteSize(update.downloadedBytes)} / ${formatByteSize(total)} ($pct%)"
+                            } else if (update.downloadedBytes > 0L) {
+                                formatByteSize(update.downloadedBytes)
+                            } else {
+                                null
+                            }
+                            StartupUpdateBannerState(
+                                versionName = update.release.versionName,
+                                stage = StartupUpdateBannerStage.DOWNLOADING,
+                                progressFraction = fraction,
+                                progressLabel = label,
+                            )
+                        }
+                        is AboutUpdateStatus.Verifying -> StartupUpdateBannerState(
+                            versionName = update.release.versionName,
+                            stage = StartupUpdateBannerStage.VERIFYING,
+                        )
+                        is AboutUpdateStatus.ReadyToInstall -> StartupUpdateBannerState(
+                            versionName = update.release.versionName,
+                            stage = StartupUpdateBannerStage.READY,
+                        )
+                        else -> null
+                    }
+                } else {
+                    null
+                }
+                val notes = when (val status = aboutState.updateStatus) {
+                    is AboutUpdateStatus.UpdateAvailable -> status.release.notes
+                    is AboutUpdateStatus.ReadyToInstall -> status.release.notes
+                    else -> null
+                }
+                LibraryUpdateBannerSlice(
+                    banner = banner,
+                    hasSanitizedReleaseNotes = ReleaseNotesParser.sanitizeReleaseNotes(notes) != null,
+                )
+            }
+            .distinctUntilChanged()
+    }
+    val updateBannerSlice by updateBannerFlow.collectAsStateWithLifecycle(
+        initialValue = LibraryUpdateBannerSlice(banner = null, hasSanitizedReleaseNotes = false),
+    )
     val syncState by viewModels.syncSettingsViewModel.state.collectAsStateWithLifecycle()
     val libraryVm = viewModels.libraryViewModel
 
@@ -1217,17 +1517,20 @@ private fun LibraryTabRoute(
         onCancelAudioImportJob = libraryVm::cancelAudioImportJob,
         onDismissFailedImport = libraryVm::dismissAudioImportFailure,
         onConfigureRecognition = onConfigureRecognition,
-        startupUpdateVersionName = if (aboutState.showStartupBanner) {
-            when (val update = aboutState.updateStatus) {
-                is AboutUpdateStatus.UpdateAvailable -> update.release.versionName
-                is AboutUpdateStatus.ReadyToInstall -> update.release.versionName
-                else -> null
+        startupUpdateBanner = updateBannerSlice.banner,
+        onOpenAppUpdate = {
+            if (updateBannerSlice.hasSanitizedReleaseNotes) {
+                viewModels.aboutSettingsViewModel.openReleaseNotesForCurrentUpdate()
+            } else {
+                onOpenAppUpdate()
             }
-        } else {
-            null
         },
-        startupUpdateReadyToInstall = aboutState.updateStatus is AboutUpdateStatus.ReadyToInstall,
-        onOpenAppUpdate = onOpenAppUpdate,
+        onInstallAppUpdate = {
+            val result = viewModels.aboutSettingsViewModel.installDownloadedApk()
+            if (result == InstallTriggerResult.FAILED || result == InstallTriggerResult.NOT_READY) {
+                onOpenAppUpdate()
+            }
+        },
         onDismissAppUpdate = viewModels.aboutSettingsViewModel::dismissBannerForSession,
         syncState = syncState,
         onRunSync = viewModels.syncSettingsViewModel::runNow,

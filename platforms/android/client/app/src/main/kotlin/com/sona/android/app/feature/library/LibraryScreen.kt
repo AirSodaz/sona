@@ -112,14 +112,30 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CloudDownload
+import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.FileAudio
 import com.composables.icons.lucide.FolderOpen
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.SearchX
+import com.composables.icons.lucide.Smartphone
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.TriangleAlert
 import com.composables.icons.lucide.X
+
+internal enum class StartupUpdateBannerStage {
+    AVAILABLE,
+    DOWNLOADING,
+    VERIFYING,
+    READY,
+}
+
+internal data class StartupUpdateBannerState(
+    val versionName: String,
+    val stage: StartupUpdateBannerStage,
+    val progressFraction: Float? = null,
+    val progressLabel: String? = null,
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -162,9 +178,9 @@ internal fun LibraryScreen(
     onRetryAudioImportJob: (String) -> Unit,
     onDismissFailedImport: (String?) -> Unit = {},
     onConfigureRecognition: () -> Unit,
-    startupUpdateVersionName: String? = null,
-    startupUpdateReadyToInstall: Boolean = false,
+    startupUpdateBanner: StartupUpdateBannerState? = null,
     onOpenAppUpdate: () -> Unit = {},
+    onInstallAppUpdate: () -> Unit = {},
     onDismissAppUpdate: () -> Unit = {},
     syncState: SyncSettingsUiState? = null,
     onRunSync: () -> Unit = {},
@@ -438,13 +454,16 @@ internal fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AnimatedVisibility(
-                    visible = startupUpdateVersionName != null,
+                    visible = startupUpdateBanner != null,
                     enter = fadeIn(animationSpec = SonaLiquidMotion.smoothFadeSpec()) +
                         expandVertically(animationSpec = SonaLiquidMotion.smoothContentSizeSpec()),
                     exit = fadeOut(animationSpec = SonaLiquidMotion.smoothFadeSpec()) +
                         shrinkVertically(animationSpec = SonaLiquidMotion.smoothContentSizeSpec()),
                 ) {
-                    if (startupUpdateVersionName != null) {
+                    if (startupUpdateBanner != null) {
+                        val isDownloadingOrVerifying =
+                            startupUpdateBanner.stage == StartupUpdateBannerStage.DOWNLOADING ||
+                                startupUpdateBanner.stage == StartupUpdateBannerStage.VERIFYING
                         Surface(
                             onClick = onOpenAppUpdate,
                             shape = RoundedCornerShape(18.dp),
@@ -454,34 +473,116 @@ internal fun LibraryScreen(
                                 .fillMaxWidth()
                                 .padding(top = 6.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Icon(Lucide.CloudDownload, contentDescription = null, modifier = Modifier.size(20.dp))
-                                Text(
-                                    text = stringResource(
-                                        if (startupUpdateReadyToInstall) {
-                                            R.string.about_update_ready_to_install
-                                        } else {
-                                            R.string.about_update_available
-                                        },
-                                        startupUpdateVersionName,
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = onDismissAppUpdate,
-                                    modifier = Modifier.size(32.dp),
+                                Row(
+                                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Icon(
-                                        Lucide.X,
-                                        contentDescription = stringResource(R.string.action_dismiss),
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                                    when (startupUpdateBanner.stage) {
+                                        StartupUpdateBannerStage.AVAILABLE -> Icon(
+                                            Lucide.CloudDownload,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        StartupUpdateBannerStage.DOWNLOADING -> Icon(
+                                            Lucide.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        StartupUpdateBannerStage.VERIFYING -> CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                        StartupUpdateBannerStage.READY -> Icon(
+                                            Lucide.Smartphone,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                                    ) {
+                                        Text(
+                                            text = when (startupUpdateBanner.stage) {
+                                                StartupUpdateBannerStage.AVAILABLE -> stringResource(
+                                                    R.string.about_update_available,
+                                                    startupUpdateBanner.versionName,
+                                                )
+                                                StartupUpdateBannerStage.DOWNLOADING -> stringResource(
+                                                    R.string.about_update_downloading,
+                                                )
+                                                StartupUpdateBannerStage.VERIFYING -> stringResource(
+                                                    R.string.about_update_verifying,
+                                                )
+                                                StartupUpdateBannerStage.READY -> stringResource(
+                                                    R.string.about_update_ready_to_install,
+                                                    startupUpdateBanner.versionName,
+                                                )
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (!startupUpdateBanner.progressLabel.isNullOrBlank()) {
+                                            Text(
+                                                text = startupUpdateBanner.progressLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    if (startupUpdateBanner.stage == StartupUpdateBannerStage.READY) {
+                                        Surface(
+                                            onClick = onInstallAppUpdate,
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.about_update_banner_install),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = onDismissAppUpdate,
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            Lucide.X,
+                                            contentDescription = stringResource(R.string.action_dismiss),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                if (isDownloadingOrVerifying) {
+                                    val fraction = startupUpdateBanner.progressFraction
+                                    if (fraction != null) {
+                                        LinearProgressIndicator(
+                                            progress = { fraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp)
+                                                .padding(bottom = 8.dp),
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp)
+                                                .padding(bottom = 8.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
