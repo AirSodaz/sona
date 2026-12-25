@@ -33,6 +33,9 @@ describe('transcriptAutoSaveRuntime', () => {
     vi.clearAllMocks();
     vi.useFakeTimers();
     vi.mocked(historyService.commitTranscriptEdit).mockResolvedValue({ status: 'unchanged' });
+    vi.mocked(historyService.updateTranscript).mockResolvedValue({
+      id: 'background-rec',
+    } as never);
   });
 
   afterEach(() => {
@@ -272,18 +275,17 @@ describe('transcriptAutoSaveRuntime', () => {
     const bgSegment = { id: 'bg-1', text: 'Live audio chunk', start: 0, end: 2, isFinal: true };
     useTranscriptStore.getState().setSegmentsForSession('background-rec', [bgSegment]);
 
-    // Background recording uses LIVE_DRAFT_AUTO_SAVE_DELAY_MS (500ms)
+    // Background recording uses LIVE_DRAFT_AUTO_SAVE_DELAY_MS (500ms) and updates the draft
+    // without creating a manual-edit snapshot.
     await vi.advanceTimersByTimeAsync(300);
-    expect(historyService.commitTranscriptEdit).not.toHaveBeenCalled();
+    expect(historyService.updateTranscript).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(250); // total 550ms
-    expect(historyService.commitTranscriptEdit).toHaveBeenCalledTimes(1);
-    expect(historyService.commitTranscriptEdit).toHaveBeenCalledWith(
-      'background-rec',
-      expect.any(String),
-      expect.any(Array),
-      [expect.objectContaining({ id: 'bg-1', text: 'Live audio chunk' })]
-    );
+    expect(historyService.commitTranscriptEdit).not.toHaveBeenCalled();
+    expect(historyService.updateTranscript).toHaveBeenCalledTimes(1);
+    expect(historyService.updateTranscript).toHaveBeenCalledWith('background-rec', [
+      expect.objectContaining({ id: 'bg-1', text: 'Live audio chunk' }),
+    ]);
   });
 
   it('handles concurrent foreground editing and background recording without timer collision', async () => {
@@ -316,19 +318,17 @@ describe('transcriptAutoSaveRuntime', () => {
     const bgSegment = { id: 'bg-1', text: 'Background speech', start: 0, end: 1, isFinal: true };
     useTranscriptStore.getState().setSegmentsForSession('background-rec', [bgSegment]);
 
-    // At t=650: Background 500ms debounce expires (100 + 500 = 600ms)
+    // At t=650: Background 500ms debounce expires (100 + 500 = 600ms) -> draft updateTranscript
     await vi.advanceTimersByTimeAsync(550);
-    expect(historyService.commitTranscriptEdit).toHaveBeenCalledTimes(1);
-    expect(historyService.commitTranscriptEdit).toHaveBeenCalledWith(
-      'background-rec',
-      expect.any(String),
-      expect.any(Array),
-      [expect.objectContaining({ text: 'Background speech' })]
-    );
+    expect(historyService.updateTranscript).toHaveBeenCalledTimes(1);
+    expect(historyService.updateTranscript).toHaveBeenCalledWith('background-rec', [
+      expect.objectContaining({ text: 'Background speech' }),
+    ]);
+    expect(historyService.commitTranscriptEdit).not.toHaveBeenCalled();
 
-    // At t=2100: Foreground 2000ms debounce expires
+    // At t=2100: Foreground 2000ms debounce expires -> completed doc commitTranscriptEdit
     await vi.advanceTimersByTimeAsync(1450);
-    expect(historyService.commitTranscriptEdit).toHaveBeenCalledTimes(2);
+    expect(historyService.commitTranscriptEdit).toHaveBeenCalledTimes(1);
     expect(historyService.commitTranscriptEdit).toHaveBeenCalledWith(
       'foreground-doc',
       expect.any(String),
@@ -371,10 +371,12 @@ describe('transcriptAutoSaveRuntime', () => {
     await transcriptAutoSaveRuntime.flushPending();
 
     const commitCalls = vi.mocked(historyService.commitTranscriptEdit).mock.calls;
-    expect(commitCalls.length).toBe(2);
-    const committedHistoryIds = commitCalls.map((c) => c[0]);
-    expect(committedHistoryIds).toContain('foreground-doc');
-    expect(committedHistoryIds).toContain('background-rec');
+    expect(commitCalls.length).toBe(1);
+    expect(commitCalls[0][0]).toBe('foreground-doc');
+
+    const draftCalls = vi.mocked(historyService.updateTranscript).mock.calls;
+    expect(draftCalls.length).toBe(1);
+    expect(draftCalls[0][0]).toBe('background-rec');
   });
 
   it('flushes active session when user switches away', async () => {

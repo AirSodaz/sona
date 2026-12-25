@@ -36,6 +36,8 @@ fn transcript_snapshot_record_uses_core_transcript_segments() {
             reason: TranscriptSnapshotReason::Polish,
             created_at: 123,
             segment_count: 1,
+            label: None,
+            pinned: false,
         }
     );
     assert_eq!(record.segments[0].text, "hello");

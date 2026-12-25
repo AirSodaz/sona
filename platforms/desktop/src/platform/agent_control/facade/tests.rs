@@ -533,13 +533,13 @@ async fn test_update_translations() {
         .unwrap();
 
     assert!(trans_result.success);
-    assert!(trans_result.snapshot_id.starts_with("translate-"));
+    assert!(trans_result.snapshot_id.starts_with("initial-"));
     assert_eq!(trans_result.updated_count, 2);
 
     let read = facade.read_transcript(history_id.clone()).await.unwrap();
     assert_eq!(read.translation_text.as_deref(), Some("Pomme Banane"));
 
-    // Verify snapshot reason is Translate in DB
+    // First translation deduplicates against the pinned Initial snapshot.
     let hid_for_snap = history_id.clone();
     let snapshots = facade
         .services
@@ -548,13 +548,13 @@ async fn test_update_translations() {
         .await
         .unwrap();
     assert!(!snapshots.is_empty());
-    let translate_snap = snapshots
+    let initial_snap = snapshots
         .iter()
         .find(|s| s.id == trans_result.snapshot_id)
-        .expect("must find translate snapshot");
-    assert_eq!(translate_snap.reason, TranscriptSnapshotReason::Translate);
+        .expect("must find initial snapshot");
+    assert_eq!(initial_snap.reason, TranscriptSnapshotReason::Initial);
 
-    // Clear all translations and set only seg-1
+    // Clear all translations and set only seg-1 (creates a new Translate snapshot from translated state)
     let clear_result = facade
         .update_translations(UpdateTranslationsRequest {
             history_id: history_id.clone(),
@@ -566,6 +566,7 @@ async fn test_update_translations() {
         })
         .await
         .unwrap();
+    assert!(clear_result.snapshot_id.starts_with("translate-"));
 
     assert!(clear_result.success);
     let read_cleared = facade.read_transcript(history_id.clone()).await.unwrap();

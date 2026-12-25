@@ -1436,7 +1436,7 @@ fn seed_history_baseline_with_filter(
     }
 
     let mut snapshots = transaction.prepare_cached(
-        "SELECT s.history_id, s.id, s.reason, s.created_at, s.segment_count, s.segments
+        "SELECT s.history_id, s.id, s.reason, s.created_at, s.segment_count, s.segments, s.label, s.pinned
          FROM transcript_snapshots s JOIN history_items h ON h.id = s.history_id
          WHERE h.status = 'complete' ORDER BY s.history_id, s.id",
     )?;
@@ -1448,6 +1448,8 @@ fn seed_history_baseline_with_filter(
         let created_at: i64 = row.get(3)?;
         let segment_count: i64 = row.get(4)?;
         let segments: String = row.get(5)?;
+        let label: Option<String> = row.get(6)?;
+        let pinned: i64 = row.get(7)?;
         let entity_id = format!("{history_id}::{snapshot_id}");
         let now_ms = u64::try_from(created_at).unwrap_or(0);
         for (field, value) in [
@@ -1462,6 +1464,28 @@ fn seed_history_baseline_with_filter(
                 &entity_id,
                 field,
                 value,
+                now_ms,
+                prev_scope,
+            )?;
+        }
+        if let Some(label) = label {
+            record_history_baseline_field(
+                transaction,
+                SyncEntityKind::TranscriptSnapshot,
+                &entity_id,
+                "label",
+                serde_json::json!(label),
+                now_ms,
+                prev_scope,
+            )?;
+        }
+        if pinned != 0 {
+            record_history_baseline_field(
+                transaction,
+                SyncEntityKind::TranscriptSnapshot,
+                &entity_id,
+                "pinned",
+                serde_json::json!(true),
                 now_ms,
                 prev_scope,
             )?;
@@ -3397,7 +3421,10 @@ fn operation_allowed(preset: SyncPresetV1, operation: &SyncOperation) -> bool {
             "text" | "translation" | "speaker" | "speakerAttribution" | "timing"
         ),
         SyncEntityKind::TranscriptSnapshot => {
-            matches!(field, "document" | "reason" | "createdAt" | "segmentCount")
+            matches!(
+                field,
+                "document" | "reason" | "createdAt" | "segmentCount" | "label" | "pinned"
+            )
         }
         SyncEntityKind::Setting => {
             field == "value" && portable_setting_entity_key(&operation.entity.id).is_some()
@@ -3558,7 +3585,10 @@ fn entity_field_allowed_for_scope(
                 "text" | "translation" | "speaker" | "speakerAttribution" | "timing"
             ),
             SyncEntityKind::TranscriptSnapshot => {
-                matches!(field, "document" | "reason" | "createdAt" | "segmentCount")
+                matches!(
+                    field,
+                    "document" | "reason" | "createdAt" | "segmentCount" | "label" | "pinned"
+                )
             }
             SyncEntityKind::SummaryTemplate => matches!(
                 field,
@@ -4176,6 +4206,15 @@ fn apply_transcript_snapshot_field(
         "reason" => ("reason", value.clone()),
         "createdAt" => ("created_at", value.clone()),
         "segmentCount" => ("segment_count", value.clone()),
+        "label" => ("label", value.clone()),
+        "pinned" => (
+            "pinned",
+            Value::from(if value.as_bool().unwrap_or(false) {
+                1
+            } else {
+                0
+            }),
+        ),
         _ => return unsupported_field(SyncEntityKind::TranscriptSnapshot, field),
     };
     update_json_composite_column(

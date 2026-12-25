@@ -234,7 +234,7 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
               baseSegments,
               editedSegments
             );
-      if (result.status === 'committed') {
+      if (result?.status === 'committed') {
         set((state) => ({
           items: state.items.map((item) => (item.id === id ? { ...item, ...result.item } : item)),
         }));

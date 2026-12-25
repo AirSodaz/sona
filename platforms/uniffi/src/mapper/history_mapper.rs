@@ -591,6 +591,9 @@ impl TryFrom<FfiHistoryCreateTranscriptSnapshotRequestV1>
             history_id: value.history_id,
             reason: value.reason.into(),
             segments: history_transcript_segments_from_ffi(value.segments)?,
+            label: None,
+            pinned: false,
+            allow_duplicate: false,
         })
     }
 }
@@ -811,7 +814,10 @@ impl From<TranscriptSnapshotReason> for FfiTranscriptSnapshotReasonV1 {
             TranscriptSnapshotReason::Translate => Self::Translate,
             TranscriptSnapshotReason::Retranscribe => Self::Retranscribe,
             TranscriptSnapshotReason::Restore => Self::Restore,
-            TranscriptSnapshotReason::ManualEdit => Self::ManualEdit,
+            TranscriptSnapshotReason::Initial
+            | TranscriptSnapshotReason::ManualEdit
+            | TranscriptSnapshotReason::SpeakerEdit
+            | TranscriptSnapshotReason::ManualCheckpoint => Self::ManualEdit,
         }
     }
 }

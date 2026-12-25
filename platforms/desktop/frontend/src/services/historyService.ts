@@ -24,7 +24,9 @@ import type { HistorySummaryPayload, TranscriptSegment } from '../types/transcri
 import type {
   TranscriptDiffResult,
   TranscriptDiffRow,
+  TranscriptSnapshotCreateOptions,
   TranscriptSnapshotMetadata,
+  TranscriptSnapshotMetaPatch,
   TranscriptSnapshotReason,
   TranscriptSnapshotRecord,
 } from '../types/transcriptSnapshot';
@@ -97,8 +99,15 @@ export interface IHistoryOperations {
   createTranscriptSnapshot: (
     historyId: string,
     reason: TranscriptSnapshotReason,
-    segments: TranscriptSegment[]
+    segments: TranscriptSegment[],
+    options?: TranscriptSnapshotCreateOptions
   ) => Promise<TranscriptSnapshotMetadata>;
+  updateTranscriptSnapshotMeta?: (
+    historyId: string,
+    snapshotId: string,
+    patch: TranscriptSnapshotMetaPatch
+  ) => Promise<TranscriptSnapshotMetadata>;
+  deleteTranscriptSnapshot?: (historyId: string, snapshotId: string) => Promise<void>;
   commitTranscriptEdit: (
     historyId: string,
     editSessionId: string,
@@ -168,8 +177,15 @@ export interface HistoryServiceLegacyPorts {
   historyCreateTranscriptSnapshot: (
     historyId: string,
     reason: TranscriptSnapshotReason,
-    segments: TranscriptSegment[]
+    segments: TranscriptSegment[],
+    options?: TranscriptSnapshotCreateOptions
   ) => Promise<TranscriptSnapshotMetadata>;
+  historyUpdateTranscriptSnapshotMeta?: (
+    historyId: string,
+    snapshotId: string,
+    patch: TranscriptSnapshotMetaPatch
+  ) => Promise<TranscriptSnapshotMetadata>;
+  historyDeleteTranscriptSnapshot?: (historyId: string, snapshotId: string) => Promise<void>;
   historyCommitTranscriptEdit: (
     historyId: string,
     editSessionId: string,
@@ -232,6 +248,8 @@ export type HistoryServicePorts = HistoryServiceInput;
 function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHistoryOperations {
   const saveImportedFileToProject = ports.historySaveImportedFileToProject;
   const saveRecordingToProject = ports.historySaveRecordingToProject;
+  const updateSnapshotMeta = ports.historyUpdateTranscriptSnapshotMeta;
+  const deleteSnapshot = ports.historyDeleteTranscriptSnapshot;
   return {
     listItems: (opts) => ports.historyListItems(opts),
     createLiveDraft: (id, audioExtension, projectId, icon) =>
@@ -244,8 +262,14 @@ function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHis
     restoreItems: (ids) => ports.historyRestoreItems(ids),
     trashItems: (ids, deletedAt) => ports.historyTrashItems(ids, deletedAt),
     deleteSummary: (historyId) => ports.historyDeleteSummary(historyId),
-    createTranscriptSnapshot: (historyId, reason, segments) =>
-      ports.historyCreateTranscriptSnapshot(historyId, reason, segments),
+    createTranscriptSnapshot: (historyId, reason, segments, options) =>
+      ports.historyCreateTranscriptSnapshot(historyId, reason, segments, options),
+    updateTranscriptSnapshotMeta: updateSnapshotMeta
+      ? (historyId, snapshotId, patch) => updateSnapshotMeta(historyId, snapshotId, patch)
+      : undefined,
+    deleteTranscriptSnapshot: deleteSnapshot
+      ? (historyId, snapshotId) => deleteSnapshot(historyId, snapshotId)
+      : undefined,
     commitTranscriptEdit: async (
       historyId,
       editSessionId,
@@ -329,11 +353,28 @@ function createOperationsFromTransport(
       transport.invoke(TauriCommand.history.trashItems, { ids, deletedAt }),
     deleteSummary: (historyId) =>
       transport.invoke(TauriCommand.history.deleteSummary, { historyId }),
-    createTranscriptSnapshot: (historyId, reason, segments) =>
+    createTranscriptSnapshot: (historyId, reason, segments, options) =>
       transport.invoke(TauriCommand.history.createTranscriptSnapshot, {
         historyId,
         reason,
         segments: segments.map(toTranscriptSegmentTransport),
+        ...(options?.label !== undefined ? { label: options.label } : {}),
+        ...(options?.pinned !== undefined ? { pinned: options.pinned } : {}),
+        ...(options?.allowDuplicate !== undefined
+          ? { allowDuplicate: options.allowDuplicate }
+          : {}),
+      }),
+    updateTranscriptSnapshotMeta: (historyId, snapshotId, patch) =>
+      transport.invoke(TauriCommand.history.updateTranscriptSnapshotMeta, {
+        historyId,
+        snapshotId,
+        ...(patch.label !== undefined ? { label: patch.label ?? '' } : {}),
+        ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+      }),
+    deleteTranscriptSnapshot: (historyId, snapshotId) =>
+      transport.invoke(TauriCommand.history.deleteTranscriptSnapshot, {
+        historyId,
+        snapshotId,
       }),
     commitTranscriptEdit: async (
       historyId,
@@ -383,6 +424,9 @@ function createOperationsFromTransport(
       return {
         rows: result.rows.map(normalizeTranscriptDiffRow),
         changedCount: result.changedCount,
+        addedCount: result.addedCount,
+        removedCount: result.removedCount,
+        modifiedCount: result.modifiedCount,
       };
     },
     loadSummary: (historyId) => transport.invoke(TauriCommand.history.loadSummary, { historyId }),
@@ -748,9 +792,30 @@ export class HistoryService {
   async createTranscriptSnapshot(
     historyId: string,
     reason: TranscriptSnapshotReason,
-    segments: TranscriptSegment[]
+    segments: TranscriptSegment[],
+    options?: TranscriptSnapshotCreateOptions
   ): Promise<TranscriptSnapshotMetadata> {
-    return this.ops.createTranscriptSnapshot(historyId, reason, segments);
+    return options !== undefined
+      ? this.ops.createTranscriptSnapshot(historyId, reason, segments, options)
+      : this.ops.createTranscriptSnapshot(historyId, reason, segments);
+  }
+
+  async updateTranscriptSnapshotMeta(
+    historyId: string,
+    snapshotId: string,
+    patch: TranscriptSnapshotMetaPatch
+  ): Promise<TranscriptSnapshotMetadata> {
+    if (!this.ops.updateTranscriptSnapshotMeta) {
+      throw new Error('Updating transcript snapshot metadata is unavailable.');
+    }
+    return this.ops.updateTranscriptSnapshotMeta(historyId, snapshotId, patch);
+  }
+
+  async deleteTranscriptSnapshot(historyId: string, snapshotId: string): Promise<void> {
+    if (!this.ops.deleteTranscriptSnapshot) {
+      throw new Error('Deleting transcript snapshots is unavailable.');
+    }
+    return this.ops.deleteTranscriptSnapshot(historyId, snapshotId);
   }
 
   async listTranscriptSnapshots(historyId: string): Promise<TranscriptSnapshotMetadata[]> {

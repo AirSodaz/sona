@@ -29,6 +29,8 @@ struct PreparedTranscriptSnapshot {
     created_at: i64,
     segment_count: i64,
     segments_json: String,
+    label: Option<String>,
+    pinned: bool,
 }
 
 pub(crate) fn prepare_history_restore(
@@ -226,6 +228,8 @@ pub(crate) fn prepare_history_restore(
                 })?,
                 segments_json: serde_json::to_string(&segments)
                     .map_err(|error| error.to_string())?,
+                label: metadata.label,
+                pinned: metadata.pinned,
             });
         }
     }
@@ -259,13 +263,7 @@ fn finite_snapshot_fields(segment: &TranscriptSegment) -> bool {
 }
 
 pub(super) fn transcript_snapshot_reason_str(reason: TranscriptSnapshotReason) -> &'static str {
-    match reason {
-        TranscriptSnapshotReason::Polish => "polish",
-        TranscriptSnapshotReason::Translate => "translate",
-        TranscriptSnapshotReason::Retranscribe => "retranscribe",
-        TranscriptSnapshotReason::Restore => "restore",
-        TranscriptSnapshotReason::ManualEdit => "manual_edit",
-    }
+    reason.as_str()
 }
 
 pub(crate) fn delete_history_in_transaction(
@@ -299,8 +297,8 @@ pub(crate) fn insert_history_in_transaction(
     for snapshot in &prepared.snapshots {
         tx.execute(
             "INSERT INTO transcript_snapshots (
-                id, history_id, reason, created_at, segment_count, segments
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                id, history_id, reason, created_at, segment_count, segments, label, pinned
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 snapshot.id,
                 snapshot.history_id,
@@ -308,6 +306,8 @@ pub(crate) fn insert_history_in_transaction(
                 snapshot.created_at,
                 snapshot.segment_count,
                 snapshot.segments_json,
+                snapshot.label,
+                if snapshot.pinned { 1_i64 } else { 0_i64 },
             ],
         )?;
     }

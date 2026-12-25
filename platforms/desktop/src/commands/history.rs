@@ -15,9 +15,9 @@ use sona_core::history::HistorySummaryPayload;
 use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
     HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
-    HistoryDeleteItemsRequest, HistoryItemMetaPatch, HistoryTrashItemsRequest,
-    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
-    HistoryUpdateTranscriptRequest,
+    HistoryDeleteItemsRequest, HistoryDeleteTranscriptSnapshotRequest, HistoryItemMetaPatch,
+    HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest, HistoryUpdateTranscriptSnapshotMetaRequest,
 };
 use sona_core::history_store::HistoryStore;
 
@@ -362,21 +362,74 @@ pub async fn history_commit_transcript_edit(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn history_create_transcript_snapshot(
     services: State<'_, DesktopServices>,
     history_id: String,
     reason: TranscriptSnapshotReason,
     segments: Vec<TranscriptSegment>,
+    label: Option<String>,
+    pinned: Option<bool>,
+    allow_duplicate: Option<bool>,
 ) -> Result<TranscriptSnapshotMetadata, String> {
     let request = HistoryCreateTranscriptSnapshotRequest {
         history_id,
         reason,
         segments,
+        label,
+        pinned: pinned.unwrap_or(false),
+        allow_duplicate: allow_duplicate.unwrap_or(false),
     };
     validate_history_input(&request)?;
     services
         .history
         .mutation_db(move |service| service.create_transcript_snapshot(request))
+        .await
+}
+
+#[tauri::command]
+pub async fn history_update_transcript_snapshot_meta(
+    services: State<'_, DesktopServices>,
+    history_id: String,
+    snapshot_id: String,
+    label: Option<String>,
+    pinned: Option<bool>,
+) -> Result<TranscriptSnapshotMetadata, String> {
+    let label_patch = label.map(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
+    let request = HistoryUpdateTranscriptSnapshotMetaRequest {
+        history_id,
+        snapshot_id,
+        label: label_patch,
+        pinned,
+    };
+    validate_history_input(&request)?;
+    services
+        .history
+        .mutation_db(move |service| service.update_transcript_snapshot_meta(request))
+        .await
+}
+
+#[tauri::command]
+pub async fn history_delete_transcript_snapshot(
+    services: State<'_, DesktopServices>,
+    history_id: String,
+    snapshot_id: String,
+) -> Result<(), String> {
+    let request = HistoryDeleteTranscriptSnapshotRequest {
+        history_id,
+        snapshot_id,
+    };
+    validate_history_input(&request)?;
+    services
+        .history
+        .mutation_db(move |service| service.delete_transcript_snapshot(request))
         .await
 }
 

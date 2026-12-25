@@ -24,32 +24,6 @@ fn emit_transcript_job_update(
         .map_err(|error| error.to_string())
 }
 
-async fn create_transcript_job_snapshot(
-    sqlite: &crate::platform::database::DesktopSqliteState,
-    history_id: Option<&str>,
-    reason: TranscriptSnapshotReason,
-    segments: &[TranscriptSegment],
-) -> Result<(), String> {
-    if let Some(history_id) = history_id {
-        let history_id = history_id.to_string();
-        let segments = segments.to_vec();
-        llm_helpers::run_llm_db_task(sqlite, move |store| {
-            let repository = Arc::new(store);
-            let mutation_service =
-                sona_application::history::HistoryMutationService::new(repository.clone());
-            llm_helpers::create_llm_transcript_snapshot_record(
-                repository.as_ref(),
-                &mutation_service,
-                &history_id,
-                reason,
-                segments,
-            )
-        })
-        .await?;
-    }
-    Ok(())
-}
-
 // Translation consumers patch by ID. Direct providers (including local NMT)
 // complete one segment at a time, so serializing the full transcript per event
 // would send N squared segments. Final writeback and result remain complete.
@@ -77,13 +51,7 @@ async fn run_segment_rewrite_job(
         LlmTaskType::Polish => TranscriptSnapshotReason::Polish,
         LlmTaskType::Summary => unreachable!("summary jobs do not rewrite segments"),
     };
-    create_transcript_job_snapshot(
-        &services.sqlite,
-        history_id.as_deref(),
-        reason,
-        &request.segments,
-    )
-    .await?;
+    let before_segments = request.segments.clone();
     let mut result = TranscriptLlmJobResult {
         task_id: request.task_id.clone(),
         task_type: request.task_type,
@@ -149,11 +117,15 @@ async fn run_segment_rewrite_job(
             .clone()
             .expect("rewrite jobs return segments");
         result.history_item = llm_helpers::run_llm_db_task(&services.sqlite, move |store| {
+            let repository = Arc::new(store);
             let mutation_service =
-                sona_application::history::HistoryMutationService::new(Arc::new(store));
-            llm_helpers::update_llm_transcript_segments_record(
+                sona_application::history::HistoryMutationService::new(repository.clone());
+            llm_helpers::commit_llm_transcript_rewrite_record(
+                repository.as_ref(),
                 &mutation_service,
                 &history_id,
+                reason,
+                before_segments,
                 segments,
             )
         })

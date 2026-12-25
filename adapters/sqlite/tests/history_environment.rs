@@ -64,6 +64,9 @@ fn history_mutations_use_the_injected_clock_and_id_generator() {
             history_id: item.id.clone(),
             reason: TranscriptSnapshotReason::Polish,
             segments: Vec::new(),
+            label: None,
+            pinned: false,
+            allow_duplicate: false,
         })
         .unwrap();
 

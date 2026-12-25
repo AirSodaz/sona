@@ -39,7 +39,8 @@ pub(crate) fn load_history_backup_in_transaction(
          WHERE t.history_id = ?1",
     )?;
     let mut snapshots = tx.prepare_cached(
-        "SELECT id, reason, created_at, segment_count, segments FROM transcript_snapshots
+        "SELECT id, reason, created_at, segment_count, segments, label, pinned
+         FROM transcript_snapshots
          WHERE history_id = ?1 ORDER BY created_at DESC, id DESC",
     )?;
     let mut transcript_files = Vec::with_capacity(items.len());
@@ -110,18 +111,11 @@ fn snapshot_record(
     let created_at: i64 = row.get(2)?;
     let segment_count: i64 = row.get(3)?;
     let segments: String = row.get(4)?;
-    let reason = match reason.as_str() {
-        "polish" => TranscriptSnapshotReason::Polish,
-        "translate" => TranscriptSnapshotReason::Translate,
-        "retranscribe" => TranscriptSnapshotReason::Retranscribe,
-        "restore" => TranscriptSnapshotReason::Restore,
-        "manual_edit" => TranscriptSnapshotReason::ManualEdit,
-        value => {
-            return Err(DatabaseError::Internal(format!(
-                "Unknown transcript snapshot reason: {value}"
-            )));
-        }
-    };
+    let label: Option<String> = row.get(5)?;
+    let pinned: i64 = row.get(6)?;
+    let reason = TranscriptSnapshotReason::from_db_str(&reason).ok_or_else(|| {
+        DatabaseError::Internal(format!("Unknown transcript snapshot reason: {reason}"))
+    })?;
     let segments = decode_stored_segments(&segments)?;
     let metadata = TranscriptSnapshotMetadata {
         id: snapshot_id,
@@ -133,6 +127,8 @@ fn snapshot_record(
         segment_count: u64::try_from(segment_count).map_err(|_| {
             DatabaseError::Internal("Transcript snapshot segment count is negative.".to_string())
         })?,
+        label,
+        pinned: pinned != 0,
     };
     Ok(TranscriptSnapshotRecord { metadata, segments })
 }

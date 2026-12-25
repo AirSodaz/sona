@@ -378,6 +378,9 @@ mod tests {
                 history_id: item.id.clone(),
                 reason: TranscriptSnapshotReason::Polish,
                 segments,
+                label: None,
+                pinned: false,
+                allow_duplicate: false,
             })
             .unwrap();
         (item.id, snapshot.id)

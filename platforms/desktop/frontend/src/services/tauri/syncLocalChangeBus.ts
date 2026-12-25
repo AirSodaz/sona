@@ -21,6 +21,8 @@ const SYNC_RELEVANT_MUTATIONS: Record<string, true> = {
   history_update_transcript: true,
   history_commit_transcript_edit: true,
   history_create_transcript_snapshot: true,
+  history_update_transcript_snapshot_meta: true,
+  history_delete_transcript_snapshot: true,
   history_restore_transcript_diff_rows: true,
   history_update_item_meta: true,
   history_update_project_assignments: true,

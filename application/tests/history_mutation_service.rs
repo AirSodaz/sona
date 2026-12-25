@@ -159,6 +159,8 @@ impl HistoryMutationRepository for RecordingHistoryMutationRepository {
             reason: TranscriptSnapshotReason::Polish,
             created_at: 1,
             segment_count: 1,
+            label: request.label,
+            pinned: request.pinned,
         })
     }
 
@@ -299,6 +301,9 @@ fn service_routes_every_history_mutation_through_the_focused_port() {
             history_id: "history-1".to_string(),
             reason: TranscriptSnapshotReason::Polish,
             segments: segments(),
+            label: Some("  Draft Checkpoint  ".to_string()),
+            pinned: false,
+            allow_duplicate: false,
         })
         .unwrap();
     service

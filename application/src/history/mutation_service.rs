@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
-    HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest, HistoryItemMetaPatch,
-    HistoryMutationError, HistoryMutationRepository, HistoryPurgeItemsRequest,
-    HistoryRestoreItemsRequest, HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest,
-    HistoryUpdateProjectAssignmentsRequest, HistoryUpdateTranscriptRequest,
+    HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
+    HistoryDeleteTranscriptSnapshotRequest, HistoryItemMetaPatch, HistoryMutationError,
+    HistoryMutationRepository, HistoryPurgeItemsRequest, HistoryRestoreItemsRequest,
+    HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest, HistoryUpdateTranscriptSnapshotMetaRequest,
 };
 use sona_core::history::transcript_payload::canonicalize_history_transcript_segments;
 use sona_core::history::{
@@ -17,6 +18,7 @@ use sona_core::history::{
 
 const MAX_HISTORY_ID_UTF16_UNITS: usize = 238;
 const MAX_EDIT_SESSION_ID_UTF16_UNITS: usize = 128;
+const MAX_SNAPSHOT_LABEL_UTF16_UNITS: usize = 120;
 const MAX_MANAGED_FILE_NAME_UTF16_UNITS: usize = 255;
 
 pub struct HistoryMutationService {
@@ -157,8 +159,38 @@ impl HistoryMutationService {
         mut request: HistoryCreateTranscriptSnapshotRequest,
     ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
         validate_history_id("history ID", &request.history_id)?;
+        request.label = normalize_snapshot_label(request.label)?;
         request.segments = canonical_transcript(request.segments)?;
         self.repository.create_transcript_snapshot(request)
+    }
+
+    pub fn update_transcript_snapshot_meta(
+        &self,
+        mut request: HistoryUpdateTranscriptSnapshotMetaRequest,
+    ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
+        validate_history_id("history ID", &request.history_id)?;
+        validate_managed_file_name(
+            "snapshot ID",
+            &request.snapshot_id,
+            MAX_MANAGED_FILE_NAME_UTF16_UNITS,
+        )?;
+        if let Some(label) = request.label {
+            request.label = Some(normalize_snapshot_label(label)?);
+        }
+        self.repository.update_transcript_snapshot_meta(request)
+    }
+
+    pub fn delete_transcript_snapshot(
+        &self,
+        request: HistoryDeleteTranscriptSnapshotRequest,
+    ) -> Result<(), HistoryMutationError> {
+        validate_history_id("history ID", &request.history_id)?;
+        validate_managed_file_name(
+            "snapshot ID",
+            &request.snapshot_id,
+            MAX_MANAGED_FILE_NAME_UTF16_UNITS,
+        )?;
+        self.repository.delete_transcript_snapshot(request)
     }
 
     pub fn commit_transcript_edit(
@@ -205,6 +237,20 @@ fn canonical_transcript(
 ) -> Result<Vec<sona_core::transcription::transcript::TranscriptSegment>, HistoryMutationError> {
     validate_transcript_numbers(&segments)?;
     Ok(canonicalize_history_transcript_segments(segments).segments)
+}
+
+fn normalize_snapshot_label(label: Option<String>) -> Result<Option<String>, HistoryMutationError> {
+    let Some(raw) = label else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.encode_utf16().count() > MAX_SNAPSHOT_LABEL_UTF16_UNITS {
+        return invalid("snapshot label is too long");
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 fn validate_transcript_numbers(

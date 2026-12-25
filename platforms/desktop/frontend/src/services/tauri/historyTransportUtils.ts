@@ -59,6 +59,9 @@ export function toTranscriptDiffRowTransport(
     currentSegment: row.currentSegment ? toTranscriptSegmentTransport(row.currentSegment) : null,
     snapshotIndex: row.snapshotIndex,
     currentIndex: row.currentIndex,
+    ...(row.changedFields ? { changedFields: row.changedFields } : {}),
+    ...(row.textDiff ? { textDiff: row.textDiff } : {}),
+    ...(row.translationDiff ? { translationDiff: row.translationDiff } : {}),
   };
 }
 
@@ -69,6 +72,9 @@ export function normalizeTranscriptDiffRow(row: TranscriptDiffRow_Serialize): Tr
       ? normalizeTranscriptSegment(row.snapshotSegment)
       : undefined,
     currentSegment: row.currentSegment ? normalizeTranscriptSegment(row.currentSegment) : undefined,
+    changedFields: row.changedFields ?? [],
+    textDiff: row.textDiff ?? [],
+    translationDiff: row.translationDiff ?? [],
   };
 }
 

@@ -16,7 +16,9 @@ import type { HistorySummaryPayload, TranscriptSegment } from '../../types/trans
 import type {
   TranscriptDiffResult,
   TranscriptDiffRow,
+  TranscriptSnapshotCreateOptions,
   TranscriptSnapshotMetadata,
+  TranscriptSnapshotMetaPatch,
   TranscriptSnapshotReason,
   TranscriptSnapshotRecord,
 } from '../../types/transcriptSnapshot';
@@ -232,12 +234,39 @@ export async function historyCommitTranscriptEdit(
 export async function historyCreateTranscriptSnapshot(
   historyId: string,
   reason: TranscriptSnapshotReason,
-  segments: TranscriptSegment[]
+  segments: TranscriptSegment[],
+  options?: TranscriptSnapshotCreateOptions
 ): Promise<TranscriptSnapshotMetadata> {
   return invokeTauri(TauriCommand.history.createTranscriptSnapshot, {
     historyId,
     reason,
     segments: segments.map(toTranscriptSegmentTransport),
+    ...(options?.label !== undefined ? { label: options.label } : {}),
+    ...(options?.pinned !== undefined ? { pinned: options.pinned } : {}),
+    ...(options?.allowDuplicate !== undefined ? { allowDuplicate: options.allowDuplicate } : {}),
+  });
+}
+
+export async function historyUpdateTranscriptSnapshotMeta(
+  historyId: string,
+  snapshotId: string,
+  patch: TranscriptSnapshotMetaPatch
+): Promise<TranscriptSnapshotMetadata> {
+  return invokeTauri(TauriCommand.history.updateTranscriptSnapshotMeta, {
+    historyId,
+    snapshotId,
+    ...(patch.label !== undefined ? { label: patch.label ?? '' } : {}),
+    ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+  });
+}
+
+export async function historyDeleteTranscriptSnapshot(
+  historyId: string,
+  snapshotId: string
+): Promise<void> {
+  return invokeTauri(TauriCommand.history.deleteTranscriptSnapshot, {
+    historyId,
+    snapshotId,
   });
 }
 
@@ -263,7 +292,7 @@ export async function historyLoadTranscriptSnapshot(
 export async function historyBuildTranscriptDiff(
   snapshotSegments: TranscriptSegment[],
   currentSegments: TranscriptSegment[]
-): Promise<{ rows: TranscriptDiffRow[]; changedCount: number }> {
+): Promise<TranscriptDiffResult> {
   const result: TranscriptDiffResult_Serialize = await invokeTauri(
     TauriCommand.history.buildTranscriptDiff,
     {

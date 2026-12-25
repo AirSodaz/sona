@@ -192,6 +192,16 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "TranscriptSnapshotMetadata",
     ),
     TauriCommandContract::new(
+        "history_update_transcript_snapshot_meta",
+        "{ historyId: string; snapshotId: string; label?: string; pinned?: boolean }",
+        "TranscriptSnapshotMetadata",
+    ),
+    TauriCommandContract::new(
+        "history_delete_transcript_snapshot",
+        "HistoryDeleteTranscriptSnapshotRequest",
+        "void",
+    ),
+    TauriCommandContract::new(
         "history_list_transcript_snapshots",
         "{ historyId: string }",
         "TranscriptSnapshotMetadata[]",
@@ -324,7 +334,7 @@ mod tests {
     #[test]
     fn tauri_command_contract_registry_is_unique_and_complete_for_the_slice() {
         let contracts = rust_owned_tauri_command_contracts();
-        assert_eq!(contracts.len(), 67);
+        assert_eq!(contracts.len(), 69);
         let names = contracts
             .iter()
             .map(|contract| contract.command)

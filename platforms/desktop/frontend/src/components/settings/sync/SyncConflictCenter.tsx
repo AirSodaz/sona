@@ -34,6 +34,7 @@ import type {
 } from '../../../types/sync';
 import type { TranscriptSegment } from '../../../types/transcript';
 import type { TranscriptDiffRow } from '../../../types/transcriptSnapshot';
+import { TranscriptDiffView } from '../../transcript/TranscriptDiffView';
 import { Button } from '../../ui/Button';
 import { SettingsAccordion } from '../SettingsLayout';
 import './SyncSettings.css';
@@ -52,13 +53,6 @@ function transcriptDocument(operation: SyncOperation): TranscriptSegment[] | nul
   return operation.entity.kind === 'history_transcript' && Array.isArray(value)
     ? (value as TranscriptSegment[])
     : null;
-}
-
-function segmentText(segment: TranscriptSegment | undefined): string {
-  if (!segment) {
-    return '';
-  }
-  return segment.translation?.trim() ? `${segment.text}\n${segment.translation}` : segment.text;
 }
 
 function EntityKindIcon({ kind }: { kind: SyncEntityKind }): React.JSX.Element {
@@ -452,19 +446,27 @@ export function SyncConflictCenter({
 
                     {diffRows.length > 0 ? (
                       <div className="sync-transcript-diff">
-                        {diffRows
-                          .filter((row) => row.status !== 'unchanged')
-                          .map((row) => (
-                            <article key={row.id} className={`is-${row.status}`}>
-                              <span className="sync-diff-tag">
-                                {t(`versions.diff.${row.status}`, { defaultValue: row.status })}
-                              </span>
-                              <div className="sync-diff-text-compare">
-                                <p className="sync-diff-old">{segmentText(row.snapshotSegment)}</p>
-                                <p className="sync-diff-new">{segmentText(row.currentSegment)}</p>
-                              </div>
-                            </article>
-                          ))}
+                        <TranscriptDiffView
+                          rows={diffRows}
+                          beforeLabel={
+                            detail.conflictingDeviceName
+                              ? `${t('settings.sync.conflicting_value', {
+                                  defaultValue: 'Conflicting version',
+                                })} (${detail.conflictingDeviceName})`
+                              : t('settings.sync.conflicting_value', {
+                                  defaultValue: 'Conflicting version',
+                                })
+                          }
+                          afterLabel={
+                            detail.currentDeviceName
+                              ? `${t('settings.sync.current_value', {
+                                  defaultValue: 'Winning version',
+                                })} (${detail.currentDeviceName})`
+                              : t('settings.sync.current_value', {
+                                  defaultValue: 'Winning version',
+                                })
+                          }
+                        />
                       </div>
                     ) : (
                       <div className="sync-conflict-columns-grid">

@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
-    HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest, HistoryMutationError,
-    HistoryMutationRepository, HistoryPurgeItemsRequest, HistoryRestoreItemsRequest,
-    HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
-    HistoryUpdateTranscriptRequest,
+    HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
+    HistoryDeleteTranscriptSnapshotRequest, HistoryMutationError, HistoryMutationRepository,
+    HistoryPurgeItemsRequest, HistoryRestoreItemsRequest, HistoryTrashItemsRequest,
+    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest, HistoryUpdateTranscriptSnapshotMetaRequest,
 };
 use sona_core::history::{
     HistoryCreateLiveDraftRequest, HistoryIdGenerator, HistoryItemRecord,
@@ -163,6 +164,24 @@ impl HistoryMutationRepository for DeferredSqliteHistoryMutationRepository {
     ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
         self.with_store(|store| {
             HistoryMutationRepository::create_transcript_snapshot(store, request)
+        })
+    }
+
+    fn update_transcript_snapshot_meta(
+        &self,
+        request: HistoryUpdateTranscriptSnapshotMetaRequest,
+    ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
+        self.with_store(|store| {
+            HistoryMutationRepository::update_transcript_snapshot_meta(store, request)
+        })
+    }
+
+    fn delete_transcript_snapshot(
+        &self,
+        request: HistoryDeleteTranscriptSnapshotRequest,
+    ) -> Result<(), HistoryMutationError> {
+        self.with_store(|store| {
+            HistoryMutationRepository::delete_transcript_snapshot(store, request)
         })
     }
 
