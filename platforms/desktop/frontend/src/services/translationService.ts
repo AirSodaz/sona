@@ -27,6 +27,7 @@ import type {
 } from './llmTaskTypes';
 import { resolveItemPipeline } from './projectPipeline';
 import { recordingTranslation } from './recordingTranslationRuntime';
+import { formatTranslationSnapshotLabel } from './snapshotMilestoneHelper';
 import { resolveTaskProjectContext } from './task/taskProjectContext';
 import {
   buildLocalNmtPostProcessReplacements,
@@ -340,6 +341,7 @@ export class TranslationService {
           );
           try {
             const langOpt = LANGUAGE_OPTIONS.find((l) => l.code === effectiveTargetLanguage);
+            const snapshotLabel = formatTranslationSnapshotLabel(effectiveTargetLanguage);
             const result = await this.ports.runTranscriptLlmJob(
               {
                 taskId,
@@ -352,6 +354,7 @@ export class TranslationService {
                 ...(sourceLanguage ? { sourceLanguage } : {}),
                 keywords,
                 postProcessReplacements,
+                ...(snapshotLabel ? { snapshotLabel } : {}),
               },
               {
                 priority: priority ?? 'normal',

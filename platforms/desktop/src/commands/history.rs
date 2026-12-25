@@ -341,6 +341,7 @@ pub async fn history_save_imported_file_to_project(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn history_commit_transcript_edit(
     services: State<'_, DesktopServices>,
     history_id: String,
@@ -348,6 +349,7 @@ pub async fn history_commit_transcript_edit(
     base_segments: Vec<TranscriptSegment>,
     edited_segments: Vec<TranscriptSegment>,
     reason: Option<TranscriptSnapshotReason>,
+    snapshot_label: Option<String>,
 ) -> Result<HistoryCommitTranscriptEditResult, String> {
     let request = HistoryCommitTranscriptEditRequest {
         history_id,
@@ -355,6 +357,7 @@ pub async fn history_commit_transcript_edit(
         base_segments,
         edited_segments,
         reason,
+        snapshot_label,
     };
     validate_history_input(&request)?;
     services

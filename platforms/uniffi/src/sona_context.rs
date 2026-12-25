@@ -975,6 +975,7 @@ impl SonaContext {
         reason: FfiTranscriptSnapshotReasonV1,
         base_segments: Vec<FfiTranscriptSegment>,
         edited_segments: Vec<FfiTranscriptSegment>,
+        snapshot_label: Option<String>,
     ) -> SonaCoreBindingResult<FfiHistoryCommitTranscriptEditResultV1> {
         history_mutation_bridge::commit_history_transcript_change_v1(
             self.source(),
@@ -982,6 +983,7 @@ impl SonaContext {
             reason,
             base_segments,
             edited_segments,
+            snapshot_label,
         )
         .await
     }

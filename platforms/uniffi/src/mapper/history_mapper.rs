@@ -343,6 +343,7 @@ pub struct FfiTranscriptSnapshotMetadataV1 {
     pub segment_count: u64,
     pub label: Option<String>,
     pub pinned: bool,
+    pub matches_current: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -497,6 +498,7 @@ impl TryFrom<FfiHistoryCommitTranscriptEditRequestV1> for HistoryCommitTranscrip
             base_segments: history_transcript_segments_from_ffi(value.base_segments)?,
             edited_segments: history_transcript_segments_from_ffi(value.edited_segments)?,
             reason: None,
+            snapshot_label: None,
         })
     }
 }
@@ -881,6 +883,7 @@ impl From<TranscriptSnapshotMetadata> for FfiTranscriptSnapshotMetadataV1 {
             segment_count: value.segment_count,
             label: value.label,
             pinned: value.pinned,
+            matches_current: value.matches_current,
         }
     }
 }

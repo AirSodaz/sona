@@ -220,6 +220,7 @@ pub async fn edit_transcript(
         base_segments,
         edited_segments,
         reason: snapshot_reason,
+        snapshot_label: None,
     };
 
     let result = services
@@ -362,6 +363,7 @@ pub async fn patch_segments(
         base_segments,
         edited_segments: filtered_segments,
         reason: snapshot_reason,
+        snapshot_label: None,
     };
 
     let result = services
@@ -447,6 +449,7 @@ pub async fn update_translations(
         base_segments,
         edited_segments,
         reason: Some(TranscriptSnapshotReason::Translate),
+        snapshot_label: None,
     };
 
     let result = services
@@ -527,6 +530,7 @@ pub async fn revert_transcript_snapshot(
         base_segments,
         edited_segments,
         reason: Some(TranscriptSnapshotReason::Restore),
+        snapshot_label: None,
     };
 
     let result = services

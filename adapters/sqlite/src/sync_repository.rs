@@ -4604,7 +4604,7 @@ fn apply_transcript_snapshot_field(
     transaction.execute(
         "INSERT OR IGNORE INTO transcript_snapshots
          (id, history_id, reason, created_at, segment_count, segments)
-         VALUES (?1, ?2, 'sync', 0, 0, '[]')",
+         VALUES (?1, ?2, 'manual_checkpoint', 0, 0, '[]')",
         params![snapshot_id, history_id],
     )?;
     let (column, encoded) = match field {

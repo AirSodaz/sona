@@ -572,6 +572,7 @@ async fn speaker_edits_invalidate_pending_summaries_and_restore_original_attribu
         FfiTranscriptSnapshotReasonV1::ManualEdit,
         before.clone(),
         renamed,
+        None,
     )
     .await
     .unwrap() else {
@@ -607,13 +608,11 @@ async fn speaker_edits_invalidate_pending_summaries_and_restore_original_attribu
             FfiTranscriptSnapshotReasonV1::Restore,
             edited,
             undo.segments,
+            None,
         )
         .await
         .unwrap(),
-        Committed {
-            snapshot: Some(_),
-            ..
-        }
+        Committed { snapshot: None, .. }
     ));
     assert_eq!(load().await.unwrap().unwrap(), before);
     assert!(publish().await.unwrap());

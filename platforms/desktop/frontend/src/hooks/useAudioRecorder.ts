@@ -15,6 +15,11 @@ import {
   waitForRecordingSegmentTasks,
 } from '../services/recordingPostProcessing';
 import { RecordingStream } from '../services/recordingStream';
+import {
+  formatPolishSnapshotLabel,
+  formatTranslationSnapshotLabel,
+  recordAutoPostProcessSnapshots,
+} from '../services/snapshotMilestoneHelper';
 import { speakerService } from '../services/speakerService';
 import { summaryService } from '../services/summaryService';
 import {
@@ -26,6 +31,7 @@ import { audioDeleteRecordingFile } from '../services/tauri/audio';
 import { convertManagedAudioFileSrc } from '../services/tauri/platform/assets';
 import { writeFile } from '../services/tauri/platform/fs';
 import { transcriptionService } from '../services/transcriptionService';
+import { transcriptSnapshotService } from '../services/transcriptSnapshotService';
 import { useConfigStore } from '../stores/configStore';
 import { useDialogStore } from '../stores/dialogStore';
 import { getEffectiveConfigSnapshot } from '../stores/effectiveConfigStore';
@@ -112,6 +118,7 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
   const pendingRecordingSnapshotRef = useRef<RecordingAutomationSnapshot | null>(null);
   const streamsRef = useRef(new Map<string, RecordingStream>());
   const recordingSnapshotsRef = useRef(new Map<string, RecordingAutomationSnapshot>());
+  const recordingInitialSegmentsRef = useRef(new Map<string, TranscriptSegment[]>());
 
   const [isInitializing, setIsInitializing] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
@@ -250,6 +257,7 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
                 });
               }
             }
+            recordingInitialSegmentsRef.current.set(historyId, initialSegments ?? segments);
             return historyService.completeLiveRecordingDraft(
               historyId,
               segments,
@@ -262,6 +270,7 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
               await historyService.discardLiveRecordingDraft(...args);
             } finally {
               recordingSnapshotsRef.current.delete(args[0]);
+              recordingInitialSegmentsRef.current.delete(args[0]);
               streamsRef.current.get(args[0])?.cancel();
               streamsRef.current.delete(args[0]);
             }
@@ -407,12 +416,45 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
             stream?.cancel();
             streamsRef.current.delete(originSessionId);
           }
+          const initialBaseline = recordingInitialSegmentsRef.current.get(historyId);
+          recordingInitialSegmentsRef.current.delete(historyId);
+          const effectiveTargetLanguage =
+            stream?.translation.targetLanguage ||
+            pipeline.targetLanguage ||
+            effectiveConfig.translationLanguage ||
+            'zh';
+          const effectivePolishPresetId = pipeline.polishPresetId || effectiveConfig.polishPresetId;
+          const recordMilestones = async (finalSegments: TranscriptSegment[]) => {
+            if (!initialBaseline || finalSegments.length === 0) {
+              return;
+            }
+            try {
+              await recordAutoPostProcessSnapshots({
+                historyId,
+                initialSegments: initialBaseline,
+                finalSegments,
+                polishLabel: formatPolishSnapshotLabel(
+                  effectivePolishPresetId,
+                  effectiveConfig.polishCustomPresets
+                ),
+                translateLabel: formatTranslationSnapshotLabel(effectiveTargetLanguage),
+                createSnapshot: transcriptSnapshotService.createSnapshot,
+              });
+            } catch (snapshotError) {
+              logger.warn(
+                '[useAudioRecorder] Failed to record post-process milestone snapshots:',
+                snapshotError
+              );
+            }
+          };
+
           const hasAnyPostProcess =
             pipeline.autoPolish ||
             pipeline.autoTranslate ||
             pipeline.autoSummary ||
             (pipeline.enabled && pipeline.autoExport);
           if (!hasAnyPostProcess) {
+            await recordMilestones(segments);
             return segments;
           }
           try {
@@ -441,9 +483,11 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
                 setSegmentsForHistory(historyId, updatedSegments);
               },
             });
+            await recordMilestones(result.segments);
             return result.segments;
           } catch (error) {
             logger.error('[useAudioRecorder] Post-process pipeline failed:', error);
+            await recordMilestones(segments);
             return segments;
           }
         },

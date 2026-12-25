@@ -247,15 +247,20 @@ private class FakeHistoryWorkspace(
 ) : HistoryWorkspacePort {
     var conflict = false
     val reasons = mutableListOf<TranscriptSnapshotReason>()
+    val labels = mutableListOf<String?>()
     override suspend fun commitTranscriptChange(
             historyId: String,
             reason: TranscriptSnapshotReason,
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
+            snapshotLabel: String?,
         ): CommitTranscriptEditResult {
         if (conflict) return CommitTranscriptEditResult.Conflict(baseSegments)
         reasons += reason
-        return CommitTranscriptEditResult.Committed(TranscriptSnapshot("id", historyId, reason, 1, baseSegments.size.toLong()))
+        labels += snapshotLabel
+        return CommitTranscriptEditResult.Committed(
+            TranscriptSnapshot("id", historyId, reason, 1, segments.size.toLong(), label = snapshotLabel, matchesCurrent = true),
+        )
     }
     override suspend fun query(request: HistoryWorkspaceQuery): HistoryWorkspacePage {
         val item = HistoryItem(

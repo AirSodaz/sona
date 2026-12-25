@@ -168,7 +168,11 @@ class TranscribeRecordingWithCloud(
                 )
             } else {
                 val commit = history.commitTranscriptChange(
-                    request.historyId, TranscriptSnapshotReason.RETRANSCRIBE, checkNotNull(baseline), processedSegments,
+                    request.historyId,
+                    TranscriptSnapshotReason.RETRANSCRIBE,
+                    checkNotNull(baseline),
+                    processedSegments,
+                    snapshotLabel = active.providerId.takeIf(String::isNotBlank),
                 )
                 if (commit is CommitTranscriptEditResult.Conflict) {
                     return request.failed(CloudTranscriptionFailure.TRANSCRIPT_CONFLICT)

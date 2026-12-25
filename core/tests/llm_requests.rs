@@ -401,6 +401,7 @@ fn transcript_job_request_uses_core_transcript_segments() {
         chunk_size: Some(8),
         chunk_char_budget: Some(2400),
         post_process_replacements: None,
+        snapshot_label: None,
     };
 
     let value = serde_json::to_value(&request).expect("job request should serialize");
@@ -476,6 +477,7 @@ fn transcript_job_request_sanitize_for_task() {
                 ],
             },
         ]),
+        snapshot_label: None,
     };
 
     // Translate sanitization

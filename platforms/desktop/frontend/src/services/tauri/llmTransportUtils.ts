@@ -222,5 +222,6 @@ export function normalizeTranscriptJobRequest(
     ...('postProcessReplacements' in request && request.postProcessReplacements?.length
       ? { postProcessReplacements: request.postProcessReplacements }
       : {}),
+    ...(request.snapshotLabel?.trim() ? { snapshotLabel: request.snapshotLabel.trim() } : {}),
   };
 }

@@ -161,6 +161,15 @@
   color: var(--color-brand);
 }
 
+.transcript-version-badge-pill.is-current {
+  background: color-mix(
+    in srgb,
+    var(--color-success, var(--color-accent-primary)) 16%,
+    transparent
+  );
+  color: var(--color-success, var(--color-accent-primary));
+}
+
 .transcript-version-item-meta {
   display: inline-flex;
   align-items: center;

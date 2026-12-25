@@ -1393,6 +1393,7 @@ pub async fn commit_history_transcript_change_v1(
     reason: FfiTranscriptSnapshotReasonV1,
     base_segments: Vec<FfiTranscriptSegment>,
     edited_segments: Vec<FfiTranscriptSegment>,
+    snapshot_label: Option<String>,
 ) -> SonaCoreBindingResult<FfiHistoryCommitTranscriptEditResultV1> {
     history_mutation_bridge::commit_history_transcript_change_v1(
         app_data_dir,
@@ -1400,6 +1401,7 @@ pub async fn commit_history_transcript_change_v1(
         reason,
         base_segments,
         edited_segments,
+        snapshot_label,
     )
     .await
 }

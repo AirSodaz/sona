@@ -35,12 +35,14 @@ class UniffiTranscriptEditorMappingTest {
             segmentCount = 2u,
             label = "Milestone",
             pinned = true,
+            matchesCurrent = true,
         ).toApplication()
 
         assertEquals(TranscriptSnapshotReason.MANUAL_CHECKPOINT, mapped.reason)
         assertEquals(2L, mapped.segmentCount)
         assertEquals("Milestone", mapped.label)
         assertTrue(mapped.pinned)
+        assertTrue(mapped.matchesCurrent)
 
         val initial = FfiTranscriptSnapshotMetadataV1(
             id = "initial-history-1",
@@ -50,7 +52,9 @@ class UniffiTranscriptEditorMappingTest {
             segmentCount = 2u,
             label = null,
             pinned = true,
+            matchesCurrent = false,
         ).toApplication()
         assertEquals(TranscriptSnapshotReason.INITIAL, initial.reason)
+        assertEquals(false, initial.matchesCurrent)
     }
 }

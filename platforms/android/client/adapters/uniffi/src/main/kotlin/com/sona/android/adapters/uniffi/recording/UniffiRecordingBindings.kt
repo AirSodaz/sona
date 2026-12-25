@@ -218,6 +218,7 @@ internal interface UniffiHistoryBindings {
         reason: FfiTranscriptSnapshotReasonV1,
         baseSegments: List<FfiTranscriptSegment>,
         segments: List<FfiTranscriptSegment>,
+        snapshotLabel: String? = null,
     ): FfiHistoryCommitTranscriptEditResultV1
     suspend fun loadSummary(appDataDir: String, historyId: String): FfiHistorySummaryPayloadV1? = null
     suspend fun saveSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) {}
@@ -335,8 +336,9 @@ internal object GeneratedUniffiHistoryBindings : UniffiHistoryBindings {
         reason: FfiTranscriptSnapshotReasonV1,
         baseSegments: List<FfiTranscriptSegment>,
         segments: List<FfiTranscriptSegment>,
+        snapshotLabel: String?,
     ): FfiHistoryCommitTranscriptEditResultV1 =
-        commitHistoryTranscriptChangeV1(appDataDir, historyId, reason, baseSegments, segments)
+        commitHistoryTranscriptChangeV1(appDataDir, historyId, reason, baseSegments, segments, snapshotLabel)
 
     override suspend fun loadSummary(appDataDir: String, historyId: String) = loadHistorySummaryV1(appDataDir, historyId)
     override suspend fun saveSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) =

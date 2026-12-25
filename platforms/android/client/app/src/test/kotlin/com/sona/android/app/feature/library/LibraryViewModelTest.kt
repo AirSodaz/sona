@@ -1372,6 +1372,7 @@ class LibraryViewModelTest {
             reason: TranscriptSnapshotReason,
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
+            snapshotLabel: String?,
         ): CommitTranscriptEditResult {
             assertEquals(expectedReason, reason)
             assertEquals(transcripts[historyId], baseSegments)
@@ -1492,6 +1493,7 @@ class LibraryViewModelTest {
             reason: TranscriptSnapshotReason,
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
+            snapshotLabel: String?,
         ): CommitTranscriptEditResult {
             assertEquals(TranscriptSnapshotReason.RETRANSCRIBE, reason)
             if (conflict) return CommitTranscriptEditResult.Conflict(baseSegments)

@@ -20,6 +20,7 @@ import type {
   TranscriptLlmJobResult,
 } from './llmTaskTypes';
 import { resolveItemPipeline } from './projectPipeline';
+import { formatPolishSnapshotLabel } from './snapshotMilestoneHelper';
 import { resolveTaskProjectContext } from './task/taskProjectContext';
 import {
   createTaskTarget,
@@ -185,6 +186,10 @@ export class PolishService {
           const resolvedPresetId =
             polishPresetId || pipeline.polishPresetId || config.polishPresetId;
           const preset = resolvePolishPreset(resolvedPresetId, config.polishCustomPresets);
+          const snapshotLabel = formatPolishSnapshotLabel(
+            resolvedPresetId,
+            config.polishCustomPresets
+          );
           const unlistenJobUpdates = await this.ports.listenToTranscriptLlmJobUpdates(
             taskId,
             'polish',
@@ -207,6 +212,7 @@ export class PolishService {
                 segments: latestSegments,
                 context: preset.context || undefined,
                 mode,
+                ...(snapshotLabel ? { snapshotLabel } : {}),
               },
               {
                 priority: priority ?? 'normal',

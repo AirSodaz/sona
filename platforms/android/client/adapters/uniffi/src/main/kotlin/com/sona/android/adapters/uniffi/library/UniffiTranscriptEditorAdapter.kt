@@ -140,6 +140,7 @@ internal fun FfiTranscriptSnapshotMetadataV1.toApplication() = TranscriptSnapsho
     segmentCount = segmentCount.toLong().also { require(it >= 0) },
     label = label,
     pinned = pinned,
+    matchesCurrent = matchesCurrent,
 )
 
 private suspend inline fun <T> mapFailure(

@@ -233,7 +233,8 @@ export async function historyCommitTranscriptEdit(
   editSessionId: string,
   baseSegments: TranscriptSegment[],
   editedSegments: TranscriptSegment[],
-  reason?: TranscriptSnapshotReason
+  reason?: TranscriptSnapshotReason,
+  snapshotLabel?: string | null
 ): Promise<HistoryCommitTranscriptEditResult> {
   const result = await invokeTauri(TauriCommand.history.commitTranscriptEdit, {
     historyId,
@@ -241,6 +242,7 @@ export async function historyCommitTranscriptEdit(
     baseSegments: baseSegments.map(toTranscriptSegmentTransport),
     editedSegments: editedSegments.map(toTranscriptSegmentTransport),
     ...(reason !== undefined ? { reason } : {}),
+    ...(snapshotLabel !== undefined ? { snapshotLabel } : {}),
   });
   if (result.status === 'conflict') {
     return {

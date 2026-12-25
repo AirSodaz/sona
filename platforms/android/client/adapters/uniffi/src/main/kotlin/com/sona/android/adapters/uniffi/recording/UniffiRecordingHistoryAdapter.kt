@@ -419,11 +419,13 @@ class UniffiRecordingHistoryAdapter internal constructor(
         reason: TranscriptSnapshotReason,
         baseSegments: List<TranscriptSegment>,
         segments: List<TranscriptSegment>,
+        snapshotLabel: String?,
     ): CommitTranscriptEditResult {
         val result = withContext(ioDispatcher) {
             bindings.commitTranscriptChange(
                 appDataDir, historyId, reason.toFfi(),
                 baseSegments.map(TranscriptSegment::toFfi), segments.map(TranscriptSegment::toFfi),
+                snapshotLabel,
             ).toApplication()
         }
         if (result is CommitTranscriptEditResult.Committed) onLocalChange()

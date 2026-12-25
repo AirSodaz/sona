@@ -16,6 +16,7 @@ import { isAsrRequestConfigured, resolveAsrTranscriptionRequest } from './asrCon
 import { historyService, isHistoryItemRetranscribable } from './historyService';
 import { modelService } from './modelService';
 import { buildRetranscribeConfigOverride, type RetranscribeOptions } from './retranscribeConfig';
+import { formatRetranscribeSnapshotLabel } from './snapshotMilestoneHelper';
 import {
   captureTaskTarget,
   resolveLatestSegmentsForTarget,
@@ -227,22 +228,45 @@ export class RetranscribeService {
 
       const editSessionId = uuidv4();
       const historyStore = this.ports.getHistoryStore();
+      const snapshotLabel = formatRetranscribeSnapshotLabel(
+        chosen?.modelSelectionKey,
+        batchAsr,
+        catalog
+      );
       const commitResult =
         typeof historyStore.commitTranscriptEdit === 'function'
-          ? await historyStore.commitTranscriptEdit(
-              historyId,
-              editSessionId,
-              baseSegments,
-              segments,
-              'retranscribe'
-            )
-          : await this.ports.historyService.commitTranscriptEdit(
-              historyId,
-              editSessionId,
-              baseSegments,
-              segments,
-              'retranscribe'
-            );
+          ? snapshotLabel
+            ? await historyStore.commitTranscriptEdit(
+                historyId,
+                editSessionId,
+                baseSegments,
+                segments,
+                'retranscribe',
+                snapshotLabel
+              )
+            : await historyStore.commitTranscriptEdit(
+                historyId,
+                editSessionId,
+                baseSegments,
+                segments,
+                'retranscribe'
+              )
+          : snapshotLabel
+            ? await this.ports.historyService.commitTranscriptEdit(
+                historyId,
+                editSessionId,
+                baseSegments,
+                segments,
+                'retranscribe',
+                snapshotLabel
+              )
+            : await this.ports.historyService.commitTranscriptEdit(
+                historyId,
+                editSessionId,
+                baseSegments,
+                segments,
+                'retranscribe'
+              );
 
       if (commitResult.status === 'conflict') {
         throw new RetranscribeConflictError(historyId);

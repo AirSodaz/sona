@@ -473,6 +473,7 @@ pub(crate) async fn commit_history_transcript_change_v1(
     reason: crate::FfiTranscriptSnapshotReasonV1,
     base_segments: Vec<FfiTranscriptSegment>,
     edited_segments: Vec<FfiTranscriptSegment>,
+    snapshot_label: Option<String>,
 ) -> SonaCoreBindingResult<FfiHistoryCommitTranscriptEditResultV1> {
     use sona_core::history::HistoryIdGenerator;
     let request = HistoryCommitTranscriptEditRequest {
@@ -483,6 +484,7 @@ pub(crate) async fn commit_history_transcript_change_v1(
             .map_err(history_input_error)?,
         edited_segments: history_transcript_segments_from_ffi(edited_segments)
             .map_err(history_input_error)?,
+        snapshot_label,
     };
     run_typed_mutation(context, move |service| {
         service.commit_transcript_edit(request)
@@ -902,15 +904,40 @@ mod tests {
         let mut translated = original.clone();
         translated[0].translation = Some("一".into());
         translated[1].translation = Some("二".into());
-        let commit = |reason, base, next| {
-            super::commit_history_transcript_change_v1(app.clone(), id.clone(), reason, base, next)
+        let commit = |reason, base, next, label| {
+            super::commit_history_transcript_change_v1(
+                app.clone(),
+                id.clone(),
+                reason,
+                base,
+                next,
+                label,
+            )
         };
-        assert!(matches!(
-            commit(Reason::Translate, original.clone(), translated.clone())
+        let Commit::Committed {
+            snapshot: Some(translate_snapshot),
+            ..
+        } = commit(
+            Reason::Translate,
+            original.clone(),
+            translated.clone(),
+            Some("Chinese".to_string()),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("translate commit failed")
+        };
+        assert_eq!(translate_snapshot.reason, Reason::Translate);
+        assert_eq!(translate_snapshot.label.as_deref(), Some("Chinese"));
+        assert!(translate_snapshot.matches_current);
+        let saved_translation =
+            load_history_transcript_snapshot_v1(app.clone(), id.clone(), translate_snapshot.id)
                 .await
-                .unwrap(),
-            Commit::Committed { .. }
-        ));
+                .unwrap()
+                .unwrap();
+        assert_eq!(saved_translation.segments, translated);
+
         let rows = super::build_transcript_diff_v1(original.clone(), translated.clone()).unwrap();
         assert_eq!(rows[0].status, Status::Modified);
         assert_eq!(
@@ -924,27 +951,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(restored, vec![original[0].clone(), translated[1].clone()]);
-        let Commit::Committed {
-            snapshot: Some(snapshot),
-            ..
-        } = commit(Reason::Restore, translated.clone(), restored.clone())
-            .await
-            .unwrap()
-        else {
-            panic!("restore failed")
-        };
-        assert_eq!(snapshot.reason, Reason::Restore);
-        let undo = load_history_transcript_snapshot_v1(app.clone(), id.clone(), snapshot.id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(undo.segments, translated);
         assert!(matches!(
-            commit(Reason::Restore, translated, original).await.unwrap(),
+            commit(Reason::Restore, translated.clone(), restored.clone(), None)
+                .await
+                .unwrap(),
+            Commit::Committed { snapshot: None, .. }
+        ));
+        assert!(matches!(
+            commit(Reason::Restore, translated, original, None)
+                .await
+                .unwrap(),
             Commit::Conflict { .. }
         ));
         assert!(matches!(
-            commit(Reason::Restore, restored.clone(), restored.clone())
+            commit(Reason::Restore, restored.clone(), restored.clone(), None)
                 .await
                 .unwrap(),
             Commit::Unchanged

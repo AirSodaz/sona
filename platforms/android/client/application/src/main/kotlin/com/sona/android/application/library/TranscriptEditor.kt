@@ -44,6 +44,7 @@ interface TranscriptChangePort {
         reason: TranscriptSnapshotReason,
         baseSegments: List<TranscriptSegment>,
         segments: List<TranscriptSegment>,
+        snapshotLabel: String? = null,
     ): CommitTranscriptEditResult
 }
 

@@ -115,7 +115,8 @@ export interface IHistoryOperations {
     editSessionId: string,
     baseSegments: TranscriptSegment[],
     editedSegments: TranscriptSegment[],
-    reason?: TranscriptSnapshotReason
+    reason?: TranscriptSnapshotReason,
+    snapshotLabel?: string | null
   ) => Promise<TranscriptEditCommitResult>;
   buildTranscriptDiff: (
     snapshotSegments: TranscriptSegment[],
@@ -194,7 +195,8 @@ export interface HistoryServiceLegacyPorts {
     editSessionId: string,
     baseSegments: TranscriptSegment[],
     editedSegments: TranscriptSegment[],
-    reason?: TranscriptSnapshotReason
+    reason?: TranscriptSnapshotReason,
+    snapshotLabel?: string | null
   ) => Promise<
     | { status: 'unchanged' }
     | {
@@ -278,15 +280,26 @@ function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHis
       editSessionId,
       baseSegments,
       editedSegments,
-      reason
+      reason,
+      snapshotLabel
     ) => {
-      const result = await ports.historyCommitTranscriptEdit(
-        historyId,
-        editSessionId,
-        baseSegments,
-        editedSegments,
-        reason
-      );
+      const result =
+        snapshotLabel !== undefined
+          ? await ports.historyCommitTranscriptEdit(
+              historyId,
+              editSessionId,
+              baseSegments,
+              editedSegments,
+              reason,
+              snapshotLabel
+            )
+          : await ports.historyCommitTranscriptEdit(
+              historyId,
+              editSessionId,
+              baseSegments,
+              editedSegments,
+              reason
+            );
       if (result.status === 'committed') {
         return {
           status: 'committed',
@@ -387,7 +400,8 @@ function createOperationsFromTransport(
       editSessionId,
       baseSegments,
       editedSegments,
-      reason
+      reason,
+      snapshotLabel
     ) => {
       const result = await transport.invoke<{
         status: 'unchanged' | 'committed' | 'conflict';
@@ -400,6 +414,7 @@ function createOperationsFromTransport(
         baseSegments: baseSegments.map(toTranscriptSegmentTransport),
         editedSegments: editedSegments.map(toTranscriptSegmentTransport),
         ...(reason !== undefined ? { reason } : {}),
+        ...(snapshotLabel !== undefined ? { snapshotLabel } : {}),
       });
       if (result.status === 'conflict') {
         return {
@@ -801,15 +816,25 @@ export class HistoryService {
     editSessionId: string,
     baseSegments: TranscriptSegment[],
     editedSegments: TranscriptSegment[],
-    reason?: TranscriptSnapshotReason
+    reason?: TranscriptSnapshotReason,
+    snapshotLabel?: string | null
   ): Promise<TranscriptEditCommitResult> {
-    return await this.ops.commitTranscriptEdit(
-      historyId,
-      editSessionId,
-      baseSegments,
-      editedSegments,
-      reason
-    );
+    return snapshotLabel !== undefined
+      ? await this.ops.commitTranscriptEdit(
+          historyId,
+          editSessionId,
+          baseSegments,
+          editedSegments,
+          reason,
+          snapshotLabel
+        )
+      : await this.ops.commitTranscriptEdit(
+          historyId,
+          editSessionId,
+          baseSegments,
+          editedSegments,
+          reason
+        );
   }
 
   async createTranscriptSnapshot(

@@ -161,6 +161,7 @@ impl HistoryMutationRepository for RecordingHistoryMutationRepository {
             segment_count: 1,
             label: request.label,
             pinned: request.pinned,
+            matches_current: false,
         })
     }
 

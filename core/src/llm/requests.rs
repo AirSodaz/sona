@@ -338,6 +338,8 @@ pub struct TranscriptLlmJobRequest {
     pub chunk_char_budget: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_process_replacements: Option<Vec<TranscriptTextReplacementRuleSet>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_label: Option<String>,
 }
 
 impl TranscriptLlmJobRequest {

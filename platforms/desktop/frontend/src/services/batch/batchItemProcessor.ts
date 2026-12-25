@@ -27,6 +27,11 @@ import { pipelineExecutionEngine } from '../pipeline/pipelineExecutionEngine';
 import { StreamingPostProcessingScheduler } from '../pipeline/streamingPostProcessingScheduler';
 import { polishService } from '../polishService';
 import { resolveItemPipeline } from '../projectPipeline';
+import {
+  formatPolishSnapshotLabel,
+  formatTranslationSnapshotLabel,
+  recordAutoPostProcessSnapshots,
+} from '../snapshotMilestoneHelper';
 import { summaryService } from '../summaryService';
 import { buildLocalNmtPostProcessReplacements } from '../task/taskTarget';
 import { remove } from '../tauri/platform/fs';
@@ -681,6 +686,36 @@ export class BatchItemProcessor {
 
       if (pipelineResult.segments) {
         setCurrentSegments(pipelineResult.segments);
+      }
+      if (
+        savedHistoryId &&
+        currentSegments.length > 0 &&
+        typeof this.ports.historyService.createTranscriptSnapshot === 'function'
+      ) {
+        try {
+          await recordAutoPostProcessSnapshots({
+            historyId: savedHistoryId,
+            initialSegments,
+            finalSegments: currentSegments,
+            polishLabel: formatPolishSnapshotLabel(
+              pipeline.polishPresetId || config.polishPresetId,
+              config.polishCustomPresets
+            ),
+            translateLabel: formatTranslationSnapshotLabel(resolvedTargetLanguage),
+            createSnapshot: (historyId, reason, segments, options) =>
+              this.ports.historyService.createTranscriptSnapshot(
+                historyId,
+                reason,
+                segments,
+                options
+              ),
+          });
+        } catch (snapshotError) {
+          logger.warn(
+            '[BatchQueue] Failed to record post-process milestone snapshots:',
+            snapshotError
+          );
+        }
       }
       if (savedHistoryId && callbacks.isActiveItem()) {
         await this.ports.summaryService.persistSummary(savedHistoryId);

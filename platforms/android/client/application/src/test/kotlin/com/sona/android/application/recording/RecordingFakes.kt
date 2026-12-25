@@ -74,6 +74,7 @@ class RecordingFakes {
             reason: TranscriptSnapshotReason,
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
+            snapshotLabel: String?,
         ): CommitTranscriptEditResult {
             check(reason == TranscriptSnapshotReason.RETRANSCRIBE)
             calls += "history.retranscribe"

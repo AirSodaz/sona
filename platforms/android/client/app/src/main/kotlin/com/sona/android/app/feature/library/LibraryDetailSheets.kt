@@ -66,6 +66,7 @@ import com.sona.android.application.library.HistoryItemStatus
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.application.library.TranscriptSnapshot
+import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.settings.ReadingLineSpacing
 import com.sona.android.application.settings.ReadingPreferences
@@ -384,6 +385,7 @@ internal fun DetailSnapshotsSheet(
                 )
             } else {
                 snapshots.forEach { snapshot ->
+                    val isInitial = snapshot.reason == TranscriptSnapshotReason.INITIAL
                     val reasonText = stringResource(snapshot.reason.labelRes())
                     val customLabel = snapshot.label?.trim()?.takeIf(String::isNotEmpty)
                     val title = customLabel ?: reasonText
@@ -429,6 +431,12 @@ internal fun DetailSnapshotsSheet(
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
+                                    if (snapshot.matchesCurrent) {
+                                        SonaTonalTag(
+                                            text = stringResource(R.string.history_snapshot_current),
+                                            tone = SonaTagTone.Primary,
+                                        )
+                                    }
                                     if (snapshot.pinned) {
                                         Icon(
                                             imageVector = Lucide.Pin,
@@ -445,18 +453,20 @@ internal fun DetailSnapshotsSheet(
                                 )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { onTogglePin(snapshot) },
-                                    enabled = !busy,
-                                ) {
-                                    Icon(
-                                        imageVector = if (snapshot.pinned) Lucide.PinOff else Lucide.Pin,
-                                        contentDescription = stringResource(
-                                            if (snapshot.pinned) R.string.history_snapshot_unpin
-                                            else R.string.history_snapshot_pin,
-                                        ),
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                if (!isInitial) {
+                                    IconButton(
+                                        onClick = { onTogglePin(snapshot) },
+                                        enabled = !busy,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (snapshot.pinned) Lucide.PinOff else Lucide.Pin,
+                                            contentDescription = stringResource(
+                                                if (snapshot.pinned) R.string.history_snapshot_unpin
+                                                else R.string.history_snapshot_pin,
+                                            ),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                                 IconButton(
                                     onClick = {
@@ -471,16 +481,18 @@ internal fun DetailSnapshotsSheet(
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
-                                IconButton(
-                                    onClick = { deleteTarget = snapshot },
-                                    enabled = !busy,
-                                ) {
-                                    Icon(
-                                        imageVector = Lucide.Trash2,
-                                        contentDescription = stringResource(R.string.history_snapshot_delete),
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                if (!isInitial) {
+                                    IconButton(
+                                        onClick = { deleteTarget = snapshot },
+                                        enabled = !busy,
+                                    ) {
+                                        Icon(
+                                            imageVector = Lucide.Trash2,
+                                            contentDescription = stringResource(R.string.history_snapshot_delete),
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

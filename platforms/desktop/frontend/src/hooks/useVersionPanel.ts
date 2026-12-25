@@ -282,17 +282,11 @@ export function useVersionPanel({ isOpen, historyId, sessionId }: UseVersionPane
           if (retryResult?.status === 'unchanged') {
             return;
           }
-          await transcriptSnapshotService.createSnapshot(
-            historyId,
-            'restore',
-            result.currentSegments
-          );
           await commitSystemTranscriptUpdate(historyId, nextSegments);
           return;
         }
       }
 
-      await transcriptSnapshotService.createSnapshot(historyId, 'restore', baseSegments);
       await commitSystemTranscriptUpdate(historyId, nextSegments);
     },
     [commitSystemTranscriptUpdate, commitTranscriptEdit, historyId]
@@ -457,7 +451,7 @@ export function useVersionPanel({ isOpen, historyId, sessionId }: UseVersionPane
 
   const handleTogglePin = useCallback(
     async (snapshot: TranscriptSnapshotMetadata): Promise<void> => {
-      if (!historyId) {
+      if (!historyId || snapshot.reason === 'initial') {
         return;
       }
 
@@ -507,7 +501,7 @@ export function useVersionPanel({ isOpen, historyId, sessionId }: UseVersionPane
 
   const handleDeleteSnapshot = useCallback(
     async (snapshot: TranscriptSnapshotMetadata): Promise<void> => {
-      if (!historyId) {
+      if (!historyId || snapshot.reason === 'initial') {
         return;
       }
 

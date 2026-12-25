@@ -419,8 +419,19 @@ class RunAudioImport(
                     job.id
                 }
                 is AudioImportTarget.ExistingRecording -> {
+                    val snapshotLabel = when (val engine = job.engine) {
+                        is AudioImportEngine.Local -> engine.modelId.takeIf(String::isNotBlank)
+                        is AudioImportEngine.Online -> listOfNotNull(
+                            engine.providerId.takeIf(String::isNotBlank),
+                            engine.modelId?.takeIf(String::isNotBlank),
+                        ).joinToString(" · ").takeIf(String::isNotBlank)
+                    }
                     val result = history.commitTranscriptChange(
-                        target.historyId, TranscriptSnapshotReason.RETRANSCRIBE, checkNotNull(baseline), segments,
+                        target.historyId,
+                        TranscriptSnapshotReason.RETRANSCRIBE,
+                        checkNotNull(baseline),
+                        segments,
+                        snapshotLabel = snapshotLabel,
                     )
                     if (result is CommitTranscriptEditResult.Conflict) {
                         // Retrying against a newer baseline would overwrite the intervening edit.

@@ -444,8 +444,8 @@ async fn test_patch_segments() {
         .unwrap();
 
     assert!(patch_result.success);
-    // First polish deduplicates against the pinned Initial snapshot.
-    assert!(patch_result.snapshot_id.starts_with("initial-"));
+    // First polish creates a post-action Polish snapshot.
+    assert!(patch_result.snapshot_id.starts_with("polish-"));
     assert_eq!(patch_result.updated_count, 2);
     assert_eq!(patch_result.total_segments, 2);
 
@@ -537,13 +537,13 @@ async fn test_update_translations() {
         .unwrap();
 
     assert!(trans_result.success);
-    assert!(trans_result.snapshot_id.starts_with("initial-"));
+    assert!(trans_result.snapshot_id.starts_with("translate-"));
     assert_eq!(trans_result.updated_count, 2);
 
     let read = facade.read_transcript(history_id.clone()).await.unwrap();
     assert_eq!(read.translation_text.as_deref(), Some("Pomme Banane"));
 
-    // First translation deduplicates against the pinned Initial snapshot.
+    // First translation creates a post-action Translate snapshot alongside the pinned Initial snapshot.
     let hid_for_snap = history_id.clone();
     let snapshots = facade
         .services
@@ -551,12 +551,17 @@ async fn test_update_translations() {
         .query_db(move |repo| repo.list_transcript_snapshots(&hid_for_snap))
         .await
         .unwrap();
-    assert!(!snapshots.is_empty());
-    let initial_snap = snapshots
+    assert_eq!(snapshots.len(), 2);
+    let translate_snap = snapshots
         .iter()
         .find(|s| s.id == trans_result.snapshot_id)
-        .expect("must find initial snapshot");
-    assert_eq!(initial_snap.reason, TranscriptSnapshotReason::Initial);
+        .expect("must find translate snapshot");
+    assert_eq!(translate_snap.reason, TranscriptSnapshotReason::Translate);
+    assert!(translate_snap.matches_current);
+    assert_eq!(
+        snapshots.last().unwrap().reason,
+        TranscriptSnapshotReason::Initial
+    );
 
     // Clear all translations and set only seg-1 (creates a new Translate snapshot from translated state)
     let clear_result = facade
@@ -1119,16 +1124,15 @@ async fn test_snapshot_revert() {
     let current_reverted = facade.read_transcript(history_id.clone()).await.unwrap();
     assert_eq!(current_reverted.segments[0].text, "Version 1 text");
 
-    // Verify snapshot reason is Restore
+    // Verify revert did not create a redundant restore snapshot and restored matches_current on Initial
+    assert!(revert_res.snapshot_id.is_empty());
     let snaps = facade
         .list_transcript_snapshots(history_id.clone())
         .await
         .unwrap();
-    let restore_snap = snaps
-        .iter()
-        .find(|s| s.id == revert_res.snapshot_id)
-        .expect("revert snapshot should exist in snapshots list");
-    assert_eq!(restore_snap.reason, TranscriptSnapshotReason::Restore);
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(snaps[0].reason, TranscriptSnapshotReason::Initial);
+    assert!(snaps[0].matches_current);
 }
 
 #[tokio::test]

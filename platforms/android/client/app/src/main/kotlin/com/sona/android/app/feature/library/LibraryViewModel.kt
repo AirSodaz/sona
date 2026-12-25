@@ -1098,8 +1098,18 @@ class LibraryViewModel(
             detailGeneration == expectedGeneration &&
                 (mutableState.value.detail as? LibraryDetailUiState.Ready)?.historyId == historyId
 
-        suspend fun commitAiChange(reason: TranscriptSnapshotReason, result: List<TranscriptSegment>): Boolean {
-            val commit = library.commitTranscriptChange(historyId, reason, detail.segments, result)
+        suspend fun commitAiChange(
+            reason: TranscriptSnapshotReason,
+            result: List<TranscriptSegment>,
+            snapshotLabel: String? = null,
+        ): Boolean {
+            val commit = library.commitTranscriptChange(
+                historyId,
+                reason,
+                detail.segments,
+                result,
+                snapshotLabel = snapshotLabel,
+            )
             if (commit !is CommitTranscriptEditResult.Conflict) return true
             if (isStillViewingTarget()) {
                 loadTranscript(historyId)
@@ -1156,7 +1166,12 @@ class LibraryViewModel(
                             replacementSets = resolvedTerms?.replacementRuleSets.orEmpty(),
                         )
                         validateLlmSegments(detail.segments, result, requireText = false, requireTranslation = true)
-                        if (!commitAiChange(TranscriptSnapshotReason.TRANSLATE, result)) return@launch
+                        if (!commitAiChange(
+                                TranscriptSnapshotReason.TRANSLATE,
+                                result,
+                                snapshotLabel = resolvedTargetName ?: resolvedTarget,
+                            )
+                        ) return@launch
                         val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
                         if (isStillViewingTarget()) {
                             mutableState.update {
@@ -1180,7 +1195,12 @@ class LibraryViewModel(
                             mode = resolvedPreset.mode,
                         )
                         validateLlmSegments(detail.segments, result, requireText = true, requireTranslation = false)
-                        if (!commitAiChange(TranscriptSnapshotReason.POLISH, result)) return@launch
+                        if (!commitAiChange(
+                                TranscriptSnapshotReason.POLISH,
+                                result,
+                                snapshotLabel = resolvedPreset.name.takeIf(String::isNotBlank),
+                            )
+                        ) return@launch
                         val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
                         if (isStillViewingTarget()) {
                             mutableState.update {
@@ -1875,7 +1895,7 @@ class LibraryViewModel(
     fun toggleSnapshotPin(historyId: String, snapshot: TranscriptSnapshot) {
         val current = state.value
         val detail = current.detail as? LibraryDetailUiState.Ready ?: return
-        if (detail.historyId != historyId || current.operationInProgress) return
+        if (detail.historyId != historyId || current.operationInProgress || snapshot.reason == TranscriptSnapshotReason.INITIAL) return
         val generation = detailGeneration
         mutateWorkspace(refreshAfter = false) {
             library.updateSnapshotMeta(
@@ -1919,7 +1939,8 @@ class LibraryViewModel(
     fun deleteSnapshot(historyId: String, snapshotId: String) {
         val current = state.value
         val detail = current.detail as? LibraryDetailUiState.Ready ?: return
-        if (detail.historyId != historyId || current.operationInProgress) return
+        val target = current.snapshots.firstOrNull { it.id == snapshotId }
+        if (detail.historyId != historyId || current.operationInProgress || target?.reason == TranscriptSnapshotReason.INITIAL) return
         val generation = detailGeneration
         mutateWorkspace(refreshAfter = false) {
             library.deleteSnapshot(historyId, snapshotId)

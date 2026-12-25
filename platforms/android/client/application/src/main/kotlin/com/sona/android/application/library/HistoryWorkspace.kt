@@ -90,6 +90,7 @@ data class TranscriptSnapshot(
     val segmentCount: Long,
     val label: String? = null,
     val pinned: Boolean = false,
+    val matchesCurrent: Boolean = false,
 )
 
 sealed interface SnapshotLabelPatch {

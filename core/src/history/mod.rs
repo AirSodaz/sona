@@ -368,10 +368,7 @@ pub enum TranscriptSnapshotReason {
 
 impl TranscriptSnapshotReason {
     pub const fn creates_automatic_snapshot(self) -> bool {
-        matches!(
-            self,
-            Self::Polish | Self::Translate | Self::Retranscribe | Self::Restore
-        )
+        matches!(self, Self::Polish | Self::Translate | Self::Retranscribe)
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -415,7 +412,7 @@ impl TranscriptSnapshotReason {
     }
 
     pub fn from_db_str_lossy(value: &str) -> Self {
-        Self::from_db_str(value).unwrap_or(Self::Polish)
+        Self::from_db_str(value).unwrap_or(Self::ManualCheckpoint)
     }
 }
 
@@ -434,6 +431,8 @@ pub struct TranscriptSnapshotMetadata {
     pub label: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub matches_current: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

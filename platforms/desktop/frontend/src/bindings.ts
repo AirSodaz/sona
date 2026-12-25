@@ -2117,6 +2117,7 @@ export type HistoryCommitTranscriptEditRequest_Deserialize = {
 	baseSegments: TranscriptSegment_Deserialize[],
 	editedSegments: TranscriptSegment_Deserialize[],
 	reason?: TranscriptSnapshotReason | null,
+	snapshotLabel?: string | null,
 };
 
 export type HistoryCommitTranscriptEditRequest_Serialize = {
@@ -2125,6 +2126,7 @@ export type HistoryCommitTranscriptEditRequest_Serialize = {
 	baseSegments: TranscriptSegment_Serialize[],
 	editedSegments: TranscriptSegment_Serialize[],
 	reason: TranscriptSnapshotReason | null,
+	snapshotLabel?: string,
 };
 
 export type HistoryCommitTranscriptEditResult = HistoryCommitTranscriptEditResult_Serialize | HistoryCommitTranscriptEditResult_Deserialize;
@@ -5247,6 +5249,7 @@ export type TranscriptLlmJobRequest_Deserialize = {
 	chunkSize?: number | null,
 	chunkCharBudget?: number | null,
 	postProcessReplacements?: TranscriptTextReplacementRuleSet_Deserialize[] | null,
+	snapshotLabel?: string | null,
 };
 
 export type TranscriptLlmJobRequest_Serialize = {
@@ -5265,6 +5268,7 @@ export type TranscriptLlmJobRequest_Serialize = {
 	chunkSize: number | null,
 	chunkCharBudget: number | null,
 	postProcessReplacements?: TranscriptTextReplacementRuleSet_Serialize[],
+	snapshotLabel?: string,
 };
 
 export type TranscriptNormalizationOptions = {
@@ -5327,6 +5331,7 @@ export type TranscriptSnapshotMetadata_Deserialize = {
 	segmentCount: number,
 	label?: string | null,
 	pinned?: boolean,
+	matchesCurrent?: boolean,
 };
 
 export type TranscriptSnapshotMetadata_Serialize = {
@@ -5337,6 +5342,7 @@ export type TranscriptSnapshotMetadata_Serialize = {
 	segmentCount: number,
 	label?: string,
 	pinned: boolean,
+	matchesCurrent: boolean,
 };
 
 export type TranscriptSnapshotReason = "initial" | "polish" | "translate" | "retranscribe" | "restore" | "manual_edit" | "speaker_edit" | "manual_checkpoint";

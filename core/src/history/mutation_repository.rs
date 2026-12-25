@@ -124,6 +124,8 @@ pub struct HistoryCommitTranscriptEditRequest {
     pub edited_segments: Vec<TranscriptSegment>,
     #[serde(default)]
     pub reason: Option<TranscriptSnapshotReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_label: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
