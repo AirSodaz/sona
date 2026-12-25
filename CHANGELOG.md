@@ -4,6 +4,10 @@ User-facing changes for Sona. Entries are drafted from Conventional Commits via 
 
 ## [Unreleased]
 
+### Features
+
+- **history:** save pinned original snapshot on first transcription, make LLM/speaker/restore snapshots atomic and deduplicated, add manual checkpoints with notes/pin/delete, and upgrade diff visualization with inline CJK/Latin highlights and unified/split views
+
 ## [0.10.13]
 
 ### Features
