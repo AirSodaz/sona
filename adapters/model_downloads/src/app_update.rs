@@ -125,19 +125,31 @@ pub fn write_pending_update_metadata(
     dir: &Path,
     metadata: &PendingUpdateMetadata,
 ) -> Result<PathBuf, DownloadError> {
+    use std::io::Write;
+
     std::fs::create_dir_all(dir).map_err(DownloadError::Io)?;
     let target = pending_update_metadata_path(dir);
     let tmp = dir.join(format!("{PENDING_UPDATE_METADATA_FILE}.tmp"));
     let json = serde_json::to_vec_pretty(metadata)
         .map_err(|e| DownloadError::Validation(format!("Failed to serialize metadata: {e}")))?;
 
-    if let Err(err) = std::fs::write(&tmp, json) {
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp);
         return Err(DownloadError::Io(err));
     }
     if let Err(err) = std::fs::rename(&tmp, &target) {
         let _ = std::fs::remove_file(&tmp);
         return Err(DownloadError::Io(err));
+    }
+    #[cfg(unix)]
+    if let Ok(dir_file) = std::fs::File::open(dir) {
+        let _ = dir_file.sync_all();
     }
     Ok(target)
 }

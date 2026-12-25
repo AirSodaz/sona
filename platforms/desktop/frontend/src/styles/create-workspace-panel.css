@@ -129,7 +129,7 @@
   height: 7px;
   border-radius: 50%;
   background: var(--color-info, #0b6e99);
-  box-shadow: 0 0 0 0 rgba(11, 110, 153, 0.7);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-info, #0b6e99) 70%, transparent);
   animation: deck-pulse-info 1.8s infinite;
   flex-shrink: 0;
 }
@@ -185,15 +185,15 @@
 @keyframes deck-pulse-info {
   0% {
     transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(11, 110, 153, 0.7);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-info, #0b6e99) 70%, transparent);
   }
   70% {
     transform: scale(1);
-    box-shadow: 0 0 0 6px rgba(11, 110, 153, 0);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-info, #0b6e99) 0%, transparent);
   }
   100% {
     transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(11, 110, 153, 0);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-info, #0b6e99) 0%, transparent);
   }
 }
 

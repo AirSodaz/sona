@@ -1805,6 +1805,10 @@ pub async fn download_bytes_from_candidates_with_policy<V>(
 where
     V: FnMut(&[u8]) -> Result<(), DownloadError>,
 {
+    let max_bytes = policy.max_bytes.map_or(max_bytes, |limit| {
+        max_bytes.min(usize::try_from(limit).unwrap_or(usize::MAX))
+    });
+
     if candidates.is_empty() {
         return Err(DownloadError::Validation(
             "No download candidates available".to_string(),
@@ -2311,7 +2315,55 @@ where
                 .max(Duration::from_millis(1))
         });
 
-        match tokio::time::timeout(body_timeout, winner.response.text()).await {
+        let body_result =
+            match policy.max_bytes {
+                Some(limit) => tokio::time::timeout(body_timeout, async {
+                    if let Some(len) = winner.response.content_length()
+                        && len > limit
+                    {
+                        return Err(DownloadError::Validation(format!(
+                            "Response from {} exceeds maximum size ({len} bytes)",
+                            redacted_endpoint(&winner_url)
+                        )));
+                    }
+                    let max_len = usize::try_from(limit).unwrap_or(usize::MAX);
+                    let mut buf = Vec::new();
+                    let mut stream = winner.response.bytes_stream();
+                    while let Some(chunk) = stream.next().await {
+                        let chunk = chunk.map_err(|err| {
+                            DownloadError::from_reqwest_with_proxy(err, client.proxy_config())
+                        })?;
+                        if buf
+                            .len()
+                            .checked_add(chunk.len())
+                            .is_none_or(|next| next > max_len)
+                        {
+                            return Err(DownloadError::Validation(format!(
+                                "Response from {} exceeded maximum allowed size of {limit} bytes",
+                                redacted_endpoint(&winner_url)
+                            )));
+                        }
+                        buf.extend_from_slice(&chunk);
+                    }
+                    String::from_utf8(buf).map_err(|err| {
+                        DownloadError::Validation(format!(
+                            "Response from {} is not valid UTF-8: {err}",
+                            redacted_endpoint(&winner_url)
+                        ))
+                    })
+                })
+                .await,
+                None => {
+                    tokio::time::timeout(body_timeout, async {
+                        winner.response.text().await.map_err(|err| {
+                            DownloadError::from_reqwest_with_proxy(err, client.proxy_config())
+                        })
+                    })
+                    .await
+                }
+            };
+
+        match body_result {
             Ok(Ok(body)) => match parse(&winner_url, &body) {
                 Ok(parsed) => {
                     if apply_health {
@@ -2333,10 +2385,7 @@ where
                 }
             },
             Ok(Err(err)) => {
-                last_error = Some(DownloadError::from_reqwest_with_proxy(
-                    err,
-                    client.proxy_config(),
-                ));
+                last_error = Some(err);
             }
             Err(_) => {
                 last_error = Some(sanitize_network_error(

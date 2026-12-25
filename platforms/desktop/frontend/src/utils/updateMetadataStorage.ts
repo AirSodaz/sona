@@ -11,7 +11,7 @@ const SHORT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 const NIGHTLY_META_COMMENT_PATTERN = /<!--\s*sona-nightly:\s*([^>]+?)\s*-->/gi;
 const ANY_HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
 const FULL_CHANGELOG_LINE_PATTERN =
-  /^\s*\*\*Full Changelog\*\*:\s*(https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/compare\/([0-9a-fA-F]{7,40})\.\.\.([0-9a-fA-F]{7,40}))\s*$/gm;
+  /^[ \t\r]*\*\*Full Changelog\*\*:[ \t\r]*(https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/compare\/([0-9a-fA-F]{7,40})\.\.\.([0-9a-fA-F]{7,40}))[ \t\r]*$/gm;
 
 export interface CachedReleaseMetadata {
   version: string;
@@ -56,7 +56,14 @@ export function readLastUpdateCheckAt(): number | null {
     const raw = getStorage()?.getItem(LAST_CHECK_AT_KEY);
     if (!raw) return null;
     const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return null;
+    }
+    // Reject future timestamps caused by clock skew so auto-checks are not suppressed indefinitely.
+    if (parsed > Date.now() + 60_000) {
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -182,13 +189,18 @@ function parsePositiveInt(raw?: string | number | null): number | null {
   return Number.isInteger(num) && num > 0 ? num : null;
 }
 
+const REPO_COMPARE_PATH_PATTERN =
+  /^\/AirSodaz\/sona\/compare\/[0-9a-fA-F]{7,40}\.\.\.[0-9a-fA-F]{7,40}$/;
+
 function isSafeGithubCompareUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     return (
       parsed.protocol === 'https:' &&
       parsed.hostname === 'github.com' &&
-      /^\/[^/]+\/[^/]+\/compare\/[^/\s]+$/.test(parsed.pathname)
+      REPO_COMPARE_PATH_PATTERN.test(parsed.pathname) &&
+      !parsed.search &&
+      !parsed.hash
     );
   } catch {
     return false;
@@ -265,9 +277,9 @@ export function parseReleaseNotesMetadata(body?: string | null): ParsedReleaseNo
     const candidateUrl = match[1];
     if (isSafeGithubCompareUrl(candidateUrl)) {
       meta.compareUrl = meta.compareUrl ?? candidateUrl;
+      meta.fromSha = meta.fromSha ?? normalizeHexSha(match[2]);
+      meta.toSha = meta.toSha ?? normalizeHexSha(match[3]);
     }
-    meta.fromSha = meta.fromSha ?? normalizeHexSha(match[2]);
-    meta.toSha = meta.toSha ?? normalizeHexSha(match[3]);
   }
 
   if (!meta.compareUrl && meta.fromSha && meta.toSha && !shaMatches(meta.fromSha, meta.toSha)) {
@@ -433,14 +445,23 @@ export function formatDownloadBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return '0 B';
   }
-  if (bytes < 1024) {
-    return `${Math.round(bytes)} B`;
+  const roundedBytes = Math.round(bytes);
+  if (roundedBytes < 1024) {
+    return `${roundedBytes} B`;
   }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
+  const kb = bytes / 1024;
+  if (Math.round(kb * 10) / 10 < 1024) {
+    return `${kb.toFixed(1)} KB`;
   }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const mb = kb / 1024;
+  if (Math.round(mb * 10) / 10 < 1024) {
+    return `${mb.toFixed(1)} MB`;
+  }
+  return `${(mb / 1024).toFixed(2)} GB`;
 }
+
+const STRICT_SEMVER_TAG_PATTERN =
+  /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 export function getReleasePageUrlForVersion(
   version?: string | null,
@@ -460,7 +481,7 @@ export function getReleasePageUrlForVersion(
     return `${REPO_BASE_URL}/releases/tag/nightly`;
   }
   const clean = version?.trim().replace(/^[vV]/, '');
-  if (clean) {
+  if (clean && STRICT_SEMVER_TAG_PATTERN.test(clean)) {
     return `${REPO_BASE_URL}/releases/tag/v${clean}`;
   }
   return `${REPO_BASE_URL}/releases/latest`;

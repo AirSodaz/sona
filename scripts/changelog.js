@@ -197,6 +197,38 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
+function createFenceTracker() {
+  let fenceChar = null;
+  let fenceLen = 0;
+  return {
+    /**
+     * Updates fence state for `line` and returns `true` if `line` is inside a fenced
+     * code block (including its opening and closing fence lines).
+     */
+    consume(line) {
+      const match = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+      if (!fenceChar) {
+        if (match && (match[1][0] !== '`' || !match[2].includes('`'))) {
+          fenceChar = match[1][0];
+          fenceLen = match[1].length;
+          return true;
+        }
+        return false;
+      }
+      if (
+        match &&
+        match[1][0] === fenceChar &&
+        match[1].length >= fenceLen &&
+        /^[ \t]*$/u.test(match[2])
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      return true;
+    },
+  };
+}
+
 /**
  * Extracts the Markdown body of a specific version heading from CHANGELOG.md.
  * Matches "## [X.Y.Z]", "## X.Y.Z", "## [vX.Y.Z]", with optional " - YYYY-MM-DD".
@@ -215,7 +247,11 @@ export function extractVersionSection(changelogContent, version) {
   );
 
   let startIndex = -1;
+  const openTracker = createFenceTracker();
   for (let i = 0; i < lines.length; i += 1) {
+    if (openTracker.consume(lines[i])) {
+      continue;
+    }
     if (headingPattern.test(lines[i])) {
       startIndex = i + 1;
       break;
@@ -227,8 +263,10 @@ export function extractVersionSection(changelogContent, version) {
   }
 
   const bodyLines = [];
+  const bodyTracker = createFenceTracker();
   for (let i = startIndex; i < lines.length; i += 1) {
-    if (/^##\s+/u.test(lines[i])) {
+    const inFence = bodyTracker.consume(lines[i]);
+    if (!inFence && /^##\s+/u.test(lines[i])) {
       break;
     }
     bodyLines.push(lines[i]);
@@ -278,22 +316,36 @@ export function upsertVersionSection(changelogContent, version, sectionMarkdown,
     'mu',
   );
 
+  const lines = base.split(/\r?\n/u);
+
   // Replace existing section in place when force is enabled.
-  if (headingPattern.test(base)) {
-    const lines = base.split(/\r?\n/u);
+  let hasHeadingOutsideFence = false;
+  {
+    const scanTracker = createFenceTracker();
+    for (const line of lines) {
+      if (!scanTracker.consume(line) && headingPattern.test(line)) {
+        hasHeadingOutsideFence = true;
+        break;
+      }
+    }
+  }
+
+  if (hasHeadingOutsideFence) {
     const out = [];
     let skipping = false;
     let replaced = false;
+    const fenceTracker = createFenceTracker();
 
     for (const line of lines) {
-      if (!replaced && headingPattern.test(line)) {
+      const inFence = fenceTracker.consume(line);
+      if (!replaced && !inFence && headingPattern.test(line)) {
         out.push(renderedBlock.trimEnd());
         skipping = true;
         replaced = true;
         continue;
       }
       if (skipping) {
-        if (/^##\s+/u.test(line)) {
+        if (!inFence && /^##\s+/u.test(line)) {
           out.push('');
           out.push(line);
           skipping = false;
@@ -311,12 +363,21 @@ export function upsertVersionSection(changelogContent, version, sectionMarkdown,
   }
 
   // Insert directly below "## [Unreleased]" (and any content before the next "## ").
-  const lines = base.split(/\r?\n/u);
-  const unreleasedIdx = lines.findIndex((line) => /^##\s+\[?Unreleased\]?\s*$/iu.test(line));
+  let unreleasedIdx = -1;
+  {
+    const unreleasedTracker = createFenceTracker();
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!unreleasedTracker.consume(lines[i]) && /^##\s+\[?Unreleased\]?\s*$/iu.test(lines[i])) {
+        unreleasedIdx = i;
+        break;
+      }
+    }
+  }
   if (unreleasedIdx !== -1) {
     let insertIdx = lines.length;
+    const bodyTracker = createFenceTracker();
     for (let i = unreleasedIdx + 1; i < lines.length; i += 1) {
-      if (/^##\s+/u.test(lines[i])) {
+      if (!bodyTracker.consume(lines[i]) && /^##\s+/u.test(lines[i])) {
         insertIdx = i;
         break;
       }
@@ -334,7 +395,16 @@ export function upsertVersionSection(changelogContent, version, sectionMarkdown,
   }
 
   // Insert after the top-level heading when no Unreleased section is present.
-  const firstH2Idx = lines.findIndex((line) => /^##\s+/u.test(line));
+  let firstH2Idx = -1;
+  {
+    const h2Tracker = createFenceTracker();
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!h2Tracker.consume(lines[i]) && /^##\s+/u.test(lines[i])) {
+        firstH2Idx = i;
+        break;
+      }
+    }
+  }
   if (firstH2Idx !== -1) {
     const before = lines.slice(0, firstH2Idx).join('\n').trimEnd();
     const after = lines.slice(firstH2Idx).join('\n').trimStart();
@@ -354,6 +424,16 @@ export function upsertVersionSection(changelogContent, version, sectionMarkdown,
 
 const TRUNCATE_SUFFIX = '\n\n...';
 
+function stripTrailingHighSurrogate(text) {
+  if (text.length > 0) {
+    const lastCode = text.charCodeAt(text.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      return text.slice(0, -1);
+    }
+  }
+  return text;
+}
+
 /**
  * Truncates Markdown notes at a clean line boundary within maxLength characters.
  */
@@ -364,20 +444,22 @@ export function truncateNotes(markdown, maxLength = DEFAULT_MAX_NOTES_LENGTH) {
   }
 
   if (maxLength <= TRUNCATE_SUFFIX.length) {
-    return clean.slice(0, maxLength).trimEnd();
+    return stripTrailingHighSurrogate(clean.slice(0, maxLength)).trimEnd();
   }
 
   const budget = maxLength - TRUNCATE_SUFFIX.length;
-  const sliced = clean.slice(0, budget);
+  const sliced = stripTrailingHighSurrogate(clean.slice(0, budget));
   const lastNewline = sliced.lastIndexOf('\n');
   let trimmed;
   if (lastNewline > 0) {
     trimmed = sliced.slice(0, lastNewline).trimEnd();
   } else {
     const lastSpace = sliced.lastIndexOf(' ');
-    trimmed = (lastSpace > budget * 0.4 ? sliced.slice(0, lastSpace) : sliced).trimEnd();
+    trimmed = stripTrailingHighSurrogate(lastSpace > budget * 0.4 ? sliced.slice(0, lastSpace) : sliced).trimEnd();
   }
-  return trimmed ? `${trimmed}${TRUNCATE_SUFFIX}` : clean.slice(0, budget).trimEnd() + TRUNCATE_SUFFIX;
+  return trimmed
+    ? `${trimmed}${TRUNCATE_SUFFIX}`
+    : `${sliced.trimEnd()}${TRUNCATE_SUFFIX}`;
 }
 
 function runGit(args, repoRoot) {
@@ -413,7 +495,7 @@ export function findPreviousTag(repoRoot, options = {}) {
 
   const res = runGit(['tag', '--merged', toRef, '--list', 'v*', '--sort=-v:refname'], repoRoot);
   if (!res.ok) {
-    return null;
+    throw new Error(`git tag failed for "${toRef}": ${res.stderr || 'unknown error'}`);
   }
   const tags = res.stdout
     .split(/\r?\n/u)
@@ -490,6 +572,11 @@ function writeOutput(outputPath, content) {
 export function generateDraftMarkdown(repoRoot, options = {}) {
   const { version, fromRef, toRef = 'HEAD', fallbackRaw = false } = options;
   const resolvedFrom = fromRef ?? findPreviousTag(repoRoot, { excludeVersion: version, toRef });
+  if (!resolvedFrom) {
+    throw new Error(
+      `No previous release tag found reachable from "${toRef}". Pass --from <ref> to generate a changelog draft explicitly.`,
+    );
+  }
   const commits = readCommitsInRange(repoRoot, resolvedFrom, toRef);
   const grouped = filterAndGroupCommits(commits, { fallbackRaw });
   return {
@@ -532,8 +619,7 @@ function runCli(argv = process.argv.slice(2)) {
       if (result.updated) {
         fs.writeFileSync(changelogFile, result.content, 'utf8');
         console.log(
-          `Updated ${path.relative(repoRoot, changelogFile)} for v${normalizeVersion(version)}`
-          + `${resolvedFrom ? ` (since ${resolvedFrom})` : ''}.`,
+          `Updated ${path.relative(repoRoot, changelogFile)} for v${normalizeVersion(version)} (since ${resolvedFrom}).`,
         );
       } else {
         console.log(

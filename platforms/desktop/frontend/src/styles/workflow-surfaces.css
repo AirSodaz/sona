@@ -784,6 +784,10 @@
   border-color: color-mix(in srgb, var(--color-info) 38%, var(--color-border));
 }
 
+.about-update-card.is-checking {
+  border-color: color-mix(in srgb, var(--color-info) 38%, var(--color-border));
+}
+
 .about-update-card.is-success {
   border-color: color-mix(in srgb, var(--color-success) 38%, var(--color-border));
 }

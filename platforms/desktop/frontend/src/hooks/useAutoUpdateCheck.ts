@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useAppUpdaterStore } from '../stores/appUpdaterStore';
 import { useConfigStore } from '../stores/configStore';
 
@@ -13,12 +13,14 @@ export function useAutoUpdateCheck(isLoaded: boolean) {
   const autoCheckUpdates = useConfigStore((state) => state.config.autoCheckUpdates ?? true);
   const checkUpdate = useAppUpdaterStore((state) => state.checkUpdate);
   const hydratePendingAndWhatsNew = useAppUpdaterStore((state) => state.hydratePendingAndWhatsNew);
+  const hydrationPromiseRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     if (!isLoaded) {
+      hydrationPromiseRef.current = null;
       return;
     }
-    void hydratePendingAndWhatsNew();
+    hydrationPromiseRef.current = hydratePendingAndWhatsNew();
   }, [hydratePendingAndWhatsNew, isLoaded]);
 
   useEffect(() => {
@@ -26,18 +28,9 @@ export function useAutoUpdateCheck(isLoaded: boolean) {
       return;
     }
 
-    const startupTimer = window.setTimeout(() => {
-      const state = useAppUpdaterStore.getState();
-      if (!state.hasAutoCheckedThisSession && canRunAutoUpdateCheck()) {
-        void checkUpdate(false);
-      }
-    }, 5000);
-
-    const intervalId = window.setInterval(() => {
-      if (canRunAutoUpdateCheck()) {
-        void checkUpdate(false, { allowRepeat: true });
-      }
-    }, AUTO_UPDATE_CHECK_INTERVAL_MS);
+    let cancelled = false;
+    let startupTimer: number | undefined;
+    let periodicTimer: number | undefined;
 
     const maybeCheckIfStale = () => {
       if (!canRunAutoUpdateCheck()) {
@@ -49,6 +42,55 @@ export function useAutoUpdateCheck(isLoaded: boolean) {
       }
     };
 
+    const scheduleNextPeriodicCheck = () => {
+      if (cancelled) {
+        return;
+      }
+      if (periodicTimer !== undefined) {
+        window.clearTimeout(periodicTimer);
+      }
+      // Re-arm after the async check settles so the next tick aligns with lastCheckedAt
+      // instead of firing early and slipping to the 12-hour mark.
+      periodicTimer = window.setTimeout(() => {
+        if (cancelled) {
+          return;
+        }
+        const run = async () => {
+          if (!canRunAutoUpdateCheck()) {
+            return;
+          }
+          const lastCheckedAt = useAppUpdaterStore.getState().lastCheckedAt ?? 0;
+          if (Date.now() - lastCheckedAt >= AUTO_UPDATE_CHECK_INTERVAL_MS) {
+            await checkUpdate(false, { allowRepeat: true });
+          }
+        };
+        void run()
+          .catch(() => undefined)
+          .finally(scheduleNextPeriodicCheck);
+      }, AUTO_UPDATE_CHECK_INTERVAL_MS);
+    };
+
+    const scheduleStartupCheck = () => {
+      if (cancelled) {
+        return;
+      }
+      startupTimer = window.setTimeout(() => {
+        const state = useAppUpdaterStore.getState();
+        const initialCheck =
+          !state.hasAutoCheckedThisSession && canRunAutoUpdateCheck()
+            ? checkUpdate(false)
+            : Promise.resolve();
+        void initialCheck.catch(() => undefined).finally(scheduleNextPeriodicCheck);
+      }, 5000);
+    };
+
+    const hydration = hydrationPromiseRef.current;
+    if (hydration) {
+      void hydration.catch(() => undefined).finally(scheduleStartupCheck);
+    } else {
+      scheduleStartupCheck();
+    }
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         maybeCheckIfStale();
@@ -59,8 +101,13 @@ export function useAutoUpdateCheck(isLoaded: boolean) {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      window.clearTimeout(startupTimer);
-      window.clearInterval(intervalId);
+      cancelled = true;
+      if (startupTimer !== undefined) {
+        window.clearTimeout(startupTimer);
+      }
+      if (periodicTimer !== undefined) {
+        window.clearTimeout(periodicTimer);
+      }
       window.removeEventListener('online', maybeCheckIfStale);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };

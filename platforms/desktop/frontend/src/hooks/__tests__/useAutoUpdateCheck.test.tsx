@@ -196,4 +196,60 @@ describe('useAutoUpdateCheck', () => {
     expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
     expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
   });
+
+  it('waits for hydration before arming the startup timer', async () => {
+    const { getPendingAppUpdate } = await import('../../services/tauri/network');
+    let resolveHydrate!: (value: any) => void;
+    vi.mocked(getPendingAppUpdate).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveHydrate = resolve;
+        })
+    );
+    checkMock.mockResolvedValue(makeUpdate('1.2.3'));
+
+    renderHook(() => useAutoUpdateCheck(true));
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(checkMock).not.toHaveBeenCalled();
+
+    resolveHydrate({
+      version: '1.2.3',
+      currentVersion: '0.6.0',
+      date: null,
+      body: 'Staged notes',
+      installDeferred: true,
+      lastApplyError: null,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(checkMock).not.toHaveBeenCalled();
+    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
+  });
+
+  it('skips fresh periodic ticks and triggers when stale after the startup delay', async () => {
+    checkMock.mockResolvedValue(makeUpdate('1.2.3'));
+    useAppUpdaterStore.setState({
+      hasAutoCheckedThisSession: true,
+      lastCheckedAt: Date.now(),
+    });
+
+    renderHook(() => useAutoUpdateCheck(true));
+
+    // Startup delay (5s) passes; periodic timer is armed for 6h after that.
+    await vi.advanceTimersByTimeAsync(5000 + AUTO_UPDATE_CHECK_INTERVAL_MS - 1000);
+    expect(checkMock).not.toHaveBeenCalled();
+
+    // Update lastCheckedAt to appear recent right before the first periodic tick fires.
+    useAppUpdaterStore.setState({ lastCheckedAt: Date.now() - 10_000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(checkMock).not.toHaveBeenCalled();
+
+    // Next periodic tick with a stale lastCheckedAt does trigger a check.
+    useAppUpdaterStore.setState({
+      lastCheckedAt: Date.now() - AUTO_UPDATE_CHECK_INTERVAL_MS - 1000,
+    });
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_CHECK_INTERVAL_MS);
+    expect(checkMock).toHaveBeenCalledTimes(1);
+  });
 });

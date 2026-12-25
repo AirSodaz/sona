@@ -917,4 +917,73 @@ describe('appUpdaterStore', () => {
     expect(applyPendingAppUpdateMock).toHaveBeenCalledWith(true);
     expect(relaunchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('does not overwrite an in-flight check when hydration finishes late and protects downloaded state post-await', async () => {
+    let resolvePending!: (value: any) => void;
+    getPendingAppUpdateMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        })
+    );
+
+    const hydratePromise = useAppUpdaterStore.getState().hydratePendingAndWhatsNew();
+    useAppUpdaterStore.setState({ status: 'checking' });
+    resolvePending({
+      version: '2.0.0',
+      currentVersion: '0.10.13',
+      date: null,
+      body: 'Staged notes',
+      installDeferred: true,
+      lastApplyError: null,
+    });
+    await hydratePromise;
+
+    expect(useAppUpdaterStore.getState().status).toBe('checking');
+
+    // Conversely, if status became downloaded while checkUpdate was awaiting IPC, preserve it.
+    useAppUpdaterStore.setState({ status: 'idle' });
+    let resolveCheck!: (value: any) => void;
+    checkMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCheck = resolve;
+        })
+    );
+    const checkPromise = useAppUpdaterStore.getState().checkUpdate(false);
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      installDeferred: true,
+      updateInfo: makeUpdate('2.0.0') as any,
+    });
+    resolveCheck(makeUpdate('2.0.0'));
+    await checkPromise;
+
+    expect(useAppUpdaterStore.getState().status).toBe('downloaded');
+    expect(useAppUpdaterStore.getState().installDeferred).toBe(true);
+    expect(downloadAndInstallAppUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it('resets deferred downloaded state when relaunchToUpdate finds no staged package', async () => {
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      installDeferred: true,
+      progress: 100,
+      updateInfo: makeUpdate('2.0.0') as any,
+    });
+    runGuardedQuitMock.mockImplementationOnce(async (onExit: () => Promise<void>) => {
+      await onExit();
+      return true;
+    });
+    applyPendingAppUpdateMock.mockRejectedValueOnce(
+      new Error('No staged update is available to install.')
+    );
+
+    await useAppUpdaterStore.getState().relaunchToUpdate();
+
+    expect(useAppUpdaterStore.getState().status).toBe('available');
+    expect(useAppUpdaterStore.getState().installDeferred).toBe(false);
+    expect(useAppUpdaterStore.getState().progress).toBe(0);
+    expect(useAppUpdaterStore.getState().lastApplyError).toBeNull();
+  });
 });

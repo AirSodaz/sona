@@ -229,6 +229,16 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
       if (!pending?.version) {
         return;
       }
+      const current = get();
+      if (
+        installInFlight ||
+        relaunchInFlight ||
+        current.status === 'checking' ||
+        current.status === 'downloading' ||
+        current.status === 'installing'
+      ) {
+        return;
+      }
       set({
         status: 'downloaded',
         progress: 100,
@@ -302,7 +312,8 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         installInFlight ||
         relaunchInFlight ||
         current.status === 'downloading' ||
-        current.status === 'installing'
+        current.status === 'installing' ||
+        (current.status === 'downloaded' && previousStatus !== 'downloaded')
       ) {
         return;
       }
@@ -393,7 +404,8 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
         installInFlight ||
         relaunchInFlight ||
         current.status === 'downloading' ||
-        current.status === 'installing'
+        current.status === 'installing' ||
+        (current.status === 'downloaded' && previousStatus !== 'downloaded')
       ) {
         return;
       }
@@ -669,10 +681,23 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
     } catch (error) {
       logger.error('Update relaunch failed:', error);
       const message = extractErrorMessage(error);
-      set({
-        error: message,
-        lastApplyError: message,
-      });
+      if (message === 'No staged update is available to install.') {
+        set((state) => ({
+          status: state.updateInfo ? 'available' : 'idle',
+          installDeferred: false,
+          progress: 0,
+          downloadedBytes: 0,
+          totalBytes: null,
+          isVerifying: false,
+          error: message,
+          lastApplyError: null,
+        }));
+      } else {
+        set({
+          error: message,
+          lastApplyError: message,
+        });
+      }
       await showUpdateError(error);
     } finally {
       relaunchInFlight = false;

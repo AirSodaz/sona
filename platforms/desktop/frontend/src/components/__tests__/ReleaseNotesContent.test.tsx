@@ -10,8 +10,12 @@ vi.mock('../../services/tauri/platform/opener', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (_key: string, options?: Record<string, unknown>) =>
-      (options?.defaultValue as string) ?? _key,
+    t: (key: string, options?: Record<string, unknown>) => {
+      if (key === 'settings.update_other_changes_toggle') {
+        return `Other Changes (${options?.count ?? 0})`;
+      }
+      return (options?.defaultValue as string) ?? key;
+    },
   }),
   initReactI18next: {
     type: '3rdParty',
@@ -103,5 +107,46 @@ describe('ReleaseNotesContent', () => {
 
     rerender(<ReleaseNotesContent body={'### Other Changes\n\n- chore: update workflow'} />);
     expect(screen.getByText('chore: update workflow')).toBeDefined();
+  });
+
+  it('supports balanced parentheses and titles in Markdown links', () => {
+    const markdown = [
+      '- See [wiki](https://en.wikipedia.org/wiki/Foo_(bar)) for details',
+      '- Read [titled](https://example.com/guide "Guide title") too',
+    ].join('\n');
+
+    render(<ReleaseNotesContent body={markdown} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'wiki' }));
+    expect(openUrlMock).toHaveBeenCalledWith('https://en.wikipedia.org/wiki/Foo_(bar)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'titled' }));
+    expect(openUrlMock).toHaveBeenCalledWith('https://example.com/guide');
+  });
+
+  it('matches heading classifications on whole words and does not relabel non-canonical Other headings', () => {
+    const markdown = [
+      '### Features',
+      '',
+      '- feat: primary item',
+      '',
+      '### Other Platforms Support',
+      '',
+      '- chore: arm64 support',
+      '',
+      '### Prefix handling',
+      '',
+      '- refactor: keep prefix stable',
+    ].join('\n');
+
+    const { container } = render(<ReleaseNotesContent body={markdown} />);
+
+    expect(
+      screen.getByRole('heading', { level: 4, name: 'Other Platforms Support' })
+    ).toBeDefined();
+    expect(screen.queryByRole('button', { name: /Other Changes/ })).toBeNull();
+    expect(screen.getByText('chore: arm64 support')).toBeDefined();
+    expect(container.querySelector('.release-notes-section-fixes')).toBeNull();
+    expect(screen.getByRole('heading', { level: 4, name: 'Prefix handling' })).toBeDefined();
   });
 });

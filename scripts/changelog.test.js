@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   extractVersionSection,
   filterAndGroupCommits,
+  findPreviousTag,
   generateDraftMarkdown,
   parseConventionalCommit,
   readCommitsInRange,
@@ -221,6 +222,89 @@ test('readCommitsInRange and generateDraftMarkdown read real git ranges', () => 
     const draft = generateDraftMarkdown(tmpDir, { version: '0.1.1', toRef: 'HEAD' });
     assert.equal(draft.fromRef, 'v0.1.0');
     assert.equal(draft.markdown, '### Fixes\n\n- **desktop:** harden updater races (#2)');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('extractVersionSection and upsertVersionSection ignore headings inside fenced code blocks', () => {
+  const md = [
+    '# Changelog',
+    '',
+    '## [Unreleased]',
+    '',
+    '## [1.0.0]',
+    '',
+    '```md',
+    '## [0.9.0]',
+    '## fake heading',
+    '```',
+    '',
+    '- Real bullet',
+    '',
+    '## [0.9.0]',
+    '',
+    '- Older release',
+    '',
+  ].join('\n');
+
+  assert.equal(
+    extractVersionSection(md, '1.0.0'),
+    '```md\n## [0.9.0]\n## fake heading\n```\n\n- Real bullet',
+  );
+  assert.equal(extractVersionSection(md, '0.9.0'), '- Older release');
+
+  const replaced = upsertVersionSection(md, '1.0.0', '- Replaced bullet', { force: true });
+  assert.equal(replaced.updated, true);
+  assert.equal(replaced.reason, 'replaced');
+  assert.ok(!replaced.content.includes('## fake heading'));
+  assert.ok(!replaced.content.includes('```'));
+  assert.equal(extractVersionSection(replaced.content, '1.0.0'), '- Replaced bullet');
+  assert.equal(extractVersionSection(replaced.content, '0.9.0'), '- Older release');
+});
+
+test('truncateNotes preserves UTF-16 surrogate pairs at the truncation boundary', () => {
+  const emoji = `${'a'.repeat(10)}\u{1F600}${'b'.repeat(10)}`;
+  const truncated = truncateNotes(emoji, 16);
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(truncated));
+  assert.ok(truncated.endsWith('\n\n...'));
+});
+
+test('findPreviousTag throws on git failure and generateDraftMarkdown rejects tagless repos', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-changelog-notag-'));
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
+  );
+  try {
+    // Non-git directory causes `git tag` to exit non-zero.
+    assert.throws(() => findPreviousTag(tmpDir), /git tag failed/);
+
+    const git = (args) => {
+      const res = spawnSync('git', args, {
+        cwd: tmpDir,
+        encoding: 'utf8',
+        env: {
+          ...cleanEnv,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        },
+      });
+      assert.equal(res.status, 0, res.stderr);
+    };
+    git(['init']);
+    fs.writeFileSync(path.join(tmpDir, 'file.txt'), 'init\n', 'utf8');
+    git(['add', 'file.txt']);
+    git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'feat: init']);
+
+    assert.equal(findPreviousTag(tmpDir), null);
+    assert.throws(
+      () => generateDraftMarkdown(tmpDir, { version: '0.1.0' }),
+      /No previous release tag found/,
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

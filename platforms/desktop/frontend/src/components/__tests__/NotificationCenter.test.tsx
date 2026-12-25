@@ -246,9 +246,17 @@ function resetUpdaterStore() {
     error: null,
     updateInfo: null,
     progress: 0,
+    downloadedBytes: 0,
+    totalBytes: null,
+    isVerifying: false,
+    installDeferred: false,
+    lastCheckedAt: null,
+    lastApplyError: null,
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
+    isRelaunching: false,
+    releaseNotesModal: null,
   });
 }
 

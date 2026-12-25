@@ -256,6 +256,7 @@ export function NotificationCard({
             <div
               className="progress-bar"
               role="progressbar"
+              aria-label={`${entry.title} - ${t('task_center.progress', { defaultValue: 'Progress' })}`}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={

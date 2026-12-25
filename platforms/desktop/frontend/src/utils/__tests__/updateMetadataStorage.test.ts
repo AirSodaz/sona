@@ -223,6 +223,43 @@ describe('updateMetadataStorage helpers', () => {
     expect(item).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   });
 
+  it('handles large blank-line-padded notes in linear time without ReDoS', () => {
+    const padded = '\n'.repeat(100_000);
+    const start = performance.now();
+    expect(parseReleaseNotesMetadata(padded).cleanBody).toBeNull();
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
+  it('rejects foreign-repo compare URLs and path-traversal release versions', () => {
+    const foreign = parseReleaseNotesMetadata(
+      '- fix: thing\n\n**Full Changelog**: https://github.com/evil/repo/compare/abc1234...def5678'
+    );
+    expect(foreign.meta.compareUrl).toBeNull();
+    expect(foreign.meta.fromSha).toBeNull();
+    expect(foreign.meta.toSha).toBeNull();
+
+    for (const bad of [
+      'v../../../../evil/x',
+      'v../../evil/x',
+      '1.2.3-../../evil/x',
+      '1.2.3+../../evil/x',
+      '1.2.3-beta?foo=bar#baz',
+      'vv1.2.3',
+      '1.2.3-',
+    ]) {
+      expect(getReleasePageUrlForVersion(bad, 'stable')).toBe(
+        'https://github.com/AirSodaz/sona/releases/latest'
+      );
+    }
+  });
+
+  it('formats GB tier and avoids rounding crossovers across all tiers', () => {
+    expect(formatDownloadBytes(5 * 1024 * 1024 * 1024)).toBe('5.00 GB');
+    expect(formatDownloadBytes(1023.6)).toBe('1.0 KB');
+    expect(formatDownloadBytes(1_048_575)).toBe('1.0 MB');
+    expect(formatDownloadBytes(1_073_741_823)).toBe('1.00 GB');
+  });
+
   describe('localStorage helpers', () => {
     const createMemoryStorage = (): Storage => {
       const store = new Map<string, string>();
@@ -266,6 +303,9 @@ describe('updateMetadataStorage helpers', () => {
 
       writeLastUpdateCheckAt(12345);
       expect(readLastUpdateCheckAt()).toBe(12345);
+
+      writeLastUpdateCheckAt(Date.now() + 24 * 60 * 60 * 1000);
+      expect(readLastUpdateCheckAt()).toBeNull();
 
       writeLastSeenAppVersion('0.10.14');
       expect(readLastSeenAppVersion()).toBe('0.10.14');

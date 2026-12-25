@@ -159,6 +159,7 @@ jobs:
             if [ -s changelog.md ]; then
               echo ""
               cat changelog.md
+              echo ""
             fi
             if [ -n "$COMPARE_URL" ]; then
               echo ""

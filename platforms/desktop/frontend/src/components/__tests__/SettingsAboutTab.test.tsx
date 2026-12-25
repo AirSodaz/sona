@@ -308,4 +308,32 @@ describe('SettingsAboutTab', () => {
       'v0.9.8+dev.3f2a1b0.dirty'
     );
   });
+
+  it('renders accessible download progress, byte counters, Cancel button, and disables relaunch while relaunching', () => {
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      progress: 42,
+      downloadedBytes: 42 * 1024 * 1024,
+      totalBytes: 100 * 1024 * 1024,
+      isVerifying: false,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+
+    const { rerender } = render(<SettingsAboutTab />);
+    const progressbar = screen.getByRole('progressbar', { name: 'settings.update_downloading' });
+    expect(progressbar.getAttribute('aria-valuenow')).toBe('42');
+    expect(screen.getByText('42.0 MB / 100.0 MB (42%)')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'common.cancel' })).toBeDefined();
+
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      isRelaunching: true,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+    rerender(<SettingsAboutTab />);
+    const relaunchBtn = screen.getByRole('button', {
+      name: 'settings.update_btn_relaunch',
+    }) as HTMLButtonElement;
+    expect(relaunchBtn.disabled).toBe(true);
+  });
 });

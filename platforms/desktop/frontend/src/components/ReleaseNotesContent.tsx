@@ -34,77 +34,183 @@ async function openSafeExternalUrl(url: string): Promise<void> {
   }
 }
 
-const INLINE_TOKEN_PATTERN = /(\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|\(#(\d+)\))/g;
+interface ParsedMarkdownLink {
+  label: string;
+  href: string;
+  endIndex: number;
+}
+
+/**
+ * Parses a Markdown inline link `[label](url)` or `[label](url "title")` starting at `startIndex`,
+ * preserving balanced parentheses inside the URL (e.g. Wikipedia links).
+ */
+function parseInlineLinkAt(text: string, startIndex: number): ParsedMarkdownLink | null {
+  if (text[startIndex] !== '[') {
+    return null;
+  }
+  const labelEnd = text.indexOf(']', startIndex + 1);
+  if (labelEnd <= startIndex + 1 || text[labelEnd + 1] !== '(') {
+    return null;
+  }
+  const label = text.slice(startIndex + 1, labelEnd);
+  let i = labelEnd + 2;
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) {
+    i += 1;
+  }
+  const urlStart = i;
+  let parenDepth = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '(') {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth === 0) {
+        break;
+      }
+      parenDepth -= 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      break;
+    }
+    i += 1;
+  }
+  const href = text.slice(urlStart, i);
+  if (!href || parenDepth !== 0) {
+    return null;
+  }
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) {
+    i += 1;
+  }
+  if (i < text.length && (text[i] === '"' || text[i] === "'")) {
+    const quote = text[i];
+    i += 1;
+    while (i < text.length && text[i] !== quote) {
+      if (text[i] === '\\' && i + 1 < text.length) {
+        i += 2;
+        continue;
+      }
+      i += 1;
+    }
+    if (text[i] !== quote) {
+      return null;
+    }
+    i += 1;
+    while (i < text.length && (text[i] === ' ' || text[i] === '\t')) {
+      i += 1;
+    }
+  }
+  if (text[i] !== ')') {
+    return null;
+  }
+  return { label, href, endIndex: i + 1 };
+}
 
 function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  let lastIndex = 0;
+  let plainBuffer = '';
   let tokenIndex = 0;
+  let i = 0;
 
-  INLINE_TOKEN_PATTERN.lastIndex = 0;
-  for (
-    let match = INLINE_TOKEN_PATTERN.exec(text);
-    match !== null;
-    match = INLINE_TOKEN_PATTERN.exec(text)
-  ) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+  const flushPlain = () => {
+    if (plainBuffer) {
+      nodes.push(plainBuffer);
+      plainBuffer = '';
+    }
+  };
+
+  while (i < text.length) {
+    const ch = text[i];
+
+    if (ch === '[') {
+      const link = parseInlineLinkAt(text, i);
+      if (link) {
+        flushPlain();
+        const key = `${keyPrefix}-${tokenIndex}`;
+        tokenIndex += 1;
+        if (isSafeHttpsUrl(link.href)) {
+          nodes.push(
+            <button
+              key={key}
+              type="button"
+              className="release-notes-link"
+              onClick={() => void openSafeExternalUrl(link.href)}
+            >
+              {link.label}
+            </button>
+          );
+        } else {
+          nodes.push(link.label);
+        }
+        i = link.endIndex;
+        continue;
+      }
     }
 
-    const key = `${keyPrefix}-${tokenIndex}`;
-    tokenIndex += 1;
+    if (ch === '*' && text[i + 1] === '*') {
+      const end = text.indexOf('**', i + 2);
+      if (end > i + 2) {
+        flushPlain();
+        const key = `${keyPrefix}-${tokenIndex}`;
+        tokenIndex += 1;
+        nodes.push(
+          <strong key={key} className="release-notes-strong">
+            {text.slice(i + 2, end)}
+          </strong>
+        );
+        i = end + 2;
+        continue;
+      }
+    }
 
-    if (match[2] !== undefined && match[3] !== undefined) {
-      const label = match[2];
-      const href = match[3];
-      if (isSafeHttpsUrl(href)) {
+    if (ch === '`') {
+      const end = text.indexOf('`', i + 1);
+      if (end > i + 1) {
+        flushPlain();
+        const key = `${keyPrefix}-${tokenIndex}`;
+        tokenIndex += 1;
+        nodes.push(
+          <code key={key} className="release-notes-code">
+            {text.slice(i + 1, end)}
+          </code>
+        );
+        i = end + 1;
+        continue;
+      }
+    }
+
+    if (ch === '(' && text[i + 1] === '#') {
+      const prMatch = /^\(#(\d+)\)/.exec(text.slice(i));
+      if (prMatch) {
+        flushPlain();
+        const key = `${keyPrefix}-${tokenIndex}`;
+        tokenIndex += 1;
+        const prNumber = prMatch[1];
+        const prUrl = `${REPO_PR_BASE_URL}${prNumber}`;
         nodes.push(
           <button
             key={key}
             type="button"
-            className="release-notes-link"
-            onClick={() => void openSafeExternalUrl(href)}
+            className="release-notes-link release-notes-pr-link"
+            onClick={() => void openSafeExternalUrl(prUrl)}
           >
-            {label}
+            (#{prNumber})
           </button>
         );
-      } else {
-        nodes.push(label);
+        i += prMatch[0].length;
+        continue;
       }
-    } else if (match[4] !== undefined) {
-      nodes.push(
-        <strong key={key} className="release-notes-strong">
-          {match[4]}
-        </strong>
-      );
-    } else if (match[5] !== undefined) {
-      nodes.push(
-        <code key={key} className="release-notes-code">
-          {match[5]}
-        </code>
-      );
-    } else if (match[6] !== undefined) {
-      const prNumber = match[6];
-      const prUrl = `${REPO_PR_BASE_URL}${prNumber}`;
-      nodes.push(
-        <button
-          key={key}
-          type="button"
-          className="release-notes-link release-notes-pr-link"
-          onClick={() => void openSafeExternalUrl(prUrl)}
-        >
-          (#{prNumber})
-        </button>
-      );
     }
 
-    lastIndex = match.index + match[0].length;
+    plainBuffer += ch;
+    i += 1;
   }
 
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-
+  flushPlain();
   return nodes;
 }
 
@@ -121,11 +227,11 @@ interface MarkdownSection {
 
 function classifyHeading(heading: string): SectionKind {
   const lower = heading.trim().toLowerCase();
-  if (lower.includes('breaking')) return 'breaking';
-  if (lower.includes('feature')) return 'features';
-  if (lower.includes('fix')) return 'fixes';
-  if (lower.includes('perf')) return 'performance';
-  if (lower.includes('other')) return 'other';
+  if (/\bbreaking\b/.test(lower)) return 'breaking';
+  if (/\bfeatures?\b/.test(lower)) return 'features';
+  if (/\bfix(?:es|ed)?\b/.test(lower)) return 'fixes';
+  if (/\bperf(?:ormance)?\b/.test(lower)) return 'performance';
+  if (/^other(?:\s+changes)?$/.test(lower)) return 'other';
   return 'default';
 }
 
@@ -320,10 +426,12 @@ export function ReleaseNotesContent({
                         </span>
                       ) : null}
                       <span className="release-notes-heading">
-                        {t('settings.update_other_changes_toggle', {
-                          count: section.itemCount,
-                          defaultValue: `${section.heading} (${section.itemCount})`,
-                        })}
+                        {section.heading.trim().toLowerCase() === 'other changes'
+                          ? t('settings.update_other_changes_toggle', {
+                              count: section.itemCount,
+                              defaultValue: `${section.heading} (${section.itemCount})`,
+                            })
+                          : `${section.heading} (${section.itemCount})`}
                       </span>
                     </span>
                     <ChevronDown

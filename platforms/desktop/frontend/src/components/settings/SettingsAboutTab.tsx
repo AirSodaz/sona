@@ -1,5 +1,5 @@
 import { AlertCircle } from 'lucide-react';
-import { type JSX, useEffect } from 'react';
+import { type JSX, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
 import { openLogFolder, openThirdPartyNotices } from '../../services/tauri/app';
@@ -58,7 +58,10 @@ export function SettingsAboutTab(): JSX.Element {
   const channelLabel = formatChannelBadgeLabel(channel);
   const displayVersion = `v${buildInfo.displayVersion}`;
   const releaseDateLabel = formatReleaseDate(updateInfo?.date, i18n?.language);
-  const fullReleaseNotes = sanitizeReleaseNotes(updateInfo?.body);
+  const fullReleaseNotes = useMemo(
+    () => sanitizeReleaseNotes(updateInfo?.body),
+    [updateInfo?.body]
+  );
   const lastCheckedLabel = lastCheckedAt
     ? formatCheckTimestamp(lastCheckedAt, i18n?.language)
     : null;
@@ -236,7 +239,9 @@ export function SettingsAboutTab(): JSX.Element {
               <ProcessingIcon className="queue-icon-spin" />
             </div>
             <div className="about-card-content">
-              <div className="about-card-title">{titleText}</div>
+              <div className="about-card-title" aria-live="polite">
+                {titleText}
+              </div>
               {progressText ? (
                 <div className="about-card-subtitle about-update-progress-text">{progressText}</div>
               ) : null}
@@ -249,7 +254,15 @@ export function SettingsAboutTab(): JSX.Element {
               </div>
             ) : null}
           </div>
-          <div className="about-update-progress-track">
+          <div
+            className="about-update-progress-track"
+            role="progressbar"
+            aria-label={titleText}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={isIndeterminate ? undefined : progress}
+            aria-valuetext={progressText ?? titleText}
+          >
             <div
               className={
                 isIndeterminate

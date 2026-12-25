@@ -24,8 +24,9 @@ export function useTrayHandling(
 ) {
   const { t, i18n } = useTranslation();
   const isCaptionMode = useTranscriptRuntimeStore((state) => state.isCaptionMode);
-  const updateStatus = useAppUpdaterStore((state) => state.status);
-  const updateVersion = useAppUpdaterStore((state) => state.updateInfo?.version ?? null);
+  const updateReadyVersion = useAppUpdaterStore((state) =>
+    state.status === 'downloaded' ? (state.updateInfo?.version ?? null) : null
+  );
 
   const callbacksRef = useRef({ setIsSettingsOpen, setSettingsInitialTab });
   callbacksRef.current = { setIsSettingsOpen, setSettingsInitialTab };
@@ -36,13 +37,12 @@ export function useTrayHandling(
   useEffect(() => {
     if (!i18n.language) return;
     const seq = ++trayUpdateSeqRef.current;
-    const updatesText =
-      updateStatus === 'downloaded' && updateVersion
-        ? t('tray.restart_to_update', {
-            version: updateVersion,
-            defaultValue: `Restart to update (v${updateVersion})`,
-          })
-        : t('tray.check_updates');
+    const updatesText = updateReadyVersion
+      ? t('tray.restart_to_update', {
+          version: updateReadyVersion,
+          defaultValue: `Restart to update (v${updateReadyVersion})`,
+        })
+      : t('tray.check_updates');
     const request = {
       showText: t('tray.show'),
       settingsText: t('tray.settings'),
@@ -67,7 +67,7 @@ export function useTrayHandling(
       .catch((err) => {
         logger.warn('Failed to update tray menu language:', err);
       });
-  }, [i18n.language, t, isCaptionMode, updateStatus, updateVersion]);
+  }, [i18n.language, t, isCaptionMode, updateReadyVersion]);
 
   useEffect(() => {
     let isMounted = true;
