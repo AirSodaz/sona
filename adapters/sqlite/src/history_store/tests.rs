@@ -1412,7 +1412,8 @@ fn test_sqlite_store_cascades() {
             )?;
             assert_eq!(t_count, 1);
             assert_eq!(s_count, 1);
-            assert_eq!(snap_count, 1);
+            // save_recording creates an initial baseline snapshot in addition to the Polish snapshot.
+            assert_eq!(snap_count, 2);
             Ok(())
         })
         .unwrap();
@@ -1434,7 +1435,7 @@ fn test_sqlite_store_cascades() {
                 [&recording.id],
                 |row| row.get(0),
             )?;
-            assert_eq!(child_count, 3);
+            assert_eq!(child_count, 4);
             Ok(())
         })
         .unwrap();
