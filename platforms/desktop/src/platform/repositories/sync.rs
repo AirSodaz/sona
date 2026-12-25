@@ -11,9 +11,9 @@ use sona_core::sync::{
 use sona_runtime_fs::SystemClock;
 use sona_sync::{
     DiscoveredVaultSummary, JsonFileSyncConfigStore, LegacyRemoteBackupEntry,
-    LegacyRemoteBackupService, PairingBundle, PairingSecretMode, SyncApplication,
-    SyncCreateResult as ApplicationCreateResult, SyncPairingInfo, SyncProviderFactory,
-    SyncProviderInput, SyncProviderRegistry, SystemSyncApplicationEnvironment,
+    LegacyRemoteBackupService, LocalFsSpeakerSampleStore, PairingBundle, PairingSecretMode,
+    SyncApplication, SyncCreateResult as ApplicationCreateResult, SyncPairingInfo,
+    SyncProviderFactory, SyncProviderInput, SyncProviderRegistry, SystemSyncApplicationEnvironment,
     legacy_provider_credential_key,
 };
 use sona_sync_s3::S3SyncProviderFactory;
@@ -250,6 +250,9 @@ impl DesktopSyncManager {
                     context.app_data_dir().to_path_buf(),
                 ))
             });
+        let speaker_sample_store = Arc::new(LocalFsSpeakerSampleStore::new(
+            context.app_data_dir().to_path_buf(),
+        ));
         let application = Arc::new(
             SyncApplication::new(
                 Arc::new(JsonFileSyncConfigStore::new(config_path)),
@@ -261,7 +264,8 @@ impl DesktopSyncManager {
                 Arc::new(SystemSyncSecretStore),
                 Arc::new(SystemSyncApplicationEnvironment),
             )
-            .with_credential_store(credentials),
+            .with_credential_store(credentials)
+            .with_speaker_sample_store(speaker_sample_store),
         );
         *shared = Some(Arc::clone(&application));
         Ok(application)

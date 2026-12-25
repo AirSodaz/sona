@@ -1718,7 +1718,7 @@
       "scope_module_projects_history": "프로젝트, 기록 및 전사 텍스트",
       "scope_module_projects_history_desc": "프로젝트 메타데이터, 경량 전사, 요약 및 편집 기록 (오디오 제외).",
       "scope_module_speakers": "화자 프로필",
-      "scope_module_speakers_desc": "화자 이름, 메모 및 메타데이터 (음성 샘플 제외).",
+      "scope_module_speakers_desc": "화자 이름, 메모, 메타데이터 및 암호화된 음성 샘플(개당 최대 16 MB).",
       "scope_module_templates": "요약 및 다듬기 템플릿",
       "scope_module_templates_desc": "사용자 지정 AI 요약 템플릿 및 다듬기 프롬프트.",
       "scope_module_vocabularies": "어휘집 및 텍스트 치환",

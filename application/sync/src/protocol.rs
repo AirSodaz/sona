@@ -10,6 +10,7 @@ pub const MAX_SINGLE_OPERATION_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CHECKPOINT_PLAINTEXT_BYTES: usize = 256 * 1024 * 1024;
 pub const CHECKPOINT_OPERATION_THRESHOLD: u64 = 1_000;
 pub const CHECKPOINT_BYTE_THRESHOLD: u64 = 32 * 1024 * 1024;
+pub const SPEAKER_SAMPLE_BLOB_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
 pub fn should_publish_checkpoint(operations: u64, bytes: u64) -> bool {
     operations >= CHECKPOINT_OPERATION_THRESHOLD || bytes >= CHECKPOINT_BYTE_THRESHOLD
@@ -168,6 +169,66 @@ pub fn device_head_object_key(vault_id: &str, device_id: &str) -> Result<SyncObj
 pub fn vault_manifest_object_key(vault_id: &str) -> Result<SyncObjectKey, SyncError> {
     validate_component(vault_id, "vault ID")?;
     SyncObjectKey::parse(format!("sona-sync/v2/{vault_id}/manifest.sync"))
+}
+
+pub fn speaker_sample_blobs_prefix(
+    vault_id: &str,
+) -> Result<sona_core::sync::SyncObjectPrefix, SyncError> {
+    validate_component(vault_id, "vault ID")?;
+    sona_core::sync::SyncObjectPrefix::parse(format!(
+        "sona-sync/v2/{vault_id}/blobs/speaker-samples"
+    ))
+}
+
+pub fn speaker_sample_blob_object_key(
+    vault_id: &str,
+    content_hash: &str,
+) -> Result<SyncObjectKey, SyncError> {
+    validate_component(vault_id, "vault ID")?;
+    if !sona_core::sync::is_valid_sha256_hex(content_hash) {
+        return Err(protocol_error("Invalid speaker sample blob hash."));
+    }
+    SyncObjectKey::parse(format!(
+        "sona-sync/v2/{vault_id}/blobs/speaker-samples/{content_hash}.sync"
+    ))
+}
+
+pub fn speaker_sample_blob_aad_key(
+    vault_id: &str,
+    content_hash: &str,
+) -> Result<SyncObjectKey, SyncError> {
+    validate_component(vault_id, "vault ID")?;
+    if !sona_core::sync::is_valid_sha256_hex(content_hash) {
+        return Err(protocol_error("Invalid speaker sample blob hash."));
+    }
+    SyncObjectKey::parse(format!(
+        "sona-sync/v2/{vault_id}/blobs/speaker-samples/{content_hash}"
+    ))
+}
+
+pub fn parse_speaker_sample_blob_key(
+    key: &SyncObjectKey,
+    vault_id: &str,
+) -> Result<Option<String>, SyncError> {
+    let parts: Vec<&str> = key.as_str().split('/').collect();
+    if parts.len() != 6
+        || parts[0] != "sona-sync"
+        || parts[1] != "v2"
+        || parts[2] != vault_id
+        || parts[3] != "blobs"
+        || parts[4] != "speaker-samples"
+    {
+        return Ok(None);
+    }
+    let Some(hash) = parts[5].strip_suffix(".sync") else {
+        return Ok(None);
+    };
+    if !sona_core::sync::is_valid_sha256_hex(hash) {
+        return Err(protocol_error(format!(
+            "Remote speaker sample blob hash is invalid: {key}."
+        )));
+    }
+    Ok(Some(hash.to_string()))
 }
 
 fn object_key(

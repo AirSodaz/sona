@@ -9,8 +9,8 @@ use sona_core::sync::{
 };
 use sona_runtime_fs::SystemClock;
 use sona_sync::{
-    JsonFileSyncConfigStore, PairingSecretMode, SyncApplication, SyncProviderFactory,
-    SyncProviderInput, SyncProviderRegistry, SystemSyncApplicationEnvironment,
+    JsonFileSyncConfigStore, LocalFsSpeakerSampleStore, PairingSecretMode, SyncApplication,
+    SyncProviderFactory, SyncProviderInput, SyncProviderRegistry, SystemSyncApplicationEnvironment,
 };
 use sona_sync_s3::S3SyncProviderFactory;
 use sona_sync_webdav::{WebDavObjectStoreConfig, WebDavSyncProviderFactory};
@@ -64,6 +64,9 @@ fn application(context: impl Into<ContextSource>) -> SonaCoreBindingResult<Arc<S
     let secret_store: Arc<dyn SyncSecretStore> = context.sync_secret_store();
     let credential_store: Arc<dyn SyncCredentialStorePort> = context.app_credential_store();
     Ok(context.sync_application(|sqlite| {
+        let speaker_sample_store = Arc::new(LocalFsSpeakerSampleStore::new(
+            sqlite.app_data_dir().to_path_buf(),
+        ));
         Arc::new(
             SyncApplication::new(
                 Arc::new(JsonFileSyncConfigStore::new(
@@ -74,7 +77,8 @@ fn application(context: impl Into<ContextSource>) -> SonaCoreBindingResult<Arc<S
                 secret_store,
                 Arc::new(SystemSyncApplicationEnvironment),
             )
-            .with_credential_store(credential_store),
+            .with_credential_store(credential_store)
+            .with_speaker_sample_store(speaker_sample_store),
         )
     }))
 }

@@ -411,9 +411,33 @@ pub(crate) fn replace_speaker_profiles(
         rows.collect::<Result<HashMap<_, _>, _>>()
             .map_err(DatabaseError::QueryError)?
     };
+    let existing_sample_meta = {
+        let mut statement = tx.prepare_cached(
+            "SELECT profile_id, id, file_path, content_hash, byte_size
+             FROM speaker_profile_samples",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                (
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                ),
+            ))
+        })?;
+        rows.collect::<Result<HashMap<_, _>, _>>()
+            .map_err(DatabaseError::QueryError)?
+    };
     tx.execute("DELETE FROM speaker_profile_samples", [])?;
     tx.execute("DELETE FROM speaker_profiles", [])?;
-    save_speaker_profiles_with_created_at(tx, profiles, updated_at, Some(&existing_created_at))
+    save_speaker_profiles_with_created_at(
+        tx,
+        profiles,
+        updated_at,
+        Some(&existing_created_at),
+        Some(&existing_sample_meta),
+    )
 }
 
 fn load_speaker_profiles(tx: &Transaction<'_>) -> Result<Vec<SpeakerProfileRecord>, DatabaseError> {
@@ -479,14 +503,17 @@ fn save_speaker_profiles(
     profiles: &[SpeakerProfileRecord],
     updated_at: i64,
 ) -> Result<(), DatabaseError> {
-    save_speaker_profiles_with_created_at(tx, profiles, updated_at, None)
+    save_speaker_profiles_with_created_at(tx, profiles, updated_at, None, None)
 }
+
+type SampleSyncMetaMap = HashMap<(String, String), (String, String, i64)>;
 
 fn save_speaker_profiles_with_created_at(
     tx: &Transaction<'_>,
     profiles: &[SpeakerProfileRecord],
     updated_at: i64,
     existing_created_at: Option<&HashMap<String, i64>>,
+    existing_sample_meta: Option<&SampleSyncMetaMap>,
 ) -> Result<(), DatabaseError> {
     let mut profile_statement = tx.prepare_cached(
         "INSERT INTO speaker_profiles (
@@ -495,8 +522,9 @@ fn save_speaker_profiles_with_created_at(
     )?;
     let mut sample_statement = tx.prepare_cached(
         "INSERT INTO speaker_profile_samples (
-            id, profile_id, file_path, source_name, duration_seconds, sort_order
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            id, profile_id, file_path, source_name, duration_seconds, sort_order,
+            content_hash, byte_size
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for (sort_order, profile) in profiles.iter().enumerate() {
         let project_ids_json =
@@ -515,6 +543,13 @@ fn save_speaker_profiles_with_created_at(
             updated_at,
         ])?;
         for (sample_order, sample) in profile.samples.iter().enumerate() {
+            let (content_hash, byte_size) = existing_sample_meta
+                .and_then(|map| map.get(&(profile.id.clone(), sample.id.clone())))
+                .filter(|(prev_path, prev_hash, _)| {
+                    !prev_hash.is_empty() && prev_path == &sample.file_path
+                })
+                .map(|(_, hash, size)| (hash.as_str(), *size))
+                .unwrap_or(("", 0));
             sample_statement.execute(rusqlite::params![
                 sample.id,
                 profile.id,
@@ -522,6 +557,8 @@ fn save_speaker_profiles_with_created_at(
                 sample.source_name,
                 sample.duration_seconds,
                 sample_order as i64,
+                content_hash,
+                byte_size,
             ])?;
         }
     }

@@ -476,7 +476,7 @@
     <string name="sync_scope_module_templates">요약 및 다듬기 템플릿</string>
     <string name="sync_scope_module_templates_desc">사용자 지정 AI 요약 템플릿 및 다듬기 프롬프트.</string>
     <string name="sync_scope_module_speakers">화자 프로필</string>
-    <string name="sync_scope_module_speakers_desc">화자 이름, 메모 및 메타데이터 (음성 샘플 제외).</string>
+    <string name="sync_scope_module_speakers_desc">화자 이름, 메모, 메타데이터 및 암호화된 음성 샘플(개당 최대 16 MB).</string>
     <string name="sync_scope_module_ai_asr">AI 및 음성 인식 모델 설정</string>
     <string name="sync_scope_module_ai_asr_desc">LLM 제공업체, 엔드포인트 및 ASR 선택 (API 키는 아래에서 제어).</string>
     <string name="sync_scope_module_automation">자동화 규칙</string>

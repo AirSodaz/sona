@@ -486,7 +486,7 @@
     <string name="sync_scope_module_templates">Summary &amp; polish templates</string>
     <string name="sync_scope_module_templates_desc">Custom AI summary templates and polish preset prompts.</string>
     <string name="sync_scope_module_speakers">Speaker profiles</string>
-    <string name="sync_scope_module_speakers_desc">Speaker profile names, notes, and metadata (audio samples excluded).</string>
+    <string name="sync_scope_module_speakers_desc">Speaker profile names, notes, metadata, and encrypted voice samples (up to 16 MB each).</string>
     <string name="sync_scope_module_ai_asr">AI &amp; transcription model configs</string>
     <string name="sync_scope_module_ai_asr_desc">LLM providers, endpoints, and ASR selections (API keys controlled below).</string>
     <string name="sync_scope_module_automation">Automation rules</string>

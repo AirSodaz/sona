@@ -170,3 +170,33 @@ fn credential_envelope_rejects_inner_entity_mismatch_even_with_valid_aad() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn compressed_blob_round_trips_and_enforces_aad_and_limit() {
+    use sona_sync::{open_compressed_blob, seal_compressed_blob};
+
+    let created = create_vault("vault-a", SyncPresetV1::Standard, MASTER_PASSWORD, false).unwrap();
+    let payload: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect();
+    let aad = b"sona-sync/v2/vault-a/blobs/speaker-samples/hash-1";
+
+    let sealed = seal_compressed_blob(&created.vault_key, aad, &payload, 1024 * 1024).unwrap();
+    assert_ne!(sealed, payload);
+
+    let opened = open_compressed_blob(&created.vault_key, aad, &sealed, 1024 * 1024).unwrap();
+    assert_eq!(opened, payload);
+
+    // Wrong AAD fails decryption
+    assert!(
+        open_compressed_blob(
+            &created.vault_key,
+            b"sona-sync/v2/vault-a/blobs/speaker-samples/hash-2",
+            &sealed,
+            1024 * 1024
+        )
+        .is_err()
+    );
+
+    // Plaintext exceeding max limit is rejected on both seal and open
+    assert!(seal_compressed_blob(&created.vault_key, aad, &payload, 100).is_err());
+    assert!(open_compressed_blob(&created.vault_key, aad, &sealed, 100).is_err());
+}

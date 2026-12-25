@@ -17,7 +17,7 @@ use sona_core::sync::{
     SyncCredentialStorePort, SyncDevicePlatform, SyncDeviceRecord, SyncError, SyncErrorSnapshot,
     SyncLifecycleState, SyncLocalRepository, SyncObject, SyncObjectPrefix, SyncObjectStore,
     SyncPresetV1, SyncPutResult, SyncRepositoryFactory, SyncRunResult, SyncScopeConfig,
-    SyncSecretStore, SyncStatusSnapshot,
+    SyncSecretStore, SyncSpeakerSampleStorePort, SyncStatusSnapshot,
 };
 use tokio::sync::Mutex;
 
@@ -307,6 +307,7 @@ pub struct SyncApplication {
     providers: SyncProviderRegistry,
     secret_store: Arc<dyn SyncSecretStore>,
     credential_store: Option<Arc<dyn SyncCredentialStorePort>>,
+    speaker_sample_store: Option<Arc<dyn SyncSpeakerSampleStorePort>>,
     environment: Arc<dyn SyncApplicationEnvironment>,
     lifecycle: Mutex<()>,
     session: Mutex<Option<UnlockedSession>>,
@@ -329,6 +330,7 @@ impl SyncApplication {
             providers,
             secret_store,
             credential_store: None,
+            speaker_sample_store: None,
             environment,
             lifecycle: Mutex::new(()),
             session: Mutex::new(None),
@@ -343,6 +345,14 @@ impl SyncApplication {
         credential_store: Arc<dyn SyncCredentialStorePort>,
     ) -> Self {
         self.credential_store = Some(credential_store);
+        self
+    }
+
+    pub fn with_speaker_sample_store(
+        mut self,
+        speaker_sample_store: Arc<dyn SyncSpeakerSampleStorePort>,
+    ) -> Self {
+        self.speaker_sample_store = Some(speaker_sample_store);
         self
     }
 
@@ -1038,6 +1048,21 @@ impl SyncApplication {
                 .await;
         }
 
+        if let Some(speaker_store) = self.speaker_sample_store.as_ref()
+            && scope.speaker_profiles
+        {
+            crate::speaker_samples::reconcile_remote_speaker_samples_after_sync(
+                repository.runtime_repository(),
+                speaker_store.as_ref(),
+                store.as_ref(),
+                &vault_key,
+                &vault_id,
+                started_ms,
+                false,
+            )
+            .await;
+        }
+
         if let Err(error) = repository
             .runtime_repository()
             .seed_local_diff_after_join(&scope)
@@ -1412,6 +1437,23 @@ impl SyncApplication {
         } else {
             None
         };
+        let speaker_pre_sync = if let Some(speaker_store) = self.speaker_sample_store.as_ref()
+            && effective_scope.speaker_profiles
+        {
+            Some(
+                crate::speaker_samples::reconcile_local_speaker_samples_before_sync(
+                    repository.runtime_repository(),
+                    speaker_store.as_ref(),
+                    store.as_ref(),
+                    &vault_key,
+                    &config.vault_id,
+                    started_ms,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
         let (mut result, next_manifest) = match run_sync_cycle_with_manifest(
             repository.runtime_repository(),
             store.as_ref(),
@@ -1476,6 +1518,24 @@ impl SyncApplication {
                 }
                 run_result.applied_operation_count +=
                     pre_applied_credentials + post_applied_credentials;
+                if let Some(speaker_store) = self.speaker_sample_store.as_ref()
+                    && effective_scope.speaker_profiles
+                {
+                    let allow_gc = !speaker_pre_sync.is_some_and(|s| s.had_errors)
+                        && repository.pending_operation_count().unwrap_or(1) == 0;
+                    let post_speakers =
+                        crate::speaker_samples::reconcile_remote_speaker_samples_after_sync(
+                            repository.runtime_repository(),
+                            speaker_store.as_ref(),
+                            store.as_ref(),
+                            &vault_key,
+                            &config.vault_id,
+                            finished_ms,
+                            allow_gc,
+                        )
+                        .await;
+                    run_result.applied_operation_count += post_speakers.downloaded_blobs;
+                }
                 let should_publish_profile = config
                     .last_profile_sync_at_ms
                     .is_none_or(|prev| finished_ms.saturating_sub(prev) >= 300_000);

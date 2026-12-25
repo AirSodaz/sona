@@ -1718,7 +1718,7 @@
       "scope_module_projects_history": "项目、历史记录与转录文本",
       "scope_module_projects_history_desc": "项目元数据、轻量转录文稿、摘要与编辑记录（不含音频）。",
       "scope_module_speakers": "说话人配置",
-      "scope_module_speakers_desc": "说话人名称、备注与元数据（不含声纹音频样本）。",
+      "scope_module_speakers_desc": "说话人名称、备注、元数据及加密声纹音频样本（单个上限 16 MB）。",
       "scope_module_templates": "摘要与润色模板",
       "scope_module_templates_desc": "自定义 AI 摘要模板与润色预设提示词。",
       "scope_module_vocabularies": "词库与文本替换规则",

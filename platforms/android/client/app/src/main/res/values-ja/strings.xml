@@ -476,7 +476,7 @@
     <string name="sync_scope_module_templates">要約・推敲テンプレート</string>
     <string name="sync_scope_module_templates_desc">カスタム AI 要約テンプレートと推敲プリセットプロンプト。</string>
     <string name="sync_scope_module_speakers">話者プロフィール</string>
-    <string name="sync_scope_module_speakers_desc">話者名、メモ、メタデータ（音声サンプルは除外）。</string>
+    <string name="sync_scope_module_speakers_desc">話者名、メモ、メタデータおよび暗号化された声紋音声サンプル（1件あたり最大 16 MB）。</string>
     <string name="sync_scope_module_ai_asr">AI・文字起こしモデル設定</string>
     <string name="sync_scope_module_ai_asr_desc">LLM プロバイダー、エンドポイント、ASR 選択（API キーは下で管理）。</string>
     <string name="sync_scope_module_automation">自動化ルール</string>

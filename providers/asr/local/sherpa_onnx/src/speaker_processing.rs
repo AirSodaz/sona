@@ -1,4 +1,4 @@
-use log::{debug, info};
+use log::{debug, info, warn};
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use sona_core::transcription::speaker::{
     SpeakerProcessingConfig, SpeakerProfile, SpeakerProfileSample,
@@ -412,9 +412,11 @@ pub fn match_cloud_speakers_with_profiles(
             if sample.duration_seconds < PROFILE_SAMPLE_MIN_DURATION_SECONDS {
                 continue;
             }
-            if let Some(embedding) =
-                embedding_index.compute_embedding_for_wav_file(&sample.file_path)?
-            {
+            if let Some(embedding) = compute_profile_sample_embedding_if_available(
+                &embedding_index,
+                &profile.id,
+                sample,
+            )? {
                 samples_list.push(ProfileSampleEmbedding {
                     embedding: embedding.clone(),
                     duration_seconds: sample.duration_seconds,
@@ -702,6 +704,29 @@ pub fn annotate_segments_with_speakers(
         &assignment_summary,
     );
     Ok(annotated_segments)
+}
+
+pub(crate) fn is_sample_file_available(sample: &SpeakerProfileSample) -> bool {
+    let trimmed = sample.file_path.trim();
+    !trimmed.is_empty() && Path::new(trimmed).is_file()
+}
+
+fn compute_profile_sample_embedding_if_available(
+    embedding_index: &crate::speaker::SpeakerEmbeddingIndex,
+    profile_id: &str,
+    sample: &SpeakerProfileSample,
+) -> Result<Option<Vec<f32>>, AsrPortError> {
+    if !is_sample_file_available(sample) {
+        warn!(
+            target: SPEAKER_PROCESSING_LOG_TARGET,
+            "event=speaker_sample_file_missing profile_id={} sample_id={} file_path={}",
+            profile_id,
+            sample.id,
+            sample.file_path,
+        );
+        return Ok(None);
+    }
+    embedding_index.compute_embedding_for_wav_file(&sample.file_path)
 }
 
 pub(crate) fn resolve_model_path(input: Option<&str>) -> Result<PathBuf, AsrPortError> {
@@ -1272,7 +1297,7 @@ fn build_cluster_speaker_assignments(
                 continue;
             }
             if let Some(embedding) =
-                embedding_index.compute_embedding_for_wav_file(&sample.file_path)?
+                compute_profile_sample_embedding_if_available(embedding_index, &profile.id, sample)?
             {
                 samples_list.push(ProfileSampleEmbedding {
                     embedding: embedding.clone(),

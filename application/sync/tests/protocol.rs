@@ -86,3 +86,42 @@ fn segment_validation_rejects_wrong_version_and_oversized_batches() {
             .contains("operation limit")
     );
 }
+
+#[test]
+fn speaker_sample_blob_keys_are_content_addressed_and_validated() {
+    use sona_sync::{
+        parse_speaker_sample_blob_key, speaker_sample_blob_aad_key, speaker_sample_blob_object_key,
+        speaker_sample_blobs_prefix,
+    };
+
+    let hash = "abcdef0123456789".repeat(4);
+    let prefix = speaker_sample_blobs_prefix("vault-a").unwrap();
+    assert_eq!(
+        prefix.as_str(),
+        "sona-sync/v2/vault-a/blobs/speaker-samples"
+    );
+
+    let key = speaker_sample_blob_object_key("vault-a", &hash).unwrap();
+    assert_eq!(
+        key.as_str(),
+        format!("sona-sync/v2/vault-a/blobs/speaker-samples/{hash}.sync")
+    );
+    assert_eq!(
+        parse_speaker_sample_blob_key(&key, "vault-a").unwrap(),
+        Some(hash.clone())
+    );
+    assert_eq!(
+        parse_speaker_sample_blob_key(&key, "vault-b").unwrap(),
+        None
+    );
+
+    let aad = speaker_sample_blob_aad_key("vault-a", &hash).unwrap();
+    assert_eq!(
+        aad.as_str(),
+        format!("sona-sync/v2/vault-a/blobs/speaker-samples/{hash}")
+    );
+
+    assert!(speaker_sample_blob_object_key("vault-a", "not-a-hash").is_err());
+    assert!(speaker_sample_blob_object_key("../bad", &hash).is_err());
+    assert!(speaker_sample_blob_object_key("vault-a", &hash.to_uppercase()).is_err());
+}

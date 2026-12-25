@@ -56,7 +56,8 @@ export const SYNC_MODULES: readonly SyncModuleDescriptor[] = [
     labelKey: 'settings.sync.scope_module_speakers',
     defaultLabel: 'Speaker profiles',
     descKey: 'settings.sync.scope_module_speakers_desc',
-    defaultDesc: 'Speaker profile names, notes, and metadata (voice audio samples excluded).',
+    defaultDesc:
+      'Speaker profile names, notes, metadata, and encrypted voice samples (up to 16 MB each).',
   },
   {
     key: 'aiAndAsrConfigs',

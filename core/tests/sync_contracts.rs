@@ -198,3 +198,53 @@ fn sync_scope_matched_preset_ignores_retired_flags_and_blocks_retired_keys() {
             .allows_setting_key("dictionaryContent")
     );
 }
+
+#[test]
+fn speaker_sample_helpers_validate_ids_fields_hashes_and_payload() {
+    use sona_core::sync::{
+        MAX_SYNC_SPEAKER_SAMPLE_BYTES, SyncedSpeakerSamplePayload, is_safe_speaker_id,
+        is_valid_sha256_hex, parse_speaker_sample_field, speaker_sample_field,
+    };
+
+    assert_eq!(MAX_SYNC_SPEAKER_SAMPLE_BYTES, 16 * 1024 * 1024);
+
+    let field = speaker_sample_field("sample_1-a");
+    assert_eq!(field, "sample::sample_1-a");
+    assert_eq!(parse_speaker_sample_field(&field), Some("sample_1-a"));
+    assert_eq!(parse_speaker_sample_field("sample::"), None);
+    assert_eq!(parse_speaker_sample_field("name"), None);
+
+    assert!(is_safe_speaker_id("prof_1-abc"));
+    for bad in ["", "../x", "a/b", "a\\b", "has space", "bad.dot"] {
+        assert!(!is_safe_speaker_id(bad), "expected unsafe id for {bad:?}");
+    }
+    assert!(!is_safe_speaker_id(&"a".repeat(129)));
+    assert!(is_safe_speaker_id(&"a".repeat(128)));
+
+    let valid_hash = "0123456789abcdef".repeat(4);
+    assert!(is_valid_sha256_hex(&valid_hash));
+    assert!(!is_valid_sha256_hex(&valid_hash.to_uppercase()));
+    assert!(!is_valid_sha256_hex("short"));
+    assert!(!is_valid_sha256_hex(&format!("{}z", "0".repeat(63))));
+
+    let payload = SyncedSpeakerSamplePayload {
+        source_name: "clip.wav".to_string(),
+        duration_seconds: 6.5,
+        sort_order: 2,
+        content_hash: valid_hash.clone(),
+        byte_size: 208_044,
+    };
+    let encoded = serde_json::to_value(&payload).unwrap();
+    assert_eq!(
+        encoded,
+        json!({
+            "sourceName": "clip.wav",
+            "durationSeconds": 6.5,
+            "sortOrder": 2,
+            "contentHash": valid_hash,
+            "byteSize": 208_044
+        })
+    );
+    let decoded: SyncedSpeakerSamplePayload = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, payload);
+}
