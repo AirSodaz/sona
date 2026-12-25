@@ -157,7 +157,7 @@ pub fn samples_to_ms(samples: usize, sample_rate: f64) -> f64 {
 }
 
 pub fn calculate_rtf(decode_ms: f64, audio_duration_ms: f64) -> Option<f64> {
-    (audio_duration_ms > 0.0).then(|| decode_ms / audio_duration_ms)
+    (audio_duration_ms > 0.0).then_some(decode_ms / audio_duration_ms)
 }
 
 pub fn calculate_rss_delta_mb(

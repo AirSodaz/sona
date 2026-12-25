@@ -730,7 +730,7 @@ pub fn llama_execution_provider_for_backend(
 /// Computes total file size in MB for a file or directory (up to depth 2, ignoring hidden files).
 pub fn path_size_mb(path: &Path) -> Option<f64> {
     let bytes = path_size_bytes(path, 0)?;
-    (bytes > 0).then(|| bytes as f64 / BYTES_PER_MB)
+    (bytes > 0).then_some(bytes as f64 / BYTES_PER_MB)
 }
 
 pub fn paths_size_mb(paths: &[&Path]) -> Option<f64> {
@@ -740,7 +740,7 @@ pub fn paths_size_mb(paths: &[&Path]) -> Option<f64> {
             total = total.saturating_add(bytes);
         }
     }
-    (total > 0).then(|| total as f64 / BYTES_PER_MB)
+    (total > 0).then_some(total as f64 / BYTES_PER_MB)
 }
 
 fn path_size_bytes(path: &Path, depth: usize) -> Option<u64> {
