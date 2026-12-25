@@ -8,6 +8,7 @@ import {
   type TranscriptStore,
   useTranscriptStore,
 } from '../stores/transcriptStore';
+import { isHistoryItemDraft } from '../types/history';
 import type { TranscriptSegment } from '../types/transcript';
 import { logger } from '../utils/logger';
 import { computeSegmentsFingerprint } from '../utils/segmentUtils';
@@ -130,13 +131,43 @@ class TranscriptAutoSaveRuntime {
       this.pendingByHistoryId.delete(historyId);
       if (!pending || this.conflictedSessionIds.has(pending.editSessionId)) continue;
 
+      const historyState = useHistoryStore.getState();
+      const historyItem = historyState.items.find((item) => item.id === historyId);
+      const transcriptState = useTranscriptStore.getState();
+      const recSession = transcriptState.recordingSessionId
+        ? transcriptState.sessions[transcriptState.recordingSessionId]
+        : null;
+      const activeRecordingHistoryId =
+        transcriptState.isRecording && transcriptState.recordingSessionId
+          ? recSession?.sourceHistoryId || transcriptState.recordingSessionId
+          : null;
+      const isDraftSave =
+        (historyItem ? isHistoryItemDraft(historyItem) : false) ||
+        activeRecordingHistoryId === historyId;
+
       const baseline =
         this.baselinesBySessionId.get(pending.editSessionId) ?? cloneSegments(pending.segments);
       try {
+        if (isDraftSave) {
+          logger.info('[AutoSave] Persisting live draft transcript...', historyId);
+          await historyState.updateTranscript(historyId, pending.segments);
+          this.baselinesBySessionId.set(pending.editSessionId, cloneSegments(pending.segments));
+          if (
+            this.editSessionIds.get(historyId) === pending.editSessionId &&
+            !this.pendingByHistoryId.has(historyId)
+          ) {
+            useTranscriptSidecarStore.getState().setAutoSaveState(historyId, 'saved');
+          }
+          continue;
+        }
+
         logger.info('[AutoSave] Committing transcript edit...', historyId);
-        const result = await useHistoryStore
-          .getState()
-          .commitTranscriptEdit(historyId, pending.editSessionId, baseline, pending.segments);
+        const result = await historyState.commitTranscriptEdit(
+          historyId,
+          pending.editSessionId,
+          baseline,
+          pending.segments
+        );
         if (result.status === 'conflict') {
           const currentFingerprint = computeSegmentsFingerprint(result.currentSegments);
           const pendingFingerprint = computeSegmentsFingerprint(pending.segments);

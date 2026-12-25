@@ -985,11 +985,11 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
         HistoryCommitTranscriptEditResult::Unchanged
     ));
     assert_eq!(outbox_count(), before_unchanged);
-    assert!(
-        store
-            .list_transcript_snapshots(&recording.id)
-            .unwrap()
-            .is_empty()
+    let initial_snapshots = store.list_transcript_snapshots(&recording.id).unwrap();
+    assert_eq!(initial_snapshots.len(), 1);
+    assert_eq!(
+        initial_snapshots[0].reason,
+        TranscriptSnapshotReason::Initial
     );
 
     let external = vec![segment_value("seg-1", "External", 0.0, 1.0)];
@@ -1029,11 +1029,12 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
 
     let current_after_external = store.load_transcript(&recording.id).unwrap().unwrap();
     assert_eq!(current_after_external[0].text, "External");
-    assert!(
+    assert_eq!(
         store
             .list_transcript_snapshots(&recording.id)
             .unwrap()
-            .is_empty()
+            .len(),
+        1
     );
 
     let edited = vec![segment_value("seg-1", "Manual edit", 0.0, 1.0)];
@@ -1079,7 +1080,7 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
             .list_transcript_snapshots(&recording.id)
             .unwrap()
             .len(),
-        1
+        2
     );
     assert_eq!(
         store
@@ -2481,12 +2482,12 @@ fn history_sync_skips_excluded_writes_and_seeds_retained_snapshots_on_expansion(
     .unwrap();
     let edited = vec![segment_value("part", "Second", 0., 1.)];
     store.update_transcript("record", edited.clone()).unwrap();
-    for _ in 0..=TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT {
+    for index in 0..=TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT {
         store
             .create_transcript_snapshot(
                 "record",
                 TranscriptSnapshotReason::Polish,
-                segments.clone(),
+                vec![segment_value("part", &format!("First-{index}"), 0., 1.)],
             )
             .unwrap();
     }
@@ -2529,6 +2530,226 @@ fn history_sync_skips_excluded_writes_and_seeds_retained_snapshots_on_expansion(
         store.list_transcript_snapshots("record").unwrap().len(),
         TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT
     );
+}
+
+#[test]
+fn snapshot_deduplication_pin_baseline_protection_and_management() {
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let store = SqliteHistoryStore::with_environment(
+        root.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        Arc::new(TestHistoryIds),
+    );
+    store.ensure_ready().unwrap();
+    insert_workspace_item(&store, "record", 1000, 10., "Meeting", "recording");
+
+    let baseline_segments = vec![segment_value("s1", "original ASR", 0., 1.)];
+    let baseline = HistoryMutationRepository::create_transcript_snapshot(
+        &store,
+        HistoryCreateTranscriptSnapshotRequest {
+            history_id: "record".to_string(),
+            reason: TranscriptSnapshotReason::Polish,
+            segments: baseline_segments.clone(),
+            label: None,
+            pinned: false,
+            allow_duplicate: false,
+        },
+    )
+    .unwrap();
+
+    // Auto snapshot with identical content deduplicates against the latest snapshot.
+    let deduped = HistoryMutationRepository::create_transcript_snapshot(
+        &store,
+        HistoryCreateTranscriptSnapshotRequest {
+            history_id: "record".to_string(),
+            reason: TranscriptSnapshotReason::Translate,
+            segments: baseline_segments.clone(),
+            label: None,
+            pinned: false,
+            allow_duplicate: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(deduped.id, baseline.id);
+    assert_eq!(store.list_transcript_snapshots("record").unwrap().len(), 1);
+
+    // Explicit manual checkpoint with allow_duplicate=true succeeds with custom label & pin.
+    let checkpoint = HistoryMutationRepository::create_transcript_snapshot(
+        &store,
+        HistoryCreateTranscriptSnapshotRequest {
+            history_id: "record".to_string(),
+            reason: TranscriptSnapshotReason::ManualCheckpoint,
+            segments: baseline_segments.clone(),
+            label: Some("Approved v1".to_string()),
+            pinned: true,
+            allow_duplicate: true,
+        },
+    )
+    .unwrap();
+    assert_ne!(checkpoint.id, baseline.id);
+    assert_eq!(checkpoint.label.as_deref(), Some("Approved v1"));
+    assert!(checkpoint.pinned);
+
+    // Ensure earliest unpinned baseline has the smallest timestamp, then exceed retention limit.
+    db.with_connection(|conn| {
+        conn.execute(
+            "UPDATE transcript_snapshots SET created_at = 1 WHERE history_id = 'record' AND id = ?1",
+            [&baseline.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    for idx in 1..=(TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 5) {
+        HistoryMutationRepository::create_transcript_snapshot(
+            &store,
+            HistoryCreateTranscriptSnapshotRequest {
+                history_id: "record".to_string(),
+                reason: TranscriptSnapshotReason::ManualEdit,
+                segments: vec![segment_value("s1", &format!("edit-{idx}"), 0., 1.)],
+                label: None,
+                pinned: false,
+                allow_duplicate: false,
+            },
+        )
+        .unwrap();
+    }
+
+    let list = store.list_transcript_snapshots("record").unwrap();
+    // 1 pinned + TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT newest unpinned.
+    assert_eq!(list.len(), TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 1);
+    assert_eq!(list[0].id, checkpoint.id);
+    assert!(list[0].pinned);
+
+    // Update label, then clear label & unpin without immediately evicting the unpinned snapshot.
+    let updated = HistoryMutationRepository::update_transcript_snapshot_meta(
+        &store,
+        sona_core::history::mutation_repository::HistoryUpdateTranscriptSnapshotMetaRequest {
+            history_id: "record".to_string(),
+            snapshot_id: checkpoint.id.clone(),
+            label: Some(Some("Renamed v1".to_string())),
+            pinned: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(updated.label.as_deref(), Some("Renamed v1"));
+
+    let unpinned = HistoryMutationRepository::update_transcript_snapshot_meta(
+        &store,
+        sona_core::history::mutation_repository::HistoryUpdateTranscriptSnapshotMetaRequest {
+            history_id: "record".to_string(),
+            snapshot_id: checkpoint.id.clone(),
+            label: Some(None),
+            pinned: Some(false),
+        },
+    )
+    .unwrap();
+    assert_eq!(unpinned.label, None);
+    assert!(!unpinned.pinned);
+    assert!(
+        store
+            .load_transcript_snapshot("record", &checkpoint.id)
+            .unwrap()
+            .is_some()
+    );
+
+    HistoryMutationRepository::delete_transcript_snapshot(
+        &store,
+        sona_core::history::mutation_repository::HistoryDeleteTranscriptSnapshotRequest {
+            history_id: "record".to_string(),
+            snapshot_id: checkpoint.id.clone(),
+        },
+    )
+    .unwrap();
+    assert!(
+        store
+            .load_transcript_snapshot("record", &checkpoint.id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn first_completed_transcription_creates_protected_initial_snapshot() {
+    let root = tempdir().unwrap();
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let store = SqliteHistoryStore::with_environment(
+        root.path().to_path_buf(),
+        Arc::clone(&db),
+        Arc::new(TestHistoryClock),
+        Arc::new(TestHistoryIds),
+    );
+    store.ensure_ready().unwrap();
+
+    // 1) Live draft stays snapshot-free while draft, cleans any stray draft snapshots on finalize,
+    // and creates a pinned Initial snapshot containing the finalized transcription.
+    let draft = store
+        .create_live_draft(HistoryCreateLiveDraftRequest {
+            id: Some("live-1".to_string()),
+            audio_extension: "wav".to_string(),
+            project_id: None,
+            icon: None,
+        })
+        .unwrap();
+    assert!(
+        store
+            .list_transcript_snapshots(&draft.item.id)
+            .unwrap()
+            .is_empty()
+    );
+    // Simulate a stray draft-era snapshot before completion.
+    store
+        .create_transcript_snapshot(&draft.item.id, TranscriptSnapshotReason::ManualEdit, vec![])
+        .unwrap();
+    store
+        .complete_live_draft(
+            &draft.item.id,
+            vec![segment_value("s1", "First live transcription", 0.0, 2.0)],
+            2.0,
+        )
+        .unwrap();
+    let live_snapshots = store.list_transcript_snapshots(&draft.item.id).unwrap();
+    assert_eq!(live_snapshots.len(), 1);
+    assert_eq!(live_snapshots[0].reason, TranscriptSnapshotReason::Initial);
+    assert!(live_snapshots[0].pinned);
+    let loaded = store
+        .load_transcript_snapshot(&draft.item.id, &live_snapshots[0].id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.segments[0].text, "First live transcription");
+
+    // 2) Direct recording save creates a pinned Initial snapshot immediately.
+    let rec = store
+        .save_recording(HistorySaveRecordingRequest {
+            segments: vec![segment_value("r1", "Direct recording ASR", 0.0, 1.5)],
+            duration: 1.5,
+            project_id: None,
+            audio_bytes: Some(vec![1, 2, 3]),
+            native_audio_path: None,
+            audio_extension: Some("wav".to_string()),
+        })
+        .unwrap();
+    let rec_snapshots = store.list_transcript_snapshots(&rec.id).unwrap();
+    assert_eq!(rec_snapshots.len(), 1);
+    assert_eq!(rec_snapshots[0].reason, TranscriptSnapshotReason::Initial);
+    assert!(rec_snapshots[0].pinned);
+
+    // 3) Even after >20 edits, the pinned Initial snapshot remains protected from eviction.
+    for idx in 1..=(TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 3) {
+        store
+            .create_transcript_snapshot(
+                &rec.id,
+                TranscriptSnapshotReason::ManualEdit,
+                vec![segment_value("r1", &format!("edit-{idx}"), 0.0, 1.5)],
+            )
+            .unwrap();
+    }
+    let after_edits = store.list_transcript_snapshots(&rec.id).unwrap();
+    assert_eq!(after_edits.len(), TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 1);
+    assert_eq!(after_edits[0].reason, TranscriptSnapshotReason::Initial);
+    assert!(after_edits[0].pinned);
 }
 
 #[test]

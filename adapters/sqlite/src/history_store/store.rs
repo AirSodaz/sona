@@ -14,10 +14,11 @@ use sona_core::dashboard::error::DashboardError;
 use sona_core::history::item_factory::HistoryItemGeneratedValues;
 use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
-    HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest, HistoryItemMetaPatch,
-    HistoryMutationError, HistoryMutationRepository, HistoryPurgeItemsRequest,
-    HistoryRestoreItemsRequest, HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest,
-    HistoryUpdateProjectAssignmentsRequest, HistoryUpdateTranscriptRequest,
+    HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
+    HistoryDeleteTranscriptSnapshotRequest, HistoryItemMetaPatch, HistoryMutationError,
+    HistoryMutationRepository, HistoryPurgeItemsRequest, HistoryRestoreItemsRequest,
+    HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest, HistoryUpdateTranscriptSnapshotMetaRequest,
 };
 use sona_core::history::query_repository::HistoryQueryRepository;
 use sona_core::history::transcript_payload::{
@@ -68,23 +69,24 @@ use super::workspace::{
     workspace_match_query_parts, workspace_order_by,
 };
 
-/// Retention is local even without sync. RETURNING avoids loading two complete
-/// sets of snapshot IDs just to identify the evicted rows.
-fn finish_snapshot(
+fn enforce_snapshot_retention(
     tx: &rusqlite::Transaction<'_>,
-    metadata: &TranscriptSnapshotMetadata,
-    reason: &str,
-    segments: &[TranscriptSegment],
+    history_id: &str,
+    now_ms: u64,
+    skip_delete_id: Option<&str>,
 ) -> Result<(), DatabaseError> {
-    let history_id = &metadata.history_id;
     let removed = tx
         .prepare_cached(
             "DELETE FROM transcript_snapshots
-             WHERE history_id = ?1 AND id NOT IN (
-                 SELECT id FROM transcript_snapshots
-                 WHERE history_id = ?1
-                 ORDER BY created_at DESC, id DESC LIMIT ?2
-             ) RETURNING id",
+             WHERE history_id = ?1
+               AND pinned = 0
+               AND id NOT IN (
+                   SELECT id FROM transcript_snapshots
+                   WHERE history_id = ?1 AND pinned = 0
+                   ORDER BY created_at DESC, id DESC
+                   LIMIT ?2
+               )
+             RETURNING id",
         )?
         .query_map(
             rusqlite::params![history_id, TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT as i64],
@@ -95,15 +97,30 @@ fn finish_snapshot(
         return Ok(());
     }
     for id in removed {
-        // The previous ID-set difference only covered pre-existing snapshots.
-        if id != metadata.id {
+        if skip_delete_id != Some(id.as_str()) {
             record_local_delete_in_transaction(
                 tx,
                 SyncEntityKind::TranscriptSnapshot,
                 &format!("{history_id}::{id}"),
-                metadata.created_at,
+                now_ms,
             )?;
         }
+    }
+    Ok(())
+}
+
+/// Retention is local even without sync. RETURNING avoids loading two complete
+/// sets of snapshot IDs just to identify the evicted rows.
+fn finish_snapshot(
+    tx: &rusqlite::Transaction<'_>,
+    metadata: &TranscriptSnapshotMetadata,
+    reason: &str,
+    segments: &[TranscriptSegment],
+) -> Result<(), DatabaseError> {
+    let history_id = &metadata.history_id;
+    enforce_snapshot_retention(tx, history_id, metadata.created_at, Some(&metadata.id))?;
+    if !history_sync_enabled(tx)? {
+        return Ok(());
     }
     let entity_id = format!("{history_id}::{}", metadata.id);
     for (field, value) in [
@@ -121,7 +138,115 @@ fn finish_snapshot(
             metadata.created_at,
         )?;
     }
+    if let Some(label) = metadata.label.as_ref() {
+        record_local_field_change_in_transaction(
+            tx,
+            SyncEntityKind::TranscriptSnapshot,
+            &entity_id,
+            "label",
+            serde_json::json!(label),
+            metadata.created_at,
+        )?;
+    }
+    if metadata.pinned {
+        record_local_field_change_in_transaction(
+            tx,
+            SyncEntityKind::TranscriptSnapshot,
+            &entity_id,
+            "pinned",
+            serde_json::json!(true),
+            metadata.created_at,
+        )?;
+    }
     Ok(())
+}
+
+fn ensure_initial_snapshot_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    history_id: &str,
+    created_at: u64,
+    segments: &[TranscriptSegment],
+    segments_str: &str,
+) -> Result<(), DatabaseError> {
+    if segments.is_empty() {
+        return Ok(());
+    }
+    let has_snapshot: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM transcript_snapshots WHERE history_id = ?1)",
+        [history_id],
+        |row| row.get(0),
+    )?;
+    if has_snapshot {
+        return Ok(());
+    }
+
+    let metadata = TranscriptSnapshotMetadata {
+        id: format!("initial-{history_id}"),
+        history_id: history_id.to_string(),
+        reason: TranscriptSnapshotReason::Initial,
+        created_at,
+        segment_count: segments.len() as u64,
+        label: None,
+        pinned: true,
+    };
+    let reason_str = TranscriptSnapshotReason::Initial.as_str();
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO transcript_snapshots
+         (id, history_id, reason, created_at, segment_count, segments, label, pinned)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 1)",
+        rusqlite::params![
+            metadata.id,
+            metadata.history_id,
+            reason_str,
+            metadata.created_at as i64,
+            metadata.segment_count as i64,
+            segments_str,
+        ],
+    )?;
+    if inserted > 0 {
+        finish_snapshot(tx, &metadata, reason_str, segments)?;
+    }
+    Ok(())
+}
+
+fn find_latest_identical_snapshot(
+    tx: &rusqlite::Transaction<'_>,
+    history_id: &str,
+    segments: &[TranscriptSegment],
+) -> Result<Option<TranscriptSnapshotMetadata>, DatabaseError> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT id, reason, created_at, segment_count, segments, label, pinned
+         FROM transcript_snapshots
+         WHERE history_id = ?1
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1",
+    )?;
+    let mut rows = stmt.query([history_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let id: String = row.get(0)?;
+    let reason_str: String = row.get(1)?;
+    let created_at: i64 = row.get(2)?;
+    let segment_count: i64 = row.get(3)?;
+    let stored_segments_str: String = row.get(4)?;
+    let label: Option<String> = row.get(5)?;
+    let pinned: i64 = row.get(6)?;
+
+    let stored_segments = decode_stored_segments(&stored_segments_str)?;
+    if stored_segments != segments {
+        return Ok(None);
+    }
+
+    Ok(Some(TranscriptSnapshotMetadata {
+        id,
+        history_id: history_id.to_string(),
+        reason: TranscriptSnapshotReason::from_db_str_lossy(&reason_str),
+        created_at: created_at.max(0) as u64,
+        segment_count: segment_count.max(0) as u64,
+        label,
+        pinned: pinned != 0,
+    }))
 }
 
 pub struct SqliteHistoryStore<D = crate::Database>
@@ -771,12 +896,12 @@ where
 
             let segments_str = serde_json::to_string(&normalized_transcript.segments)?;
 
-            verified_updates.push((item, segments_str));
+            verified_updates.push((item, normalized_transcript.segments, segments_str));
         }
 
         if !verified_updates.is_empty() {
             self.get_db()?.with_rw_transaction(|tx| {
-                for (item, segments_str) in &verified_updates {
+                for (item, segments, segments_str) in &verified_updates {
                     let rows_affected = tx.execute(
                         "UPDATE history_items SET preview_text = ?1, search_content = ?2, duration = ?3, status = 'complete', draft_source = NULL WHERE id = ?4",
                         rusqlite::params![item.preview_text, item.search_content, item.duration, item.id]
@@ -788,6 +913,17 @@ where
                     tx.execute(
                         "INSERT OR REPLACE INTO history_transcripts (history_id, segments) VALUES (?1, ?2)",
                         rusqlite::params![item.id, segments_str],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM transcript_snapshots WHERE history_id = ?1",
+                        [&item.id],
+                    )?;
+                    ensure_initial_snapshot_in_transaction(
+                        tx,
+                        &item.id,
+                        item.timestamp,
+                        segments,
+                        segments_str,
                     )?;
                 }
                 Ok(())
@@ -1078,7 +1214,21 @@ where
 
         let now_ms = self.mutation_now_ms()?;
         Ok(self.get_db()?.with_rw_transaction(|tx| {
-            let rows_affected = tx.execute(
+            let previous_status: String = match tx.query_row(
+                "SELECT status FROM history_items WHERE id = ?1",
+                [history_id],
+                |row| row.get(0),
+            ) {
+                Ok(status) => status,
+                Err(rusqlite::Error::QueryReturnedNoRows) => {
+                    return Err(DatabaseError::NotFoundError(format!(
+                        "History item not found: {history_id}"
+                    )));
+                }
+                Err(error) => return Err(error.into()),
+            };
+
+            tx.execute(
                 "UPDATE history_items
                  SET preview_text = ?1, search_content = ?2, duration = ?3, status = 'complete', draft_source = NULL
                  WHERE id = ?4",
@@ -1089,17 +1239,18 @@ where
                     history_id,
                 ],
             )?;
-            if rows_affected == 0 {
-                return Err(DatabaseError::NotFoundError(format!(
-                    "History item not found: {history_id}"
-                )));
+
+            if previous_status == "draft" {
+                tx.execute(
+                    "DELETE FROM transcript_snapshots WHERE history_id = ?1",
+                    [history_id],
+                )?;
             }
 
             tx.execute(
                 "INSERT OR REPLACE INTO history_transcripts (history_id, segments) VALUES (?1, ?2)",
                 rusqlite::params![history_id, segments_str],
             )?;
-
             let columns = history_select_columns(None, &[]);
             let mut stmt = tx.prepare_cached(&format!(
                 "SELECT {columns} FROM history_items WHERE id = ?1"
@@ -1111,6 +1262,13 @@ where
                 history_id,
                 &normalized_transcript.segments,
                 now_ms,
+            )?;
+            ensure_initial_snapshot_in_transaction(
+                tx,
+                history_id,
+                now_ms,
+                &normalized_transcript.segments,
+                &segments_str,
             )?;
             Ok(item)
         })?)
@@ -1177,6 +1335,13 @@ where
                 &item.id,
                 &normalized_transcript.segments,
                 item.timestamp,
+            )?;
+            ensure_initial_snapshot_in_transaction(
+                tx,
+                &item.id,
+                item.timestamp,
+                &normalized_transcript.segments,
+                &segments_str,
             )?;
             staged_audio.promote()?;
             promoted.set(true);
@@ -1340,6 +1505,21 @@ where
             }
             Self::record_history_item_sync(tx, &item, item.timestamp)?;
             Self::record_transcript_sync(tx, &item.id, &normalized.segments, item.timestamp)?;
+            if !request.draft {
+                if existing.is_some() {
+                    tx.execute(
+                        "DELETE FROM transcript_snapshots WHERE history_id = ?1",
+                        [&item.id],
+                    )?;
+                }
+                ensure_initial_snapshot_in_transaction(
+                    tx,
+                    &item.id,
+                    item.timestamp,
+                    &normalized.segments,
+                    &serialized,
+                )?;
+            }
             Ok(())
         });
         if let Err(error) = result {
@@ -1441,6 +1621,13 @@ where
                 &item.id,
                 &normalized_transcript.segments,
                 item.timestamp,
+            )?;
+            ensure_initial_snapshot_in_transaction(
+                tx,
+                &item.id,
+                item.timestamp,
+                &normalized_transcript.segments,
+                &segments_str,
             )?;
             staged_audio.promote()?;
             promoted.set(true);
@@ -1661,39 +1848,75 @@ where
         })?)
     }
 
+    #[cfg(test)]
     fn create_transcript_snapshot(
         &self,
         history_id: &str,
         reason: TranscriptSnapshotReason,
         segments: Vec<TranscriptSegment>,
     ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
+        self.create_transcript_snapshot_with_options(
+            history_id, reason, segments, None, false, false,
+        )
+    }
+
+    fn create_transcript_snapshot_with_options(
+        &self,
+        history_id: &str,
+        reason: TranscriptSnapshotReason,
+        segments: Vec<TranscriptSegment>,
+        label: Option<String>,
+        pinned: bool,
+        allow_duplicate: bool,
+    ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
         validate_id(history_id, "History ID").map_err(DatabaseError::Internal)?;
         let parsed_segments = normalize_transcript_segments(segments);
 
         let created_at = self.mutation_now_ms()?;
+        let normalized_label = label.and_then(|value| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        });
         let metadata = TranscriptSnapshotMetadata {
             id: format!("{created_at}-{}", self.ids()?.generate_id()),
             history_id: history_id.to_string(),
             reason,
             created_at,
             segment_count: parsed_segments.len() as u64,
+            label: normalized_label,
+            pinned,
         };
 
-        let reason_str = match reason {
-            TranscriptSnapshotReason::Polish => "polish",
-            TranscriptSnapshotReason::Translate => "translate",
-            TranscriptSnapshotReason::Retranscribe => "retranscribe",
-            TranscriptSnapshotReason::Restore => "restore",
-            TranscriptSnapshotReason::ManualEdit => "manual_edit",
-        };
-
+        let reason_str = reason.as_str();
         let segments_str = serde_json::to_string(&parsed_segments)?;
 
         Ok(self.get_db()?.with_rw_transaction(|tx| {
-            let rows_affected = tx.execute(
-                "INSERT INTO transcript_snapshots (id, history_id, reason, created_at, segment_count, segments)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6
-                 WHERE EXISTS (SELECT 1 FROM history_items WHERE id = ?2)",
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM history_items WHERE id = ?1)",
+                [history_id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(DatabaseError::NotFoundError(format!(
+                    "History item not found: {history_id}"
+                )));
+            }
+
+            if !allow_duplicate
+                && let Some(existing) =
+                    find_latest_identical_snapshot(tx, history_id, &parsed_segments)?
+            {
+                return Ok(existing);
+            }
+
+            tx.execute(
+                "INSERT INTO transcript_snapshots
+                 (id, history_id, reason, created_at, segment_count, segments, label, pinned)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 rusqlite::params![
                     metadata.id,
                     metadata.history_id,
@@ -1701,16 +1924,142 @@ where
                     metadata.created_at as i64,
                     metadata.segment_count as i64,
                     segments_str,
+                    metadata.label,
+                    if metadata.pinned { 1_i64 } else { 0_i64 },
                 ],
             )?;
-            if rows_affected == 0 {
-                return Err(DatabaseError::NotFoundError(format!(
-                    "History item not found: {history_id}"
-                )));
-            }
 
             finish_snapshot(tx, &metadata, reason_str, &parsed_segments)?;
             Ok(metadata.clone())
+        })?)
+    }
+
+    fn update_transcript_snapshot_meta(
+        &self,
+        history_id: &str,
+        snapshot_id: &str,
+        label: Option<Option<String>>,
+        pinned: Option<bool>,
+    ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
+        validate_id(history_id, "History ID").map_err(DatabaseError::Internal)?;
+        validate_id(snapshot_id, "Snapshot ID").map_err(DatabaseError::Internal)?;
+        let now_ms = self.mutation_now_ms()?;
+
+        Ok(self.get_db()?.with_rw_transaction(|tx| {
+            let existing = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT reason, created_at, segment_count, label, pinned
+                     FROM transcript_snapshots
+                     WHERE history_id = ?1 AND id = ?2",
+                )?;
+                let mut rows = stmt.query([history_id, snapshot_id])?;
+                let Some(row) = rows.next()? else {
+                    return Err(DatabaseError::NotFoundError(format!(
+                        "Transcript snapshot not found: {history_id}/{snapshot_id}"
+                    )));
+                };
+                let reason_str: String = row.get(0)?;
+                let created_at: i64 = row.get(1)?;
+                let segment_count: i64 = row.get(2)?;
+                let existing_label: Option<String> = row.get(3)?;
+                let existing_pinned: i64 = row.get(4)?;
+                TranscriptSnapshotMetadata {
+                    id: snapshot_id.to_string(),
+                    history_id: history_id.to_string(),
+                    reason: TranscriptSnapshotReason::from_db_str_lossy(&reason_str),
+                    created_at: created_at.max(0) as u64,
+                    segment_count: segment_count.max(0) as u64,
+                    label: existing_label,
+                    pinned: existing_pinned != 0,
+                }
+            };
+
+            let next_label = match label {
+                Some(Some(raw)) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                Some(None) => None,
+                None => existing.label.clone(),
+            };
+            let next_pinned = pinned.unwrap_or(existing.pinned);
+
+            tx.execute(
+                "UPDATE transcript_snapshots
+                 SET label = ?1, pinned = ?2
+                 WHERE history_id = ?3 AND id = ?4",
+                rusqlite::params![
+                    next_label,
+                    if next_pinned { 1_i64 } else { 0_i64 },
+                    history_id,
+                    snapshot_id,
+                ],
+            )?;
+
+            if history_sync_enabled(tx)? {
+                let entity_id = format!("{history_id}::{snapshot_id}");
+                if next_label != existing.label {
+                    record_local_field_change_in_transaction(
+                        tx,
+                        SyncEntityKind::TranscriptSnapshot,
+                        &entity_id,
+                        "label",
+                        serde_json::to_value(&next_label)?,
+                        now_ms,
+                    )?;
+                }
+                if next_pinned != existing.pinned {
+                    record_local_field_change_in_transaction(
+                        tx,
+                        SyncEntityKind::TranscriptSnapshot,
+                        &entity_id,
+                        "pinned",
+                        serde_json::json!(next_pinned),
+                        now_ms,
+                    )?;
+                }
+            }
+
+            Ok(TranscriptSnapshotMetadata {
+                label: next_label,
+                pinned: next_pinned,
+                ..existing
+            })
+        })?)
+    }
+
+    fn delete_transcript_snapshot(
+        &self,
+        history_id: &str,
+        snapshot_id: &str,
+    ) -> Result<(), HistoryMutationError> {
+        validate_id(history_id, "History ID").map_err(DatabaseError::Internal)?;
+        validate_id(snapshot_id, "Snapshot ID").map_err(DatabaseError::Internal)?;
+        let now_ms = self.mutation_now_ms()?;
+
+        Ok(self.get_db()?.with_rw_transaction(|tx| {
+            let deleted = tx.execute(
+                "DELETE FROM transcript_snapshots WHERE history_id = ?1 AND id = ?2",
+                rusqlite::params![history_id, snapshot_id],
+            )?;
+            if deleted == 0 {
+                return Err(DatabaseError::NotFoundError(format!(
+                    "Transcript snapshot not found: {history_id}/{snapshot_id}"
+                )));
+            }
+            if history_sync_enabled(tx)? {
+                record_local_delete_in_transaction(
+                    tx,
+                    SyncEntityKind::TranscriptSnapshot,
+                    &format!("{history_id}::{snapshot_id}"),
+                    now_ms,
+                )?;
+            }
+            Ok(())
         })?)
     }
 
@@ -1727,13 +2076,8 @@ where
         let edited_transcript = canonicalize_history_transcript_segments(edited_segments);
         let now_ms = self.mutation_now_ms()?;
         let snapshot_reason = reason.unwrap_or(TranscriptSnapshotReason::ManualEdit);
-        let (snapshot_prefix, snapshot_reason_str) = match snapshot_reason {
-            TranscriptSnapshotReason::Polish => ("polish", "polish"),
-            TranscriptSnapshotReason::Translate => ("translate", "translate"),
-            TranscriptSnapshotReason::Retranscribe => ("retranscribe", "retranscribe"),
-            TranscriptSnapshotReason::Restore => ("restore", "restore"),
-            TranscriptSnapshotReason::ManualEdit => ("manual-edit", "manual_edit"),
-        };
+        let snapshot_prefix = snapshot_reason.snapshot_id_prefix();
+        let snapshot_reason_str = snapshot_reason.as_str();
         let snapshot_id = format!("{snapshot_prefix}-{edit_session_id}");
         Ok(self.get_db()?.with_rw_transaction(|tx| {
             let current_segments = {
@@ -1769,43 +2113,58 @@ where
 
             let snapshot = {
                 let mut statement = tx.prepare_cached(
-                    "SELECT created_at, segment_count
+                    "SELECT created_at, segment_count, label, pinned
                      FROM transcript_snapshots
                      WHERE history_id = ?1 AND id = ?2",
                 )?;
                 match statement.query_row(rusqlite::params![history_id, snapshot_id], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
                 }) {
-                    Ok((created_at, segment_count)) => TranscriptSnapshotMetadata {
+                    Ok((created_at, segment_count, label, pinned)) => TranscriptSnapshotMetadata {
                         id: snapshot_id.clone(),
                         history_id: history_id.to_string(),
                         reason: snapshot_reason,
                         created_at: created_at.max(0) as u64,
                         segment_count: segment_count.max(0) as u64,
+                        label,
+                        pinned: pinned != 0,
                     },
                     Err(rusqlite::Error::QueryReturnedNoRows) => {
-                        let metadata = TranscriptSnapshotMetadata {
-                            id: snapshot_id.clone(),
-                            history_id: history_id.to_string(),
-                            reason: snapshot_reason,
-                            created_at: now_ms,
-                            segment_count: base_segments.len() as u64,
-                        };
-                        tx.execute(
-                            "INSERT INTO transcript_snapshots
-                             (id, history_id, reason, created_at, segment_count, segments)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                            rusqlite::params![
-                                metadata.id,
-                                history_id,
-                                snapshot_reason_str,
-                                now_ms as i64,
-                                metadata.segment_count as i64,
-                                serde_json::to_string(&base_segments)?,
-                            ],
-                        )?;
-                        finish_snapshot(tx, &metadata, snapshot_reason_str, &base_segments)?;
-                        metadata
+                        if let Some(existing) =
+                            find_latest_identical_snapshot(tx, history_id, &base_segments)?
+                        {
+                            existing
+                        } else {
+                            let metadata = TranscriptSnapshotMetadata {
+                                id: snapshot_id.clone(),
+                                history_id: history_id.to_string(),
+                                reason: snapshot_reason,
+                                created_at: now_ms,
+                                segment_count: base_segments.len() as u64,
+                                label: None,
+                                pinned: false,
+                            };
+                            tx.execute(
+                                "INSERT INTO transcript_snapshots
+                                 (id, history_id, reason, created_at, segment_count, segments, label, pinned)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0)",
+                                rusqlite::params![
+                                    metadata.id,
+                                    history_id,
+                                    snapshot_reason_str,
+                                    now_ms as i64,
+                                    metadata.segment_count as i64,
+                                    serde_json::to_string(&base_segments)?,
+                                ],
+                            )?;
+                            finish_snapshot(tx, &metadata, snapshot_reason_str, &base_segments)?;
+                            metadata
+                        }
                     }
                     Err(error) => return Err(error.into()),
                 }
@@ -1845,32 +2204,27 @@ where
         validate_id(history_id, "History ID").map_err(DatabaseError::Internal)?;
         Ok(self.get_db()?.with_connection(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, reason, created_at, segment_count
+                "SELECT id, reason, created_at, segment_count, label, pinned
                  FROM transcript_snapshots
                  WHERE history_id = ?1
-                 ORDER BY created_at DESC, id DESC",
+                 ORDER BY pinned DESC, created_at DESC, id DESC",
             )?;
             let rows = stmt.query_map([history_id], |row| {
                 let id: String = row.get(0)?;
                 let reason_str: String = row.get(1)?;
                 let created_at: i64 = row.get(2)?;
                 let segment_count: i64 = row.get(3)?;
-
-                let reason = match reason_str.as_str() {
-                    "polish" => TranscriptSnapshotReason::Polish,
-                    "translate" => TranscriptSnapshotReason::Translate,
-                    "retranscribe" => TranscriptSnapshotReason::Retranscribe,
-                    "restore" => TranscriptSnapshotReason::Restore,
-                    "manual_edit" => TranscriptSnapshotReason::ManualEdit,
-                    _ => TranscriptSnapshotReason::Polish,
-                };
+                let label: Option<String> = row.get(4)?;
+                let pinned: i64 = row.get(5)?;
 
                 Ok(TranscriptSnapshotMetadata {
                     id,
                     history_id: history_id.to_string(),
-                    reason,
-                    created_at: created_at as u64,
-                    segment_count: segment_count as u64,
+                    reason: TranscriptSnapshotReason::from_db_str_lossy(&reason_str),
+                    created_at: created_at.max(0) as u64,
+                    segment_count: segment_count.max(0) as u64,
+                    label,
+                    pinned: pinned != 0,
                 })
             })?;
 
@@ -1892,7 +2246,7 @@ where
 
         Ok(self.get_db()?.with_connection(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT reason, created_at, segment_count, segments
+                "SELECT reason, created_at, segment_count, segments, label, pinned
                  FROM transcript_snapshots
                  WHERE history_id = ?1 AND id = ?2",
             )?;
@@ -1902,22 +2256,17 @@ where
                 let created_at: i64 = row.get(1)?;
                 let segment_count: i64 = row.get(2)?;
                 let segments_str: String = row.get(3)?;
-
-                let reason = match reason_str.as_str() {
-                    "polish" => TranscriptSnapshotReason::Polish,
-                    "translate" => TranscriptSnapshotReason::Translate,
-                    "retranscribe" => TranscriptSnapshotReason::Retranscribe,
-                    "restore" => TranscriptSnapshotReason::Restore,
-                    "manual_edit" => TranscriptSnapshotReason::ManualEdit,
-                    _ => TranscriptSnapshotReason::Polish,
-                };
+                let label: Option<String> = row.get(4)?;
+                let pinned: i64 = row.get(5)?;
 
                 let metadata = TranscriptSnapshotMetadata {
                     id: snapshot_id.to_string(),
                     history_id: history_id.to_string(),
-                    reason,
-                    created_at: created_at as u64,
-                    segment_count: segment_count as u64,
+                    reason: TranscriptSnapshotReason::from_db_str_lossy(&reason_str),
+                    created_at: created_at.max(0) as u64,
+                    segment_count: segment_count.max(0) as u64,
+                    label,
+                    pinned: pinned != 0,
                 };
 
                 Ok(Some(TranscriptSnapshotRecord {
@@ -2350,11 +2699,38 @@ where
         &self,
         request: HistoryCreateTranscriptSnapshotRequest,
     ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
-        SqliteHistoryStore::create_transcript_snapshot(
+        SqliteHistoryStore::create_transcript_snapshot_with_options(
             self,
             &request.history_id,
             request.reason,
             request.segments,
+            request.label,
+            request.pinned,
+            request.allow_duplicate,
+        )
+    }
+
+    fn update_transcript_snapshot_meta(
+        &self,
+        request: HistoryUpdateTranscriptSnapshotMetaRequest,
+    ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
+        SqliteHistoryStore::update_transcript_snapshot_meta(
+            self,
+            &request.history_id,
+            &request.snapshot_id,
+            request.label,
+            request.pinned,
+        )
+    }
+
+    fn delete_transcript_snapshot(
+        &self,
+        request: HistoryDeleteTranscriptSnapshotRequest,
+    ) -> Result<(), HistoryMutationError> {
+        SqliteHistoryStore::delete_transcript_snapshot(
+            self,
+            &request.history_id,
+            &request.snapshot_id,
         )
     }
 

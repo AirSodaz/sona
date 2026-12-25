@@ -1,7 +1,9 @@
+import { v4 as uuidv4 } from 'uuid';
+import { getAutoSaveLifecycleHooks } from '../stores/autoSaveHooks';
 import { useConfigStore } from '../stores/configStore';
 import { useEffectiveConfigStore } from '../stores/effectiveConfigStore';
 import { useHistoryStore } from '../stores/historyStore';
-import { setSegmentsForSession } from '../stores/transcriptCoordinator';
+import { setSegmentsForHistory, setSegmentsForSession } from '../stores/transcriptCoordinator';
 import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
 import type { SpeakerCorrectionProfileSections, SpeakerProfile } from '../types/speaker';
@@ -91,9 +93,43 @@ export class SpeakerCorrectionService {
       const resolvedHistoryId = resolveTargetHistoryId(target);
 
       if (resolvedHistoryId) {
-        await useHistoryStore
-          .getState()
-          .commitSystemTranscriptUpdate(resolvedHistoryId, response.segments);
+        const historyStore = useHistoryStore.getState();
+        const notifyCommitted = (segments: TranscriptSegment[]) => {
+          setSegmentsForHistory(resolvedHistoryId, segments);
+          getAutoSaveLifecycleHooks()?.rebaseline(resolvedHistoryId, segments);
+          for (const listener of useHistoryStore.getState().transcriptUpdateListeners) {
+            listener(resolvedHistoryId, segments);
+          }
+        };
+
+        const commitResult =
+          typeof historyStore.commitTranscriptEdit === 'function'
+            ? await historyStore.commitTranscriptEdit(
+                resolvedHistoryId,
+                uuidv4(),
+                latestSegments,
+                response.segments,
+                'speaker_edit'
+              )
+            : undefined;
+        if (commitResult?.status === 'committed') {
+          notifyCommitted(response.segments);
+        } else if (commitResult?.status === 'conflict') {
+          const retryResult = await historyStore.commitTranscriptEdit(
+            resolvedHistoryId,
+            uuidv4(),
+            commitResult.currentSegments,
+            response.segments,
+            'speaker_edit'
+          );
+          if (retryResult?.status === 'committed') {
+            notifyCommitted(response.segments);
+          } else if (retryResult?.status !== 'unchanged') {
+            await historyStore.commitSystemTranscriptUpdate(resolvedHistoryId, response.segments);
+          }
+        } else if (commitResult?.status !== 'unchanged') {
+          await historyStore.commitSystemTranscriptUpdate(resolvedHistoryId, response.segments);
+        }
       } else if (target.sessionId) {
         setSegmentsForSession(target.sessionId, response.segments);
       } else {

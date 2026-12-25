@@ -17,7 +17,18 @@ vi.mock('../historyService', () => ({
     updateProjectAssignments: vi.fn(),
     updateProjectAssignmentsByCurrentProject: vi.fn(),
     updateTranscript: vi.fn().mockResolvedValue(undefined),
-    commitTranscriptEdit: vi.fn().mockResolvedValue(undefined),
+    commitTranscriptEdit: vi.fn().mockResolvedValue({
+      status: 'committed',
+      item: { id: 'history-1' },
+      snapshot: {
+        id: 'speaker-snap',
+        historyId: 'history-1',
+        reason: 'speaker_edit',
+        createdAt: 1,
+        segmentCount: 1,
+        pinned: false,
+      },
+    }),
   },
 }));
 
@@ -31,6 +42,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useTranscriptSessionStore } from '../../stores/transcriptSessionStore';
 import { resetTranscriptStores } from '../../test-utils/transcriptStoreTestUtils';
 import type { TranscriptSegment } from '../../types/transcript';
+import { historyService } from '../historyService';
 import {
   buildSpeakerCorrectionProfileSections,
   speakerCorrectionService,
@@ -179,6 +191,13 @@ describe('speakerCorrectionService', () => {
       },
     });
     expect(result).toBe(rewrittenSegments);
+    expect(historyService.commitTranscriptEdit).toHaveBeenCalledWith(
+      'history-1',
+      expect.any(String),
+      initialSegments,
+      rewrittenSegments,
+      'speaker_edit'
+    );
     expect(currentSegments()).toEqual([
       expect.objectContaining({
         id: 'seg-1',

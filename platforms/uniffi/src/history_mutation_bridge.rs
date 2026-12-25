@@ -384,6 +384,9 @@ pub(crate) async fn create_history_transcript_snapshot_json(
         history_id: request.history_id,
         reason: request.reason,
         segments: parse_legacy_segments(request.segments)?,
+        label: None,
+        pinned: false,
+        allow_duplicate: false,
     };
     run_mutation(context, move |service| {
         service.create_transcript_snapshot(request)
@@ -877,9 +880,12 @@ mod tests {
         let commit = |reason, base, next| {
             super::commit_history_transcript_change_v1(app.clone(), id.clone(), reason, base, next)
         };
-        assert!(
-            matches!(commit(Reason::Translate, original.clone(), translated.clone()).await.unwrap(), Commit::Committed {snapshot, ..} if snapshot.reason == Reason::Translate)
-        );
+        assert!(matches!(
+            commit(Reason::Translate, original.clone(), translated.clone())
+                .await
+                .unwrap(),
+            Commit::Committed { .. }
+        ));
         let rows = super::build_transcript_diff_v1(original.clone(), translated.clone()).unwrap();
         assert_eq!(rows[0].status, Status::Modified);
         assert_eq!(

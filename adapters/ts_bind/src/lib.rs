@@ -57,9 +57,9 @@ pub use sona_core::export::{
 pub use sona_core::history::mutation_repository::{
     HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult,
     HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
-    HistoryDeleteItemsRequest, HistoryItemMetaPatch, HistoryTrashItemsRequest,
-    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
-    HistoryUpdateTranscriptRequest,
+    HistoryDeleteItemsRequest, HistoryDeleteTranscriptSnapshotRequest, HistoryItemMetaPatch,
+    HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest, HistoryUpdateTranscriptSnapshotMetaRequest,
 };
 pub use sona_core::history::{
     HistoryAudioCleanupReport, HistoryAudioCleanupRequest, HistoryAudioJob, HistoryAudioStatus,
@@ -69,8 +69,9 @@ pub use sona_core::history::{
     HistoryWorkspaceFilterType, HistoryWorkspaceItemCounts, HistoryWorkspaceItemSearchMatch,
     HistoryWorkspaceQueryRequest, HistoryWorkspaceQueryResult, HistoryWorkspaceScope,
     HistoryWorkspaceSearchRange, HistoryWorkspaceSearchSnippet, HistoryWorkspaceSortOrder,
-    HistoryWorkspaceSummary, LiveRecordingDraftResult, TranscriptDiffResult, TranscriptDiffRow,
-    TranscriptDiffStatus, TranscriptSnapshotMetadata, TranscriptSnapshotReason,
+    HistoryWorkspaceSummary, LiveRecordingDraftResult, TranscriptDiffChangedField,
+    TranscriptDiffResult, TranscriptDiffRow, TranscriptDiffStatus, TranscriptInlineDiffKind,
+    TranscriptInlineDiffSpan, TranscriptSnapshotMetadata, TranscriptSnapshotReason,
     TranscriptSnapshotRecord, TranscriptSummaryRecordPayload,
 };
 pub use sona_core::llm::provider_protocol::{
@@ -907,6 +908,8 @@ pub fn desktop_types() -> specta::Types {
         .register::<HistoryCommitTranscriptEditRequest>()
         .register::<HistoryCommitTranscriptEditResult>()
         .register::<HistoryCreateTranscriptSnapshotRequest>()
+        .register::<HistoryUpdateTranscriptSnapshotMetaRequest>()
+        .register::<HistoryDeleteTranscriptSnapshotRequest>()
         .register::<HistoryItemMetaPatch>()
         .register::<HistoryUpdateItemMetaRequest>()
         .register::<HistoryTrashItemsRequest>()
@@ -928,6 +931,9 @@ pub fn desktop_types() -> specta::Types {
         .register::<TranscriptSnapshotMetadata>()
         .register::<TranscriptSnapshotRecord>()
         .register::<TranscriptDiffStatus>()
+        .register::<TranscriptDiffChangedField>()
+        .register::<TranscriptInlineDiffKind>()
+        .register::<TranscriptInlineDiffSpan>()
         .register::<TranscriptDiffRow>()
         .register::<TranscriptDiffResult>()
         .register::<TranscriptSummaryRecordPayload>()
@@ -1222,6 +1228,8 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "HistoryCommitTranscriptEditRequest",
     "HistoryCommitTranscriptEditResult",
     "HistoryCreateTranscriptSnapshotRequest",
+    "HistoryUpdateTranscriptSnapshotMetaRequest",
+    "HistoryDeleteTranscriptSnapshotRequest",
     "HistoryItemMetaPatch",
     "HistoryUpdateItemMetaRequest",
     "HistoryTrashItemsRequest",
@@ -1243,6 +1251,9 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "TranscriptSnapshotMetadata",
     "TranscriptSnapshotRecord",
     "TranscriptDiffStatus",
+    "TranscriptDiffChangedField",
+    "TranscriptInlineDiffKind",
+    "TranscriptInlineDiffSpan",
     "TranscriptDiffRow",
     "TranscriptDiffResult",
     "LlmGenerateSource",
@@ -1452,6 +1463,8 @@ mod tests {
             "HistoryImportedAudio",
             "HistoryUpdateTranscriptRequest",
             "HistoryCreateTranscriptSnapshotRequest",
+            "HistoryUpdateTranscriptSnapshotMetaRequest",
+            "HistoryDeleteTranscriptSnapshotRequest",
             "HistoryItemMetaPatch",
             "HistorySummaryPayload",
             "TranscriptSnapshotRecord",
@@ -2085,6 +2098,8 @@ mod tests {
         assert_specta_type::<HistoryCommitTranscriptEditRequest>();
         assert_specta_type::<HistoryCommitTranscriptEditResult>();
         assert_specta_type::<HistoryCreateTranscriptSnapshotRequest>();
+        assert_specta_type::<HistoryUpdateTranscriptSnapshotMetaRequest>();
+        assert_specta_type::<HistoryDeleteTranscriptSnapshotRequest>();
         assert_specta_type::<HistoryItemMetaPatch>();
         assert_specta_type::<HistoryUpdateItemMetaRequest>();
         assert_specta_type::<HistoryTrashItemsRequest>();
@@ -2106,6 +2121,9 @@ mod tests {
         assert_specta_type::<TranscriptSnapshotMetadata>();
         assert_specta_type::<TranscriptSnapshotRecord>();
         assert_specta_type::<TranscriptDiffStatus>();
+        assert_specta_type::<TranscriptDiffChangedField>();
+        assert_specta_type::<TranscriptInlineDiffKind>();
+        assert_specta_type::<TranscriptInlineDiffSpan>();
         assert_specta_type::<TranscriptDiffRow>();
         assert_specta_type::<TranscriptDiffResult>();
         assert_specta_type::<LlmGenerateSource>();

@@ -5,6 +5,7 @@ import {
   resolveLatestSegmentsForTarget,
   runWithDocumentLock,
 } from '../../services/task/taskTarget';
+import { getAutoSaveLifecycleHooks } from '../../stores/autoSaveHooks';
 import type { AppConfig } from '../../types/config';
 import type { HistoryItem } from '../../types/history';
 import type { TranscriptSegment } from '../../types/transcript';
@@ -97,6 +98,9 @@ export function createRecordingPersistence({
       addHistoryItem(newItem);
     } else {
       upsertHistoryItem(newItem);
+    }
+    if (completedSegments?.length) {
+      getAutoSaveLifecycleHooks()?.rebaseline(newItem.id, completedSegments);
     }
     syncMeta(newItem.title, newItem.id, newItem.icon);
     await persistSummary(newItem.id);

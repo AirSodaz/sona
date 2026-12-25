@@ -131,6 +131,9 @@ fn project_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio() {
             history_id: tagged.id.clone(),
             reason: TranscriptSnapshotReason::Polish,
             segments: vec![segment("snapshot")],
+            label: None,
+            pinned: false,
+            allow_duplicate: false,
         },
     )
     .unwrap();
@@ -206,7 +209,7 @@ fn project_scopes_and_trash_lifecycle_preserve_then_purge_children_and_audio() {
         HistoryQueryRepository::list_transcript_snapshots(&store, &tagged.id)
             .unwrap()
             .len(),
-        1
+        2
     );
 
     HistoryMutationRepository::restore_items(

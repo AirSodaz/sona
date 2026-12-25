@@ -1,14 +1,19 @@
 use tauri::{AppHandle, Manager, Runtime};
 
+#[cfg(test)]
+use super::TranscriptSnapshotMetadata;
 use super::{
-    HistoryItemRecord, HistoryItemStatus, SqliteHistoryStore, TranscriptSnapshotMetadata,
-    TranscriptSnapshotReason, history_store,
+    HistoryItemRecord, HistoryItemStatus, SqliteHistoryStore, TranscriptSnapshotReason,
+    history_store,
 };
 use crate::integrations::asr::TranscriptSegment;
 use sona_application::history::HistoryMutationService;
 use sona_core::history::HistorySummaryPayload;
+#[cfg(test)]
+use sona_core::history::mutation_repository::HistoryCreateTranscriptSnapshotRequest;
 use sona_core::history::mutation_repository::{
-    HistoryCreateTranscriptSnapshotRequest, HistoryMutationError, HistoryUpdateTranscriptRequest,
+    HistoryCommitTranscriptEditRequest, HistoryCommitTranscriptEditResult, HistoryMutationError,
+    HistoryUpdateTranscriptRequest,
 };
 use sona_core::history::query_repository::HistoryQueryRepository;
 use sona_core::history_store::{HistoryStore, HistoryStoreError};
@@ -43,6 +48,7 @@ where
     run_llm_db_task(sqlite.inner(), task).await
 }
 
+#[cfg(test)]
 pub(crate) fn create_llm_transcript_snapshot_record(
     repository: &impl HistoryQueryRepository,
     mutation_service: &HistoryMutationService,
@@ -70,10 +76,81 @@ pub(crate) fn create_llm_transcript_snapshot_record(
             history_id: history_id.to_string(),
             reason,
             segments,
+            label: None,
+            pinned: false,
+            allow_duplicate: false,
         })
         .map(Some)
 }
 
+pub(crate) fn commit_llm_transcript_rewrite_record(
+    repository: &impl HistoryQueryRepository,
+    mutation_service: &HistoryMutationService,
+    history_id: &str,
+    reason: TranscriptSnapshotReason,
+    before_segments: Vec<TranscriptSegment>,
+    after_segments: Vec<TranscriptSegment>,
+) -> Result<Option<HistoryItemRecord>, HistoryMutationError> {
+    if history_id.trim().is_empty() || history_id == "current" {
+        return Ok(None);
+    }
+
+    let Some(item) = repository
+        .get_item(history_id)
+        .map_err(history_query_error_to_mutation)?
+    else {
+        return Ok(None);
+    };
+
+    if item.status == HistoryItemStatus::Draft || before_segments.is_empty() {
+        return mutation_service
+            .update_transcript(HistoryUpdateTranscriptRequest {
+                history_id: history_id.to_string(),
+                segments: after_segments,
+            })
+            .map(Some);
+    }
+
+    let edit_session_id = uuid::Uuid::new_v4().to_string();
+    match mutation_service.commit_transcript_edit(HistoryCommitTranscriptEditRequest {
+        history_id: history_id.to_string(),
+        edit_session_id,
+        base_segments: before_segments,
+        edited_segments: after_segments.clone(),
+        reason: Some(reason),
+    })? {
+        HistoryCommitTranscriptEditResult::Committed { item, .. } => Ok(Some(*item)),
+        HistoryCommitTranscriptEditResult::Unchanged => Ok(Some(item)),
+        HistoryCommitTranscriptEditResult::Conflict { current_segments } => {
+            if current_segments.is_empty() {
+                return mutation_service
+                    .update_transcript(HistoryUpdateTranscriptRequest {
+                        history_id: history_id.to_string(),
+                        segments: after_segments,
+                    })
+                    .map(Some);
+            }
+            match mutation_service.commit_transcript_edit(HistoryCommitTranscriptEditRequest {
+                history_id: history_id.to_string(),
+                edit_session_id: uuid::Uuid::new_v4().to_string(),
+                base_segments: current_segments,
+                edited_segments: after_segments.clone(),
+                reason: Some(reason),
+            })? {
+                HistoryCommitTranscriptEditResult::Committed { item, .. } => Ok(Some(*item)),
+                HistoryCommitTranscriptEditResult::Unchanged => Ok(Some(item)),
+                HistoryCommitTranscriptEditResult::Conflict { .. } => mutation_service
+                    .update_transcript(HistoryUpdateTranscriptRequest {
+                        history_id: history_id.to_string(),
+                        segments: after_segments,
+                    })
+                    .map(Some),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn update_llm_transcript_segments_record(
     mutation_service: &HistoryMutationService,
     history_id: &str,
@@ -179,12 +256,12 @@ mod tests {
             &mutation_service,
             &item.id,
             TranscriptSnapshotReason::Translate,
-            vec![segment("seg-1", "before")],
+            vec![segment("seg-1", "before-translate")],
         )
         .unwrap()
         .unwrap();
 
-        let mut translated = segment("seg-1", "before");
+        let mut translated = segment("seg-1", "before-translate");
         translated.translation = Some("after".to_string());
         let updated =
             update_llm_transcript_segments_record(&mutation_service, &item.id, vec![translated])
@@ -192,16 +269,108 @@ mod tests {
                 .unwrap();
 
         assert_eq!(snapshot.reason, TranscriptSnapshotReason::Translate);
-        assert_eq!(updated.preview_text, "before...");
+        assert_eq!(updated.preview_text, "before-translate...");
         let snapshots = repository.list_transcript_snapshots(&item.id).unwrap();
-        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots.len(), 2);
         let snapshot_record = repository
             .load_transcript_snapshot(&item.id, &snapshot.id)
             .unwrap()
             .unwrap();
-        assert_eq!(snapshot_record.segments[0].text, "before");
+        assert_eq!(snapshot_record.segments[0].text, "before-translate");
         let transcript = repository.load_transcript(&item.id).unwrap().unwrap();
         assert_eq!(transcript[0].translation.as_deref(), Some("after"));
+    }
+
+    #[test]
+    fn commit_llm_transcript_rewrite_creates_snapshot_only_when_changed() {
+        let (_root, repository) = make_store();
+        let mutation_service = HistoryMutationService::new(repository.clone());
+
+        let item = repository
+            .save_recording(HistorySaveRecordingRequest {
+                segments: vec![segment("seg-1", "before")],
+                duration: 1.0,
+                project_id: None,
+                audio_bytes: Some(vec![]),
+                native_audio_path: None,
+                audio_extension: None,
+            })
+            .unwrap();
+
+        // Initial transcription result is automatically preserved as the original snapshot.
+        let initial_snapshots = repository.list_transcript_snapshots(&item.id).unwrap();
+        assert_eq!(initial_snapshots.len(), 1);
+        assert_eq!(
+            initial_snapshots[0].reason,
+            TranscriptSnapshotReason::Initial
+        );
+
+        // Identical result should not create a new snapshot.
+        let unchanged = commit_llm_transcript_rewrite_record(
+            repository.as_ref(),
+            &mutation_service,
+            &item.id,
+            TranscriptSnapshotReason::Polish,
+            vec![segment("seg-1", "before")],
+            vec![segment("seg-1", "before")],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(unchanged.id, item.id);
+        assert_eq!(
+            repository
+                .list_transcript_snapshots(&item.id)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // First rewrite deduplicates against the identical initial snapshot while updating transcript.
+        let updated = commit_llm_transcript_rewrite_record(
+            repository.as_ref(),
+            &mutation_service,
+            &item.id,
+            TranscriptSnapshotReason::Polish,
+            vec![segment("seg-1", "before")],
+            vec![segment("seg-1", "after polished")],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(updated.preview_text, "after polished...");
+        assert_eq!(
+            repository
+                .list_transcript_snapshots(&item.id)
+                .unwrap()
+                .len(),
+            1
+        );
+        let stored = repository.load_transcript(&item.id).unwrap().unwrap();
+        assert_eq!(stored[0].text, "after polished");
+
+        // Second rewrite from the modified transcript creates a new pre-polish snapshot.
+        let updated_again = commit_llm_transcript_rewrite_record(
+            repository.as_ref(),
+            &mutation_service,
+            &item.id,
+            TranscriptSnapshotReason::Polish,
+            vec![segment("seg-1", "after polished")],
+            vec![segment("seg-1", "final polished")],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(updated_again.preview_text, "final polished...");
+        let snapshots = repository.list_transcript_snapshots(&item.id).unwrap();
+        assert_eq!(snapshots.len(), 2);
+        assert!(
+            snapshots
+                .iter()
+                .any(|s| s.reason == TranscriptSnapshotReason::Polish)
+        );
+        assert!(
+            snapshots
+                .iter()
+                .any(|s| s.reason == TranscriptSnapshotReason::Initial)
+        );
     }
 
     #[test]

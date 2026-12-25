@@ -77,6 +77,37 @@ pub struct HistoryCreateTranscriptSnapshotRequest {
     pub history_id: String,
     pub reason: TranscriptSnapshotReason,
     pub segments: Vec<TranscriptSegment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub allow_duplicate: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryUpdateTranscriptSnapshotMetaRequest {
+    pub history_id: String,
+    pub snapshot_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "::serde_with::rust::double_option"
+    )]
+    #[cfg_attr(feature = "specta", specta(type = Option<Option<String>>))]
+    pub label: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryDeleteTranscriptSnapshotRequest {
+    pub history_id: String,
+    pub snapshot_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -223,6 +254,24 @@ pub trait HistoryMutationRepository: Send + Sync {
         &self,
         request: HistoryCreateTranscriptSnapshotRequest,
     ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError>;
+
+    fn update_transcript_snapshot_meta(
+        &self,
+        _request: HistoryUpdateTranscriptSnapshotMetaRequest,
+    ) -> Result<TranscriptSnapshotMetadata, HistoryMutationError> {
+        Err(HistoryMutationError::Internal(
+            "Updating transcript snapshot metadata is unavailable.".to_string(),
+        ))
+    }
+
+    fn delete_transcript_snapshot(
+        &self,
+        _request: HistoryDeleteTranscriptSnapshotRequest,
+    ) -> Result<(), HistoryMutationError> {
+        Err(HistoryMutationError::Internal(
+            "Deleting transcript snapshots is unavailable.".to_string(),
+        ))
+    }
 
     fn commit_transcript_edit(
         &self,

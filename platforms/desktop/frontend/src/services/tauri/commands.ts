@@ -78,6 +78,8 @@ export const TauriCommand = {
     updateTranscript: 'history_update_transcript',
     commitTranscriptEdit: 'history_commit_transcript_edit',
     createTranscriptSnapshot: 'history_create_transcript_snapshot',
+    updateTranscriptSnapshotMeta: 'history_update_transcript_snapshot_meta',
+    deleteTranscriptSnapshot: 'history_delete_transcript_snapshot',
     listTranscriptSnapshots: 'history_list_transcript_snapshots',
     loadTranscriptSnapshot: 'history_load_transcript_snapshot',
     buildTranscriptDiff: 'history_build_transcript_diff',

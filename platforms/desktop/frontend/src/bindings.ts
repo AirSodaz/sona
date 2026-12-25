@@ -2129,9 +2129,9 @@ export type HistoryCommitTranscriptEditRequest_Serialize = {
 
 export type HistoryCommitTranscriptEditResult = HistoryCommitTranscriptEditResult_Serialize | HistoryCommitTranscriptEditResult_Deserialize;
 
-export type HistoryCommitTranscriptEditResult_Deserialize = { status: "unchanged" } | { status: "committed"; item: HistoryItemRecord_Deserialize; snapshot: TranscriptSnapshotMetadata } | { status: "conflict"; current_segments: TranscriptSegment_Deserialize[] };
+export type HistoryCommitTranscriptEditResult_Deserialize = { status: "unchanged" } | { status: "committed"; item: HistoryItemRecord_Deserialize; snapshot: TranscriptSnapshotMetadata_Deserialize } | { status: "conflict"; current_segments: TranscriptSegment_Deserialize[] };
 
-export type HistoryCommitTranscriptEditResult_Serialize = { status: "unchanged" } | { status: "committed"; item: HistoryItemRecord_Serialize; snapshot: TranscriptSnapshotMetadata } | { status: "conflict"; current_segments: TranscriptSegment_Serialize[] };
+export type HistoryCommitTranscriptEditResult_Serialize = { status: "unchanged" } | { status: "committed"; item: HistoryItemRecord_Serialize; snapshot: TranscriptSnapshotMetadata_Serialize } | { status: "conflict"; current_segments: TranscriptSegment_Serialize[] };
 
 export type HistoryCompleteLiveDraftRequest = HistoryCompleteLiveDraftRequest_Serialize | HistoryCompleteLiveDraftRequest_Deserialize;
 
@@ -2169,16 +2169,27 @@ export type HistoryCreateTranscriptSnapshotRequest_Deserialize = {
 	historyId: string,
 	reason: TranscriptSnapshotReason,
 	segments: TranscriptSegment_Deserialize[],
+	label?: string | null,
+	pinned?: boolean,
+	allowDuplicate?: boolean,
 };
 
 export type HistoryCreateTranscriptSnapshotRequest_Serialize = {
 	historyId: string,
 	reason: TranscriptSnapshotReason,
 	segments: TranscriptSegment_Serialize[],
+	label?: string,
+	pinned: boolean,
+	allowDuplicate: boolean,
 };
 
 export type HistoryDeleteItemsRequest = {
 	ids: string[],
+};
+
+export type HistoryDeleteTranscriptSnapshotRequest = {
+	historyId: string,
+	snapshotId: string,
 };
 
 export type HistoryDraftSource = "batch" | "live_record";
@@ -2356,6 +2367,22 @@ export type HistoryUpdateTranscriptRequest_Deserialize = {
 export type HistoryUpdateTranscriptRequest_Serialize = {
 	historyId: string,
 	segments: TranscriptSegment_Serialize[],
+};
+
+export type HistoryUpdateTranscriptSnapshotMetaRequest = HistoryUpdateTranscriptSnapshotMetaRequest_Serialize | HistoryUpdateTranscriptSnapshotMetaRequest_Deserialize;
+
+export type HistoryUpdateTranscriptSnapshotMetaRequest_Deserialize = {
+	historyId: string,
+	snapshotId: string,
+	label?: string | null,
+	pinned?: boolean | null,
+};
+
+export type HistoryUpdateTranscriptSnapshotMetaRequest_Serialize = {
+	historyId: string,
+	snapshotId: string,
+	label?: string | null,
+	pinned?: boolean,
 };
 
 export type HistoryWorkspaceDateFilter = "all" | "today" | "week" | "month";
@@ -5127,16 +5154,24 @@ export type TokenUsage_Serialize = {
 	reasoningTokens: number,
 };
 
+export type TranscriptDiffChangedField = "text" | "translation" | "speaker" | "timing";
+
 export type TranscriptDiffResult = TranscriptDiffResult_Serialize | TranscriptDiffResult_Deserialize;
 
 export type TranscriptDiffResult_Deserialize = {
 	rows: TranscriptDiffRow_Deserialize[],
 	changedCount: number,
+	addedCount: number,
+	removedCount: number,
+	modifiedCount: number,
 };
 
 export type TranscriptDiffResult_Serialize = {
 	rows: TranscriptDiffRow_Serialize[],
 	changedCount: number,
+	addedCount: number,
+	removedCount: number,
+	modifiedCount: number,
 };
 
 export type TranscriptDiffRow = TranscriptDiffRow_Serialize | TranscriptDiffRow_Deserialize;
@@ -5148,6 +5183,9 @@ export type TranscriptDiffRow_Deserialize = {
 	currentSegment?: TranscriptSegment_Deserialize | null,
 	snapshotIndex?: number | null,
 	currentIndex?: number | null,
+	changedFields?: TranscriptDiffChangedField[],
+	textDiff?: TranscriptInlineDiffSpan[],
+	translationDiff?: TranscriptInlineDiffSpan[],
 };
 
 export type TranscriptDiffRow_Serialize = {
@@ -5157,9 +5195,19 @@ export type TranscriptDiffRow_Serialize = {
 	currentSegment?: TranscriptSegment_Serialize,
 	snapshotIndex: number | null,
 	currentIndex: number | null,
+	changedFields?: TranscriptDiffChangedField[],
+	textDiff?: TranscriptInlineDiffSpan[],
+	translationDiff?: TranscriptInlineDiffSpan[],
 };
 
 export type TranscriptDiffStatus = "unchanged" | "modified" | "added" | "removed";
+
+export type TranscriptInlineDiffKind = "equal" | "removed" | "added";
+
+export type TranscriptInlineDiffSpan = {
+	kind: TranscriptInlineDiffKind,
+	text: string,
+};
 
 export type TranscriptLlmJobRequest = TranscriptLlmJobRequest_Serialize | TranscriptLlmJobRequest_Deserialize;
 
@@ -5249,25 +5297,39 @@ export type TranscriptSegment_Serialize = {
 	speakerAttribution?: SpeakerAttribution,
 };
 
-export type TranscriptSnapshotMetadata = {
+export type TranscriptSnapshotMetadata = TranscriptSnapshotMetadata_Serialize | TranscriptSnapshotMetadata_Deserialize;
+
+export type TranscriptSnapshotMetadata_Deserialize = {
 	id: string,
 	historyId: string,
 	reason: TranscriptSnapshotReason,
 	createdAt: number,
 	segmentCount: number,
+	label?: string | null,
+	pinned?: boolean,
 };
 
-export type TranscriptSnapshotReason = "polish" | "translate" | "retranscribe" | "restore" | "manual_edit";
+export type TranscriptSnapshotMetadata_Serialize = {
+	id: string,
+	historyId: string,
+	reason: TranscriptSnapshotReason,
+	createdAt: number,
+	segmentCount: number,
+	label?: string,
+	pinned: boolean,
+};
+
+export type TranscriptSnapshotReason = "initial" | "polish" | "translate" | "retranscribe" | "restore" | "manual_edit" | "speaker_edit" | "manual_checkpoint";
 
 export type TranscriptSnapshotRecord = TranscriptSnapshotRecord_Serialize | TranscriptSnapshotRecord_Deserialize;
 
 export type TranscriptSnapshotRecord_Deserialize = {
-	metadata: TranscriptSnapshotMetadata,
+	metadata: TranscriptSnapshotMetadata_Deserialize,
 	segments: TranscriptSegment_Deserialize[],
 };
 
 export type TranscriptSnapshotRecord_Serialize = {
-	metadata: TranscriptSnapshotMetadata,
+	metadata: TranscriptSnapshotMetadata_Serialize,
 	segments: TranscriptSegment_Serialize[],
 };
 
@@ -5750,6 +5812,14 @@ export type RustTauriCommandContractMap = {
 	"history_create_transcript_snapshot": {
 		args: HistoryCreateTranscriptSnapshotRequest_Deserialize;
 		result: TranscriptSnapshotMetadata;
+	};
+	"history_update_transcript_snapshot_meta": {
+		args: { historyId: string; snapshotId: string; label?: string; pinned?: boolean };
+		result: TranscriptSnapshotMetadata;
+	};
+	"history_delete_transcript_snapshot": {
+		args: HistoryDeleteTranscriptSnapshotRequest;
+		result: void;
 	};
 	"history_list_transcript_snapshots": {
 		args: { historyId: string };

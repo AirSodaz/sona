@@ -1,7 +1,7 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 18;
+pub const CURRENT_SCHEMA_VERSION: i64 = 19;
 const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
@@ -58,6 +58,10 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
             if applied_version < 18 {
                 migrate_v18(tx)?;
                 tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [18])?;
+            }
+            if applied_version < 19 {
+                migrate_v19(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [19])?;
             }
         }
         // This optional access path does not change the storage contract. Add it
@@ -132,7 +136,23 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v15(tx)?;
     migrate_v16(tx)?;
     migrate_v17(tx)?;
-    migrate_v18(tx)
+    migrate_v18(tx)?;
+    migrate_v19(tx)
+}
+
+fn migrate_v19(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    if has_table(tx, "transcript_snapshots")? {
+        if !has_column(tx, "transcript_snapshots", "label")? {
+            tx.execute("ALTER TABLE transcript_snapshots ADD COLUMN label TEXT", [])?;
+        }
+        if !has_column(tx, "transcript_snapshots", "pinned")? {
+            tx.execute(
+                "ALTER TABLE transcript_snapshots ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn migrate_v18(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
@@ -751,6 +771,8 @@ fn migrate_v1(tx: &rusqlite::Transaction) -> Result<(), rusqlite::Error> {
             created_at INTEGER NOT NULL,
             segment_count INTEGER NOT NULL DEFAULT 0,
             segments TEXT NOT NULL DEFAULT '[]',
+            label TEXT,
+            pinned INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (history_id, id)
         );
 

@@ -1,5 +1,19 @@
-import { CheckSquare, Clock3, FileDiff, Loader2, RotateCcw, Square, Undo2 } from 'lucide-react';
+import {
+  BookmarkPlus,
+  Check,
+  Clock3,
+  FileDiff,
+  Loader2,
+  Pencil,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
 import type React from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBoundSessionId } from '../../contexts/TranscriptSessionContext';
 import { useVersionPanel } from '../../hooks/useVersionPanel';
@@ -7,10 +21,11 @@ import {
   selectIsDocumentEditorLocked,
   useDocumentMutationLockStore,
 } from '../../services/task/documentMutationCoordinator';
-import type { TranscriptSegment } from '../../types/transcript';
-import type { TranscriptDiffRow, TranscriptSnapshotReason } from '../../types/transcriptSnapshot';
+import type { TranscriptSnapshotReason } from '../../types/transcriptSnapshot';
 import { PanelModal } from '../PanelModal';
 import { Button, IconButton } from '../ui/Button';
+import { Tooltip } from '../ui/Tooltip';
+import { TranscriptDiffView } from './TranscriptDiffView';
 import './TranscriptVersionPanel.css';
 
 interface TranscriptVersionPanelProps {
@@ -19,37 +34,11 @@ interface TranscriptVersionPanelProps {
   onClose: () => void;
 }
 
-function formatSegmentTime(segment: TranscriptSegment | undefined): string {
-  if (!segment) {
-    return '';
-  }
-
-  const minutes = Math.floor(Math.max(segment.start, 0) / 60);
-  const seconds = Math.floor(Math.max(segment.start, 0) % 60);
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-}
-
-function getSegmentText(segment: TranscriptSegment | undefined): string {
-  if (!segment) {
-    return '';
-  }
-
-  const translation = segment.translation?.trim();
-  return translation ? `${segment.text}\n${translation}` : segment.text;
-}
-
 function getReasonLabel(
   reason: TranscriptSnapshotReason,
   t: (key: string, options?: Record<string, unknown>) => string
 ): string {
   return t(`versions.reason.${reason}`);
-}
-
-function getStatusLabel(
-  status: TranscriptDiffRow['status'],
-  t: (key: string, options?: Record<string, unknown>) => string
-): string {
-  return t(`versions.diff.${status}`);
 }
 
 export function TranscriptVersionPanel({
@@ -63,6 +52,20 @@ export function TranscriptVersionPanel({
     selectIsDocumentEditorLocked(state.locks, boundSessionId, historyId)
   );
 
+  const [isCreatingCheckpoint, setIsCreatingCheckpoint] = useState(false);
+  const [checkpointLabel, setCheckpointLabel] = useState('');
+  const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
+  const [editingLabelValue, setEditingLabelValue] = useState('');
+
+  useEffect(() => {
+    if (!isOpen || !historyId) {
+      setIsCreatingCheckpoint(false);
+      setCheckpointLabel('');
+      setEditingLabelId(null);
+      setEditingLabelValue('');
+    }
+  }, [historyId, isOpen]);
+
   const {
     snapshots,
     selectedSnapshotId,
@@ -70,25 +73,48 @@ export function TranscriptVersionPanel({
     selectedRecord,
     diffRows,
     changedCount,
-    changedRows,
+    addedCount,
+    removedCount,
+    modifiedCount,
     selectedRowIds,
     setSelectedRowIds,
     isLoading,
     isDiffLoading,
     isBusy,
     error,
+    statusMessage,
     toggleRow,
     handleToggleAll,
     handleRestoreSelected,
+    handleRestoreSingleRow,
     handleRestoreAll,
+    handleCreateCheckpoint,
+    handleTogglePin,
+    handleUpdateLabel,
+    handleDeleteSnapshot,
   } = useVersionPanel({ isOpen, historyId, sessionId: boundSessionId });
 
   if (!isOpen) {
     return null;
   }
 
-  const allChangedRowsSelected =
-    changedRows.length > 0 && selectedRowIds.size === changedRows.length;
+  const pinnedCount = snapshots.filter((snapshot) => snapshot.pinned).length;
+
+  const submitCheckpoint = async () => {
+    const ok = await handleCreateCheckpoint(checkpointLabel);
+    if (ok) {
+      setCheckpointLabel('');
+      setIsCreatingCheckpoint(false);
+    }
+  };
+
+  const submitLabelEdit = async (snapshotId: string) => {
+    const ok = await handleUpdateLabel(snapshotId, editingLabelValue);
+    if (ok) {
+      setEditingLabelId(null);
+      setEditingLabelValue('');
+    }
+  };
 
   return (
     <PanelModal
@@ -138,6 +164,12 @@ export function TranscriptVersionPanel({
         <>
           <span className="panel-modal-meta-label">{t('versions.snapshot_count')}</span>
           <span>{snapshots.length}</span>
+          {pinnedCount > 0 ? (
+            <>
+              <span className="panel-modal-meta-label">{t('versions.pinned_count')}</span>
+              <span>{pinnedCount}</span>
+            </>
+          ) : null}
           {selectedRecord ? (
             <>
               <span className="panel-modal-meta-label">{t('versions.changed_count')}</span>
@@ -155,38 +187,220 @@ export function TranscriptVersionPanel({
       }
     >
       <aside className="transcript-version-sidebar" aria-label={t('versions.list_label')}>
-        {isLoading ? (
-          <div className="transcript-version-empty">
-            <Loader2 size={16} className="queue-icon-spin" />
-            {t('versions.loading')}
-          </div>
-        ) : snapshots.length === 0 ? (
-          <div className="transcript-version-empty">{t('versions.empty')}</div>
-        ) : (
-          snapshots.map((snapshot) => (
-            <button
-              key={snapshot.id}
-              type="button"
-              className={`transcript-version-item ${snapshot.id === selectedSnapshotId ? 'active' : ''}`}
-              onClick={() => {
-                setSelectedSnapshotId(snapshot.id);
-                setSelectedRowIds(new Set());
+        <div className="transcript-version-sidebar-head">
+          {isCreatingCheckpoint ? (
+            <form
+              className="transcript-version-checkpoint-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitCheckpoint();
               }}
-              disabled={isBusy}
             >
-              <span className="transcript-version-item-title">
-                {getReasonLabel(snapshot.reason, t)}
-              </span>
-              <span className="transcript-version-item-meta">
-                <Clock3 size={13} />
-                {new Date(snapshot.createdAt).toLocaleString()}
-              </span>
-              <span className="transcript-version-item-meta">
-                {t('versions.segment_count', { count: snapshot.segmentCount })}
-              </span>
-            </button>
-          ))
-        )}
+              <input
+                type="text"
+                className="transcript-version-label-input"
+                value={checkpointLabel}
+                onChange={(event) => setCheckpointLabel(event.target.value)}
+                placeholder={t('versions.checkpoint_placeholder')}
+                maxLength={120}
+                disabled={isBusy}
+                autoFocus
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setIsCreatingCheckpoint(false);
+                    setCheckpointLabel('');
+                  }
+                }}
+              />
+              <div className="transcript-version-checkpoint-actions">
+                <Button
+                  tier="primary"
+                  size="sm"
+                  type="submit"
+                  disabled={isBusy || isDocumentLocked}
+                >
+                  {t('versions.save_checkpoint')}
+                </Button>
+                <Button
+                  tier="ghost"
+                  size="sm"
+                  type="button"
+                  onClick={() => {
+                    setIsCreatingCheckpoint(false);
+                    setCheckpointLabel('');
+                  }}
+                >
+                  {t('common.cancel')}
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <Button
+              tier="secondary"
+              size="sm"
+              className="transcript-version-create-btn"
+              leftIcon={<BookmarkPlus size={14} />}
+              onClick={() => setIsCreatingCheckpoint(true)}
+              disabled={isBusy || isDocumentLocked || !historyId}
+            >
+              {t('versions.create_checkpoint')}
+            </Button>
+          )}
+        </div>
+
+        <div className="transcript-version-list">
+          {isLoading ? (
+            <div className="transcript-version-empty">
+              <Loader2 size={16} className="queue-icon-spin" />
+              {t('versions.loading')}
+            </div>
+          ) : snapshots.length === 0 ? (
+            <div className="transcript-version-empty">{t('versions.empty')}</div>
+          ) : (
+            snapshots.map((snapshot) => {
+              const isActive = snapshot.id === selectedSnapshotId;
+              const isEditingLabel = editingLabelId === snapshot.id;
+              const reasonText = getReasonLabel(snapshot.reason, t);
+
+              return (
+                <div
+                  key={snapshot.id}
+                  className={`transcript-version-item ${isActive ? 'active' : ''} ${snapshot.pinned ? 'is-pinned' : ''}`}
+                >
+                  <button
+                    type="button"
+                    className="transcript-version-item-select"
+                    onClick={() => {
+                      setSelectedSnapshotId(snapshot.id);
+                      setSelectedRowIds(new Set());
+                    }}
+                    disabled={isBusy}
+                  >
+                    <div className="transcript-version-item-top">
+                      <span className="transcript-version-item-title">
+                        {snapshot.label?.trim() || reasonText}
+                      </span>
+                      {snapshot.pinned ? (
+                        <Tooltip content={t('versions.pinned_hint')} placement="top">
+                          <span
+                            className="transcript-version-badge-pill is-pinned"
+                            aria-label={t('versions.pinned_hint')}
+                          >
+                            <Pin size={11} aria-hidden="true" />
+                          </span>
+                        </Tooltip>
+                      ) : null}
+                    </div>
+
+                    {snapshot.label?.trim() ? (
+                      <span className="transcript-version-item-reason">{reasonText}</span>
+                    ) : null}
+
+                    <span className="transcript-version-item-meta">
+                      <Clock3 size={12} aria-hidden="true" />
+                      {new Date(snapshot.createdAt).toLocaleString()}
+                    </span>
+                    <span className="transcript-version-item-meta">
+                      {t('versions.segment_count', { count: snapshot.segmentCount })}
+                    </span>
+                  </button>
+
+                  {isEditingLabel ? (
+                    <form
+                      className="transcript-version-inline-edit"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void submitLabelEdit(snapshot.id);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="transcript-version-label-input"
+                        value={editingLabelValue}
+                        onChange={(event) => setEditingLabelValue(event.target.value)}
+                        placeholder={t('versions.checkpoint_placeholder')}
+                        maxLength={120}
+                        disabled={isBusy}
+                        autoFocus
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape') {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setEditingLabelId(null);
+                            setEditingLabelValue('');
+                          }
+                        }}
+                      />
+                      <IconButton
+                        tier="ghost"
+                        size="sm"
+                        type="submit"
+                        icon={<Check size={13} />}
+                        disabled={isBusy}
+                        aria-label={t('versions.save_label')}
+                      />
+                      <IconButton
+                        tier="ghost"
+                        size="sm"
+                        type="button"
+                        icon={<X size={13} />}
+                        onClick={() => {
+                          setEditingLabelId(null);
+                          setEditingLabelValue('');
+                        }}
+                        aria-label={t('common.cancel')}
+                      />
+                    </form>
+                  ) : (
+                    <div className="transcript-version-item-actions">
+                      <IconButton
+                        tier="ghost"
+                        size="sm"
+                        icon={snapshot.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                        onClick={() => void handleTogglePin(snapshot)}
+                        disabled={isBusy}
+                        aria-label={
+                          snapshot.pinned
+                            ? t('versions.unpin_snapshot')
+                            : t('versions.pin_snapshot')
+                        }
+                        tooltip={
+                          snapshot.pinned
+                            ? t('versions.unpin_snapshot')
+                            : t('versions.pin_snapshot')
+                        }
+                      />
+                      <IconButton
+                        tier="ghost"
+                        size="sm"
+                        icon={<Pencil size={13} />}
+                        onClick={() => {
+                          setEditingLabelId(snapshot.id);
+                          setEditingLabelValue(snapshot.label ?? '');
+                        }}
+                        disabled={isBusy}
+                        aria-label={t('versions.edit_label')}
+                        tooltip={t('versions.edit_label')}
+                      />
+                      <IconButton
+                        tier="ghost"
+                        tone="danger"
+                        size="sm"
+                        icon={<Trash2 size={13} />}
+                        onClick={() => void handleDeleteSnapshot(snapshot)}
+                        disabled={isBusy}
+                        aria-label={t('versions.delete_snapshot')}
+                        tooltip={t('versions.delete_snapshot')}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
       </aside>
 
       <section className="transcript-version-diff" aria-label={t('versions.diff_label')}>
@@ -197,67 +411,28 @@ export function TranscriptVersionPanel({
               {t('versions.loading')}
             </div>
           ) : (
-            <>
-              <div className="transcript-version-diff-toolbar">
-                <Button
-                  tier="secondary"
-                  size="sm"
-                  leftIcon={
-                    allChangedRowsSelected ? <CheckSquare size={14} /> : <Square size={14} />
-                  }
-                  onClick={handleToggleAll}
-                  disabled={isBusy || isDiffLoading || changedRows.length === 0}
-                >
-                  {allChangedRowsSelected
-                    ? t('versions.clear_selection')
-                    : t('versions.select_all_changes')}
-                </Button>
-                <span>{t('versions.selected_count', { count: selectedRowIds.size })}</span>
-              </div>
-
-              <div className="transcript-version-diff-list">
-                {diffRows.map((row) => {
-                  const isChanged = row.status !== 'unchanged';
-                  const checked = selectedRowIds.has(row.id);
-                  return (
-                    <article
-                      key={row.id}
-                      className={`transcript-version-diff-row is-${row.status}`}
-                    >
-                      <div className="transcript-version-diff-row-head">
-                        <IconButton
-                          tier="ghost"
-                          size="sm"
-                          className="transcript-version-check"
-                          icon={checked ? <CheckSquare size={15} /> : <Square size={15} />}
-                          onClick={() => toggleRow(row.id)}
-                          disabled={!isChanged || isBusy}
-                          aria-label={getStatusLabel(row.status, t)}
-                        />
-                        <span className="transcript-version-status">
-                          {getStatusLabel(row.status, t)}
-                        </span>
-                        <span className="transcript-version-time">
-                          {formatSegmentTime(row.currentSegment || row.snapshotSegment)}
-                        </span>
-                      </div>
-                      <div className="transcript-version-diff-columns">
-                        <div className="transcript-version-diff-cell">
-                          <span>{t('versions.before')}</span>
-                          <p>
-                            {getSegmentText(row.snapshotSegment) || t('versions.empty_segment')}
-                          </p>
-                        </div>
-                        <div className="transcript-version-diff-cell">
-                          <span>{t('versions.after')}</span>
-                          <p>{getSegmentText(row.currentSegment) || t('versions.empty_segment')}</p>
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </>
+            <TranscriptDiffView
+              rows={diffRows}
+              addedCount={addedCount}
+              removedCount={removedCount}
+              modifiedCount={modifiedCount}
+              beforeLabel={t('versions.before')}
+              afterLabel={t('versions.after')}
+              defaultViewMode="unified"
+              selectable
+              selectedRowIds={selectedRowIds}
+              onToggleRow={toggleRow}
+              onToggleAll={handleToggleAll}
+              onRestoreRow={
+                isDocumentLocked
+                  ? undefined
+                  : (rowId) => {
+                      void handleRestoreSingleRow(rowId);
+                    }
+              }
+              isBusy={isBusy || isDocumentLocked}
+              statusMessage={statusMessage}
+            />
           )
         ) : (
           <div className="transcript-version-empty">{t('versions.choose_snapshot')}</div>

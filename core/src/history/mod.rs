@@ -352,11 +352,60 @@ pub struct HistoryAudioCleanupReport {
 #[cfg_attr(feature = "specta", derive(Type))]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptSnapshotReason {
+    Initial,
     Polish,
     Translate,
     Retranscribe,
     Restore,
     ManualEdit,
+    SpeakerEdit,
+    ManualCheckpoint,
+}
+
+impl TranscriptSnapshotReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Polish => "polish",
+            Self::Translate => "translate",
+            Self::Retranscribe => "retranscribe",
+            Self::Restore => "restore",
+            Self::ManualEdit => "manual_edit",
+            Self::SpeakerEdit => "speaker_edit",
+            Self::ManualCheckpoint => "manual_checkpoint",
+        }
+    }
+
+    pub const fn snapshot_id_prefix(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Polish => "polish",
+            Self::Translate => "translate",
+            Self::Retranscribe => "retranscribe",
+            Self::Restore => "restore",
+            Self::ManualEdit => "manual-edit",
+            Self::SpeakerEdit => "speaker-edit",
+            Self::ManualCheckpoint => "checkpoint",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        match value {
+            "initial" => Some(Self::Initial),
+            "polish" => Some(Self::Polish),
+            "translate" => Some(Self::Translate),
+            "retranscribe" => Some(Self::Retranscribe),
+            "restore" => Some(Self::Restore),
+            "manual_edit" => Some(Self::ManualEdit),
+            "speaker_edit" => Some(Self::SpeakerEdit),
+            "manual_checkpoint" => Some(Self::ManualCheckpoint),
+            _ => None,
+        }
+    }
+
+    pub fn from_db_str_lossy(value: &str) -> Self {
+        Self::from_db_str(value).unwrap_or(Self::Polish)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -370,6 +419,10 @@ pub struct TranscriptSnapshotMetadata {
     pub created_at: u64,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub segment_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -388,6 +441,33 @@ pub enum TranscriptDiffStatus {
     Modified,
     Added,
     Removed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptDiffChangedField {
+    Text,
+    Translation,
+    Speaker,
+    Timing,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptInlineDiffKind {
+    Equal,
+    Removed,
+    Added,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "specta", derive(Type))]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptInlineDiffSpan {
+    pub kind: TranscriptInlineDiffKind,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -410,6 +490,12 @@ pub struct TranscriptDiffRow {
         specta(type = Option<specta_typescript::Number>)
     )]
     pub current_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_fields: Vec<TranscriptDiffChangedField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_diff: Vec<TranscriptInlineDiffSpan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translation_diff: Vec<TranscriptInlineDiffSpan>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -419,6 +505,12 @@ pub struct TranscriptDiffResult {
     pub rows: Vec<TranscriptDiffRow>,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub changed_count: usize,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub added_count: usize,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub removed_count: usize,
+    #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
+    pub modified_count: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

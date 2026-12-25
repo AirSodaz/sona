@@ -5,7 +5,9 @@ import type { TranscriptSegment } from '../types/transcript';
 import type {
   TranscriptDiffResult,
   TranscriptDiffRow,
+  TranscriptSnapshotCreateOptions,
   TranscriptSnapshotMetadata,
+  TranscriptSnapshotMetaPatch,
   TranscriptSnapshotReason,
   TranscriptSnapshotRecord,
 } from '../types/transcriptSnapshot';
@@ -49,7 +51,8 @@ export class TranscriptSnapshotService {
   createSnapshot = async (
     historyId: string,
     reason: TranscriptSnapshotReason,
-    segments: TranscriptSegment[]
+    segments: TranscriptSegment[],
+    options?: TranscriptSnapshotCreateOptions
   ): Promise<TranscriptSnapshotMetadata | null> => {
     if (
       !this.canSnapshotHistoryId(historyId) ||
@@ -59,11 +62,50 @@ export class TranscriptSnapshotService {
       return null;
     }
 
-    return this.ports.historyService.createTranscriptSnapshot(
-      historyId,
-      reason,
-      this.cloneSegments(segments)
-    );
+    return options !== undefined
+      ? this.ports.historyService.createTranscriptSnapshot(
+          historyId,
+          reason,
+          this.cloneSegments(segments),
+          options
+        )
+      : this.ports.historyService.createTranscriptSnapshot(
+          historyId,
+          reason,
+          this.cloneSegments(segments)
+        );
+  };
+
+  createManualCheckpoint = async (
+    historyId: string,
+    segments: TranscriptSegment[],
+    options?: { label?: string | null; pinned?: boolean }
+  ): Promise<TranscriptSnapshotMetadata | null> => {
+    return this.createSnapshot(historyId, 'manual_checkpoint', segments, {
+      label: options?.label ?? null,
+      pinned: options?.pinned ?? false,
+      allowDuplicate: true,
+    });
+  };
+
+  updateSnapshotMeta = async (
+    historyId: string,
+    snapshotId: string,
+    patch: TranscriptSnapshotMetaPatch
+  ): Promise<TranscriptSnapshotMetadata | null> => {
+    if (!this.canSnapshotHistoryId(historyId)) {
+      return null;
+    }
+
+    return this.ports.historyService.updateTranscriptSnapshotMeta(historyId, snapshotId, patch);
+  };
+
+  deleteSnapshot = async (historyId: string, snapshotId: string): Promise<void> => {
+    if (!this.canSnapshotHistoryId(historyId)) {
+      return;
+    }
+
+    await this.ports.historyService.deleteTranscriptSnapshot(historyId, snapshotId);
   };
 
   createSnapshotForCurrentTranscript = async (
