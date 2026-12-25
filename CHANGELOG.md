@@ -6,6 +6,7 @@ User-facing changes for Sona. Entries are drafted from Conventional Commits via 
 
 ### Features
 
+- **sync:** add encrypted cross-device voiceprint sample sync across desktop and android (#624)
 - **history:** improve transcript snapshots, manual checkpoints, and inline/split diff view (#623)
 - **desktop:** add CHANGELOG.md pipeline and in-app Release Notes modal (#622)
 - **desktop:** stream updates, add cancellation, recovery, tray sync, and redesign about card (#622)
@@ -15,6 +16,7 @@ User-facing changes for Sona. Entries are drafted from Conventional Commits via 
 
 ### Fixes
 
+- **backup:** use POSIX USTAR tar headers so long initial snapshot paths export cleanly (#624)
 - **desktop:** unify modal backdrop ownership, radius, and z-index tokens (#620)
 - **desktop:** disable edge overscroll bounce and tab fade animations (#619)
 
