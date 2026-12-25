@@ -35,6 +35,7 @@ data class LegacyAppearanceSettingsPatch(
 
 data class LegacyGeneralSettingsPatch(
     val autoCheckUpdates: Boolean? = null,
+    val autoDownloadUpdates: Boolean? = null,
     val ignoredUpdateVersionCode: Int? = null,
     val githubMirror: GitHubMirrorStrategy? = null,
     val githubCustomMirrorUrl: String? = null,
@@ -47,6 +48,7 @@ data class LegacyGeneralSettingsPatch(
         fun fromFull(settings: GeneralSettings): LegacyGeneralSettingsPatch =
             LegacyGeneralSettingsPatch(
                 autoCheckUpdates = settings.autoCheckUpdates,
+                autoDownloadUpdates = settings.autoDownloadUpdates,
                 ignoredUpdateVersionCode = settings.ignoredUpdateVersionCode,
                 githubMirror = settings.githubMirror,
                 githubCustomMirrorUrl = settings.githubCustomMirrorUrl,

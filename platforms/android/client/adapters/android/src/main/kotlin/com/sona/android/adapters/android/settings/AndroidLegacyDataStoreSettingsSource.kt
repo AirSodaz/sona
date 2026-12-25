@@ -155,6 +155,7 @@ class AndroidLegacyDataStoreSettingsSource(
             }
         return LegacyGeneralSettingsPatch(
             autoCheckUpdates = preferences[AUTO_CHECK_UPDATES],
+            autoDownloadUpdates = preferences[AUTO_DOWNLOAD_UPDATES],
             ignoredUpdateVersionCode = preferences[IGNORED_UPDATE_VERSION_CODE],
             githubMirror = githubMirror,
             githubCustomMirrorUrl = preferences[GITHUB_CUSTOM_MIRROR_URL]?.takeIf { it.isNotBlank() },
@@ -200,6 +201,7 @@ class AndroidLegacyDataStoreSettingsSource(
         private val READING_DISPLAY_MODE = stringPreferencesKey("reading_display_mode")
 
         private val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        private val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
         private val WIFI_ONLY_UPDATES = booleanPreferencesKey("wifi_only_updates")
         private val IGNORED_UPDATE_VERSION_CODE = intPreferencesKey("ignored_update_version_code")
         private val DOWNLOAD_MIRROR = stringPreferencesKey("download_mirror")

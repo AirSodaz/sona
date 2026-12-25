@@ -165,6 +165,10 @@ class GeneralDiagnosticsViewModel(
         viewModelScope.launch { generalSettings.setAutoCheckUpdates(enabled) }
     }
 
+    fun setAutoDownloadUpdates(enabled: Boolean) {
+        viewModelScope.launch { generalSettings.setAutoDownloadUpdates(enabled) }
+    }
+
     fun setGitHubMirror(strategy: GitHubMirrorStrategy) {
         viewModelScope.launch { generalSettings.setGitHubMirror(strategy) }
     }
@@ -432,6 +436,7 @@ class GeneralDiagnosticsViewModel(
             appendLine("GitHub Mirror: ${settings.githubMirror.wireValue}")
             appendLine("Hugging Face Mirror: ${settings.huggingfaceMirror.wireValue}")
             appendLine("Auto Check Updates: ${settings.autoCheckUpdates}")
+            appendLine("Auto Download Updates: ${settings.autoDownloadUpdates}")
             appendLine("Metered Download Policy: ${settings.meteredDownloadPolicy.wireValue}")
             appendLine("Log Level: ${settings.logLevel.wireValue}")
             if (diag != null) {

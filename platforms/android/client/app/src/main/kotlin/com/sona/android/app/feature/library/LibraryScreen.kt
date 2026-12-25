@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.feature.settings.summaryTemplateDisplayName
@@ -108,18 +109,36 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CloudDownload
+import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.FileAudio
 import com.composables.icons.lucide.FolderOpen
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.SearchX
+import com.composables.icons.lucide.Smartphone
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.TriangleAlert
 import com.composables.icons.lucide.X
+
+internal enum class StartupUpdateBannerStage {
+    AVAILABLE,
+    DOWNLOADING,
+    VERIFYING,
+    READY,
+}
+
+internal data class StartupUpdateBannerState(
+    val versionName: String,
+    val stage: StartupUpdateBannerStage,
+    val progressFraction: Float? = null,
+    val progressLabel: String? = null,
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -162,9 +181,9 @@ internal fun LibraryScreen(
     onRetryAudioImportJob: (String) -> Unit,
     onDismissFailedImport: (String?) -> Unit = {},
     onConfigureRecognition: () -> Unit,
-    startupUpdateVersionName: String? = null,
-    startupUpdateReadyToInstall: Boolean = false,
+    startupUpdateBannerFlow: Flow<StartupUpdateBannerState?> = emptyFlow(),
     onOpenAppUpdate: () -> Unit = {},
+    onInstallAppUpdate: () -> Unit = {},
     onDismissAppUpdate: () -> Unit = {},
     syncState: SyncSettingsUiState? = null,
     onRunSync: () -> Unit = {},
@@ -437,56 +456,12 @@ internal fun LibraryScreen(
                     .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AnimatedVisibility(
-                    visible = startupUpdateVersionName != null,
-                    enter = fadeIn(animationSpec = SonaLiquidMotion.smoothFadeSpec()) +
-                        expandVertically(animationSpec = SonaLiquidMotion.smoothContentSizeSpec()),
-                    exit = fadeOut(animationSpec = SonaLiquidMotion.smoothFadeSpec()) +
-                        shrinkVertically(animationSpec = SonaLiquidMotion.smoothContentSizeSpec()),
-                ) {
-                    if (startupUpdateVersionName != null) {
-                        Surface(
-                            onClick = onOpenAppUpdate,
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(Lucide.CloudDownload, contentDescription = null, modifier = Modifier.size(20.dp))
-                                Text(
-                                    text = stringResource(
-                                        if (startupUpdateReadyToInstall) {
-                                            R.string.about_update_ready_to_install
-                                        } else {
-                                            R.string.about_update_available
-                                        },
-                                        startupUpdateVersionName,
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = onDismissAppUpdate,
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(
-                                        Lucide.X,
-                                        contentDescription = stringResource(R.string.action_dismiss),
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                StartupUpdateBannerHost(
+                    bannerFlow = startupUpdateBannerFlow,
+                    onOpenAppUpdate = onOpenAppUpdate,
+                    onInstallAppUpdate = onInstallAppUpdate,
+                    onDismissAppUpdate = onDismissAppUpdate,
+                )
 
                 state.retranscriptionResult?.let { result ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1114,4 +1089,148 @@ internal fun formatLibraryTimestamp(
         }
     }
     return formatter.format(Date(timestampEpochMillis.coerceAtLeast(0)))
+}
+
+@Composable
+private fun StartupUpdateBannerHost(
+    bannerFlow: Flow<StartupUpdateBannerState?>,
+    onOpenAppUpdate: () -> Unit,
+    onInstallAppUpdate: () -> Unit,
+    onDismissAppUpdate: () -> Unit,
+) {
+    val startupUpdateBanner by bannerFlow.collectAsStateWithLifecycle(initialValue = null)
+    AnimatedVisibility(
+        visible = startupUpdateBanner != null,
+        enter = fadeIn(animationSpec = SonaLiquidMotion.smoothFadeSpec()) +
+            expandVertically(animationSpec = SonaLiquidMotion.smoothContentSizeSpec()),
+        exit = fadeOut(animationSpec = SonaLiquidMotion.smoothFadeSpec()) +
+            shrinkVertically(animationSpec = SonaLiquidMotion.smoothContentSizeSpec()),
+    ) {
+        val banner = startupUpdateBanner ?: return@AnimatedVisibility
+        val isDownloadingOrVerifying =
+            banner.stage == StartupUpdateBannerStage.DOWNLOADING ||
+                banner.stage == StartupUpdateBannerStage.VERIFYING
+        Surface(
+            onClick = onOpenAppUpdate,
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    when (banner.stage) {
+                        StartupUpdateBannerStage.AVAILABLE -> Icon(
+                            Lucide.CloudDownload,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        StartupUpdateBannerStage.DOWNLOADING -> Icon(
+                            Lucide.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        StartupUpdateBannerStage.VERIFYING -> CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        StartupUpdateBannerStage.READY -> Icon(
+                            Lucide.Smartphone,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = when (banner.stage) {
+                                StartupUpdateBannerStage.AVAILABLE -> stringResource(
+                                    R.string.about_update_available,
+                                    banner.versionName,
+                                )
+                                StartupUpdateBannerStage.DOWNLOADING -> stringResource(
+                                    R.string.about_update_downloading,
+                                )
+                                StartupUpdateBannerStage.VERIFYING -> stringResource(
+                                    R.string.about_update_verifying,
+                                )
+                                StartupUpdateBannerStage.READY -> stringResource(
+                                    R.string.about_update_ready_to_install,
+                                    banner.versionName,
+                                )
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!banner.progressLabel.isNullOrBlank()) {
+                            Text(
+                                text = banner.progressLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (banner.stage == StartupUpdateBannerStage.READY) {
+                        Surface(
+                            onClick = onInstallAppUpdate,
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.about_update_banner_install),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismissAppUpdate,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Lucide.X,
+                            contentDescription = stringResource(R.string.action_dismiss),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (isDownloadingOrVerifying) {
+                    val fraction = banner.progressFraction
+                    if (fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .padding(bottom = 8.dp),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .padding(bottom = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

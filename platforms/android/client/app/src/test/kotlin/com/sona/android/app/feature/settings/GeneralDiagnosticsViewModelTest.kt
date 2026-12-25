@@ -369,6 +369,9 @@ class GeneralDiagnosticsViewModelTest {
         override suspend fun setAutoCheckUpdates(enabled: Boolean) {
             flow.value = flow.value.copy(autoCheckUpdates = enabled)
         }
+        override suspend fun setAutoDownloadUpdates(enabled: Boolean) {
+            flow.value = flow.value.copy(autoDownloadUpdates = enabled)
+        }
         override suspend fun setIgnoredUpdateVersionCode(versionCode: Int?) {
             flow.value = flow.value.copy(ignoredUpdateVersionCode = versionCode)
         }

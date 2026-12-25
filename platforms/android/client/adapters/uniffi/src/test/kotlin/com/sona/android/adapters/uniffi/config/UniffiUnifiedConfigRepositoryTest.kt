@@ -126,6 +126,7 @@ class UniffiUnifiedConfigRepositoryTest {
         assertEquals(AppLogLevel.DEBUG, adapter.load().logLevel)
 
         adapter.setAutoCheckUpdates(false)
+        adapter.setAutoDownloadUpdates(false)
         adapter.setIgnoredUpdateVersionCode(202612)
         adapter.setGitHubMirror(GitHubMirrorStrategy.CUSTOM)
         adapter.setGitHubCustomMirrorUrl("https://gh.example/")
@@ -137,6 +138,7 @@ class UniffiUnifiedConfigRepositoryTest {
 
         val updated = adapter.load()
         assertFalse(updated.autoCheckUpdates)
+        assertFalse(updated.autoDownloadUpdates)
         assertEquals(202612, updated.ignoredUpdateVersionCode)
         assertEquals(GitHubMirrorStrategy.CUSTOM, updated.githubMirror)
         assertEquals("https://gh.example/", updated.githubCustomMirrorUrl)
@@ -227,6 +229,7 @@ class UniffiUnifiedConfigRepositoryTest {
                     ),
                     general = GeneralSettings(
                         autoCheckUpdates = false,
+                        autoDownloadUpdates = false,
                         ignoredUpdateVersionCode = 42,
                         githubMirror = GitHubMirrorStrategy.GH_PROXY,
                         meteredDownloadPolicy = MeteredDownloadPolicy.BLOCK,
@@ -249,6 +252,8 @@ class UniffiUnifiedConfigRepositoryTest {
             assertEquals(1, legacyReads)
             assertEquals(1, migrated.android.datastoreMigrationVersion)
             assertEquals("dark", migrated.general.theme)
+            assertEquals(false, migrated.general.autoCheckUpdates)
+            assertEquals(false, migrated.general.autoDownloadUpdates)
             assertTrue(migrated.android.pureBlackDarkEnabled)
             assertEquals("system_dynamic", migrated.android.colorSource)
             assertEquals("ocean_slate", migrated.android.palettePreset)
@@ -418,7 +423,7 @@ class UniffiUnifiedConfigRepositoryTest {
             val bindings = FakeLayeredConfigBindings()
             bindings.patchDeviceJson(
                 "/data/test",
-                """{"general":{"theme":"dark","autoCheckUpdates":false},"network":{"githubMirror":"ghproxy"}}""",
+                """{"general":{"theme":"dark","autoCheckUpdates":false,"autoDownloadUpdates":false},"network":{"githubMirror":"ghproxy"}}""",
             )
             var cleanupCalls = 0
             val partialLegacySource = object : LegacyAndroidSettingsSource {
@@ -445,6 +450,7 @@ class UniffiUnifiedConfigRepositoryTest {
             assertEquals(1, cleanupCalls)
             assertEquals("dark", migrated.general.theme)
             assertEquals(false, migrated.general.autoCheckUpdates)
+            assertEquals(false, migrated.general.autoDownloadUpdates)
             assertEquals("warn", migrated.general.logLevel)
             assertEquals("ghproxy", migrated.network.githubMirror)
             assertTrue(migrated.android.pureBlackDarkEnabled)

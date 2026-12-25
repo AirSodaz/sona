@@ -334,6 +334,7 @@ class AboutSettingsViewModelTest {
         mainDispatcherRule.dispatcher.scheduler.runCurrent()
         assertEquals("/cache/sona-update-12.apk", vm.state.value.pendingInstallApkPath)
 
+        vm.openInstallPermissionSettings()
         vm.onHostResumed()
         assertNull(vm.state.value.pendingInstallApkPath)
         assertNull(installer.installedPath)
@@ -470,6 +471,9 @@ class AboutSettingsViewModelTest {
         override suspend fun load(): GeneralSettings = state.value
         override suspend fun setAutoCheckUpdates(enabled: Boolean) {
             state.value = state.value.copy(autoCheckUpdates = enabled)
+        }
+        override suspend fun setAutoDownloadUpdates(enabled: Boolean) {
+            state.value = state.value.copy(autoDownloadUpdates = enabled)
         }
         override suspend fun setIgnoredUpdateVersionCode(versionCode: Int?) {
             state.value = state.value.copy(ignoredUpdateVersionCode = versionCode)

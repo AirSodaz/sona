@@ -89,7 +89,40 @@ data class AppUpdateDownloadProgress(
     val downloadedBytes: Long,
     val totalBytes: Long?,
     val stage: AppUpdateDownloadStage,
+    val speedBytesPerSec: Long? = null,
 )
+
+data class StagedAppUpdate(
+    val release: AppReleaseInfo,
+    val asset: AppApkAsset,
+    val apkPath: String,
+    val lastApplyError: String? = null,
+)
+
+data class CachedReleaseNotesMetadata(
+    val versionName: String,
+    val versionCode: Int? = null,
+    val body: String? = null,
+    val pubDate: String? = null,
+)
+
+data class AppUpdatePersistedState(
+    val lastCheckedAtMillis: Long? = null,
+    val lastSeenVersionCode: Int? = null,
+    val lastSeenVersionName: String? = null,
+    val lastSeenCommitSha: String? = null,
+    val pendingReleaseNotes: CachedReleaseNotesMetadata? = null,
+    val whatsNewDismissedVersion: String? = null,
+)
+
+interface AppUpdateStateStorePort {
+    fun readState(): AppUpdatePersistedState
+    fun writeLastCheckedAt(timestampMillis: Long)
+    fun writeLastSeenBuild(versionCode: Int, versionName: String, commitSha: String?)
+    fun writePendingReleaseNotes(metadata: CachedReleaseNotesMetadata)
+    fun clearPendingReleaseNotes()
+    fun writeWhatsNewDismissedVersion(version: String)
+}
 
 enum class AppUpdateErrorCategory {
     NETWORK,
@@ -121,7 +154,33 @@ interface AppUpdateDownloadPort {
         onProgress: (AppUpdateDownloadProgress) -> Unit,
     ): String
 
+    suspend fun downloadApk(
+        release: AppReleaseInfo,
+        asset: AppApkAsset,
+        mirror: MirrorPreferences,
+        onProgress: (AppUpdateDownloadProgress) -> Unit,
+    ): String = downloadApk(
+        asset = asset,
+        versionCode = release.versionCode,
+        mirror = mirror,
+        onProgress = onProgress,
+    )
+
     suspend fun findCachedApk(release: AppReleaseInfo, supportedAbis: List<String>): Pair<AppApkAsset, String>?
+
+    suspend fun ensureStagedMetadata(
+        release: AppReleaseInfo,
+        asset: AppApkAsset,
+        apkPath: String,
+    ) {}
+
+    suspend fun readStagedUpdate(
+        currentVersionCode: Int,
+        expectedChannel: AppUpdateChannel,
+        supportedAbis: List<String>,
+    ): StagedAppUpdate? = null
+
+    suspend fun recordApplyError(versionCode: Int, errorMessage: String?) {}
 
     suspend fun cleanupStaleUpdates(currentVersionCode: Int)
 

@@ -33,6 +33,14 @@ class UniffiGeneralSettingsAdapter(
         )
     }
 
+    override suspend fun setAutoDownloadUpdates(enabled: Boolean) {
+        unifiedConfig.patchDevice(
+            buildJsonObject {
+                put("general", buildJsonObject { put("autoDownloadUpdates", enabled) })
+            },
+        )
+    }
+
     override suspend fun setIgnoredUpdateVersionCode(versionCode: Int?) {
         unifiedConfig.updateDeviceAndroid { it.copy(ignoredUpdateVersionCode = versionCode) }
     }
@@ -94,6 +102,7 @@ class UniffiGeneralSettingsAdapter(
 
     private fun toGeneralSettings(device: DeviceConfigDto): GeneralSettings = GeneralSettings(
         autoCheckUpdates = device.general.autoCheckUpdates,
+        autoDownloadUpdates = device.general.autoDownloadUpdates,
         ignoredUpdateVersionCode = device.android.ignoredUpdateVersionCode,
         githubMirror = GitHubMirrorStrategy.fromWireValue(device.network.githubMirror),
         githubCustomMirrorUrl = device.network.githubCustomMirrorUrl.trim().takeIf { it.isNotEmpty() },

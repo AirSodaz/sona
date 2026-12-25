@@ -46,6 +46,7 @@ import com.sona.android.application.settings.MeteredDownloadPolicy
 internal fun NetworkSettingsPane(
     state: GeneralDiagnosticsUiState,
     onAutoCheckUpdatesChanged: (Boolean) -> Unit,
+    onAutoDownloadUpdatesChanged: (Boolean) -> Unit,
     onGitHubMirrorChanged: (GitHubMirrorStrategy) -> Unit,
     onGitHubCustomMirrorUrlChanged: (String?) -> Unit,
     onHuggingFaceMirrorChanged: (HuggingFaceMirrorStrategy) -> Unit,
@@ -151,6 +152,13 @@ internal fun NetworkSettingsPane(
                     headline = stringResource(R.string.general_auto_check_updates),
                     checked = state.settings.autoCheckUpdates,
                     onCheckedChange = onAutoCheckUpdatesChanged,
+                )
+                TwoLineItemDivider()
+                SingleLineSwitchRow(
+                    headline = stringResource(R.string.general_auto_download_updates),
+                    checked = state.settings.autoCheckUpdates && state.settings.autoDownloadUpdates,
+                    enabled = state.settings.autoCheckUpdates,
+                    onCheckedChange = onAutoDownloadUpdatesChanged,
                 )
                 state.settings.ignoredUpdateVersionCode?.let { ignoredCode ->
                     TwoLineItemDivider()

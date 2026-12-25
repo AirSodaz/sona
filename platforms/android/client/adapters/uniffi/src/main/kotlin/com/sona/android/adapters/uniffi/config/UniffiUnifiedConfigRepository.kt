@@ -148,12 +148,14 @@ data class GeneralDeviceDto(
     val appLanguage: String = "auto",
     val theme: String = "auto",
     val autoCheckUpdates: Boolean = true,
+    val autoDownloadUpdates: Boolean = true,
     val logLevel: String = "info",
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
         put("appLanguage", appLanguage)
         put("theme", theme)
         put("autoCheckUpdates", autoCheckUpdates)
+        put("autoDownloadUpdates", autoDownloadUpdates)
         put("logLevel", logLevel)
     }
 
@@ -164,6 +166,7 @@ data class GeneralDeviceDto(
                 appLanguage = obj["appLanguage"]?.jsonPrimitive?.contentOrNull ?: "auto",
                 theme = obj["theme"]?.jsonPrimitive?.contentOrNull ?: "auto",
                 autoCheckUpdates = obj["autoCheckUpdates"]?.jsonPrimitive?.booleanOrNull ?: true,
+                autoDownloadUpdates = obj["autoDownloadUpdates"]?.jsonPrimitive?.booleanOrNull ?: true,
                 logLevel = obj["logLevel"]?.jsonPrimitive?.contentOrNull ?: "info",
             )
         }
@@ -745,6 +748,7 @@ class UniffiUnifiedConfigRepository internal constructor(
                 )
             }
             general?.autoCheckUpdates?.let { put("autoCheckUpdates", it) }
+            general?.autoDownloadUpdates?.let { put("autoDownloadUpdates", it) }
             val resolvedLogLevel = general?.logLevel?.wireValue
                 ?: defaultLogLevel.takeIf { it != AppLogLevel.INFO && current.general.logLevel == "info" }?.wireValue
             if (resolvedLogLevel != null) {

@@ -44,12 +44,9 @@ import com.sona.android.app.feature.settings.VocabularySettingsViewModel
 import com.sona.android.app.navigation.SonaApp
 import com.sona.android.app.navigation.isCaptureActive
 import com.sona.android.app.notification.AndroidAppUpdateNotificationManager
-import com.sona.android.app.notification.AndroidModelDownloadNotificationManager
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.theme.resolveDarkTheme
 import com.sona.android.application.recording.LiveRecordingState
-import com.sona.android.application.settings.AppBuildInfo
-import com.sona.android.application.settings.AppUpdateChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -67,6 +64,8 @@ class MainActivity : AppCompatActivity() {
     }
     private var pendingOpenHistoryId by mutableStateOf<String?>(null)
     private var pendingOpenRecordingSheet by mutableStateOf(false)
+    private var pendingOpenAppUpdate by mutableStateOf(false)
+    private var pendingInstallAppUpdate by mutableStateOf(false)
     private var onHostResumedInstallCheck: (() -> Unit)? = null
     private var onHostResumedAudioCleanupCheck: (() -> Unit)? = null
     private var startupCleanupStarted = false
@@ -113,31 +112,9 @@ class MainActivity : AppCompatActivity() {
             val appearanceSettingsViewModel: AppearanceSettingsViewModel = viewModel(
                 factory = AppearanceSettingsViewModel.factory(container.appearanceSettings),
             )
-            val buildInfo = remember {
-                AppBuildInfo(
-                    appName = BuildConfig.APP_NAME,
-                    versionName = BuildConfig.VERSION_NAME,
-                    versionCode = BuildConfig.VERSION_CODE,
-                    channel = AppUpdateChannel.fromWireValue(BuildConfig.UPDATE_CHANNEL),
-                    semver = BuildConfig.BUILD_SEMVER,
-                    commitSha = BuildConfig.COMMIT_SHA,
-                    isDirty = BuildConfig.IS_DIRTY,
-                    buildNumber = BuildConfig.BUILD_NUMBER.ifEmpty { null },
-                    buildTimestamp = BuildConfig.BUILD_TIMESTAMP,
-                    displayVersion = BuildConfig.DISPLAY_VERSION,
-                    isUpdateSupported = BuildConfig.IS_UPDATE_SUPPORTED,
-                )
-            }
+            val buildInfo = container.appBuildInfo
             val aboutSettingsViewModel: AboutSettingsViewModel = viewModel(
-                factory = AboutSettingsViewModel.factory(
-                    build = buildInfo,
-                    checkForAppUpdate = container.checkForAppUpdate,
-                    updateDownloader = container.appUpdateDownloader,
-                    apkInstaller = container.apkInstaller,
-                    generalSettings = container.generalSettings,
-                    networkStatus = container.networkStatus,
-                    notificationPort = AndroidAppUpdateNotificationManager(applicationContext),
-                ),
+                factory = AboutSettingsViewModel.factory(container.appUpdateCoordinator),
             )
             SideEffect {
                 onHostResumedInstallCheck = aboutSettingsViewModel::onHostResumed
@@ -335,6 +312,10 @@ class MainActivity : AppCompatActivity() {
                 onPendingOpenHistoryIdConsumed = { pendingOpenHistoryId = null },
                 pendingOpenRecordingSheet = pendingOpenRecordingSheet,
                 onPendingOpenRecordingSheetConsumed = { pendingOpenRecordingSheet = false },
+                pendingOpenAppUpdate = pendingOpenAppUpdate,
+                onPendingOpenAppUpdateConsumed = { pendingOpenAppUpdate = false },
+                pendingInstallAppUpdate = pendingInstallAppUpdate,
+                onPendingInstallAppUpdateConsumed = { pendingInstallAppUpdate = false },
             )
         }
     }
@@ -364,9 +345,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun consumeOpenHistoryIntent(intent: Intent?) {
         if (intent == null) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         if (intent.getBooleanExtra(RecordingForegroundService.EXTRA_OPEN_RECORDING_SHEET, false)) {
             pendingOpenRecordingSheet = true
             intent.removeExtra(RecordingForegroundService.EXTRA_OPEN_RECORDING_SHEET)
+        }
+        if (intent.getBooleanExtra(AndroidAppUpdateNotificationManager.EXTRA_INSTALL_APP_UPDATE, false)) {
+            pendingInstallAppUpdate = true
+            intent.removeExtra(AndroidAppUpdateNotificationManager.EXTRA_INSTALL_APP_UPDATE)
+        }
+        if (intent.getBooleanExtra(AndroidAppUpdateNotificationManager.EXTRA_OPEN_APP_UPDATE, false)) {
+            pendingOpenAppUpdate = true
+            intent.removeExtra(AndroidAppUpdateNotificationManager.EXTRA_OPEN_APP_UPDATE)
         }
         val historyId = intent.getStringExtra(EXTRA_AUDIO_IMPORT_HISTORY_ID)
             ?.takeIf(String::isNotBlank)

@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,29 +56,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.sona.android.app.R
-import com.sona.android.app.ui.component.InsetGroupedCard
-import com.sona.android.app.ui.component.SettingsCategoryHeader
-import com.sona.android.app.ui.component.SingleLineSettingRow
-import com.sona.android.app.ui.component.SonaCardDefaults
-import com.sona.android.app.ui.component.SonaOptionItem
-import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
-import com.sona.android.app.ui.liquid.SonaOptionSheet
-import com.sona.android.app.ui.liquid.SonaSnapSheet
-import com.sona.android.app.ui.theme.LocalSonaSemanticColors
-import com.sona.android.app.ui.theme.SonaColorEngine
-import com.sona.android.app.ui.theme.SonaSemanticColors
-import com.sona.android.application.settings.AppUpdateChannel
-import com.sona.android.application.settings.AppUpdateErrorCategory
-import com.sona.android.application.settings.GitHubMirrorStrategy
 import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.CloudDownload
 import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.FileText
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Smartphone
+import com.sona.android.app.R
+import com.sona.android.app.feature.settings.localmodels.formatTransferSpeed
+import com.sona.android.app.ui.component.InsetGroupedCard
+import com.sona.android.app.ui.component.SettingsCategoryHeader
+import com.sona.android.app.ui.component.SingleLineSettingRow
+import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaIcons
+import com.sona.android.app.ui.component.SonaOptionItem
+import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
+import com.sona.android.app.ui.liquid.SonaOptionSheet
+import com.sona.android.app.ui.theme.LocalSonaSemanticColors
+import com.sona.android.app.ui.theme.SonaColorEngine
+import com.sona.android.app.ui.theme.SonaSemanticColors
+import com.sona.android.application.settings.AppBuildInfo
+import com.sona.android.application.settings.AppUpdateChannel
+import com.sona.android.application.settings.AppUpdateErrorCategory
+import com.sona.android.application.settings.GitHubMirrorStrategy
+import com.sona.android.application.settings.ReleaseNotesParser
 
 private const val PROJECT_URL = "https://github.com/AirSodaz/sona"
 
@@ -93,10 +97,7 @@ internal fun AboutSettingsPane(
     onInstallUpdate: () -> Unit = {},
     onIgnoreUpdate: () -> Unit = {},
     onClearIgnoredUpdate: () -> Unit = {},
-    onConfirmCellularDownload: () -> Unit = {},
-    onDismissCellularDownload: () -> Unit = {},
-    onOpenInstallPermissionSettings: () -> Unit = {},
-    onDismissInstallPermissionDialog: () -> Unit = {},
+    onOpenReleaseNotes: () -> Unit = {},
     onRetryWithMirror: (GitHubMirrorStrategy) -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
@@ -181,8 +182,10 @@ internal fun AboutSettingsPane(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (state.build.isUpdateSupported) {
-                            UpdateStatus(
+                            UpdateStatusCardContent(
+                                build = state.build,
                                 status = state.updateStatus,
+                                lastCheckedAtMillis = state.lastCheckedAtMillis,
                                 githubMirror = state.githubMirror,
                                 onCheckForUpdates = onCheckForUpdates,
                                 onDownloadUpdate = onDownloadUpdate,
@@ -190,8 +193,13 @@ internal fun AboutSettingsPane(
                                 onInstallUpdate = onInstallUpdate,
                                 onIgnoreUpdate = onIgnoreUpdate,
                                 onClearIgnoredUpdate = onClearIgnoredUpdate,
+                                onOpenReleaseNotes = onOpenReleaseNotes,
                                 onSwitchMirror = { mirrorPickerVisible = true },
-                                onOpenRelease = { url -> runCatching { uriHandler.openUri(url) } },
+                                onOpenRelease = { url ->
+                                    if (ReleaseNotesParser.isSafeHttpsUrl(url)) {
+                                        runCatching { uriHandler.openUri(url) }
+                                    }
+                                },
                             )
                         } else {
                             val channelLabel = stringResource(state.build.channel.labelRes)
@@ -223,101 +231,6 @@ internal fun AboutSettingsPane(
         }
     }
 
-    if (state.showCellularConfirmDialog) {
-        val assetSize = (state.updateStatus as? AboutUpdateStatus.UpdateAvailable)?.matchingAsset?.sizeBytes
-        var pendingConfirm by remember { mutableStateOf(false) }
-        SonaSnapSheet(
-            onDismissRequest = {
-                if (pendingConfirm) {
-                    pendingConfirm = false
-                    onConfirmCellularDownload()
-                } else {
-                    onDismissCellularDownload()
-                }
-            },
-            title = stringResource(R.string.about_cellular_confirm_title),
-            footer = { dismissWithAnimation ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = dismissWithAnimation,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                    Button(
-                        onClick = {
-                            pendingConfirm = true
-                            dismissWithAnimation()
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.about_cellular_confirm_action))
-                    }
-                }
-            },
-        ) {
-            Text(
-                text = if (assetSize != null) {
-                    stringResource(R.string.about_cellular_confirm_body_size, formatByteSize(assetSize))
-                } else {
-                    stringResource(R.string.about_cellular_confirm_body)
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-
-    if (state.showInstallPermissionDialog) {
-        var pendingOpenSettings by remember { mutableStateOf(false) }
-        SonaSnapSheet(
-            onDismissRequest = {
-                if (pendingOpenSettings) {
-                    pendingOpenSettings = false
-                    onOpenInstallPermissionSettings()
-                } else {
-                    onDismissInstallPermissionDialog()
-                }
-            },
-            title = stringResource(R.string.about_install_permission_title),
-            footer = { dismissWithAnimation ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = dismissWithAnimation,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.action_cancel))
-                    }
-                    Button(
-                        onClick = {
-                            pendingOpenSettings = true
-                            dismissWithAnimation()
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(stringResource(R.string.about_install_permission_action))
-                    }
-                }
-            },
-        ) {
-            Text(
-                text = stringResource(R.string.about_install_permission_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-
     if (mirrorPickerVisible) {
         val options = listOfNotNull(
             GitHubMirrorStrategy.AUTO,
@@ -343,8 +256,10 @@ internal fun AboutSettingsPane(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UpdateStatus(
+private fun UpdateStatusCardContent(
+    build: AppBuildInfo,
     status: AboutUpdateStatus,
+    lastCheckedAtMillis: Long?,
     githubMirror: GitHubMirrorStrategy,
     onCheckForUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
@@ -352,9 +267,20 @@ private fun UpdateStatus(
     onInstallUpdate: () -> Unit,
     onIgnoreUpdate: () -> Unit,
     onClearIgnoredUpdate: () -> Unit,
+    onOpenReleaseNotes: () -> Unit,
     onSwitchMirror: () -> Unit,
     onOpenRelease: (String) -> Unit,
 ) {
+    val semanticColors = LocalSonaSemanticColors.current
+    val lastCheckedFormatted = remember(lastCheckedAtMillis) {
+        lastCheckedAtMillis?.let { formatCheckTimestamp(it) }
+    }
+    val lastCheckedSubtitle = if (lastCheckedFormatted != null) {
+        stringResource(R.string.about_update_last_checked, lastCheckedFormatted)
+    } else {
+        stringResource(R.string.about_update_last_checked_never)
+    }
+
     val icon = when (status) {
         AboutUpdateStatus.Idle -> Lucide.CloudDownload
         AboutUpdateStatus.Checking -> null
@@ -362,12 +288,26 @@ private fun UpdateStatus(
         is AboutUpdateStatus.UpdateAvailable -> Lucide.CloudDownload
         is AboutUpdateStatus.Downloading -> Lucide.Download
         is AboutUpdateStatus.Verifying -> null
-        is AboutUpdateStatus.ReadyToInstall -> Lucide.Smartphone
+        is AboutUpdateStatus.ReadyToInstall ->
+            if (status.lastApplyError != null) Lucide.CircleAlert else Lucide.CircleCheck
         is AboutUpdateStatus.Error -> Lucide.CircleAlert
     }
 
-    val messageText = when (status) {
-        AboutUpdateStatus.Idle -> stringResource(R.string.about_update_idle)
+    val badgeTint = when (status) {
+        is AboutUpdateStatus.UpToDate -> semanticColors.statusIdle
+        is AboutUpdateStatus.ReadyToInstall ->
+            if (status.lastApplyError != null) semanticColors.statusWarning else semanticColors.statusIdle
+        is AboutUpdateStatus.Error -> MaterialTheme.colorScheme.error
+        is AboutUpdateStatus.UpdateAvailable,
+        is AboutUpdateStatus.Downloading,
+        is AboutUpdateStatus.Verifying,
+        AboutUpdateStatus.Checking,
+        -> MaterialTheme.colorScheme.primary
+        AboutUpdateStatus.Idle -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val titleText = when (status) {
+        AboutUpdateStatus.Idle -> stringResource(R.string.about_update_heading)
         AboutUpdateStatus.Checking -> stringResource(R.string.about_update_checking)
         is AboutUpdateStatus.UpToDate -> stringResource(R.string.about_update_current)
         is AboutUpdateStatus.UpdateAvailable -> stringResource(
@@ -381,7 +321,12 @@ private fun UpdateStatus(
             status.release.versionName,
         )
         is AboutUpdateStatus.Error -> when (status.category) {
-            AppUpdateErrorCategory.NETWORK -> stringResource(R.string.about_update_failed)
+            AppUpdateErrorCategory.NETWORK ->
+                if (status.release != null) {
+                    stringResource(R.string.about_update_download_failed)
+                } else {
+                    stringResource(R.string.about_update_failed)
+                }
             AppUpdateErrorCategory.VERIFICATION_FAILED -> stringResource(R.string.about_update_verify_failed)
             AppUpdateErrorCategory.UNSUPPORTED_ABI -> stringResource(R.string.about_update_unsupported_abi)
             AppUpdateErrorCategory.WIFI_REQUIRED -> stringResource(R.string.about_update_wifi_required)
@@ -390,70 +335,121 @@ private fun UpdateStatus(
         }
     }
 
+    val release = when (status) {
+        is AboutUpdateStatus.UpdateAvailable -> status.release
+        is AboutUpdateStatus.ReadyToInstall -> status.release
+        is AboutUpdateStatus.Error -> status.release
+        else -> null
+    }
+    val hasReleaseNotes = remember(release?.notes) {
+        ReleaseNotesParser.sanitizeReleaseNotes(release?.notes) != null
+    }
+    val resolvedExternalCompare = remember(
+        build.channel,
+        build.commitSha,
+        build.buildNumber,
+        release?.versionName,
+        release?.notes,
+    ) {
+        release?.let { rel ->
+            ReleaseNotesParser.resolveReleaseCompareInfo(
+                channel = build.channel,
+                targetVersion = rel.versionName,
+                body = rel.notes,
+                baselineCommitSha = build.commitSha,
+                baselineBuildNumber = build.buildNumber,
+            )
+        }
+    }
+    val fallbackReleaseUrl = resolvedExternalCompare?.url ?: release?.releasePageUrl.orEmpty()
+    val fallbackReleaseLabel = if (resolvedExternalCompare?.isCompareUrl == true) {
+        stringResource(R.string.about_update_compare_on_github)
+    } else {
+        stringResource(R.string.about_update_view_release)
+    }
+
+    val subtitleText = when (status) {
+        AboutUpdateStatus.Idle,
+        AboutUpdateStatus.Checking,
+        is AboutUpdateStatus.UpToDate,
+        -> lastCheckedSubtitle
+        is AboutUpdateStatus.Downloading -> {
+            val total = status.totalBytes ?: 0L
+            val speed = status.speedBytesPerSec?.takeIf { it > 0L }?.let(::formatTransferSpeed)
+            buildList {
+                if (total > 0L) {
+                    val pct = ((status.downloadedBytes * 100) / total).toInt().coerceIn(0, 100)
+                    add("${formatByteSize(status.downloadedBytes)} / ${formatByteSize(total)} ($pct%)")
+                } else if (status.downloadedBytes > 0L) {
+                    add(formatByteSize(status.downloadedBytes))
+                }
+                speed?.let(::add)
+            }.joinToString(" · ").takeIf { it.isNotEmpty() }
+        }
+        is AboutUpdateStatus.Verifying -> "v${status.release.versionName}"
+        is AboutUpdateStatus.UpdateAvailable,
+        is AboutUpdateStatus.ReadyToInstall,
+        is AboutUpdateStatus.Error,
+        -> release?.let { rel ->
+            buildList {
+                formatReleaseDate(rel.pubDate)?.let(::add)
+                if (status is AboutUpdateStatus.UpdateAvailable && status.matchingAsset != null) {
+                    add("${status.matchingAsset.abi} · ${formatByteSize(status.matchingAsset.sizeBytes)}")
+                }
+                if (rel.signing == "debug") {
+                    add(stringResource(R.string.about_update_preview_signed))
+                }
+            }.joinToString(" · ").takeIf { it.isNotEmpty() }
+        } ?: lastCheckedSubtitle
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (status is AboutUpdateStatus.Checking || status is AboutUpdateStatus.Verifying) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-            } else if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (status is AboutUpdateStatus.Error) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                )
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = badgeTint.copy(alpha = 0.14f),
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (status is AboutUpdateStatus.Checking || status is AboutUpdateStatus.Verifying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = badgeTint,
+                        )
+                    } else if (icon != null) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = badgeTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.width(16.dp))
-            Text(
-                text = messageText,
-                style = MaterialTheme.typography.bodyLarge,
+
+            Column(
                 modifier = Modifier.weight(1f),
-            )
-        }
-
-        val release = when (status) {
-            is AboutUpdateStatus.UpdateAvailable -> status.release
-            is AboutUpdateStatus.ReadyToInstall -> status.release
-            is AboutUpdateStatus.Error -> status.release
-            else -> null
-        }
-
-        if (release != null) {
-            val metadataLine = buildList {
-                release.pubDate?.take(10)?.let { add(it) }
-                if (status is AboutUpdateStatus.UpdateAvailable && status.matchingAsset != null) {
-                    add("${status.matchingAsset.abi} · ${formatByteSize(status.matchingAsset.sizeBytes)}")
-                }
-                if (release.signing == "debug") {
-                    add(stringResource(R.string.about_update_preview_signed))
-                }
-            }.joinToString(" · ")
-            if (metadataLine.isNotEmpty()) {
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
-                    text = metadataLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = titleText,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
-            }
-            release.notes?.let { notes ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                if (!subtitleText.isNullOrBlank()) {
                     Text(
-                        text = notes,
+                        text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp),
                     )
                 }
             }
@@ -467,17 +463,24 @@ private fun UpdateStatus(
                     progress = { fraction },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(
-                    text = "${formatByteSize(status.downloadedBytes)} / ${formatByteSize(total)} (${(fraction * 100).toInt()}%)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             } else {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        } else if (status is AboutUpdateStatus.Verifying) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        if (status is AboutUpdateStatus.ReadyToInstall && !status.lastApplyError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(
-                    text = formatByteSize(status.downloadedBytes),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = stringResource(R.string.about_update_apply_failed_hint, status.lastApplyError),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp),
                 )
             }
         }
@@ -490,8 +493,16 @@ private fun UpdateStatus(
             ) {
                 when (status) {
                     is AboutUpdateStatus.UpdateAvailable -> {
-                        TextButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
-                            Text(stringResource(R.string.about_view_update))
+                        if (hasReleaseNotes) {
+                            TextButton(onClick = onOpenReleaseNotes) {
+                                Icon(Lucide.FileText, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.about_update_release_notes_btn))
+                            }
+                        } else if (status.matchingAsset != null) {
+                            TextButton(onClick = { onOpenRelease(fallbackReleaseUrl) }) {
+                                Text(fallbackReleaseLabel)
+                            }
                         }
                         if (status.isIgnored) {
                             OutlinedButton(onClick = onClearIgnoredUpdate) {
@@ -509,21 +520,36 @@ private fun UpdateStatus(
                                 Text(stringResource(R.string.about_download_install))
                             }
                         } else {
-                            FilledTonalButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
-                                Text(stringResource(R.string.about_view_update))
+                            FilledTonalButton(onClick = { onOpenRelease(fallbackReleaseUrl) }) {
+                                Text(fallbackReleaseLabel)
                                 Spacer(Modifier.width(6.dp))
                                 Icon(SonaIcons.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
+
                     is AboutUpdateStatus.Downloading -> {
                         OutlinedButton(onClick = onCancelDownload) {
                             Text(stringResource(R.string.action_cancel))
                         }
                     }
+
                     is AboutUpdateStatus.ReadyToInstall -> {
-                        TextButton(onClick = { onOpenRelease(status.release.releasePageUrl) }) {
-                            Text(stringResource(R.string.about_view_update))
+                        if (hasReleaseNotes) {
+                            TextButton(onClick = onOpenReleaseNotes) {
+                                Icon(Lucide.FileText, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.about_update_release_notes_btn))
+                            }
+                        } else {
+                            TextButton(onClick = { onOpenRelease(fallbackReleaseUrl) }) {
+                                Text(fallbackReleaseLabel)
+                            }
+                        }
+                        OutlinedButton(onClick = onCheckForUpdates) {
+                            Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.about_check_updates))
                         }
                         Button(onClick = onInstallUpdate) {
                             Icon(Lucide.Smartphone, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -531,11 +557,17 @@ private fun UpdateStatus(
                             Text(stringResource(R.string.about_install_now))
                         }
                     }
+
                     is AboutUpdateStatus.Error -> {
                         status.release?.let { errRelease ->
                             when (status.category) {
                                 AppUpdateErrorCategory.UNSUPPORTED_ABI -> {
-                                    FilledTonalButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
+                                    OutlinedButton(onClick = onCheckForUpdates) {
+                                        Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.about_check_updates))
+                                    }
+                                    FilledTonalButton(onClick = { onOpenRelease(fallbackReleaseUrl) }) {
                                         Text(stringResource(R.string.about_view_update))
                                         Spacer(Modifier.width(6.dp))
                                         Icon(
@@ -547,7 +579,7 @@ private fun UpdateStatus(
                                 }
                                 AppUpdateErrorCategory.INSTALL_FAILED,
                                 AppUpdateErrorCategory.INSTALL_PERMISSION_REQUIRED -> {
-                                    TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
+                                    TextButton(onClick = { onOpenRelease(fallbackReleaseUrl) }) {
                                         Text(stringResource(R.string.about_view_update))
                                     }
                                     Button(onClick = onDownloadUpdate) {
@@ -557,7 +589,7 @@ private fun UpdateStatus(
                                     }
                                 }
                                 AppUpdateErrorCategory.WIFI_REQUIRED -> {
-                                    TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
+                                    TextButton(onClick = { onOpenRelease(fallbackReleaseUrl) }) {
                                         Text(stringResource(R.string.about_view_update))
                                     }
                                     Button(onClick = onDownloadUpdate) {
@@ -568,8 +600,19 @@ private fun UpdateStatus(
                                 }
                                 AppUpdateErrorCategory.NETWORK,
                                 AppUpdateErrorCategory.VERIFICATION_FAILED -> {
-                                    TextButton(onClick = { onOpenRelease(errRelease.releasePageUrl) }) {
-                                        Text(stringResource(R.string.about_view_update))
+                                    if (hasReleaseNotes) {
+                                        TextButton(onClick = onOpenReleaseNotes) {
+                                            Text(stringResource(R.string.about_update_release_notes_btn))
+                                        }
+                                    } else {
+                                        TextButton(onClick = { onOpenRelease(fallbackReleaseUrl) }) {
+                                            Text(fallbackReleaseLabel)
+                                        }
+                                    }
+                                    if (status.category == AppUpdateErrorCategory.VERIFICATION_FAILED) {
+                                        OutlinedButton(onClick = onCheckForUpdates) {
+                                            Text(stringResource(R.string.about_check_updates))
+                                        }
                                     }
                                     OutlinedButton(onClick = onSwitchMirror) {
                                         Text(
@@ -604,6 +647,7 @@ private fun UpdateStatus(
                             }
                         }
                     }
+
                     AboutUpdateStatus.Idle,
                     AboutUpdateStatus.Checking -> {
                         FilledTonalButton(
@@ -615,6 +659,7 @@ private fun UpdateStatus(
                             Text(stringResource(R.string.about_check_updates))
                         }
                     }
+
                     is AboutUpdateStatus.UpToDate,
                     is AboutUpdateStatus.Verifying -> Unit
                 }

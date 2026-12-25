@@ -106,6 +106,7 @@ enum class AppLogLevel(val wireValue: String, val priority: Int) {
 
 data class GeneralSettings(
     val autoCheckUpdates: Boolean = true,
+    val autoDownloadUpdates: Boolean = true,
     val ignoredUpdateVersionCode: Int? = null,
     val githubMirror: GitHubMirrorStrategy = GitHubMirrorStrategy.AUTO,
     val githubCustomMirrorUrl: String? = null,
@@ -132,6 +133,7 @@ interface GeneralSettingsPort {
 
     suspend fun load(): GeneralSettings
     suspend fun setAutoCheckUpdates(enabled: Boolean)
+    suspend fun setAutoDownloadUpdates(enabled: Boolean)
     suspend fun setIgnoredUpdateVersionCode(versionCode: Int?)
     suspend fun setGitHubMirror(strategy: GitHubMirrorStrategy)
     suspend fun setGitHubCustomMirrorUrl(url: String?)
