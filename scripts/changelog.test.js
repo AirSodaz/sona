@@ -270,6 +270,46 @@ test('truncateNotes preserves UTF-16 surrogate pairs at the truncation boundary'
   assert.ok(truncated.endsWith('\n\n...'));
 });
 
+test('truncateNotes closes open fenced code blocks and drops dangling fence openers', () => {
+  const withBackticks = [
+    '### Features',
+    '',
+    '```ts',
+    'const first = 1;',
+    'const second = 2;',
+    'const third = 3;',
+    '```',
+    '',
+    '- trailing item',
+  ].join('\n');
+
+  const cutInsideBackticks = truncateNotes(withBackticks, 55);
+  assert.ok(cutInsideBackticks.length <= 55, `len=${cutInsideBackticks.length}`);
+  assert.equal((cutInsideBackticks.match(/^```/gmu) ?? []).length, 2);
+  assert.ok(cutInsideBackticks.endsWith('\n```\n\n...'));
+
+  const withTildes = [
+    '### Notes',
+    '',
+    '~~~~sh',
+    'echo one',
+    'echo two',
+    'echo three',
+    '~~~~',
+  ].join('\n');
+
+  const cutInsideTildes = truncateNotes(withTildes, 42);
+  assert.ok(cutInsideTildes.length <= 42, `len=${cutInsideTildes.length}`);
+  assert.equal((cutInsideTildes.match(/^~~~~/gmu) ?? []).length, 2);
+  assert.ok(cutInsideTildes.endsWith('\n~~~~\n\n...'));
+
+  // Cutting right after the opening fence line should drop the empty fence cleanly.
+  const cutAtFenceOpen = truncateNotes(withBackticks, 31);
+  assert.ok(cutAtFenceOpen.length <= 31, `len=${cutAtFenceOpen.length}`);
+  assert.ok(!cutAtFenceOpen.includes('```'));
+  assert.ok(cutAtFenceOpen.endsWith('\n\n...'));
+});
+
 test('findPreviousTag throws on git failure and generateDraftMarkdown rejects tagless repos', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-changelog-notag-'));
   const cleanEnv = Object.fromEntries(

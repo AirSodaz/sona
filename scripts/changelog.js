@@ -226,7 +226,18 @@ function createFenceTracker() {
       }
       return true;
     },
+    activeFence() {
+      return fenceChar ? { char: fenceChar, len: fenceLen } : null;
+    },
   };
+}
+
+function findOpenFence(text) {
+  const tracker = createFenceTracker();
+  for (const line of text.split(/\r?\n/u)) {
+    tracker.consume(line);
+  }
+  return tracker.activeFence();
 }
 
 /**
@@ -434,8 +445,25 @@ function stripTrailingHighSurrogate(text) {
   return text;
 }
 
+function sliceCleanPrefix(clean, budget) {
+  const sliced = stripTrailingHighSurrogate(clean.slice(0, budget));
+  const lastNewline = sliced.lastIndexOf('\n');
+  if (lastNewline > 0) {
+    const trimmed = sliced.slice(0, lastNewline).trimEnd();
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  const lastSpace = sliced.lastIndexOf(' ');
+  const wordTrimmed = stripTrailingHighSurrogate(
+    lastSpace > budget * 0.4 ? sliced.slice(0, lastSpace) : sliced,
+  ).trimEnd();
+  return wordTrimmed || sliced.trimEnd();
+}
+
 /**
- * Truncates Markdown notes at a clean line boundary within maxLength characters.
+ * Truncates Markdown notes at a clean line boundary within maxLength characters,
+ * closing any open fenced code block so downstream Markdown sections stay intact.
  */
 export function truncateNotes(markdown, maxLength = DEFAULT_MAX_NOTES_LENGTH) {
   const clean = String(markdown ?? '').trim();
@@ -447,19 +475,41 @@ export function truncateNotes(markdown, maxLength = DEFAULT_MAX_NOTES_LENGTH) {
     return stripTrailingHighSurrogate(clean.slice(0, maxLength)).trimEnd();
   }
 
-  const budget = maxLength - TRUNCATE_SUFFIX.length;
-  const sliced = stripTrailingHighSurrogate(clean.slice(0, budget));
-  const lastNewline = sliced.lastIndexOf('\n');
-  let trimmed;
-  if (lastNewline > 0) {
-    trimmed = sliced.slice(0, lastNewline).trimEnd();
-  } else {
-    const lastSpace = sliced.lastIndexOf(' ');
-    trimmed = stripTrailingHighSurrogate(lastSpace > budget * 0.4 ? sliced.slice(0, lastSpace) : sliced).trimEnd();
+  let prefix = sliceCleanPrefix(clean, maxLength - TRUNCATE_SUFFIX.length);
+  let openFence = findOpenFence(prefix);
+  if (!openFence) {
+    return `${prefix}${TRUNCATE_SUFFIX}`;
   }
-  return trimmed
-    ? `${trimmed}${TRUNCATE_SUFFIX}`
-    : `${sliced.trimEnd()}${TRUNCATE_SUFFIX}`;
+
+  for (let pass = 0; pass < 2 && openFence; pass += 1) {
+    const closingSuffix = `\n${openFence.char.repeat(openFence.len)}${TRUNCATE_SUFFIX}`;
+    const fenceBudget = maxLength - closingSuffix.length;
+    if (fenceBudget <= 0) {
+      return `${prefix}${TRUNCATE_SUFFIX}`;
+    }
+    prefix = sliceCleanPrefix(clean, fenceBudget);
+    openFence = findOpenFence(prefix);
+    if (!openFence) {
+      return `${prefix}${TRUNCATE_SUFFIX}`;
+    }
+
+    const prefixLines = prefix.split(/\r?\n/u);
+    const lastLine = prefixLines[prefixLines.length - 1] ?? '';
+    const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/u.exec(lastLine);
+    if (openMatch && openMatch[1][0] === openFence.char && openMatch[1].length === openFence.len) {
+      const withoutDanglingFence = prefixLines.slice(0, -1).join('\n').trimEnd();
+      if (withoutDanglingFence && !findOpenFence(withoutDanglingFence)) {
+        return `${withoutDanglingFence}${TRUNCATE_SUFFIX}`;
+      }
+    }
+
+    const finalSuffix = `\n${openFence.char.repeat(openFence.len)}${TRUNCATE_SUFFIX}`;
+    if (prefix.length + finalSuffix.length <= maxLength) {
+      return `${prefix}${finalSuffix}`;
+    }
+  }
+
+  return `${prefix}${TRUNCATE_SUFFIX}`;
 }
 
 function runGit(args, repoRoot) {

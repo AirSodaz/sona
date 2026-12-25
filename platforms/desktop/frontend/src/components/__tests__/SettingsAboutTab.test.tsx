@@ -116,6 +116,12 @@ function resetUpdaterStore() {
 describe('SettingsAboutTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(channelUtils.getAppBuildInfo)
+      .mockReset()
+      .mockImplementation(() => ({ ...mockBuildInfo }));
+    vi.mocked(channelUtils.getAppReleaseChannel)
+      .mockReset()
+      .mockImplementation(() => mockBuildInfo.channel);
     runGuardedQuitMock.mockReset();
     resetUpdaterStore();
   });
@@ -334,6 +340,40 @@ describe('SettingsAboutTab', () => {
     const relaunchBtn = screen.getByRole('button', {
       name: 'settings.update_btn_relaunch',
     }) as HTMLButtonElement;
+    const checkBtn = screen.getByRole('button', {
+      name: 'settings.about_check_updates',
+    }) as HTMLButtonElement;
     expect(relaunchBtn.disabled).toBe(true);
+    expect(checkBtn.disabled).toBe(true);
+  });
+
+  it('allows manually re-checking for newer updates while a staged update is downloaded', async () => {
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      installDeferred: true,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+    checkMock.mockResolvedValueOnce({
+      available: true,
+      currentVersion: '0.9.8',
+      version: '1.2.6',
+      date: null,
+      body: 'Hotfix release',
+      alreadyStaged: false,
+      lastApplyError: null,
+    });
+
+    render(<SettingsAboutTab />);
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'settings.about_check_updates' }).click();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(checkMock).toHaveBeenCalledTimes(1);
+      expect(useAppUpdaterStore.getState().status).toBe('available');
+      expect(useAppUpdaterStore.getState().updateInfo?.version).toBe('1.2.6');
+    });
   });
 });

@@ -294,6 +294,14 @@ export function SettingsAboutTab(): JSX.Element {
               </div>
             </div>
             <div className="about-update-action">
+              <Button
+                tier="ghost"
+                size="sm"
+                onClick={() => void checkUpdate(true)}
+                disabled={isRelaunching}
+              >
+                {t('settings.about_check_updates')}
+              </Button>
               <Button tier="primary" size="sm" onClick={relaunchToUpdate} disabled={isRelaunching}>
                 {t('settings.update_btn_relaunch')}
               </Button>

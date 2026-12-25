@@ -164,6 +164,19 @@ pub fn record_pending_update_error(dir: &Path, error: String) {
     }
 }
 
+pub fn clear_pending_update_error(dir: &Path) {
+    let Some(mut metadata) = read_pending_update_metadata(dir) else {
+        return;
+    };
+    if metadata.last_apply_error.is_none() {
+        return;
+    }
+    metadata.last_apply_error = None;
+    if let Err(err) = write_pending_update_metadata(dir, &metadata) {
+        log::warn!("[Updater] Failed to clear pending update error: {err}");
+    }
+}
+
 pub fn verify_update_signature(
     data: &[u8],
     signature_str: &str,
@@ -823,6 +836,10 @@ mod tests {
             updated.last_apply_error.as_deref(),
             Some("permission denied")
         );
+
+        clear_pending_update_error(dir.path());
+        let cleared = read_pending_update_metadata(dir.path()).unwrap();
+        assert_eq!(cleared.last_apply_error, None);
 
         cleanup_pending_updates_dir(dir.path());
         assert!(!pkg.exists());

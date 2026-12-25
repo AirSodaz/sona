@@ -1053,4 +1053,28 @@ describe('appUpdaterStore', () => {
     await secondInstall;
     expect(useAppUpdaterStore.getState().status).toBe('downloaded');
   });
+
+  it('promotes to downloaded when manual check races ahead of startup hydration and backend reports alreadyStaged', async () => {
+    useAppUpdaterStore.setState({ status: 'idle', updateInfo: null, installDeferred: false });
+    checkMock.mockResolvedValueOnce({
+      available: true,
+      currentVersion: '0.10.13',
+      version: '0.10.14',
+      date: '2026-12-25T00:00:00Z',
+      body: '### Features\n\n- staged update',
+      alreadyStaged: true,
+      lastApplyError: 'Previous UAC error',
+    });
+
+    await useAppUpdaterStore.getState().checkUpdate(true);
+
+    const state = useAppUpdaterStore.getState();
+    expect(state.status).toBe('downloaded');
+    expect(state.progress).toBe(100);
+    expect(state.installDeferred).toBe(true);
+    expect(state.lastApplyError).toBe('Previous UAC error');
+    expect(state.updateInfo?.version).toBe('0.10.14');
+    expect(state.notificationVisible).toBe(true);
+    expect(downloadAndInstallAppUpdateMock).not.toHaveBeenCalled();
+  });
 });

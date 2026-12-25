@@ -15,7 +15,7 @@ use sona_core::runtime::app_update::{
 };
 use sona_model_downloads::{
     DownloadCancellation, DownloadClient, DownloadError, MAX_UPDATE_PACKAGE_BYTES,
-    PendingUpdateMetadata, cleanup_pending_updates_dir,
+    PendingUpdateMetadata, cleanup_pending_updates_dir, clear_pending_update_error,
     download_update_package_with_verifier_and_cancellation, read_pending_update_metadata,
     record_pending_update_error, reorder_candidates_for_preferences, sanitize_version_for_filename,
     write_pending_update_metadata,
@@ -191,11 +191,33 @@ impl Drop for ActiveDownloadGuard<'_> {
     }
 }
 
+struct ApplyingGuard<'a> {
+    state: &'a PendingAppUpdateState,
+}
+
+impl Drop for ApplyingGuard<'_> {
+    fn drop(&mut self) {
+        self.state.applying.store(false, Ordering::SeqCst);
+    }
+}
+
+enum BeginApply<'a> {
+    Acquired(ApplyingGuard<'a>),
+    NotStaged,
+    AlreadyApplying,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ApplyOutcome {
     Applied,
     NotStaged,
     AlreadyApplying,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CheckApplyOutcome {
+    already_staged: bool,
+    last_apply_error: Option<String>,
 }
 
 impl PendingAppUpdateState {
@@ -242,44 +264,58 @@ impl PendingAppUpdateState {
         Ok((state, guard))
     }
 
-    fn try_begin_apply(&self) -> ApplyOutcome {
+    fn try_begin_apply(&self) -> BeginApply<'_> {
         let Ok(_lifecycle) = self.lifecycle_lock.lock() else {
-            return ApplyOutcome::AlreadyApplying;
+            return BeginApply::AlreadyApplying;
         };
         if self.applying.load(Ordering::SeqCst) {
-            return ApplyOutcome::AlreadyApplying;
+            return BeginApply::AlreadyApplying;
         }
         if self.downloading.load(Ordering::SeqCst) {
-            return ApplyOutcome::NotStaged;
+            return BeginApply::NotStaged;
         }
         self.applying.store(true, Ordering::SeqCst);
-        ApplyOutcome::Applied
+        BeginApply::Acquired(ApplyingGuard { state: self })
     }
 
     fn apply_check_result_if_idle(
         &self,
         found: Option<tauri_plugin_updater::Update>,
         staging_dir: Option<&Path>,
-    ) -> bool {
+    ) -> Option<CheckApplyOutcome> {
         let Ok(_lifecycle) = self.lifecycle_lock.lock() else {
-            return false;
+            return None;
         };
         if self.is_busy() {
-            return false;
+            return None;
         }
         match found {
             Some(update) => {
-                if self.staged_version().as_deref() != Some(update.version.as_str()) {
-                    self.clear_staged(staging_dir);
-                }
+                let outcome = match self.staged_snapshot() {
+                    Some(staged) if staged.version == update.version => CheckApplyOutcome {
+                        already_staged: true,
+                        last_apply_error: staged.last_apply_error,
+                    },
+                    _ => {
+                        self.clear_staged(staging_dir);
+                        CheckApplyOutcome {
+                            already_staged: false,
+                            last_apply_error: None,
+                        }
+                    }
+                };
                 self.set(Some(update));
+                Some(outcome)
             }
             None => {
                 self.set(None);
                 self.clear_staged(staging_dir);
+                Some(CheckApplyOutcome {
+                    already_staged: false,
+                    last_apply_error: None,
+                })
             }
         }
-        true
     }
 
     fn cancel_active_download(&self) -> bool {
@@ -296,13 +332,6 @@ impl PendingAppUpdateState {
         // are strictly ordered without a TOCTOU window.
         active.cancel.cancel();
         true
-    }
-
-    fn staged_version(&self) -> Option<String> {
-        self.staged
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|s| s.version.clone()))
     }
 
     fn set_staged(&self, next: Option<StagedAppUpdate>) {
@@ -332,6 +361,14 @@ impl PendingAppUpdateState {
             && let Some(staged) = guard.as_mut()
         {
             staged.last_apply_error = Some(error.to_string());
+        }
+    }
+
+    fn clear_apply_error(&self) {
+        if let Ok(mut guard) = self.staged.lock()
+            && let Some(staged) = guard.as_mut()
+        {
+            staged.last_apply_error = None;
         }
     }
 
@@ -379,6 +416,8 @@ pub struct AppUpdateCheckDto {
     pub version: Option<String>,
     pub date: Option<String>,
     pub body: Option<String>,
+    pub already_staged: bool,
+    pub last_apply_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -482,13 +521,13 @@ fn apply_staged_update_inner(
     pending: &PendingAppUpdateState,
     restart_after_install: bool,
 ) -> Result<ApplyOutcome, String> {
-    match pending.try_begin_apply() {
-        ApplyOutcome::Applied => {}
-        other => return Ok(other),
-    }
+    let _apply_guard = match pending.try_begin_apply() {
+        BeginApply::Acquired(guard) => guard,
+        BeginApply::NotStaged => return Ok(ApplyOutcome::NotStaged),
+        BeginApply::AlreadyApplying => return Ok(ApplyOutcome::AlreadyApplying),
+    };
 
     let Some(staged) = pending.staged_snapshot() else {
-        pending.applying.store(false, Ordering::SeqCst);
         return Ok(ApplyOutcome::NotStaged);
     };
 
@@ -497,10 +536,17 @@ fn apply_staged_update_inner(
         Err(msg) => {
             record_pending_update_error(&staged.staging_dir, msg.clone());
             pending.record_apply_error(&msg);
-            pending.applying.store(false, Ordering::SeqCst);
             return Err(msg);
         }
     };
+
+    // Clear any stale error from a prior attempt before invoking the installer. On Windows
+    // install() exits the process immediately after launching NSIS/MSI, so leaving an old
+    // error in metadata.json would resurrect it if the user later cancels the installer UI.
+    if staged.last_apply_error.is_some() {
+        clear_pending_update_error(&staged.staging_dir);
+        pending.clear_apply_error();
+    }
 
     if let Err(err) = staged
         .update
@@ -510,13 +556,11 @@ fn apply_staged_update_inner(
         let msg = err.to_string();
         record_pending_update_error(&staged.staging_dir, msg.clone());
         pending.record_apply_error(&msg);
-        pending.applying.store(false, Ordering::SeqCst);
         return Err(msg);
     }
 
     // Reached on platforms where install() returns without exiting (e.g. macOS, Linux).
     pending.clear_staged(Some(&staged.staging_dir));
-    pending.applying.store(false, Ordering::SeqCst);
     Ok(ApplyOutcome::Applied)
 }
 
@@ -560,12 +604,6 @@ fn restore_or_cleanup_pending_update_blocking(app: &tauri::AppHandle) {
         cleanup_pending_updates_dir(&dir);
         return;
     };
-    let current_version = app.package_info().version.to_string();
-    if !compare_versions(&current_version, &metadata.version, channel).is_upgrade() {
-        cleanup_pending_updates_dir(&dir);
-        return;
-    }
-
     let Some(package_path) = safe_package_path(&dir, &metadata.package_file) else {
         cleanup_pending_updates_dir(&dir);
         return;
@@ -596,6 +634,12 @@ fn restore_or_cleanup_pending_update_blocking(app: &tauri::AppHandle) {
         }
     };
 
+    let current_version = app.package_info().version.to_string();
+    if !compare_versions(&current_version, &restored.version, channel).is_upgrade() {
+        cleanup_pending_updates_dir(&dir);
+        return;
+    }
+
     let bytes = match read_bounded_update_package(&package_path, MAX_UPDATE_PACKAGE_BYTES) {
         Ok(data) => data,
         Err(err) => {
@@ -612,14 +656,17 @@ fn restore_or_cleanup_pending_update_blocking(app: &tauri::AppHandle) {
         return;
     }
 
+    let verified_version = restored.version.clone();
+    let verified_date = restored.date.map(|d| d.to_string());
+    let verified_body = restored.body.clone();
     if let Some(pending) = app.try_state::<PendingAppUpdateState>() {
         pending.install_recovered_staged(StagedAppUpdate {
             update: restored,
             staging_dir: dir,
             package_path,
-            version: metadata.version,
-            date: metadata.pub_date,
-            body: metadata.body,
+            version: verified_version,
+            date: verified_date,
+            body: verified_body,
             last_apply_error: metadata.last_apply_error,
         });
     }
@@ -796,23 +843,37 @@ pub async fn check_app_update_with_network(
     let current_version = app.package_info().version.to_string();
 
     let staging_dir = pending_updates_dir(&app).ok();
-    let dto = update.as_ref().map(|found| AppUpdateCheckDto {
-        available: true,
-        current_version: found.current_version.clone(),
-        version: Some(found.version.clone()),
-        date: found.date.map(|d| d.to_string()),
-        body: found.body.clone(),
+    let dto_base = update.as_ref().map(|found| {
+        (
+            found.current_version.clone(),
+            found.version.clone(),
+            found.date.map(|d| d.to_string()),
+            found.body.clone(),
+        )
     });
-    if !pending.apply_check_result_if_idle(update, staging_dir.as_deref()) {
+    let Some(outcome) = pending.apply_check_result_if_idle(update, staging_dir.as_deref()) else {
         return Err("An update download or installation is already in progress.".to_string());
-    }
-    Ok(dto.unwrap_or(AppUpdateCheckDto {
-        available: false,
-        current_version,
-        version: None,
-        date: None,
-        body: None,
-    }))
+    };
+    Ok(match dto_base {
+        Some((found_current_version, version, date, body)) => AppUpdateCheckDto {
+            available: true,
+            current_version: found_current_version,
+            version: Some(version),
+            date,
+            body,
+            already_staged: outcome.already_staged,
+            last_apply_error: outcome.last_apply_error,
+        },
+        None => AppUpdateCheckDto {
+            available: false,
+            current_version,
+            version: None,
+            date: None,
+            body: None,
+            already_staged: false,
+            last_apply_error: None,
+        },
+    })
 }
 
 #[tauri::command]
@@ -1098,25 +1159,48 @@ mod tests {
         std::fs::write(&marker, b"verified-bytes").unwrap();
 
         state.applying.store(true, Ordering::SeqCst);
-        assert!(!state.apply_check_result_if_idle(None, Some(dir.path())));
+        assert!(
+            state
+                .apply_check_result_if_idle(None, Some(dir.path()))
+                .is_none()
+        );
         assert!(marker.exists());
 
         state.applying.store(false, Ordering::SeqCst);
-        assert!(state.apply_check_result_if_idle(None, Some(dir.path())));
+        assert_eq!(
+            state.apply_check_result_if_idle(None, Some(dir.path())),
+            Some(CheckApplyOutcome {
+                already_staged: false,
+                last_apply_error: None,
+            })
+        );
         assert!(!marker.exists());
     }
 
     #[test]
-    fn try_begin_apply_is_rejected_while_downloading_or_applying() {
+    fn try_begin_apply_is_rejected_while_downloading_or_applying_and_guard_resets_flag() {
         let state = PendingAppUpdateState::default();
         let (_active, _guard) = state.try_begin_download().expect("download starts");
-        assert_eq!(state.try_begin_apply(), ApplyOutcome::NotStaged);
+        assert!(matches!(state.try_begin_apply(), BeginApply::NotStaged));
         assert!(!state.applying.load(Ordering::SeqCst));
         drop(_guard);
 
-        assert_eq!(state.try_begin_apply(), ApplyOutcome::Applied);
-        assert_eq!(state.try_begin_apply(), ApplyOutcome::AlreadyApplying);
+        let apply_guard = match state.try_begin_apply() {
+            BeginApply::Acquired(guard) => guard,
+            _ => panic!("expected apply guard"),
+        };
+        assert!(state.applying.load(Ordering::SeqCst));
+        assert!(matches!(
+            state.try_begin_apply(),
+            BeginApply::AlreadyApplying
+        ));
         assert!(state.try_begin_download().is_err());
+
+        drop(apply_guard);
+        assert!(!state.applying.load(Ordering::SeqCst));
+        assert!(matches!(state.try_begin_apply(), BeginApply::Acquired(_)));
+        // Temporary guard dropped at end of expression resets applying back to false.
+        assert!(!state.applying.load(Ordering::SeqCst));
     }
 
     #[test]

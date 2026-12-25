@@ -57,8 +57,14 @@ export function useAutoUpdateCheck(isLoaded: boolean) {
       if (periodicTimer !== undefined) {
         window.clearTimeout(periodicTimer);
       }
-      // Re-arm after the async check settles so the next tick aligns with lastCheckedAt
-      // instead of firing early and slipping to the 12-hour mark.
+      // Compute remaining time until the next 6h boundary from lastCheckedAt so a manual
+      // check mid-interval doesn't slip the next automatic check out to ~12 hours.
+      const lastCheckedAt = useAppUpdaterStore.getState().lastCheckedAt ?? 0;
+      const elapsed = lastCheckedAt > 0 ? Math.max(0, Date.now() - lastCheckedAt) : 0;
+      const nextDelayMs =
+        lastCheckedAt > 0 && elapsed < AUTO_UPDATE_CHECK_INTERVAL_MS
+          ? Math.max(1000, AUTO_UPDATE_CHECK_INTERVAL_MS - elapsed)
+          : AUTO_UPDATE_CHECK_INTERVAL_MS;
       periodicTimer = window.setTimeout(() => {
         if (cancelled) {
           return;
@@ -67,15 +73,15 @@ export function useAutoUpdateCheck(isLoaded: boolean) {
           if (!canRunAutoUpdateCheck()) {
             return;
           }
-          const lastCheckedAt = useAppUpdaterStore.getState().lastCheckedAt ?? 0;
-          if (Date.now() - lastCheckedAt >= AUTO_UPDATE_CHECK_INTERVAL_MS) {
+          const currentLastCheckedAt = useAppUpdaterStore.getState().lastCheckedAt ?? 0;
+          if (Date.now() - currentLastCheckedAt >= AUTO_UPDATE_CHECK_INTERVAL_MS) {
             await checkUpdate(false, { allowRepeat: true });
           }
         };
         void run()
           .catch(() => undefined)
           .finally(scheduleNextPeriodicCheck);
-      }, AUTO_UPDATE_CHECK_INTERVAL_MS);
+      }, nextDelayMs);
     };
 
     const scheduleStartupCheck = () => {

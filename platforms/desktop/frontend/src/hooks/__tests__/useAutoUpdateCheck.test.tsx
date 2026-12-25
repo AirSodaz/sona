@@ -263,7 +263,7 @@ describe('useAutoUpdateCheck', () => {
     expect(useAppUpdaterStore.getState().status).toBe('downloaded');
   });
 
-  it('skips fresh periodic ticks and triggers when stale after the startup delay', async () => {
+  it('skips fresh periodic ticks and re-arms to the remaining interval instead of drifting to 12h', async () => {
     checkMock.mockResolvedValue(makeUpdate('1.2.3'));
     useAppUpdaterStore.setState({
       hasAutoCheckedThisSession: true,
@@ -272,20 +272,17 @@ describe('useAutoUpdateCheck', () => {
 
     renderHook(() => useAutoUpdateCheck(true));
 
-    // Startup delay (5s) passes; periodic timer is armed for 6h after that.
-    await vi.advanceTimersByTimeAsync(5000 + AUTO_UPDATE_CHECK_INTERVAL_MS - 1000);
+    // Startup delay (5s) passes; periodic timer is armed for the remaining 6h - 5s from lastCheckedAt.
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_CHECK_INTERVAL_MS - 1000);
     expect(checkMock).not.toHaveBeenCalled();
 
-    // Update lastCheckedAt to appear recent right before the first periodic tick fires.
-    useAppUpdaterStore.setState({ lastCheckedAt: Date.now() - 10_000 });
+    // Simulate a manual check occurring halfway through the interval (3h ago -> 10s ago right before tick).
+    useAppUpdaterStore.setState({ lastCheckedAt: Date.now() - 3 * 60 * 60 * 1000 });
     await vi.advanceTimersByTimeAsync(1000);
     expect(checkMock).not.toHaveBeenCalled();
 
-    // Next periodic tick with a stale lastCheckedAt does trigger a check.
-    useAppUpdaterStore.setState({
-      lastCheckedAt: Date.now() - AUTO_UPDATE_CHECK_INTERVAL_MS - 1000,
-    });
-    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_CHECK_INTERVAL_MS);
+    // Periodic timer should re-arm for the remaining ~3h (not another full 6h).
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
     expect(checkMock).toHaveBeenCalledTimes(1);
   });
 });

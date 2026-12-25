@@ -335,18 +335,25 @@ export const useAppUpdaterStore = create<AppUpdaterState>((set, get) => ({
 
         const dismissedVersion = get().dismissedVersion;
         const alreadyDownloadedSameVersion =
-          previousStatus === 'downloaded' && previousUpdateInfo?.version === update.version;
+          Boolean(result.alreadyStaged) ||
+          (previousStatus === 'downloaded' && previousUpdateInfo?.version === update.version);
         const shouldShowNotification = manual ? true : dismissedVersion !== update.version;
 
         if (alreadyDownloadedSameVersion) {
           set({
-            updateInfo: { ...previousUpdateInfo, ...update },
+            updateInfo:
+              previousUpdateInfo?.version === update.version
+                ? { ...previousUpdateInfo, ...update }
+                : update,
             status: 'downloaded',
             error: null,
             progress: 100,
-            installDeferred: previousInstallDeferred,
+            installDeferred: result.alreadyStaged ? true : previousInstallDeferred,
             lastCheckedAt: checkedAt,
-            lastApplyError: previousLastApplyError,
+            lastApplyError:
+              result.alreadyStaged !== undefined
+                ? (result.lastApplyError ?? null)
+                : previousLastApplyError,
             dismissedVersion: manual ? null : dismissedVersion,
             notificationVisible: shouldShowNotification,
           });

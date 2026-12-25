@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+const defaultRepoRoot = path.resolve(scriptsDir, '..');
 
 export function parseSemver(versionString) {
   const normalized = String(versionString ?? '').trim().replace(/^v/u, '');
@@ -133,7 +134,15 @@ export function runCli(argv = process.argv.slice(2), options = {}) {
     console.log(`Drafting CHANGELOG.md section for ${targetVersion}...`);
     const changelogResult = spawnSync(
       process.execPath,
-      [path.join(root, 'scripts', 'changelog.js'), 'draft', '--version', targetVersion, '--write'],
+      [
+        path.join(scriptsDir, 'changelog.js'),
+        'draft',
+        '--version',
+        targetVersion,
+        '--write',
+        '--repo-root',
+        root,
+      ],
       {
         cwd: root,
         stdio: 'inherit',

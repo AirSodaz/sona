@@ -1120,6 +1120,8 @@ type ManualTauriCommandContractMap = {
       version?: string | null;
       date?: string | null;
       body?: string | null;
+      alreadyStaged?: boolean;
+      lastApplyError?: string | null;
     };
   };
   [TauriCommand.network.downloadAndInstallAppUpdate]: {
