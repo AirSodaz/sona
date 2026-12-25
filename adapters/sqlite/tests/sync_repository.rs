@@ -6009,16 +6009,82 @@ fn speaker_profile_sample_fields_merge_update_tombstone_and_track_blobs() {
     assert_eq!(profiles[0].samples.len(), 2);
 
     // 2. Simulate downloaded local file_path on samp-a; replacing profiles preserves content_hash.
-    sync.update_speaker_sample_sync_meta(sona_core::sync::SpeakerSampleSyncMetaUpdate {
-        profile_id: "prof-1",
-        sample_id: "samp-a",
-        file_path: Some("/tmp/speaker-profiles/prof-1/samp-a.wav"),
-        content_hash: &hash_a,
-        byte_size: 1_024,
-        now_ms: 10_100,
-        record_outbox: false,
-    })
-    .unwrap();
+    assert!(
+        sync.update_speaker_sample_sync_meta(sona_core::sync::SpeakerSampleSyncMetaUpdate {
+            profile_id: "prof-1",
+            sample_id: "samp-a",
+            file_path: Some("/tmp/speaker-profiles/prof-1/samp-a.wav"),
+            content_hash: &hash_a,
+            byte_size: 1_024,
+            now_ms: 10_100,
+            record_outbox: false,
+            expected_file_path: Some(""),
+            expected_content_hash: Some(&hash_a),
+        })
+        .unwrap()
+    );
+    // CAS mismatch does not overwrite sample metadata.
+    assert!(
+        !sync
+            .update_speaker_sample_sync_meta(sona_core::sync::SpeakerSampleSyncMetaUpdate {
+                profile_id: "prof-1",
+                sample_id: "samp-a",
+                file_path: Some("/tmp/wrong.wav"),
+                content_hash: &hash_c,
+                byte_size: 9_999,
+                now_ms: 10_150,
+                record_outbox: false,
+                expected_file_path: Some(""),
+                expected_content_hash: Some(&hash_a),
+            })
+            .unwrap()
+    );
+    // Full config save (Desktop path: library::replace_preserving_sample_meta) must preserve
+    // content_hash and byte_size for both downloaded and remote-only (empty file_path) samples.
+    sona_sqlite::SqliteAppConfigAdapter::new(Arc::clone(&db), Arc::new(FixedClock))
+        .save_config(&json!({
+            "speakerProfiles": [
+                {
+                    "id": "prof-1",
+                    "name": "Alice",
+                    "enabled": true,
+                    "scope": "global",
+                    "projectIds": [],
+                    "samples": [
+                        {
+                            "id": "samp-a",
+                            "filePath": "/tmp/speaker-profiles/prof-1/samp-a.wav",
+                            "sourceName": "a.wav",
+                            "durationSeconds": 5.5
+                        },
+                        {
+                            "id": "samp-b",
+                            "filePath": "",
+                            "sourceName": "b.wav",
+                            "durationSeconds": 7.0
+                        }
+                    ]
+                }
+            ]
+        }))
+        .unwrap();
+    let after_full_save = sync.list_speaker_samples().unwrap();
+    assert_eq!(
+        after_full_save
+            .iter()
+            .find(|s| s.sample_id == "samp-a")
+            .unwrap()
+            .content_hash,
+        hash_a
+    );
+    assert_eq!(
+        after_full_save
+            .iter()
+            .find(|s| s.sample_id == "samp-b")
+            .unwrap()
+            .content_hash,
+        hash_b
+    );
     config_store
         .replace_speaker_profiles(
             &[SpeakerProfileRecord {
@@ -6116,9 +6182,18 @@ fn speaker_profile_sample_fields_merge_update_tombstone_and_track_blobs() {
             .file_path,
         ""
     );
-    let deletions = sync.drain_pending_speaker_file_deletions().unwrap();
+    let deletions = sync.list_pending_speaker_file_deletions().unwrap();
     assert_eq!(deletions.len(), 1);
     assert_eq!(deletions[0].sample_id.as_deref(), Some("samp-a"));
+    // Unacknowledged deletions stay queued for retry.
+    assert_eq!(sync.list_pending_speaker_file_deletions().unwrap().len(), 1);
+    sync.ack_pending_speaker_file_deletions(&[deletions[0].id])
+        .unwrap();
+    assert!(
+        sync.list_pending_speaker_file_deletions()
+            .unwrap()
+            .is_empty()
+    );
 
     // 4. Null tombstone deletes samp-b and queues its file deletion; blob GC tracks unreferenced hashes.
     let delete_b = field_operation(
@@ -6138,9 +6213,11 @@ fn speaker_profile_sample_fields_merge_update_tombstone_and_track_blobs() {
     })
     .unwrap();
     assert_eq!(sync.list_speaker_samples().unwrap().len(), 1);
-    let deletions = sync.drain_pending_speaker_file_deletions().unwrap();
+    let deletions = sync.list_pending_speaker_file_deletions().unwrap();
     assert_eq!(deletions.len(), 1);
     assert_eq!(deletions[0].sample_id.as_deref(), Some("samp-b"));
+    sync.ack_pending_speaker_file_deletions(&[deletions[0].id])
+        .unwrap();
 
     let unreferenced = sync
         .reconcile_speaker_blob_refs(&[hash_a.clone(), hash_b.clone(), hash_c.clone()], 50_000)
@@ -6152,6 +6229,22 @@ fn speaker_profile_sample_fields_merge_update_tombstone_and_track_blobs() {
     assert!(unref_hashes.contains(&hash_a.as_str()));
     assert!(unref_hashes.contains(&hash_b.as_str()));
     assert!(!unref_hashes.contains(&hash_c.as_str()));
+
+    // When a previously uploaded blob disappears from remote and is not referenced locally,
+    // reconcile_speaker_blob_refs clears its stale upload marker so future re-imports re-upload.
+    let stale_hash = "d".repeat(64);
+    sync.mark_speaker_blob_uploaded(&stale_hash, 512, 51_000)
+        .unwrap();
+    assert!(sync.is_speaker_blob_uploaded(&stale_hash).unwrap());
+    let unreferenced = sync
+        .reconcile_speaker_blob_refs(std::slice::from_ref(&hash_c), 52_000)
+        .unwrap();
+    assert!(
+        unreferenced
+            .iter()
+            .all(|blob| blob.content_hash != stale_hash)
+    );
+    assert!(!sync.is_speaker_blob_uploaded(&stale_hash).unwrap());
 }
 
 #[test]
@@ -6246,7 +6339,7 @@ fn speaker_profile_delete_queues_profile_directory_deletion_and_local_sample_del
         operations: vec![delete_profile],
     })
     .unwrap();
-    let deletions = sync.drain_pending_speaker_file_deletions().unwrap();
+    let deletions = sync.list_pending_speaker_file_deletions().unwrap();
     assert!(
         deletions
             .iter()

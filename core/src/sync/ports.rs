@@ -420,14 +420,28 @@ pub trait SyncLocalRepository: Send + Sync {
     fn update_speaker_sample_sync_meta(
         &self,
         _update: SpeakerSampleSyncMetaUpdate<'_>,
-    ) -> Result<(), SyncError> {
-        Ok(())
+    ) -> Result<bool, SyncError> {
+        Ok(false)
     }
 
-    fn drain_pending_speaker_file_deletions(
+    fn speaker_sample_matches(
+        &self,
+        _profile_id: &str,
+        _sample_id: &str,
+        _expected_file_path: &str,
+        _expected_content_hash: &str,
+    ) -> Result<bool, SyncError> {
+        Ok(true)
+    }
+
+    fn list_pending_speaker_file_deletions(
         &self,
     ) -> Result<Vec<PendingSpeakerFileDeletion>, SyncError> {
         Ok(Vec::new())
+    }
+
+    fn ack_pending_speaker_file_deletions(&self, _ids: &[i64]) -> Result<(), SyncError> {
+        Ok(())
     }
 
     fn is_speaker_blob_uploaded(&self, _content_hash: &str) -> Result<bool, SyncError> {
@@ -465,6 +479,8 @@ pub struct SpeakerSampleSyncMetaUpdate<'a> {
     pub byte_size: u64,
     pub now_ms: u64,
     pub record_outbox: bool,
+    pub expected_file_path: Option<&'a str>,
+    pub expected_content_hash: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -481,6 +497,7 @@ pub struct LocalSpeakerSampleRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingSpeakerFileDeletion {
+    pub id: i64,
     pub profile_id: String,
     /// `None` means delete the entire profile directory.
     pub sample_id: Option<String>,
@@ -494,8 +511,23 @@ pub struct SpeakerSampleBlobRef {
     pub unreferenced_at_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeakerSampleFileMeta {
+    pub byte_size: u64,
+    pub modified_ns: Option<u128>,
+}
+
 pub trait SyncSpeakerSampleStorePort: Send + Sync {
     fn sample_file_exists(&self, profile_id: &str, sample_id: &str, file_path: &str) -> bool;
+
+    fn sample_file_metadata(
+        &self,
+        _profile_id: &str,
+        _sample_id: &str,
+        _file_path: &str,
+    ) -> Option<SpeakerSampleFileMeta> {
+        None
+    }
 
     fn read_sample_bytes(
         &self,

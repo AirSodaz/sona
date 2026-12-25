@@ -29,6 +29,28 @@ pub(super) fn replace(
     library: &AppConfigLibrary,
     updated_at: i64,
 ) -> Result<(), DatabaseError> {
+    replace_with_options(tx, library, updated_at, false)
+}
+
+pub(super) fn replace_preserving_sample_meta(
+    tx: &Transaction<'_>,
+    library: &AppConfigLibrary,
+    updated_at: i64,
+) -> Result<(), DatabaseError> {
+    replace_with_options(tx, library, updated_at, true)
+}
+
+fn replace_with_options(
+    tx: &Transaction<'_>,
+    library: &AppConfigLibrary,
+    updated_at: i64,
+    preserve_sample_meta: bool,
+) -> Result<(), DatabaseError> {
+    let existing_sample_meta = if preserve_sample_meta {
+        Some(load_existing_sample_meta(tx)?)
+    } else {
+        None
+    };
     tx.execute("DELETE FROM vocabulary_rules", [])?;
     tx.execute("DELETE FROM vocabulary_sets", [])?;
     tx.execute("DELETE FROM speaker_profile_samples", [])?;
@@ -41,7 +63,13 @@ pub(super) fn replace(
     save_text_replacement_sets(tx, &library.text_replacement_sets, updated_at)?;
     save_hotword_sets(tx, &library.hotword_sets, updated_at)?;
     save_polish_keyword_sets(tx, &library.polish_keyword_sets, updated_at)?;
-    save_speaker_profiles(tx, &library.speaker_profiles, updated_at)
+    save_speaker_profiles_with_created_at(
+        tx,
+        &library.speaker_profiles,
+        updated_at,
+        None,
+        existing_sample_meta.as_ref(),
+    )
 }
 
 pub(crate) fn replace_hotword_and_replacement_sets(
@@ -411,24 +439,7 @@ pub(crate) fn replace_speaker_profiles(
         rows.collect::<Result<HashMap<_, _>, _>>()
             .map_err(DatabaseError::QueryError)?
     };
-    let existing_sample_meta = {
-        let mut statement = tx.prepare_cached(
-            "SELECT profile_id, id, file_path, content_hash, byte_size
-             FROM speaker_profile_samples",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
-                (
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                ),
-            ))
-        })?;
-        rows.collect::<Result<HashMap<_, _>, _>>()
-            .map_err(DatabaseError::QueryError)?
-    };
+    let existing_sample_meta = load_existing_sample_meta(tx)?;
     tx.execute("DELETE FROM speaker_profile_samples", [])?;
     tx.execute("DELETE FROM speaker_profiles", [])?;
     save_speaker_profiles_with_created_at(
@@ -438,6 +449,25 @@ pub(crate) fn replace_speaker_profiles(
         Some(&existing_created_at),
         Some(&existing_sample_meta),
     )
+}
+
+fn load_existing_sample_meta(tx: &Transaction<'_>) -> Result<SampleSyncMetaMap, DatabaseError> {
+    let mut statement = tx.prepare_cached(
+        "SELECT profile_id, id, file_path, content_hash, byte_size
+         FROM speaker_profile_samples",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+            (
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ),
+        ))
+    })?;
+    rows.collect::<Result<HashMap<_, _>, _>>()
+        .map_err(DatabaseError::QueryError)
 }
 
 fn load_speaker_profiles(tx: &Transaction<'_>) -> Result<Vec<SpeakerProfileRecord>, DatabaseError> {
@@ -496,14 +526,6 @@ fn load_speaker_profile_samples(
     })?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(DatabaseError::QueryError)
-}
-
-fn save_speaker_profiles(
-    tx: &Transaction<'_>,
-    profiles: &[SpeakerProfileRecord],
-    updated_at: i64,
-) -> Result<(), DatabaseError> {
-    save_speaker_profiles_with_created_at(tx, profiles, updated_at, None, None)
 }
 
 type SampleSyncMetaMap = HashMap<(String, String), (String, String, i64)>;

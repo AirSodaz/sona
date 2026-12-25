@@ -423,4 +423,40 @@ async fn voiceprint_samples_sync_dedup_retry_delete_and_gc_across_devices() {
     clock.set(200_000 + SPEAKER_SAMPLE_BLOB_RETENTION_MS + 1_000);
     dev_a.app.run().await.unwrap();
     assert!(remote.blob_keys().is_empty());
+
+    // Re-importing the exact same WAV bytes on Device B (whose local sync_speaker_blobs still
+    // had uploaded_at_ms set before GC) must re-verify remote existence and re-upload the blob.
+    let reimport_ts = 200_000 + SPEAKER_SAMPLE_BLOB_RETENTION_MS + 2_000;
+    clock.set(reimport_ts);
+    let path_reimport = dev_b.write_sample("prof-alice", "samp-reimport", &wav_bytes);
+    dev_b
+        .config_store
+        .replace_speaker_profiles(
+            &[SpeakerProfileRecord {
+                id: "prof-alice".to_string(),
+                name: "Alice".to_string(),
+                enabled: true,
+                scope: "global".to_string(),
+                project_ids: vec![],
+                samples: vec![SpeakerProfileSampleRecord {
+                    id: "samp-reimport".to_string(),
+                    file_path: path_reimport,
+                    source_name: "reimport.wav".to_string(),
+                    duration_seconds: 5.0,
+                }],
+            }],
+            reimport_ts as i64,
+        )
+        .unwrap();
+    dev_b.app.run().await.unwrap();
+    assert_eq!(remote.blob_keys().len(), 1);
+    assert_eq!(remote.blob_put_count.load(Ordering::SeqCst), 2);
+
+    dev_a.app.run().await.unwrap();
+    let profiles_a = dev_a.config_store.load_speaker_profiles().unwrap();
+    assert_eq!(profiles_a[0].samples.len(), 1);
+    assert_eq!(
+        std::fs::read(&profiles_a[0].samples[0].file_path).unwrap(),
+        wav_bytes
+    );
 }

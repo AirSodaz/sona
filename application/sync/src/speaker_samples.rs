@@ -1,13 +1,16 @@
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 
 use bytes::Bytes;
 use log::{debug, info, warn};
 use sha2::{Digest, Sha256};
 use sona_core::sync::{
-    MAX_SYNC_SPEAKER_SAMPLE_BYTES, SpeakerSampleSyncMetaUpdate, SyncDeleteResult, SyncError,
-    SyncLocalRepository, SyncObjectStore, SyncPutResult, SyncSpeakerSampleStorePort,
-    is_safe_speaker_id, is_valid_sha256_hex,
+    MAX_SYNC_SPEAKER_SAMPLE_BYTES, SpeakerSampleFileMeta, SpeakerSampleSyncMetaUpdate,
+    SyncDeleteResult, SyncError, SyncLocalRepository, SyncObjectStore, SyncPutResult,
+    SyncSpeakerSampleStorePort, is_safe_speaker_id, is_valid_sha256_hex,
 };
 
 use crate::crypto::{open_compressed_blob, seal_compressed_blob};
@@ -17,6 +20,9 @@ use crate::protocol::{
 };
 
 const SPEAKER_PROFILES_DIR: &str = "speaker-profiles";
+
+pub(crate) type SpeakerDigestCache =
+    HashMap<(String, String, String), (SpeakerSampleFileMeta, String)>;
 
 pub struct LocalFsSpeakerSampleStore {
     root: PathBuf,
@@ -72,6 +78,30 @@ impl SyncSpeakerSampleStorePort for LocalFsSpeakerSampleStore {
             return false;
         };
         target.is_file()
+    }
+
+    fn sample_file_metadata(
+        &self,
+        profile_id: &str,
+        sample_id: &str,
+        file_path: &str,
+    ) -> Option<SpeakerSampleFileMeta> {
+        let target = self
+            .resolve_target_path(profile_id, sample_id, file_path)
+            .ok()?;
+        let meta = std::fs::metadata(target).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let modified_ns = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos());
+        Some(SpeakerSampleFileMeta {
+            byte_size: meta.len(),
+            modified_ns,
+        })
     }
 
     fn read_sample_bytes(
@@ -209,6 +239,7 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
     vault_key: &[u8],
     vault_id: &str,
     now_ms: u64,
+    digest_cache: &Mutex<SpeakerDigestCache>,
 ) -> SpeakerSampleReconcileSummary {
     let mut summary = SpeakerSampleReconcileSummary::default();
     let samples = match repository.list_speaker_samples() {
@@ -219,6 +250,13 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             return summary;
         }
     };
+    let live_hashes: HashSet<String> = samples
+        .iter()
+        .filter(|sample| is_valid_sha256_hex(&sample.content_hash))
+        .map(|sample| sample.content_hash.clone())
+        .collect();
+    let mut verified_hashes = HashSet::new();
+
     for sample in samples {
         if !is_safe_speaker_id(&sample.profile_id) || !is_safe_speaker_id(&sample.sample_id) {
             warn!(
@@ -227,7 +265,51 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             );
             continue;
         }
-        if !sample_store.sample_file_exists(
+        let file_meta = sample_store.sample_file_metadata(
+            &sample.profile_id,
+            &sample.sample_id,
+            &sample.file_path,
+        );
+        if let Some(meta) = file_meta {
+            if meta.byte_size == 0 {
+                continue;
+            }
+            if meta.byte_size > MAX_SYNC_SPEAKER_SAMPLE_BYTES as u64 {
+                warn!(
+                    "[Sync] Skipping speaker sample {}/{} exceeding {} bytes ({} bytes).",
+                    sample.profile_id,
+                    sample.sample_id,
+                    MAX_SYNC_SPEAKER_SAMPLE_BYTES,
+                    meta.byte_size
+                );
+                summary.skipped_oversize += 1;
+                continue;
+            }
+            if meta.modified_ns.is_some()
+                && !sample.content_hash.is_empty()
+                && sample.byte_size == meta.byte_size
+            {
+                let cache_key = (
+                    sample.profile_id.clone(),
+                    sample.sample_id.clone(),
+                    sample.file_path.clone(),
+                );
+                let cached_matches = digest_cache
+                    .lock()
+                    .ok()
+                    .and_then(|cache| cache.get(&cache_key).cloned())
+                    .is_some_and(|(cached_meta, cached_hash)| {
+                        cached_meta == meta && cached_hash == sample.content_hash
+                    });
+                if cached_matches
+                    && repository
+                        .is_speaker_blob_uploaded(&sample.content_hash)
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+            }
+        } else if !sample_store.sample_file_exists(
             &sample.profile_id,
             &sample.sample_id,
             &sample.file_path,
@@ -242,11 +324,16 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             Ok(Some(data)) => data,
             Ok(None) => continue,
             Err(error) => {
+                let message = error.to_string();
                 warn!(
-                    "[Sync] Skipping local speaker sample {}/{}: {error}",
+                    "[Sync] Failed to read local speaker sample {}/{}: {message}",
                     sample.profile_id, sample.sample_id
                 );
-                summary.skipped_oversize += 1;
+                if message.contains("exceeds sync limit") {
+                    summary.skipped_oversize += 1;
+                } else {
+                    summary.had_errors = true;
+                }
                 continue;
             }
         };
@@ -267,6 +354,20 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
 
         let content_hash = sha256_hex(&bytes);
         let byte_size = bytes.len() as u64;
+        if let Some(meta) = file_meta
+            && meta.modified_ns.is_some()
+            && meta.byte_size == byte_size
+            && let Ok(mut cache) = digest_cache.lock()
+        {
+            cache.insert(
+                (
+                    sample.profile_id.clone(),
+                    sample.sample_id.clone(),
+                    sample.file_path.clone(),
+                ),
+                (meta, content_hash.clone()),
+            );
+        }
         let already_uploaded = repository
             .is_speaker_blob_uploaded(&content_hash)
             .unwrap_or(false);
@@ -276,7 +377,15 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
             continue;
         }
 
-        if !already_uploaded {
+        // If this is a newly referenced hash (not already attached to any live sample and
+        // not yet verified in this cycle), confirm the blob still exists remotely even when
+        // our local table says `uploaded_at_ms IS NOT NULL` (another device may have GC'd it).
+        let needs_remote_check = !already_uploaded
+            || (!hash_matches
+                && !live_hashes.contains(&content_hash)
+                && !verified_hashes.contains(&content_hash));
+
+        if needs_remote_check {
             let key = match speaker_sample_blob_object_key(vault_id, &content_hash) {
                 Ok(key) => key,
                 Err(error) => {
@@ -345,24 +454,34 @@ pub(crate) async fn reconcile_local_speaker_samples_before_sync(
                 summary.had_errors = true;
                 continue;
             }
+            verified_hashes.insert(content_hash.clone());
         }
 
-        if let Err(error) =
-            repository.update_speaker_sample_sync_meta(SpeakerSampleSyncMetaUpdate {
-                profile_id: &sample.profile_id,
-                sample_id: &sample.sample_id,
-                file_path: None,
-                content_hash: &content_hash,
-                byte_size,
-                now_ms,
-                record_outbox: true,
-            })
-        {
-            warn!(
-                "[Sync] Failed to record speaker sample sync metadata for {}/{}: {error}",
-                sample.profile_id, sample.sample_id
-            );
-            summary.had_errors = true;
+        match repository.update_speaker_sample_sync_meta(SpeakerSampleSyncMetaUpdate {
+            profile_id: &sample.profile_id,
+            sample_id: &sample.sample_id,
+            file_path: None,
+            content_hash: &content_hash,
+            byte_size,
+            now_ms,
+            record_outbox: true,
+            expected_file_path: Some(&sample.file_path),
+            expected_content_hash: Some(&sample.content_hash),
+        }) {
+            Ok(true) => {}
+            Ok(false) => {
+                debug!(
+                    "[Sync] Local speaker sample {}/{} changed during upload; skipping stale metadata update.",
+                    sample.profile_id, sample.sample_id
+                );
+            }
+            Err(error) => {
+                warn!(
+                    "[Sync] Failed to record speaker sample sync metadata for {}/{}: {error}",
+                    sample.profile_id, sample.sample_id
+                );
+                summary.had_errors = true;
+            }
         }
     }
     summary
@@ -383,8 +502,10 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
     let mut summary = SpeakerSampleReconcileSummary::default();
 
     // 1. Delete local WAV files / profile directories for removed remote samples/profiles.
-    match repository.drain_pending_speaker_file_deletions() {
+    // Acknowledge rows only after deletion succeeds so locked files are retried next cycle.
+    match repository.list_pending_speaker_file_deletions() {
         Ok(deletions) => {
+            let mut acked_ids = Vec::with_capacity(deletions.len());
             for deletion in deletions {
                 let result = match deletion.sample_id.as_deref() {
                     Some(sample_id) => sample_store.delete_sample_file(
@@ -395,18 +516,26 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
                     None => sample_store.delete_profile_dir(&deletion.profile_id),
                 };
                 match result {
-                    Ok(()) => summary.deleted_local_files += 1,
+                    Ok(()) => {
+                        acked_ids.push(deletion.id);
+                        summary.deleted_local_files += 1;
+                    }
                     Err(error) => {
                         warn!(
                             "[Sync] Failed to delete local speaker artifact for {}/{:?}: {error}",
                             deletion.profile_id, deletion.sample_id
                         );
+                        summary.had_errors = true;
                     }
                 }
             }
+            if let Err(error) = repository.ack_pending_speaker_file_deletions(&acked_ids) {
+                warn!("[Sync] Failed to acknowledge deleted speaker artifacts: {error}");
+                summary.had_errors = true;
+            }
         }
         Err(error) => {
-            warn!("[Sync] Failed to drain pending speaker file deletions: {error}");
+            warn!("[Sync] Failed to list pending speaker file deletions: {error}");
             summary.had_errors = true;
         }
     }
@@ -499,6 +628,29 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
             summary.had_errors = true;
             continue;
         }
+        match repository.speaker_sample_matches(
+            &sample.profile_id,
+            &sample.sample_id,
+            &sample.file_path,
+            &sample.content_hash,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                debug!(
+                    "[Sync] Skipping downloaded speaker sample {}/{}: row changed during download.",
+                    sample.profile_id, sample.sample_id
+                );
+                continue;
+            }
+            Err(error) => {
+                warn!(
+                    "[Sync] Failed to verify speaker sample {}/{} before write: {error}",
+                    sample.profile_id, sample.sample_id
+                );
+                summary.had_errors = true;
+                continue;
+            }
+        }
         let written_path = match sample_store.write_sample_bytes_atomic(
             &sample.profile_id,
             &sample.sample_id,
@@ -514,23 +666,40 @@ pub(crate) async fn reconcile_remote_speaker_samples_after_sync(
                 continue;
             }
         };
-        if let Err(error) =
-            repository.update_speaker_sample_sync_meta(SpeakerSampleSyncMetaUpdate {
-                profile_id: &sample.profile_id,
-                sample_id: &sample.sample_id,
-                file_path: Some(&written_path),
-                content_hash: &sample.content_hash,
-                byte_size: actual_size,
-                now_ms,
-                record_outbox: false,
-            })
-        {
-            warn!(
-                "[Sync] Failed to update local file_path for speaker sample {}/{}: {error}",
-                sample.profile_id, sample.sample_id
-            );
-            summary.had_errors = true;
-            continue;
+        match repository.update_speaker_sample_sync_meta(SpeakerSampleSyncMetaUpdate {
+            profile_id: &sample.profile_id,
+            sample_id: &sample.sample_id,
+            file_path: Some(&written_path),
+            content_hash: &sample.content_hash,
+            byte_size: actual_size,
+            now_ms,
+            record_outbox: false,
+            expected_file_path: Some(&sample.file_path),
+            expected_content_hash: Some(&sample.content_hash),
+        }) {
+            Ok(true) => {}
+            Ok(false) => {
+                debug!(
+                    "[Sync] Local speaker sample {}/{} changed during download write; rolling back new file.",
+                    sample.profile_id, sample.sample_id
+                );
+                if sample.file_path.is_empty() {
+                    let _ = sample_store.delete_sample_file(
+                        &sample.profile_id,
+                        &sample.sample_id,
+                        &written_path,
+                    );
+                }
+                continue;
+            }
+            Err(error) => {
+                warn!(
+                    "[Sync] Failed to update local file_path for speaker sample {}/{}: {error}",
+                    sample.profile_id, sample.sample_id
+                );
+                summary.had_errors = true;
+                continue;
+            }
         }
         let _ = repository.mark_speaker_blob_uploaded(&sample.content_hash, actual_size, now_ms);
         summary.downloaded_blobs += 1;

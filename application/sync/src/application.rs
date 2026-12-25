@@ -308,6 +308,7 @@ pub struct SyncApplication {
     secret_store: Arc<dyn SyncSecretStore>,
     credential_store: Option<Arc<dyn SyncCredentialStorePort>>,
     speaker_sample_store: Option<Arc<dyn SyncSpeakerSampleStorePort>>,
+    speaker_digest_cache: std::sync::Mutex<crate::speaker_samples::SpeakerDigestCache>,
     environment: Arc<dyn SyncApplicationEnvironment>,
     lifecycle: Mutex<()>,
     session: Mutex<Option<UnlockedSession>>,
@@ -331,6 +332,7 @@ impl SyncApplication {
             secret_store,
             credential_store: None,
             speaker_sample_store: None,
+            speaker_digest_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             environment,
             lifecycle: Mutex::new(()),
             session: Mutex::new(None),
@@ -1448,6 +1450,7 @@ impl SyncApplication {
                     &vault_key,
                     &config.vault_id,
                     started_ms,
+                    &self.speaker_digest_cache,
                 )
                 .await,
             )

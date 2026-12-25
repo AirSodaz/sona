@@ -120,7 +120,7 @@ pub(crate) fn replace_state_in_transaction(
         dict_updated_from_library = true;
     }
 
-    library::replace(tx, &effective_library, state.updated_at)?;
+    library::replace_preserving_sample_meta(tx, &effective_library, state.updated_at)?;
     layered::save_portable_in_tx(tx, &portable, state.updated_at)?;
     layered::save_device_in_tx(tx, &device, state.updated_at)?;
     let mut effective_state = state.clone();
@@ -178,7 +178,7 @@ pub(crate) fn replace_state_without_sync_in_transaction(
     let raw_value: Value = serde_json::from_str(&state.base_config_json)?;
     let (portable, device) = split_flat_app_config(&raw_value)
         .map_err(|err| DatabaseError::Internal(err.to_string()))?;
-    library::replace(tx, &state.library, state.updated_at)?;
+    library::replace_preserving_sample_meta(tx, &state.library, state.updated_at)?;
     layered::save_portable_in_tx(tx, &portable, state.updated_at)?;
     layered::save_device_in_tx(tx, &device, state.updated_at)?;
     app_config::replace(tx, state)
