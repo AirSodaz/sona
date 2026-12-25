@@ -100,14 +100,28 @@ function resetUpdaterStore() {
     error: null,
     updateInfo: null,
     progress: 0,
+    downloadedBytes: 0,
+    totalBytes: null,
+    isVerifying: false,
+    installDeferred: false,
+    lastCheckedAt: null,
+    lastApplyError: null,
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
+    isRelaunching: false,
+    releaseNotesModal: null,
   });
 }
 describe('SettingsAboutTab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(channelUtils.getAppBuildInfo)
+      .mockReset()
+      .mockImplementation(() => ({ ...mockBuildInfo }));
+    vi.mocked(channelUtils.getAppReleaseChannel)
+      .mockReset()
+      .mockImplementation(() => mockBuildInfo.channel);
     runGuardedQuitMock.mockReset();
     resetUpdaterStore();
   });
@@ -206,8 +220,77 @@ describe('SettingsAboutTab', () => {
       screen.getByText('settings.update_available:1.2.3');
     });
 
-    expect(useAppUpdaterStore.getState().notificationVisible).toBe(false);
+    expect(useAppUpdaterStore.getState().notificationVisible).toBe(true);
+    expect(useAppUpdaterStore.getState().dismissedVersion).toBeNull();
     expect(useAppUpdaterStore.getState().status).toBe('available');
+  });
+
+  it('hides inline release summary on the update card and opens ReleaseNotesModal on click', () => {
+    useAppUpdaterStore.setState({
+      status: 'available',
+      updateInfo: {
+        version: '1.2.4',
+        currentVersion: '0.9.8',
+        date: '2026-12-24T00:00:00Z',
+        body: '### Features\n\n- **desktop:** streaming updates\n- **android:** speaker review',
+      },
+      notificationVisible: true,
+    });
+
+    render(<SettingsAboutTab />);
+
+    expect(screen.queryByText('desktop: streaming updates')).toBeNull();
+    expect(screen.queryByText('android: speaker review')).toBeNull();
+    screen.getByRole('button', { name: 'settings.update_release_notes_btn' }).click();
+
+    expect(useAppUpdaterStore.getState().releaseNotesModal).toEqual({
+      version: '1.2.4',
+      body: '### Features\n\n- **desktop:** streaming updates\n- **android:** speaker review',
+      date: '2026-12-24T00:00:00Z',
+      source: 'update',
+    });
+  });
+
+  it('uses distinct idle card title and warning icon when previous apply failed', () => {
+    const { rerender, container } = render(<SettingsAboutTab />);
+
+    expect(screen.getByText('settings.update_card_title')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'settings.about_check_updates' })).toBeDefined();
+
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      lastApplyError: 'Disk full',
+      updateInfo: {
+        version: '1.2.5',
+        currentVersion: '0.9.8',
+        date: null,
+        body: null,
+      },
+    });
+    rerender(<SettingsAboutTab />);
+
+    expect(container.querySelector('.about-update-card.is-warning')).not.toBeNull();
+    expect(container.querySelector('.about-card-icon.is-warning')).not.toBeNull();
+  });
+
+  it('does not duplicate title text as subtitle during verifying and installing states', () => {
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      isVerifying: true,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+    const { rerender, container } = render(<SettingsAboutTab />);
+    expect(screen.getAllByText('settings.update_verifying')).toHaveLength(1);
+    expect(container.querySelector('.about-update-progress-text')).toBeNull();
+
+    useAppUpdaterStore.setState({
+      status: 'installing',
+      isVerifying: false,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+    rerender(<SettingsAboutTab />);
+    expect(screen.getAllByText('settings.update_installing')).toHaveLength(1);
+    expect(container.querySelector('.about-update-progress-text')).toBeNull();
   });
 
   it('displays disabled update message and no check button when on dev channel', () => {
@@ -230,5 +313,67 @@ describe('SettingsAboutTab', () => {
     expect(container.querySelector('.about-version-text')?.textContent).toBe(
       'v0.9.8+dev.3f2a1b0.dirty'
     );
+  });
+
+  it('renders accessible download progress, byte counters, Cancel button, and disables relaunch while relaunching', () => {
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      progress: 42,
+      downloadedBytes: 42 * 1024 * 1024,
+      totalBytes: 100 * 1024 * 1024,
+      isVerifying: false,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+
+    const { rerender } = render(<SettingsAboutTab />);
+    const progressbar = screen.getByRole('progressbar', { name: 'settings.update_downloading' });
+    expect(progressbar.getAttribute('aria-valuenow')).toBe('42');
+    expect(screen.getByText('42.0 MB / 100.0 MB (42%)')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'common.cancel' })).toBeDefined();
+
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      isRelaunching: true,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+    rerender(<SettingsAboutTab />);
+    const relaunchBtn = screen.getByRole('button', {
+      name: 'settings.update_btn_relaunch',
+    }) as HTMLButtonElement;
+    const checkBtn = screen.getByRole('button', {
+      name: 'settings.about_check_updates',
+    }) as HTMLButtonElement;
+    expect(relaunchBtn.disabled).toBe(true);
+    expect(checkBtn.disabled).toBe(true);
+  });
+
+  it('allows manually re-checking for newer updates while a staged update is downloaded', async () => {
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      installDeferred: true,
+      updateInfo: makeUpdate('1.2.5'),
+    });
+    checkMock.mockResolvedValueOnce({
+      available: true,
+      currentVersion: '0.9.8',
+      version: '1.2.6',
+      date: null,
+      body: 'Hotfix release',
+      alreadyStaged: false,
+      lastApplyError: null,
+    });
+
+    render(<SettingsAboutTab />);
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'settings.about_check_updates' }).click();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(checkMock).toHaveBeenCalledTimes(1);
+      expect(useAppUpdaterStore.getState().status).toBe('available');
+      expect(useAppUpdaterStore.getState().updateInfo?.version).toBe('1.2.6');
+    });
   });
 });

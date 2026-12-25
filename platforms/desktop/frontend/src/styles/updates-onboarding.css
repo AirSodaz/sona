@@ -71,6 +71,28 @@
   margin-top: var(--spacing-xs);
 }
 
+.progress-bar-indeterminate {
+  width: 35%;
+  animation: updateIndeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes updateIndeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-bar-indeterminate {
+    width: 100%;
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
 .animate-spin {
   animation: spin 1s linear infinite;
   transform-origin: center;

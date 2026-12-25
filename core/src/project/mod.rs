@@ -17,15 +17,23 @@ pub enum ProjectCascadeAction {
     DeleteItems,
 }
 
-impl TryFrom<&str> for ProjectCascadeAction {
-    type Error = String;
+impl std::str::FromStr for ProjectCascadeAction {
+    type Err = String;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "moveToInbox" => Ok(Self::MoveToInbox),
             "deleteItems" => Ok(Self::DeleteItems),
             _ => Err(format!("Unknown project cascade action: {value}")),
         }
+    }
+}
+
+impl TryFrom<&str> for ProjectCascadeAction {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 

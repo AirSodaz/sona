@@ -35,7 +35,9 @@ export type TaskCenterActionId =
   | 'clear'
   | 'close'
   | 'installUpdate'
+  | 'cancelUpdateDownload'
   | 'relaunchUpdate'
+  | 'viewReleaseNotes'
   | 'onboard'
   | 'openDiagnostics';
 
@@ -52,6 +54,9 @@ export interface TaskCenterResolvedActions {
 export interface TaskCenterUpdateActionInput {
   status: UpdateStatus;
   isBusy: boolean;
+  isVerifying?: boolean;
+  isRelaunching?: boolean;
+  hasReleaseNotes?: boolean;
 }
 
 type TaskCenterTranslate = (key: string, options?: Record<string, unknown>) => string;
@@ -78,8 +83,10 @@ export interface TaskCenterActionDependencies extends LedgerTaskCleanupPorts {
   addBatchFiles: (filePaths: string[], options?: BatchAddOptions) => void;
   retryLlmTask: (task: TaskLedgerRecord) => Promise<void>;
   installUpdate: () => Promise<void>;
+  cancelUpdateDownload?: () => Promise<void>;
   dismissUpdateNotification: () => void;
   relaunchToUpdate: () => Promise<void>;
+  viewReleaseNotes?: () => void;
   onOpenRecoveryCenter: () => void;
   onOpenAutomationSettings: () => void;
   onOpenDiagnostics?: () => void;
@@ -109,8 +116,10 @@ export interface UseTaskLedgerActionsInput {
   closePanel: () => void;
   updater: {
     installUpdate: () => Promise<void>;
+    cancelDownload?: () => Promise<void>;
     dismissNotification: () => void;
     relaunchToUpdate: () => Promise<void>;
+    viewReleaseNotes?: () => void;
   };
   onboard: {
     reopen: () => void;
@@ -473,23 +482,50 @@ export function createTaskCenterActionRegistry(
       };
     },
 
-    getUpdateTaskActions: ({ status, isBusy }) => {
+    getUpdateTaskActions: ({ status, isBusy, isVerifying, isRelaunching, hasReleaseNotes }) => {
+      if (status === 'downloading') {
+        const actions: TaskCenterAction[] = [];
+        if (deps.cancelUpdateDownload && !isVerifying) {
+          actions.push({
+            id: 'cancelUpdateDownload',
+            label: deps.t('common.cancel', { defaultValue: 'Cancel' }),
+            variant: 'soft',
+            run: () => deps.cancelUpdateDownload?.(),
+          });
+        }
+        return {
+          row: actions,
+          close: undefined,
+        };
+      }
+
+      const rowActions: TaskCenterAction[] = [];
+      if (hasReleaseNotes && !isBusy && deps.viewReleaseNotes) {
+        rowActions.push({
+          id: 'viewReleaseNotes',
+          label: deps.t('settings.update_release_notes_btn', { defaultValue: 'Release notes' }),
+          variant: 'secondary',
+          run: () => {
+            deps.closePanel();
+            deps.viewReleaseNotes?.();
+          },
+        });
+      }
+
       let rowAction: TaskCenterAction;
       if (status === 'downloaded') {
         rowAction = {
           id: 'relaunchUpdate',
           label: deps.t('settings.update_btn_relaunch'),
           variant: 'primary',
-          disabled: isBusy,
+          disabled: isBusy || Boolean(isRelaunching),
           run: () => deps.relaunchToUpdate(),
         };
       } else {
         const label =
-          status === 'downloading'
-            ? deps.t('settings.update_downloading')
-            : status === 'installing'
-              ? deps.t('settings.update_installing')
-              : deps.t('settings.update_btn_install');
+          status === 'installing'
+            ? deps.t('settings.update_installing')
+            : deps.t('settings.update_btn_install');
 
         rowAction = {
           id: 'installUpdate',
@@ -499,9 +535,10 @@ export function createTaskCenterActionRegistry(
           run: () => deps.installUpdate(),
         };
       }
+      rowActions.push(rowAction);
 
       return {
-        row: [rowAction],
+        row: rowActions,
         close: {
           id: 'close',
           label: deps.t('common.close'),
@@ -567,6 +604,7 @@ export function useTaskLedgerActions({
         addBatchFiles,
         retryLlmTask: retryLlmTaskFromLedger,
         installUpdate: updater.installUpdate,
+        cancelUpdateDownload: updater.cancelDownload,
         cancelBatchTask,
         getBatchQueueItems: () =>
           (typeof useBatchQueueStore.getState === 'function'
@@ -574,6 +612,7 @@ export function useTaskLedgerActions({
             : []) ?? [],
         dismissUpdateNotification: updater.dismissNotification,
         relaunchToUpdate: updater.relaunchToUpdate,
+        viewReleaseNotes: updater.viewReleaseNotes,
         onOpenRecoveryCenter,
         onOpenAutomationSettings,
         onOpenDiagnostics,
@@ -593,9 +632,11 @@ export function useTaskLedgerActions({
       requestTaskCancel,
       resumeRecoveryItem,
       t,
+      updater.cancelDownload,
       updater.dismissNotification,
       updater.installUpdate,
       updater.relaunchToUpdate,
+      updater.viewReleaseNotes,
       onboard,
     ]
   );

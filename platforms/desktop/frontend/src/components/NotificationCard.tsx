@@ -243,17 +243,45 @@ export function NotificationCard({
           </div>
         ) : null}
       </div>
-      {entry.progress != null ? (
+      {entry.progress != null || entry.progressIndeterminate ? (
         <div className="notification-center-item-support">
           <div className="update-progress-container notification-center-update-progress">
             <div className="update-progress-header">
               <span>{t('task_center.progress', { defaultValue: 'Progress' })}</span>
-              <span>{Math.round(entry.progress)}%</span>
+              <span>
+                {entry.progressLabel ??
+                  (entry.progress != null ? `${Math.round(entry.progress)}%` : '')}
+              </span>
             </div>
-            <div className="progress-bar">
+            <div
+              className="progress-bar"
+              role="progressbar"
+              aria-label={`${entry.title} - ${t('task_center.progress', { defaultValue: 'Progress' })}`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={
+                entry.progressIndeterminate
+                  ? undefined
+                  : Math.max(0, Math.min(Math.round(entry.progress ?? 0), 100))
+              }
+              aria-valuetext={
+                entry.progressLabel ??
+                (entry.progress != null && !entry.progressIndeterminate
+                  ? `${Math.round(entry.progress)}%`
+                  : undefined)
+              }
+            >
               <div
-                className="progress-bar-fill"
-                style={{ width: `${Math.max(0, Math.min(entry.progress, 100))}%` }}
+                className={
+                  entry.progressIndeterminate
+                    ? 'progress-bar-fill progress-bar-indeterminate'
+                    : 'progress-bar-fill'
+                }
+                style={
+                  entry.progressIndeterminate
+                    ? undefined
+                    : { width: `${Math.max(0, Math.min(entry.progress ?? 0, 100))}%` }
+                }
               />
             </div>
           </div>

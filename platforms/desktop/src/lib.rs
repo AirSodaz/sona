@@ -175,6 +175,15 @@ pub fn run_app() -> Result<(), tauri::Error> {
         .build(tauri::generate_context!())?;
 
     app.run(|app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { code, .. } = &event
+            && let Some(pending) =
+                app_handle.try_state::<crate::commands::network::PendingAppUpdateState>()
+        {
+            pending.set_restart_requested(*code == Some(tauri::RESTART_EXIT_CODE));
+        }
+        if matches!(event, tauri::RunEvent::Exit) {
+            crate::commands::network::apply_staged_update_on_exit(app_handle);
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen {
             has_visible_windows,
@@ -194,8 +203,6 @@ pub fn run_app() -> Result<(), tauri::Error> {
                 crate::app::window::show_main_window(app_handle);
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (app_handle, event);
     });
 
     Ok(())

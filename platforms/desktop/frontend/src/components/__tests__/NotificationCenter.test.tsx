@@ -246,9 +246,17 @@ function resetUpdaterStore() {
     error: null,
     updateInfo: null,
     progress: 0,
+    downloadedBytes: 0,
+    totalBytes: null,
+    isVerifying: false,
+    installDeferred: false,
+    lastCheckedAt: null,
+    lastApplyError: null,
     dismissedVersion: null,
     notificationVisible: false,
     hasAutoCheckedThisSession: false,
+    isRelaunching: false,
+    releaseNotesModal: null,
   });
 }
 
@@ -558,16 +566,19 @@ describe('NotificationCenter task center', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
     screen.getByText('Update 1.2.3');
-    screen.getByText('Release notes');
+    screen.getByRole('button', { name: 'Release notes' });
     screen.getByRole('button', { name: 'Install Update' });
   });
 
-  it('disables update actions while an update is downloading', () => {
+  it('opens ReleaseNotesModal from the update card', () => {
     useAppUpdaterStore.setState({
-      status: 'downloading',
-      updateInfo: makeUpdate('1.2.3') as any,
-      progress: 35,
+      status: 'available',
+      updateInfo: makeUpdate('1.2.4', {
+        body: '### Features\n\n- **desktop:** new viewer',
+        date: '2026-10-08',
+      }) as any,
       notificationVisible: true,
+      releaseNotesModal: null,
     });
 
     render(
@@ -576,13 +587,57 @@ describe('NotificationCenter task center', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
 
-    const downloadingButton = screen.getByRole('button', {
-      name: 'Downloading update...',
-    }) as HTMLButtonElement;
-    const closeButton = screen.getByRole('button', { name: 'Close' }) as HTMLButtonElement;
+    expect(screen.getByText('A new version of Sona is available.')).toBeDefined();
+    expect(screen.queryByText(/new viewer/)).toBeNull();
+    expect(screen.queryByText(/### Features/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'task_center.expand' })).toBeNull();
+    expect(screen.queryByText(/Updated to v1.2.3/)).toBeNull();
 
-    expect(downloadingButton.disabled).toBe(true);
-    expect(closeButton.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Release notes' }));
+    expect(useAppUpdaterStore.getState().releaseNotesModal).toEqual({
+      version: '1.2.4',
+      body: '### Features\n\n- **desktop:** new viewer',
+      date: '2026-10-08',
+      source: 'update',
+    });
+  });
+
+  it('shows cancel action, progressbar aria attributes, and byte progress while downloading', () => {
+    useAppUpdaterStore.setState({
+      status: 'downloading',
+      updateInfo: makeUpdate('1.2.3') as any,
+      progress: 50,
+      downloadedBytes: 5 * 1024 * 1024,
+      totalBytes: 10 * 1024 * 1024,
+      isVerifying: false,
+      notificationVisible: true,
+    });
+
+    const { rerender } = render(
+      <NotificationCenter onOpenRecoveryCenter={vi.fn()} onOpenAutomationSettings={vi.fn()} />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+
+    const cancelButton = screen.getByRole('button', {
+      name: 'Cancel',
+    }) as HTMLButtonElement;
+
+    expect(cancelButton.disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull();
+    expect(screen.getByText('5.0 MB / 10.0 MB (50%)')).toBeDefined();
+    const progressbar = screen.getByRole('progressbar');
+    expect(progressbar.getAttribute('aria-valuenow')).toBe('50');
+    expect(progressbar.getAttribute('aria-valuetext')).toBe('5.0 MB / 10.0 MB (50%)');
+
+    useAppUpdaterStore.setState({ isVerifying: true });
+    rerender(
+      <NotificationCenter onOpenRecoveryCenter={vi.fn()} onOpenAutomationSettings={vi.fn()} />
+    );
+    const indeterminateBar = screen.getByRole('progressbar');
+    expect(indeterminateBar.getAttribute('aria-valuenow')).toBeNull();
+    expect(indeterminateBar.className).toBe('progress-bar');
+    expect(indeterminateBar.querySelector('.progress-bar-indeterminate')).not.toBeNull();
   });
 
   it('does not render legacy automation session notifications in the task center', async () => {

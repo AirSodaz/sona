@@ -1,3 +1,4 @@
+import { render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { TaskLedgerRecord } from '../../../types/taskLedger';
 import { adaptOnboardingEntry } from '../onboardingAdapter';
@@ -345,25 +346,63 @@ describe('Notification Adapters Evaluation', () => {
   });
 
   describe('adaptUpdateEntry', () => {
-    it('adapts available update with changelog body and update-body class', () => {
+    it('adapts available update with default description and flags hasReleaseNotes without inline summary', () => {
+      const registry = {
+        ...mockActionRegistry,
+        getUpdateTaskActions: vi.fn(() => ({ row: [], close: undefined })),
+      };
       const entry = adaptUpdateEntry(
         'available',
         {
           version: '1.2.0',
           currentVersion: '1.1.0',
-          body: '## Changes\n- New notification collapse\n- Performance fixes',
+          body: '## Changes\n- **desktop:** New notification collapse\n- Performance fixes',
           date: '2026-10-08',
         } as any,
         0,
         true,
         mockT,
-        mockActionRegistry
+        registry
       );
 
       expect(entry).not.toBeNull();
-      expect(entry?.body).toBe('## Changes\n- New notification collapse\n- Performance fixes');
-      expect(entry?.bodyClassName).toBe('notification-center-update-body');
+      expect(entry?.body).toBe('settings.update_desc_default');
+      expect(entry?.bodyClassName).toBeUndefined();
       expect(entry?.detail).toBeUndefined();
+      expect(registry.getUpdateTaskActions).toHaveBeenCalledWith(
+        expect.objectContaining({ hasReleaseNotes: true })
+      );
+    });
+
+    it('reports byte progress, indeterminate verifying state, and warning badge on apply failure', () => {
+      const registry = {
+        ...mockActionRegistry,
+        getUpdateTaskActions: vi.fn(() => ({ row: [], close: undefined })),
+      };
+      const update = { version: '1.2.0', currentVersion: '1.1.0', body: null, date: null } as any;
+
+      const downloading = adaptUpdateEntry('downloading', update, 50, true, mockT, registry, {
+        downloadedBytes: 5 * 1024 * 1024,
+        totalBytes: 10 * 1024 * 1024,
+      });
+      expect(downloading?.progress).toBe(50);
+      expect(downloading?.progressIndeterminate).toBe(false);
+      expect(downloading?.progressLabel).toBe('5.0 MB / 10.0 MB (50%)');
+
+      const verifying = adaptUpdateEntry('downloading', update, 100, true, mockT, registry, {
+        isVerifying: true,
+      });
+      expect(verifying?.progressIndeterminate).toBe(true);
+      expect(verifying?.progressLabel).toBe('Verifying package...');
+
+      const failedApply = adaptUpdateEntry('downloaded', update, 100, true, mockT, registry, {
+        lastApplyError: 'Permission denied',
+      });
+      expect(failedApply?.tone).toBe('warning');
+      expect(failedApply?.detail).toBe('Previous install attempt failed: Permission denied');
+      const { container } = render(<div>{failedApply?.support}</div>);
+      expect(container.querySelector('.update-status.warning')).not.toBeNull();
+      expect(container.querySelector('.update-status.success')).toBeNull();
     });
   });
 });

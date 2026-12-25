@@ -129,10 +129,17 @@ export function useNotificationEntries({
     status: updateStatus,
     updateInfo,
     progress: updateProgress,
+    downloadedBytes: updateDownloadedBytes,
+    totalBytes: updateTotalBytes,
+    isVerifying: updateIsVerifying,
+    lastApplyError: updateLastApplyError,
     notificationVisible,
     installUpdate,
+    cancelDownload: cancelUpdateDownload,
     dismissNotification: dismissUpdateNotification,
     relaunchToUpdate,
+    isRelaunching: updateIsRelaunching,
+    openReleaseNotesModal,
   } = useAppUpdater();
 
   // --- Onboarding handlers ---
@@ -162,6 +169,18 @@ export function useNotificationEntries({
   );
 
   // --- Action registry ---
+  const handleViewReleaseNotes = useCallback(() => {
+    if (!updateInfo) {
+      return;
+    }
+    openReleaseNotesModal({
+      version: updateInfo.version,
+      body: updateInfo.body ?? null,
+      date: updateInfo.date ?? null,
+      source: 'update',
+    });
+  }, [openReleaseNotesModal, updateInfo]);
+
   const taskActions = useTaskLedgerActions({
     t,
     onOpenRecoveryCenter,
@@ -170,8 +189,10 @@ export function useNotificationEntries({
     closePanel,
     updater: {
       installUpdate,
+      cancelDownload: cancelUpdateDownload,
       dismissNotification: dismissUpdateNotification,
       relaunchToUpdate,
+      viewReleaseNotes: handleViewReleaseNotes,
     },
     onboard: onboardActions,
   });
@@ -296,7 +317,14 @@ export function useNotificationEntries({
       updateProgress,
       notificationVisible,
       t,
-      taskActions
+      taskActions,
+      {
+        downloadedBytes: updateDownloadedBytes,
+        totalBytes: updateTotalBytes,
+        isVerifying: updateIsVerifying,
+        isRelaunching: updateIsRelaunching,
+        lastApplyError: updateLastApplyError,
+      }
     );
     if (updateEntry) {
       result.push(updateEntry);
@@ -372,9 +400,14 @@ export function useNotificationEntries({
     t,
     taskActions,
     tasks,
+    updateDownloadedBytes,
     updateInfo,
+    updateIsVerifying,
+    updateIsRelaunching,
+    updateLastApplyError,
     updateProgress,
     updateStatus,
+    updateTotalBytes,
     closePanel,
     degradedCount,
     dismissSpeakerNotice,

@@ -60,6 +60,8 @@ export interface UIConfig {
   silentStart?: boolean;
   /** Whether to automatically check for updates on startup. */
   autoCheckUpdates?: boolean;
+  /** Whether to automatically download updates when found by auto-check. Default: true. */
+  autoDownloadUpdates?: boolean;
   /** Legacy UI gate kept for migration compatibility. */
   enableCloudSync?: boolean;
   /** Whether background automatic cloud sync is enabled. Default: true. */

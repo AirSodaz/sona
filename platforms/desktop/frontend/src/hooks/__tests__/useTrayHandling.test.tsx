@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAppUpdaterStore } from '../../stores/appUpdaterStore';
 import { useTranscriptStore } from '../../test-utils/transcriptStoreTestUtils';
 import { useTrayHandling } from '../useTrayHandling';
 
@@ -44,6 +45,10 @@ describe('useTrayHandling', () => {
     listeners.clear();
     useTranscriptStore.setState({
       isCaptionMode: false,
+    });
+    useAppUpdaterStore.setState({
+      status: 'idle',
+      updateInfo: null,
     });
     invokeMock.mockResolvedValue(undefined);
     forceExitWithGuardMock.mockResolvedValue(true);
@@ -151,5 +156,38 @@ describe('useTrayHandling', () => {
         })
       );
     });
+  });
+
+  it('shows restart-to-update tray label and triggers relaunch when update is downloaded', async () => {
+    const relaunchSpy = vi
+      .spyOn(useAppUpdaterStore.getState(), 'relaunchToUpdate')
+      .mockResolvedValue(undefined);
+    useAppUpdaterStore.setState({
+      status: 'downloaded',
+      updateInfo: {
+        version: '2.3.4',
+        currentVersion: '2.3.3',
+        date: null,
+        body: null,
+      },
+    });
+
+    renderHook(() => useTrayHandling(vi.fn(), vi.fn()));
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        'update_tray_menu',
+        expect.objectContaining({
+          updatesText: 'tray.restart_to_update',
+        })
+      );
+    });
+
+    await act(async () => {
+      await listeners.get('check-updates')?.();
+    });
+
+    expect(relaunchSpy).toHaveBeenCalledTimes(1);
+    relaunchSpy.mockRestore();
   });
 });

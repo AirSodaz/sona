@@ -293,6 +293,8 @@ pub struct AppConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_check_updates: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_download_updates: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_level: Option<AppLogLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects_view_mode: Option<ProjectsViewMode>,

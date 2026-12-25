@@ -128,7 +128,7 @@ pub(crate) fn parse_linux_drm_fdinfo<'a>(
         .values()
         .copied()
         .fold(anonymous_sum, |acc, v| acc.saturating_add(v));
-    (total_bytes > 0).then(|| total_bytes as f64 / BYTES_PER_MB)
+    (total_bytes > 0).then_some(total_bytes as f64 / BYTES_PER_MB)
 }
 
 #[inline]
@@ -260,7 +260,7 @@ fn sample_windows_dxgi_vram() -> WindowsVramSample {
         };
 
         let dedicated_mb = local_info.CurrentUsage as f64 / BYTES_PER_MB;
-        let budget_mb = (local_info.Budget > 0).then(|| local_info.Budget as f64 / BYTES_PER_MB);
+        let budget_mb = (local_info.Budget > 0).then_some(local_info.Budget as f64 / BYTES_PER_MB);
         total_dedicated_mb += dedicated_mb;
 
         let name_len = desc
@@ -366,7 +366,7 @@ fn sample_macos_phys_footprint() -> Option<f64> {
 
     let mut info = RusageInfoV4::default();
     let rc = unsafe { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, &mut info) };
-    (rc == 0 && info.ri_phys_footprint > 0).then(|| info.ri_phys_footprint as f64 / BYTES_PER_MB)
+    (rc == 0 && info.ri_phys_footprint > 0).then_some(info.ri_phys_footprint as f64 / BYTES_PER_MB)
 }
 
 #[cfg(target_os = "linux")]
@@ -461,7 +461,7 @@ fn sample_linux_sysfs_device_vram() -> Option<f64> {
             total_bytes = total_bytes.saturating_add(bytes);
         }
     }
-    (total_bytes > 0).then(|| total_bytes as f64 / BYTES_PER_MB)
+    (total_bytes > 0).then_some(total_bytes as f64 / BYTES_PER_MB)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]

@@ -32,6 +32,7 @@ import { useWindowChromeState } from './hooks/useWindowChromeState';
 import { captionWindowService } from './services/captionWindowService';
 import { diagnosticsService } from './services/diagnosticsService';
 import { buildLlmConfigPatch, createLlmSettings } from './services/llm/state';
+import { useAppUpdaterStore } from './stores/appUpdaterStore';
 import { useBatchQueueStore } from './stores/batchQueueStore';
 import { useConfigStore, useLlmAssistantConfig, useSetConfig } from './stores/configStore';
 import { useOnboardingStore } from './stores/onboardingStore';
@@ -70,6 +71,11 @@ const RecoveryCenterPanel = lazy(async () => {
   return { default: module.RecoveryCenterModal };
 });
 
+const ReleaseNotesPanel = lazy(async () => {
+  const module = await import('./components/ReleaseNotesModal');
+  return { default: module.ReleaseNotesModal };
+});
+
 const ProviderDetailsPanel = lazy(async () => {
   const module = await import('./components/settings/llm/ProviderDetailsModal');
   return { default: module.ProviderDetailsModal };
@@ -83,6 +89,7 @@ type ActivePanelModal =
 function App(): React.JSX.Element | null {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [shouldPrewarmSettings, setShouldPrewarmSettings] = useState(false);
+  const isReleaseNotesModalOpen = useAppUpdaterStore((state) => state.releaseNotesModal !== null);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [diagnosticsReturnPending, setDiagnosticsReturnPending] = useState(false);
   const [diagnosticsScanTrigger, setDiagnosticsScanTrigger] = useState(0);
@@ -99,6 +106,7 @@ function App(): React.JSX.Element | null {
     selectCreateBoundSessionId(state, activeBatchItemId)
   );
   const reopenOnboarding = useOnboardingStore((state) => state.reopen);
+  const isOnboardingOpen = useOnboardingStore((state) => state.isOpen);
 
   const { t } = useTranslation();
   const llmConfig = useLlmAssistantConfig();
@@ -468,6 +476,11 @@ function App(): React.JSX.Element | null {
             isOpen={isRecoveryCenterOpen}
             onClose={() => setIsRecoveryCenterOpen(false)}
           />
+        </Suspense>
+      ) : null}
+      {isReleaseNotesModalOpen && !isOnboardingOpen ? (
+        <Suspense fallback={null}>
+          <ReleaseNotesPanel />
         </Suspense>
       ) : null}
       <GlobalDialog />

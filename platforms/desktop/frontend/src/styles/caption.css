@@ -15,6 +15,10 @@
   color: var(--color-success);
 }
 
+.update-status.warning {
+  color: color-mix(in srgb, var(--color-warning) 42%, var(--color-text-primary));
+}
+
 .update-status.error {
   color: var(--color-error);
   flex-wrap: wrap;

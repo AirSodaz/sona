@@ -6,10 +6,17 @@ import { createTauriChannel, invokeTauri } from './invoke';
 export type NetworkStatusSnapshot = TauriCommandResult<typeof TauriCommand.network.getStatus>;
 export type ProxyTestResult = TauriCommandResult<typeof TauriCommand.network.testProxy>;
 export type AppUpdateCheckDto = TauriCommandResult<typeof TauriCommand.network.checkAppUpdate>;
+export type PendingAppUpdateDto = TauriCommandResult<
+  typeof TauriCommand.network.getPendingAppUpdate
+>;
+export type AppUpdateDownloadResult = TauriCommandResult<
+  typeof TauriCommand.network.downloadAndInstallAppUpdate
+>;
 
 export type AppUpdateDownloadEvent =
   | { event: 'Started'; data: { contentLength?: number | null } }
-  | { event: 'Progress'; data: { chunkLength: number } }
+  | { event: 'Progress'; data: { downloadedBytes: number; totalBytes?: number | null } }
+  | { event: 'Verifying' }
   | { event: 'Finished' };
 
 export async function getNetworkStatus(): Promise<NetworkStatusSnapshot> {
@@ -35,10 +42,24 @@ export async function downloadAndInstallAppUpdate(
     TauriCommandArgs<typeof TauriCommand.network.downloadAndInstallAppUpdate>,
     'onEvent'
   > = {}
-): Promise<void> {
+): Promise<AppUpdateDownloadResult> {
   const channel = createTauriChannel<AppUpdateDownloadEvent>(onEvent);
   return invokeTauri(TauriCommand.network.downloadAndInstallAppUpdate, {
     ...options,
     onEvent: channel,
+  });
+}
+
+export async function cancelAppUpdateDownload(): Promise<boolean> {
+  return invokeTauri(TauriCommand.network.cancelAppUpdateDownload);
+}
+
+export async function getPendingAppUpdate(): Promise<PendingAppUpdateDto> {
+  return invokeTauri(TauriCommand.network.getPendingAppUpdate);
+}
+
+export async function applyPendingAppUpdate(restartAfterInstall: boolean): Promise<void> {
+  return invokeTauri(TauriCommand.network.applyPendingAppUpdate, {
+    restartAfterInstall,
   });
 }

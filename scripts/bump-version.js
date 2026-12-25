@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
+const defaultRepoRoot = path.resolve(scriptsDir, '..');
 
 export function parseSemver(versionString) {
   const normalized = String(versionString ?? '').trim().replace(/^v/u, '');
@@ -114,11 +115,12 @@ export function runCli(argv = process.argv.slice(2), options = {}) {
   const args = argv.filter((arg) => !arg.startsWith('--'));
   const noCargoCheck = argv.includes('--no-cargo-check');
   const noVerify = argv.includes('--no-verify');
+  const noChangelog = argv.includes('--no-changelog');
   const root = options.repoRoot ?? defaultRepoRoot;
 
   if (args.length === 0) {
     console.error(
-      'Usage: node scripts/bump-version.js <new-version | patch | minor | major> [--no-cargo-check] [--no-verify]',
+      'Usage: node scripts/bump-version.js <new-version | patch | minor | major> [--no-cargo-check] [--no-verify] [--no-changelog]',
     );
     process.exit(1);
   }
@@ -127,6 +129,29 @@ export function runCli(argv = process.argv.slice(2), options = {}) {
   const { previousVersion, targetVersion } = bumpVersionFiles(targetInput, { repoRoot: root });
 
   console.log(`Updated metadata from ${previousVersion} to ${targetVersion} in 6 configuration files.`);
+
+  if (!noChangelog && fs.existsSync(path.join(root, 'CHANGELOG.md'))) {
+    console.log(`Drafting CHANGELOG.md section for ${targetVersion}...`);
+    const changelogResult = spawnSync(
+      process.execPath,
+      [
+        path.join(scriptsDir, 'changelog.js'),
+        'draft',
+        '--version',
+        targetVersion,
+        '--write',
+        '--repo-root',
+        root,
+      ],
+      {
+        cwd: root,
+        stdio: 'inherit',
+      },
+    );
+    if (changelogResult.status !== 0) {
+      console.warn('Warning: Could not draft CHANGELOG.md automatically (git history may be unavailable).');
+    }
+  }
 
   if (!noCargoCheck) {
     console.log('Synchronizing Cargo.lock via `cargo check --workspace --tests`...');

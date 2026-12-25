@@ -125,6 +125,15 @@ export const SETTINGS_SEARCH_REGISTRY: readonly SettingsSearchItem[] = [
     keywords: ['update', 'upgrade', 'check', '自动更新', '版本检查', '更新', 'gengxin'],
   },
   {
+    id: 'general-auto-download-updates',
+    tab: 'general',
+    targetId: 'settings-auto-download-updates',
+    tabKey: 'settings.general',
+    titleKey: 'settings.auto_download_updates',
+    hintKey: 'settings.auto_download_updates_hint',
+    keywords: ['update', 'download', 'auto', '自动下载', '后台下载', '更新', 'xiazai'],
+  },
+  {
     id: 'general-log-level',
     tab: 'general',
     targetId: 'settings-log-level',

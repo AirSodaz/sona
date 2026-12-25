@@ -55,6 +55,7 @@ export function SettingsGeneralTab({
   const autoStart = config.autoStart ?? false;
   const silentStart = config.silentStart ?? false;
   const autoCheckUpdates = config.autoCheckUpdates ?? true;
+  const autoDownloadUpdates = config.autoDownloadUpdates ?? true;
   const logLevel = normalizeLogLevel(config.logLevel);
 
   return (
@@ -209,6 +210,27 @@ export function SettingsGeneralTab({
           <Switch
             checked={autoCheckUpdates}
             onChange={(enabled) => updateConfig({ autoCheckUpdates: enabled })}
+          />
+        </SettingsItem>
+
+        <SettingsItem
+          id="settings-auto-download-updates"
+          title={t('settings.auto_download_updates')}
+          hint={
+            !autoCheckUpdates
+              ? t('settings.auto_download_updates_disabled_hint', {
+                  defaultValue: 'Requires "Automatically check for updates" to be enabled.',
+                })
+              : t('settings.auto_download_updates_hint', {
+                  defaultValue:
+                    'Automatically download updates in the background so you can restart to update or install when you exit.',
+                })
+          }
+        >
+          <Switch
+            checked={autoCheckUpdates && autoDownloadUpdates}
+            disabled={!autoCheckUpdates}
+            onChange={(enabled) => updateConfig({ autoDownloadUpdates: enabled })}
           />
         </SettingsItem>
       </SettingsSection>

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import {
   computeNextVersion,
   parseSemver,
   replaceInFile,
+  runCli,
 } from './bump-version.js';
 
 test('parseSemver parses valid semantic versions and rejects invalid ones', () => {
@@ -136,6 +138,89 @@ test('replaceInFile throws when target pattern does not exist in file', () => {
       () => replaceInFile(dummyFile, /missing-pattern/u, 'replacement'),
       /Pattern \/missing-pattern\/u not found in/u,
     );
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('runCli drafts CHANGELOG.md for a custom repoRoot without local scripts directory', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-bump-cli-'));
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
+  );
+  const git = (args) => {
+    const res = spawnSync('git', args, {
+      cwd: tempDir,
+      encoding: 'utf8',
+      env: {
+        ...cleanEnv,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+        GIT_AUTHOR_NAME: 'Test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'Test',
+        GIT_COMMITTER_EMAIL: 'test@example.com',
+      },
+    });
+    assert.equal(res.status, 0, res.stderr);
+  };
+
+  try {
+    fs.writeFileSync(
+      path.join(tempDir, 'package.json'),
+      JSON.stringify({ name: 'sona', version: '0.8.1' }, null, 2),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tempDir, 'Cargo.toml'),
+      '[workspace.package]\nversion = "0.8.1"\n',
+      'utf8',
+    );
+    const desktopFrontendDir = path.join(tempDir, 'platforms', 'desktop', 'frontend');
+    fs.mkdirSync(desktopFrontendDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(desktopFrontendDir, 'package.json'),
+      JSON.stringify({ name: 'sona-desktop-frontend', version: '0.8.1' }, null, 2),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tempDir, 'platforms', 'desktop', 'tauri.conf.json'),
+      JSON.stringify({ productName: 'Sona', version: '0.8.1' }, null, 2),
+      'utf8',
+    );
+    const androidAppDir = path.join(tempDir, 'platforms', 'android', 'client', 'app');
+    fs.mkdirSync(androidAppDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(androidAppDir, 'build.gradle.kts'),
+      'val sonaFallbackSemver = "0.8.1"\n',
+      'utf8',
+    );
+    const sampleConsumerDir = path.join(tempDir, 'platforms', 'android', 'sample-consumer');
+    fs.mkdirSync(sampleConsumerDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sampleConsumerDir, 'gradle.properties'),
+      'SONA_VERSION=0.8.1\n',
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(tempDir, 'CHANGELOG.md'),
+      '# Changelog\n\n## [Unreleased]\n',
+      'utf8',
+    );
+
+    git(['init']);
+    git(['add', '.']);
+    git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'chore: release 0.8.1']);
+    git(['tag', 'v0.8.1']);
+    fs.writeFileSync(path.join(tempDir, 'feature.txt'), 'hello\n', 'utf8');
+    git(['add', 'feature.txt']);
+    git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'feat(desktop): add custom root changelog']);
+
+    runCli(['patch', '--no-cargo-check', '--no-verify'], { repoRoot: tempDir });
+
+    const changelog = fs.readFileSync(path.join(tempDir, 'CHANGELOG.md'), 'utf8');
+    assert.match(changelog, /^## \[0\.8\.2\]$/mu);
+    assert.match(changelog, /- \*\*desktop:\*\* add custom root changelog/u);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

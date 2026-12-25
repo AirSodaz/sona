@@ -14,6 +14,10 @@ vi.mock('react-i18next', () => ({
         'settings.silent_start': 'Silent launch',
         'settings.silent_start_hint': 'Start minimized to tray on startup',
         'settings.auto_check_updates': 'Automatically check for updates',
+        'settings.auto_download_updates': 'Automatically download updates',
+        'settings.auto_download_updates_hint': 'Automatically download updates hint',
+        'settings.auto_download_updates_disabled_hint':
+          'Requires "Automatically check for updates" to be enabled.',
         'settings.general': 'General',
         'settings.general_description': 'General settings',
         'settings.general_title': 'General',
@@ -165,5 +169,55 @@ describe('SettingsGeneralTab AutoStart & SilentStart', () => {
 
     const state = useConfigStore.getState().config;
     expect(state.silentStart).toBe(true);
+  });
+
+  it('disables autoDownloadUpdates switch when autoCheckUpdates is off while preserving its value', () => {
+    useConfigStore.setState({
+      config: {
+        ...DEFAULT_CONFIG,
+        autoCheckUpdates: true,
+        autoDownloadUpdates: true,
+      },
+    });
+
+    render(<SettingsGeneralTab />);
+
+    const autoCheckItem = screen
+      .getByText('Automatically check for updates')
+      .closest('.settings-item-container');
+    const autoCheckSwitch = autoCheckItem?.querySelector('[role="switch"]');
+    expect(autoCheckSwitch).toBeTruthy();
+
+    fireEvent.click(autoCheckSwitch!);
+
+    expect(useConfigStore.getState().config.autoCheckUpdates).toBe(false);
+    expect(useConfigStore.getState().config.autoDownloadUpdates).toBe(true);
+
+    const autoDownloadContainer = document.querySelector(
+      '#settings-auto-download-updates .switch-container'
+    );
+    expect(autoDownloadContainer?.classList.contains('disabled')).toBe(true);
+  });
+
+  it('toggles autoDownloadUpdates when autoCheckUpdates is enabled', () => {
+    useConfigStore.setState({
+      config: {
+        ...DEFAULT_CONFIG,
+        autoCheckUpdates: true,
+        autoDownloadUpdates: true,
+      },
+    });
+
+    render(<SettingsGeneralTab />);
+
+    const autoDownloadItem = screen
+      .getByText('Automatically download updates')
+      .closest('.settings-item-container');
+    const autoDownloadSwitch = autoDownloadItem?.querySelector('[role="switch"]');
+    expect(autoDownloadSwitch).toBeTruthy();
+
+    fireEvent.click(autoDownloadSwitch!);
+
+    expect(useConfigStore.getState().config.autoDownloadUpdates).toBe(false);
   });
 });

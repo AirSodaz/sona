@@ -49,6 +49,7 @@ pub struct FailoverPolicy {
     pub health_ttl: Duration,
     pub monitor_tick: Duration,
     pub stream_recovery_backoff_with_fallback: Duration,
+    pub max_bytes: Option<u64>,
 }
 
 impl Default for FailoverPolicy {
@@ -72,6 +73,7 @@ impl Default for FailoverPolicy {
             health_ttl: Duration::from_secs(10 * 60),
             monitor_tick: Duration::from_secs(1),
             stream_recovery_backoff_with_fallback: Duration::from_millis(500),
+            max_bytes: None,
         }
     }
 }
@@ -974,6 +976,7 @@ enum StreamOutcome {
     Completed,
     Cancelled,
     SwitchCandidate(DownloadError),
+    RejectCandidate(DownloadError),
     RetrySameCandidate {
         error: DownloadError,
         made_progress: bool,
@@ -1010,7 +1013,22 @@ async fn stream_response_to_file(
         }
     });
 
+    if let Some(max_bytes) = policy.max_bytes
+        && total_size > max_bytes
+    {
+        return StreamOutcome::RejectCandidate(DownloadError::Validation(format!(
+            "Download exceeds maximum allowed size of {max_bytes} bytes"
+        )));
+    }
+
     if is_partial {
+        if let Some(max_bytes) = policy.max_bytes
+            && existing_size > max_bytes
+        {
+            return StreamOutcome::RejectCandidate(DownloadError::Validation(format!(
+                "Download exceeds maximum allowed size of {max_bytes} bytes"
+            )));
+        }
         if let Err(err) = file.seek(SeekFrom::End(0)).await {
             return StreamOutcome::Fatal(DownloadError::Io(err));
         }
@@ -1068,12 +1086,23 @@ async fn stream_response_to_file(
                 maybe_item = stream.next() => {
                     match maybe_item {
                         Some(Ok(chunk)) => {
+                            let len = chunk.len() as u64;
+                            let next_downloaded = downloaded.saturating_add(len);
+                            if let Some(max_bytes) = policy.max_bytes
+                                && next_downloaded > max_bytes
+                            {
+                                outcome = StreamOutcome::RejectCandidate(DownloadError::Validation(
+                                    format!(
+                                        "Download exceeds maximum allowed size of {max_bytes} bytes"
+                                    ),
+                                ));
+                                break;
+                            }
                             if let Err(err) = writer.write_all(&chunk).await {
                                 outcome = StreamOutcome::Fatal(DownloadError::Io(err));
                                 break;
                             }
-                            let len = chunk.len() as u64;
-                            downloaded = downloaded.saturating_add(len);
+                            downloaded = next_downloaded;
                             monitor.record_bytes(Instant::now(), len, policy.low_speed_window);
                             if !cancel.is_cancelled()
                                 && let Ok(mut cb) = progress_cb.lock()
@@ -1102,11 +1131,22 @@ async fn stream_response_to_file(
                 maybe_item = stream.next() => {
                     match maybe_item {
                         Some(Ok(chunk)) => {
+                            let next_downloaded = downloaded.saturating_add(chunk.len() as u64);
+                            if let Some(max_bytes) = policy.max_bytes
+                                && next_downloaded > max_bytes
+                            {
+                                outcome = StreamOutcome::RejectCandidate(DownloadError::Validation(
+                                    format!(
+                                        "Download exceeds maximum allowed size of {max_bytes} bytes"
+                                    ),
+                                ));
+                                break;
+                            }
                             if let Err(err) = writer.write_all(&chunk).await {
                                 outcome = StreamOutcome::Fatal(DownloadError::Io(err));
                                 break;
                             }
-                            downloaded = downloaded.saturating_add(chunk.len() as u64);
+                            downloaded = next_downloaded;
                             if !cancel.is_cancelled()
                                 && let Ok(mut cb) = progress_cb.lock()
                             {
@@ -1137,14 +1177,19 @@ async fn stream_response_to_file(
         };
     }
 
-    if let Err(err) = writer.flush().await {
-        return StreamOutcome::Fatal(DownloadError::Io(err));
-    }
-    drop(writer);
-    if !matches!(outcome, StreamOutcome::Cancelled)
-        && let Err(err) = file.sync_all().await
-    {
-        return StreamOutcome::Fatal(DownloadError::Io(err));
+    if !matches!(
+        outcome,
+        StreamOutcome::Cancelled | StreamOutcome::RejectCandidate(_)
+    ) {
+        if let Err(err) = writer.flush().await {
+            return StreamOutcome::Fatal(DownloadError::Io(err));
+        }
+        drop(writer);
+        if let Err(err) = file.sync_all().await {
+            return StreamOutcome::Fatal(DownloadError::Io(err));
+        }
+    } else {
+        drop(writer);
     }
 
     outcome
@@ -1201,12 +1246,49 @@ where
     V: FnMut(&Path) -> VFut,
     VFut: Future<Output = Result<(), DownloadError>>,
 {
+    download_file_from_candidates_with_max_bytes_and_cancellation(
+        client,
+        source,
+        prefs,
+        candidates,
+        temp_path,
+        cancel,
+        None,
+        on_bytes,
+        on_verifying,
+        verify,
+    )
+    .await
+}
+
+/// Variant of [`download_file_from_candidates_with_cancellation`] enforcing an optional byte cap.
+#[allow(clippy::too_many_arguments)]
+pub async fn download_file_from_candidates_with_max_bytes_and_cancellation<V, VFut>(
+    client: &DownloadClient,
+    source: DownloadSource,
+    prefs: &MirrorPreferences,
+    candidates: &[String],
+    temp_path: &Path,
+    cancel: DownloadCancellation,
+    max_bytes: Option<u64>,
+    on_bytes: impl FnMut(u64, u64) + Send + 'static,
+    on_verifying: impl FnMut() + Send,
+    verify: V,
+) -> Result<String, DownloadError>
+where
+    V: FnMut(&Path) -> VFut,
+    VFut: Future<Output = Result<(), DownloadError>>,
+{
     let ephemeral_health;
     let health = if *client.proxy_config() == global_network_proxy_config() {
         global_mirror_health()
     } else {
         ephemeral_health = MirrorHealthCache::new();
         &ephemeral_health
+    };
+    let policy = FailoverPolicy {
+        max_bytes,
+        ..FailoverPolicy::default()
     };
     download_file_from_candidates_with_policy_and_cancellation(
         client,
@@ -1215,7 +1297,7 @@ where
         candidates,
         temp_path,
         cancel,
-        FailoverPolicy::default(),
+        policy,
         health,
         network_proxy_generation(),
         on_bytes,
@@ -1513,6 +1595,18 @@ where
                 }
                 StreamOutcome::Cancelled => return Err(DownloadError::Cancelled),
                 StreamOutcome::Fatal(err) => return Err(err),
+                StreamOutcome::RejectCandidate(err) => {
+                    log::warn!(
+                        "[ModelDownload] Rejecting {} due to validation failure: {}",
+                        redacted_endpoint(&winner_url),
+                        sanitize_log_text(&err.to_string())
+                    );
+                    drop(locked_file.take());
+                    remove_download_file(temp_path).await;
+                    resume_source = None;
+                    last_error = Some(err);
+                    break;
+                }
                 StreamOutcome::SwitchCandidate(err) => {
                     soft_aborted = true;
                     last_error = Some(err);
@@ -1733,6 +1827,10 @@ pub async fn download_bytes_from_candidates_with_policy<V>(
 where
     V: FnMut(&[u8]) -> Result<(), DownloadError>,
 {
+    let max_bytes = policy.max_bytes.map_or(max_bytes, |limit| {
+        max_bytes.min(usize::try_from(limit).unwrap_or(usize::MAX))
+    });
+
     if candidates.is_empty() {
         return Err(DownloadError::Validation(
             "No download candidates available".to_string(),
@@ -2239,7 +2337,55 @@ where
                 .max(Duration::from_millis(1))
         });
 
-        match tokio::time::timeout(body_timeout, winner.response.text()).await {
+        let body_result =
+            match policy.max_bytes {
+                Some(limit) => tokio::time::timeout(body_timeout, async {
+                    if let Some(len) = winner.response.content_length()
+                        && len > limit
+                    {
+                        return Err(DownloadError::Validation(format!(
+                            "Response from {} exceeds maximum size ({len} bytes)",
+                            redacted_endpoint(&winner_url)
+                        )));
+                    }
+                    let max_len = usize::try_from(limit).unwrap_or(usize::MAX);
+                    let mut buf = Vec::new();
+                    let mut stream = winner.response.bytes_stream();
+                    while let Some(chunk) = stream.next().await {
+                        let chunk = chunk.map_err(|err| {
+                            DownloadError::from_reqwest_with_proxy(err, client.proxy_config())
+                        })?;
+                        if buf
+                            .len()
+                            .checked_add(chunk.len())
+                            .is_none_or(|next| next > max_len)
+                        {
+                            return Err(DownloadError::Validation(format!(
+                                "Response from {} exceeded maximum allowed size of {limit} bytes",
+                                redacted_endpoint(&winner_url)
+                            )));
+                        }
+                        buf.extend_from_slice(&chunk);
+                    }
+                    String::from_utf8(buf).map_err(|err| {
+                        DownloadError::Validation(format!(
+                            "Response from {} is not valid UTF-8: {err}",
+                            redacted_endpoint(&winner_url)
+                        ))
+                    })
+                })
+                .await,
+                None => {
+                    tokio::time::timeout(body_timeout, async {
+                        winner.response.text().await.map_err(|err| {
+                            DownloadError::from_reqwest_with_proxy(err, client.proxy_config())
+                        })
+                    })
+                    .await
+                }
+            };
+
+        match body_result {
             Ok(Ok(body)) => match parse(&winner_url, &body) {
                 Ok(parsed) => {
                     if apply_health {
@@ -2261,10 +2407,7 @@ where
                 }
             },
             Ok(Err(err)) => {
-                last_error = Some(DownloadError::from_reqwest_with_proxy(
-                    err,
-                    client.proxy_config(),
-                ));
+                last_error = Some(err);
             }
             Err(_) => {
                 last_error = Some(sanitize_network_error(
@@ -2325,6 +2468,7 @@ mod tests {
             health_ttl: Duration::from_secs(60),
             monitor_tick: Duration::from_millis(30),
             stream_recovery_backoff_with_fallback: Duration::from_millis(20),
+            max_bytes: None,
         }
     }
 
@@ -3752,5 +3896,135 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(std::fs::read(&temp_path).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn enforces_max_bytes_on_content_length_and_streaming_body() {
+        let oversized_header = spawn_server(Router::new().route(
+            "/file",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_LENGTH, "1024")],
+                    Body::from(vec![b'a'; 1024]),
+                )
+            }),
+        ))
+        .await;
+
+        let oversized_chunked = spawn_server(Router::new().route(
+            "/file",
+            get(|| async {
+                let stream = futures_util::stream::iter(vec![
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'b'; 300])),
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'b'; 300])),
+                ]);
+                Body::from_stream(stream)
+            }),
+        ))
+        .await;
+
+        let temp = tempfile::tempdir().unwrap();
+        let client = DownloadClient::try_new().unwrap();
+        let mut policy = fast_policy();
+        policy.max_bytes = Some(512);
+
+        let header_path = temp.path().join("header.download");
+        let err = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &[format!("{oversized_header}/file")],
+            &header_path,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, DownloadError::Validation(_)), "got {err:?}");
+        assert!(err.to_string().contains("512"));
+
+        let chunked_path = temp.path().join("chunked.download");
+        let err = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &[format!("{oversized_chunked}/file")],
+            &chunked_path,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, DownloadError::Validation(_)), "got {err:?}");
+        assert!(err.to_string().contains("512"));
+        assert!(!chunked_path.exists());
+
+        // An oversized mirror must fail over to a healthy backup candidate instead of aborting.
+        let good_payload = vec![b'g'; 256];
+        let good_clone = good_payload.clone();
+        let good_server = spawn_server(Router::new().route(
+            "/file",
+            get(move || {
+                let payload = good_clone.clone();
+                async move { Body::from(payload) }
+            }),
+        ))
+        .await;
+
+        let failover_header_path = temp.path().join("failover_header.download");
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &[
+                format!("{oversized_header}/file"),
+                format!("{good_server}/file"),
+            ],
+            &failover_header_path,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |_| async { Ok(()) },
+        )
+        .await
+        .expect("should fail over past oversized header mirror");
+        assert_eq!(winner, format!("{good_server}/file"));
+        assert_eq!(std::fs::read(&failover_header_path).unwrap(), good_payload);
+
+        let failover_chunked_path = temp.path().join("failover_chunked.download");
+        let winner = download_file_from_candidates_with_policy(
+            &client,
+            DownloadSource::GitHub,
+            &MirrorPreferences::default(),
+            &[
+                format!("{oversized_chunked}/file"),
+                format!("{good_server}/file"),
+            ],
+            &failover_chunked_path,
+            Arc::new(Notify::new()),
+            policy,
+            &MirrorHealthCache::new(),
+            1,
+            |_, _| {},
+            || {},
+            |_| async { Ok(()) },
+        )
+        .await
+        .expect("should fail over past oversized streaming mirror");
+        assert_eq!(winner, format!("{good_server}/file"));
+        assert_eq!(std::fs::read(&failover_chunked_path).unwrap(), good_payload);
     }
 }

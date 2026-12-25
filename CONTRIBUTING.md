@@ -162,6 +162,7 @@ Before opening a PR:
 - For Rust backend changes, run `cargo test --manifest-path platforms/desktop/Cargo.toml --no-run` and the focused Rust tests that match the change.
 - For dependency or security-sensitive changes, run `pnpm audit --prod` and `cargo audit --file Cargo.lock`.
 - Update repo docs for user-visible workflow or settings changes.
+- Keep user-facing release notes in [CHANGELOG.md](CHANGELOG.md) without manual dates (`pnpm run changelog:draft -- --version <X.Y.Z> --write` / `pnpm run version:bump <patch|minor|major|X.Y.Z>` drafts them; CI extracts them on release and falls back to `git log`).
 - Include screenshots or video for UI changes when they help reviewers.
 
 The main repo doc surfaces to check are the bilingual root README, user guide,

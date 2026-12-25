@@ -68,6 +68,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # Download all artifacts
       - name: Download all artifacts
@@ -103,7 +105,28 @@ jobs:
           fi
           echo "Extracting release notes for version $VERSION"
 
-          cat <<EOF > release_notes.md
+          touch release_changelog.md
+          node scripts/changelog.js extract \
+            --version "$RAW_VERSION" \
+            --fallback-git \
+            --to "${{ github.sha }}" \
+            --max-length 8192 \
+            --output release_changelog.md
+
+          PREV_TAG=$(git tag --merged "${{ github.sha }}" --list "v*" --sort=-v:refname | grep -Fxv "$VERSION" | head -n 1 || true)
+
+          : > release_notes.md
+          if [ -s release_changelog.md ]; then
+            {
+              echo "## What's Changed"
+              echo ""
+              cat release_changelog.md
+              echo ""
+              echo ""
+            } >> release_notes.md
+          fi
+
+          cat <<EOF >> release_notes.md
           ## Download
 
           **Windows**
@@ -118,6 +141,10 @@ jobs:
           **Android**
           [ARM64](https://github.com/AirSodaz/sona/releases/download/$VERSION/Sona_${RAW_VERSION}_arm64-v8a-${ANDROID_APK_SUFFIX}.apk) | [x86_64](https://github.com/AirSodaz/sona/releases/download/$VERSION/Sona_${RAW_VERSION}_x86_64-${ANDROID_APK_SUFFIX}.apk)
           EOF
+
+          if [ -n "$PREV_TAG" ]; then
+            printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "${{ github.repository }}" "$PREV_TAG" "$VERSION" >> release_notes.md
+          fi
 
       - name: Build updater.json from signatures
         env:
@@ -201,7 +228,7 @@ jobs:
           # Build updater.json
           jq -n \
             --arg version "$VER" \
-            --arg notes "See release page for details" \
+            --rawfile raw_notes release_changelog.md \
             --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg dl "$DOWNLOAD_BASE" \
             --arg mac_a64_sig "$MACOS_AARCH64_SIG" \
@@ -220,7 +247,7 @@ jobs:
             --arg linux_amd64_file "$LINUX_AMD64_FILE" \
             '{
               version: $version,
-              notes: $notes,
+              notes: ($raw_notes | gsub("^\\s+|\\s+$"; "")),
               pub_date: $pub_date,
               platforms: {
                 "darwin-aarch64": {
@@ -254,6 +281,11 @@ jobs:
 
       - name: Build Android update manifest
         run: |
+          if [ -s release_changelog.md ]; then
+            NOTES_ARGS=(--notes-file release_changelog.md)
+          else
+            NOTES_ARGS=(--notes "Sona ${{ github.ref_name }}")
+          fi
           node scripts/android-update-manifest.js generate \
             --channel stable \
             --version-name "${{ needs.prepare-android-version.outputs.version_name }}" \
@@ -262,7 +294,7 @@ jobs:
             --download-base "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" \
             --signing "${{ steps.android-artifacts.outputs.signing_kind }}" \
             --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --notes "Sona ${{ github.ref_name }}" \
+            "${NOTES_ARGS[@]}" \
             --output android-update.json
 
       - name: Collect release artifact paths

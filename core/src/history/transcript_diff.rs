@@ -605,22 +605,22 @@ mod tests {
             (vec![before], vec![]),
             (vec![], vec![after]),
         ] {
-            let snapshot_addresses = snapshot.first().map(&payload_addresses);
-            let current_addresses = current.first().map(&payload_addresses);
+            let snapshot_addresses = snapshot.first().map(payload_addresses);
+            let current_addresses = current.first().map(payload_addresses);
             let result = build_transcript_diff(snapshot, current);
             assert_eq!(result.rows.len(), 1);
             assert_eq!(
                 result.rows[0]
                     .snapshot_segment
                     .as_ref()
-                    .map(&payload_addresses),
+                    .map(payload_addresses),
                 snapshot_addresses
             );
             assert_eq!(
                 result.rows[0]
                     .current_segment
                     .as_ref()
-                    .map(&payload_addresses),
+                    .map(payload_addresses),
                 current_addresses
             );
         }

@@ -54,6 +54,10 @@ export interface NotificationEntry {
   timestampLabel?: string | null;
   /** 0–100 progress value for tasks/downloads with a progress bar. */
   progress?: number;
+  /** Optional custom right-hand label for the progress bar (e.g. byte counts or verifying state). */
+  progressLabel?: string;
+  /** When true, renders an indeterminate progress animation instead of a fixed percentage. */
+  progressIndeterminate?: boolean;
   /** Primary row actions (retry, install, resume, etc.). */
   actions: NotificationAction[];
   /** Dismiss / close action rendered as an icon button. */

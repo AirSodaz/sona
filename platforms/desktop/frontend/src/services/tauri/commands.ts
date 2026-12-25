@@ -306,6 +306,9 @@ export const TauriCommand = {
     testProxy: 'test_network_proxy',
     checkAppUpdate: 'check_app_update_with_network',
     downloadAndInstallAppUpdate: 'download_and_install_app_update',
+    cancelAppUpdateDownload: 'cancel_app_update_download',
+    getPendingAppUpdate: 'get_pending_app_update',
+    applyPendingAppUpdate: 'apply_pending_app_update',
   },
   credentials: {
     listStatuses: 'list_credential_statuses',
