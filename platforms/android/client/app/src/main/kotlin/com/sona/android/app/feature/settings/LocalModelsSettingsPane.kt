@@ -98,7 +98,7 @@ import com.sona.android.app.feature.settings.localmodels.groupLocalCatalogModels
 import com.sona.android.app.feature.settings.localmodels.modelLabelStringRes
 import com.sona.android.app.feature.settings.localmodels.resolveDownloadErrorText
 import com.sona.android.app.feature.settings.localmodels.resolveDownloadStageText
-import com.sona.android.app.feature.settings.localmodels.resolveLocalizedModelDescription
+import com.sona.android.app.feature.settings.localmodels.resolveLocalizedFamilyDescription
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
@@ -645,6 +645,7 @@ internal fun LocalModelsSettingsPane(
                                     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                                         AvailableModelRow(
                                             model = model,
+                                            installedSiblingCount = group.installedSiblingCount,
                                             activeDownload = state.downloadManager.activeTask
                                                 ?.takeIf { it.modelId == model.id },
                                             isQueued = state.downloadManager.isQueued(model.id),
@@ -1233,7 +1234,7 @@ private fun AvailableModelFamilyCard(
     onOpenQueue: () -> Unit,
 ) {
     val lead = group.leadModel
-    val description = resolveLocalizedModelDescription(lead)
+    val description = resolveLocalizedFamilyDescription(group)
     val visibleVariants = group.visibleModels(isExpanded)
 
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
@@ -1297,7 +1298,7 @@ private fun AvailableModelFamilyCard(
                     ) {
                         ModelCapabilityTags(supportedModes = group.supportedModes)
                         LanguageIsoBadges(languages = group.languages, maxVisible = 3)
-                        group.labels.firstOrNull()?.let { label ->
+                        group.labels.forEach { label ->
                             CompactMetaTag(
                                 text = stringResource(modelLabelStringRes(label)),
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -1456,6 +1457,7 @@ private fun AvailableModelVariantRow(
 @Composable
 private fun AvailableModelRow(
     model: LocalAsrCatalogModel,
+    installedSiblingCount: Int = 0,
     activeDownload: ActiveModelDownload?,
     isQueued: Boolean,
     pausedDownload: InterruptedLocalAsrDownload?,
@@ -1507,6 +1509,17 @@ private fun AvailableModelRow(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
+                if (installedSiblingCount > 0) {
+                    CompactMetaTag(
+                        text = pluralStringResource(
+                            R.plurals.local_model_family_installed_count,
+                            installedSiblingCount,
+                            installedSiblingCount,
+                        ),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
             }
 
             FlowRow(
@@ -1515,7 +1528,7 @@ private fun AvailableModelRow(
             ) {
                 ModelCapabilityTags(supportedModes = model.supportedModes)
                 LanguageIsoBadges(languages = model.languages, maxVisible = 3)
-                model.labels.firstOrNull()?.let { label ->
+                model.labels.forEach { label ->
                     CompactMetaTag(
                         text = stringResource(modelLabelStringRes(label)),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,

@@ -18,6 +18,12 @@ pub enum ModelType {
         tokens: PathBuf,
         hotwords: Option<String>,
     },
+    OnlineParakeetUnified {
+        encoder: PathBuf,
+        decoder: PathBuf,
+        joiner: PathBuf,
+        tokens: PathBuf,
+    },
     OnlineParaformer {
         encoder: PathBuf,
         decoder: PathBuf,
@@ -97,6 +103,7 @@ impl ModelType {
     pub fn model_type_name(&self) -> &'static str {
         match self {
             ModelType::OnlineTransducer { .. } => "zipformer",
+            ModelType::OnlineParakeetUnified { .. } => "parakeet-unified",
             ModelType::OnlineParaformer { .. } => "paraformer",
             ModelType::OfflineSenseVoice { .. } => "sensevoice",
             ModelType::OfflineWhisper { .. } => "whisper",
@@ -175,7 +182,7 @@ pub fn build_model_config(
     };
 
     match model_type {
-        "zipformer" | "x-asr" | "parakeet-unified" => {
+        "zipformer" | "x-asr" => {
             let encoder = get_path(&fc.encoder)?;
             let decoder = get_path(&fc.decoder)?;
             let joiner = get_path(&fc.joiner)?;
@@ -186,6 +193,18 @@ pub fn build_model_config(
                 joiner,
                 tokens,
                 hotwords,
+            })
+        }
+        "parakeet-unified" => {
+            let encoder = get_path(&fc.encoder)?;
+            let decoder = get_path(&fc.decoder)?;
+            let joiner = get_path(&fc.joiner)?;
+            let tokens = get_path(&fc.tokens)?;
+            Ok(ModelType::OnlineParakeetUnified {
+                encoder,
+                decoder,
+                joiner,
+                tokens,
             })
         }
         "paraformer" => {
@@ -594,6 +613,31 @@ impl Recognizer {
                     AsrPortError::new(AsrPortErrorKind::Model, "Failed to create OnlineRecognizer")
                 })?;
                 debug!("Successfully created OnlineRecognizer (OnlineTransducer)");
+                RecognizerInner::Online(SafeOnlineRecognizer(recognizer))
+            }
+            ModelType::OnlineParakeetUnified {
+                encoder,
+                decoder,
+                joiner,
+                tokens,
+            } => {
+                info!("[Recognizer::new] branch=OnlineParakeetUnified");
+                let mut config = get_base_online_config(num_threads, &tokens, provider.clone());
+                config.model_config.model_type = None;
+                config.model_config.transducer.encoder =
+                    Some(encoder.to_string_lossy().to_string());
+                config.model_config.transducer.decoder =
+                    Some(decoder.to_string_lossy().to_string());
+                config.model_config.transducer.joiner = Some(joiner.to_string_lossy().to_string());
+                // sherpa-onnx's OnlineRecognizerTransducerNeMoParakeetUnifiedImpl only supports
+                // greedy_search; never switch to modified_beam_search even when hotwords are set.
+                config.decoding_method = Some("greedy_search".to_string());
+
+                debug!("Calling OnlineRecognizer::create from sherpa_onnx (OnlineParakeetUnified)");
+                let recognizer = OnlineRecognizer::create(&config).ok_or_else(|| {
+                    AsrPortError::new(AsrPortErrorKind::Model, "Failed to create OnlineRecognizer")
+                })?;
+                debug!("Successfully created OnlineRecognizer (OnlineParakeetUnified)");
                 RecognizerInner::Online(SafeOnlineRecognizer(recognizer))
             }
             ModelType::OnlineParaformer {

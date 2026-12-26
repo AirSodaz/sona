@@ -1112,6 +1112,7 @@
     <string name="local_model_desc_rumble_2_flash">Developed by Reson8. Lightweight 0.5B multilingual ASR model supporting 45 languages with strong robustness for noisy audio and phone calls.</string>
     <string name="local_model_desc_parakeet_unified">Developed by NVIDIA. True low-latency streaming English FastConformer-Transducer model with selectable 240ms and 1120ms chunk latencies.</string>
     <string name="local_model_desc_haas_ja">Developed by Third Intelligence. High-accuracy 0.6B Japanese FastConformer-TDT model featuring a Kimi Delta Attention prediction network.</string>
+    <string name="local_model_desc_whisper">Developed by OpenAI. Versatile Whisper model family covering fast 99-language Turbo and AISHELL Chinese fine-tuned variants.</string>
     <string name="local_model_desc_whisper_turbo">Developed by OpenAI. A streamlined version of Whisper designed for fast and accurate local transcription across 99 languages.</string>
     <string name="local_model_desc_whisper_medium_aishell">Based on OpenAI Whisper medium, fine-tuned on the AISHELL dataset for improved Chinese speech recognition.</string>
     <string name="local_model_family_collapse">Show fewer</string>

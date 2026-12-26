@@ -1088,6 +1088,7 @@
     <string name="local_model_desc_rumble_2_flash">由 Reson8 开发。0.5B 轻量级多语言语音识别模型，支持 45 种语言，对嘈杂环境和电话录音具备出色抗噪能力。</string>
     <string name="local_model_desc_parakeet_unified">由 NVIDIA 开发。英语原生低延迟流式语音识别模型，提供 240ms 极速与 1120ms 高精度双档位。</string>
     <string name="local_model_desc_haas_ja">由 Third Intelligence 开发。高精度 0.6B 日语 FastConformer-TDT 模型，采用 Kimi Delta Attention 预测网络。</string>
+    <string name="local_model_desc_whisper">由 OpenAI 开发。Whisper 语音识别模型家族，包含覆盖 99 种语言的精简高速 Turbo 版与针对中文微调的 AISHELL 版。</string>
     <string name="local_model_desc_whisper_turbo">由 OpenAI 开发。Whisper 的精简高速版本，支持 99 种语言的本地快速准确转写。</string>
     <string name="local_model_desc_whisper_medium_aishell">基于 OpenAI Whisper medium 并在 AISHELL 数据集上微调，显著提升中文识别准确率。</string>
     <string name="local_model_family_collapse">收起</string>

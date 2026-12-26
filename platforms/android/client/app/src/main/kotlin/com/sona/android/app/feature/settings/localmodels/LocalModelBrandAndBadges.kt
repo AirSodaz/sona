@@ -282,6 +282,12 @@ internal fun descriptionStringResForKey(descriptionKey: String): Int? = when (de
     else -> null
 }
 
+@StringRes
+internal fun familyDescriptionStringResForKey(groupKey: String): Int? = when (groupKey.trim()) {
+    "whisper" -> R.string.local_model_desc_whisper
+    else -> null
+}
+
 @Composable
 internal fun resolveLocalizedModelDescription(model: LocalAsrCatalogModel?): String? {
     if (model == null) return null
@@ -291,6 +297,14 @@ internal fun resolveLocalizedModelDescription(model: LocalAsrCatalogModel?): Str
     } else {
         model.fallbackDescription?.takeIf { it.isNotBlank() }
     }
+}
+
+@Composable
+internal fun resolveLocalizedFamilyDescription(group: LocalModelFamilyGroup): String? {
+    if (group.isMultiVariant) {
+        familyDescriptionStringResForKey(group.key)?.let { return stringResource(it) }
+    }
+    return resolveLocalizedModelDescription(group.leadModel)
 }
 
 @Composable

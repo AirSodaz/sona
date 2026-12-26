@@ -312,4 +312,44 @@ describe('ModelCard interrupted download', () => {
     fireEvent.click(cancelBtn);
     expect(onCancelDownload).toHaveBeenCalledWith(mockModel.id);
   });
+
+  it('aggregates unique language badges across all variants in a multi-version family card', () => {
+    const moonshineZh: ModelInfo = {
+      ...mockModel,
+      id: 'sherpa-onnx-moonshine-base-zh-quantized-2026-02-27',
+      name: 'Moonshine',
+      type: 'moonshine',
+      groupId: 'moonshine-v2',
+      versionLabel: 'Base ZH Quantized',
+      languages: ['en', 'zh'],
+    };
+    const moonshineJa: ModelInfo = {
+      ...moonshineZh,
+      id: 'sherpa-onnx-moonshine-base-ja-quantized-2026-02-27',
+      versionLabel: 'Base JA Quantized',
+      languages: ['ja'],
+    };
+    const moonshineKo: ModelInfo = {
+      ...moonshineZh,
+      id: 'sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27',
+      versionLabel: 'Tiny KO Quantized',
+      languages: ['ko'],
+    };
+
+    render(
+      <ModelCard
+        models={[moonshineZh, moonshineJa, moonshineKo]}
+        installedModels={new Set()}
+        downloads={{}}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('EN')).toBeTruthy();
+    expect(screen.getByText('ZH')).toBeTruthy();
+    expect(screen.getByText('JA')).toBeTruthy();
+    expect(screen.getByText('KO')).toBeTruthy();
+  });
 });

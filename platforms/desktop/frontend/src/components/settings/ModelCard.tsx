@@ -347,6 +347,9 @@ export function ModelCard({
   const baseModel = models[0];
   const isMultiVersion = models.length > 1;
   const baseDownload = downloads[baseModel.id];
+  const allLanguages = isMultiVersion
+    ? Array.from(new Set(models.flatMap((model) => model.languages ?? [])))
+    : baseModel.languages;
 
   const isAsr = isAsrProp ?? isAsrModel(baseModel);
   const brand = isAsr ? resolveModelBrand(baseModel) : null;
@@ -407,7 +410,7 @@ export function ModelCard({
               {baseModel.name}
               {!isMultiVersion && baseModel.versionLabel ? ` · ${baseModel.versionLabel}` : ''}
             </span>
-            <LanguageBadges languages={baseModel.languages} />
+            <LanguageBadges languages={allLanguages} />
           </div>
         </div>
         <ModelStatusChip status={headerStatus} />

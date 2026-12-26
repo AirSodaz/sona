@@ -115,12 +115,12 @@ class UniffiLocalAsrModelCatalogAdapterTest {
         val xAsr = models["sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05"]
         assertEquals("zipformer", xAsr?.modelType)
         assertEquals(setOf("streaming"), xAsr?.modes?.toSet())
-        assertEquals("~134 MB", xAsr?.size)
+        assertEquals("~128 MB", xAsr?.size)
 
         val omnilingual = models["sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05"]
         assertEquals("omnilingual", omnilingual?.modelType)
         assertEquals(setOf("streaming", "batch"), omnilingual?.modes?.toSet())
-        assertEquals("~247 MB", omnilingual?.size)
+        assertEquals("~236 MB", omnilingual?.size)
 
         val canary180m = models["sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8"]
         assertEquals("canary", canary180m?.modelType)

@@ -1088,6 +1088,7 @@
     <string name="local_model_desc_rumble_2_flash">Reson8이 개발한 0.5B 경량 다국어 음성 인식 모델로 45개 언어를 지원하며 소음 환경과 통화 음성에 강합니다.</string>
     <string name="local_model_desc_parakeet_unified">NVIDIA가 개발한 영어 네이티브 저지연 스트리밍 음성 인식 모델로 240ms 및 1120ms 청크 지연을 선택할 수 있습니다.</string>
     <string name="local_model_desc_haas_ja">Third Intelligence가 개발한 고정밀 0.6B 일본어 FastConformer-TDT 모델로 Kimi Delta Attention 예측 네트워크를 사용합니다.</string>
+    <string name="local_model_desc_whisper">OpenAI가 개발한 Whisper 음성 인식 모델 패밀리로, 99개 언어를 지원하는 고속 Turbo 버전과 중국어에 파인튜닝된 AISHELL 버전을 제공합니다.</string>
     <string name="local_model_desc_whisper_turbo">OpenAI가 개발한 경량 고속 Whisper 모델로 99개 언어의 빠르고 정확한 로컬 전사를 지원합니다.</string>
     <string name="local_model_desc_whisper_medium_aishell">OpenAI Whisper medium을 AISHELL 데이터셋으로 파인튜닝해 중국어 인식 정확도를 높인 모델입니다.</string>
     <string name="local_model_family_collapse">접기</string>

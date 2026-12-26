@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sona_core::models::preset_models::{
     DEFAULT_MODEL_RULES, DEFAULT_SILERO_VAD_MODEL_ID, LanguageMode, ModelCatalogSectionType,
-    ModelDependencyConfigKey, ModelDependencyRequest, ModelSelectionPaths,
-    build_model_catalog_snapshot_with_installed_ids, find_preset_model, preset_models,
+    ModelDependencyConfigKey, ModelDependencyRequest, ModelLabel, ModelSelectionPaths,
+    TimestampSupportHint, build_model_catalog_snapshot_with_installed_ids, find_preset_model,
+    preset_models,
 };
 
 #[test]
@@ -177,10 +178,15 @@ fn parakeet_tdt_presets_are_verified_batch_bundles() {
         assert_eq!(model.languages.len(), 25);
         assert_eq!(model.group_id.as_deref(), Some("parakeet-tdt"));
         assert_eq!(model.version_label.as_deref(), Some(expected_version));
+        assert_eq!(model.labels, vec![ModelLabel::Accurate]);
 
         let rules = model.resolved_rules();
         assert!(rules.requires_vad);
         assert!(!rules.requires_punctuation);
+        assert_eq!(
+            rules.timestamp_support_hint,
+            Some(TimestampSupportHint::Token)
+        );
         assert_eq!(rules.initial_refresh_rate_ms, Some(200));
         let file_config = model.file_config.as_ref().unwrap();
         assert_eq!(file_config.encoder.as_deref(), Some(expected_encoder));
@@ -202,7 +208,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
     ) in [
         (
             "sherpa-onnx-moonshine-base-zh-quantized-2026-02-27",
-            "Base Zh Quantized",
+            "Base ZH Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["en", "zh"],
@@ -210,7 +216,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-base-en-quantized-2026-02-27",
-            "Base En Quantized",
+            "Base EN Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["en"],
@@ -218,7 +224,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27",
-            "Tiny En Quantized",
+            "Tiny EN Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["en"],
@@ -226,7 +232,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-base-ja-quantized-2026-02-27",
-            "Base Ja Quantized",
+            "Base JA Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["ja"],
@@ -234,7 +240,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27",
-            "Tiny Ja Quantized",
+            "Tiny JA Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["ja"],
@@ -242,7 +248,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27",
-            "Tiny Ko Quantized",
+            "Tiny KO Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["ko"],
@@ -250,7 +256,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-base-es-quantized-2026-02-27",
-            "Base Es Quantized",
+            "Base ES Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["es"],
@@ -258,7 +264,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-base-ar-quantized-2026-02-27",
-            "Base Ar Quantized",
+            "Base AR Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["ar"],
@@ -266,7 +272,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-base-vi-quantized-2026-02-27",
-            "Base Vi Quantized",
+            "Base VI Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["vi"],
@@ -274,7 +280,7 @@ fn moonshine_presets_are_verified_batch_bundles() {
         ),
         (
             "sherpa-onnx-moonshine-base-uk-quantized-2026-02-27",
-            "Base Uk Quantized",
+            "Base UK Quantized",
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["uk"],
@@ -553,28 +559,28 @@ fn x_asr_presets_are_verified_streaming_bundles() {
             "160ms Int8",
             "encoder.int8.onnx",
             "joiner.int8.onnx",
-            "~134 MB",
+            "~128 MB",
         ),
         (
             "sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-2026-06-05",
             "160ms Fp32",
             "encoder.onnx",
             "joiner.onnx",
-            "~584 MB",
+            "~557 MB",
         ),
         (
             "sherpa-onnx-x-asr-1920ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
             "1920ms Int8",
             "encoder.int8.onnx",
             "joiner.int8.onnx",
-            "~134 MB",
+            "~128 MB",
         ),
         (
             "sherpa-onnx-x-asr-1920ms-streaming-zipformer-transducer-zh-en-punct-2026-06-05",
             "1920ms Fp32",
             "encoder.onnx",
             "joiner.onnx",
-            "~584 MB",
+            "~557 MB",
         ),
     ] {
         let model = find_preset_model(id).unwrap();
@@ -697,6 +703,52 @@ fn all_preset_artifacts_have_valid_sha256_and_positive_size() {
                 artifact.filename,
                 model.id
             );
+        }
+    }
+}
+
+#[test]
+fn all_preset_sizes_match_binary_artifact_totals() {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+    for model in preset_models() {
+        let total_bytes: u64 = model
+            .artifacts
+            .iter()
+            .filter_map(|artifact| artifact.size_bytes)
+            .sum();
+        let expected = if total_bytes as f64 >= GIB {
+            format!("~{:.2} GB", total_bytes as f64 / GIB)
+        } else if total_bytes as f64 >= 10.0 * MIB {
+            format!("~{:.0} MB", (total_bytes as f64 / MIB).round())
+        } else {
+            format!("~{:.1} MB", total_bytes as f64 / MIB)
+        };
+        assert_eq!(
+            model.size, expected,
+            "model '{}' ({total_bytes} bytes) size label should match 1024-base formatting",
+            model.id
+        );
+    }
+}
+
+#[test]
+fn grouped_presets_share_consistent_family_labels() {
+    let mut labels_by_group: HashMap<&str, (&str, &[ModelLabel])> = HashMap::new();
+    for model in preset_models() {
+        let Some(group_id) = model.group_id.as_deref() else {
+            continue;
+        };
+        if let Some((first_id, expected_labels)) = labels_by_group.get(group_id) {
+            assert_eq!(
+                model.labels.as_slice(),
+                *expected_labels,
+                "group '{group_id}' has inconsistent labels between '{first_id}' and '{}'",
+                model.id
+            );
+        } else {
+            labels_by_group.insert(group_id, (model.id.as_str(), model.labels.as_slice()));
         }
     }
 }
@@ -1414,6 +1466,10 @@ fn new_sherpa_204_presets_are_verified_bundles() {
     assert_eq!(haas.model_type, "parakeet-tdt");
     assert_eq!(haas.languages, vec!["ja"]);
     assert_eq!(haas.language_mode, LanguageMode::Fixed);
+    assert_eq!(
+        haas.resolved_rules().timestamp_support_hint,
+        Some(TimestampSupportHint::Token)
+    );
     assert!(haas.supports_mode("streaming"));
     assert!(haas.supports_mode("batch"));
 }

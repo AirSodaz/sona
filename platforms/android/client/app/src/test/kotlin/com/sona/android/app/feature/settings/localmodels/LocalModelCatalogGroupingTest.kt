@@ -1,11 +1,14 @@
 package com.sona.android.app.feature.settings.localmodels
 
+import com.sona.android.app.R
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrModel
+import com.sona.android.application.recording.LocalAsrModelLabel
 import com.sona.android.application.recording.LocalSherpaConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +22,7 @@ class LocalModelCatalogGroupingTest {
         languages: List<String> = listOf("en"),
         isRecommended: Boolean = false,
         modes: Set<AsrMode> = setOf(AsrMode.STREAMING, AsrMode.BATCH),
+        labels: Set<LocalAsrModelLabel> = emptySet(),
     ): LocalAsrCatalogModel = LocalAsrCatalogModel(
         id = id,
         displayName = displayName,
@@ -31,12 +35,13 @@ class LocalModelCatalogGroupingTest {
         versionLabel = versionLabel,
         groupId = groupId,
         familyName = familyName,
+        labels = labels,
     )
 
     @Test
     fun `groups available models by groupId and floats recommended family first`() {
-        val m1 = catalogModel("m-a1", "Moonshine Base ZH", groupId = "moonshine-v2", familyName = "Moonshine", versionLabel = "Base Zh Quantized", languages = listOf("en", "zh"))
-        val m2 = catalogModel("m-a2", "Moonshine Base EN", groupId = "moonshine-v2", familyName = "Moonshine", versionLabel = "Base En Quantized", languages = listOf("en"))
+        val m1 = catalogModel("m-a1", "Moonshine Base ZH", groupId = "moonshine-v2", familyName = "Moonshine", versionLabel = "Base ZH Quantized", languages = listOf("en", "zh"))
+        val m2 = catalogModel("m-a2", "Moonshine Base EN", groupId = "moonshine-v2", familyName = "Moonshine", versionLabel = "Base EN Quantized", languages = listOf("en"))
         val rec = catalogModel("sv", "SenseVoice", groupId = "sensevoice", familyName = "SenseVoice", versionLabel = "Int8", languages = listOf("zh", "en"), isRecommended = true)
 
         val groups = groupLocalCatalogModels(listOf(m1, m2, rec))
@@ -68,7 +73,7 @@ class LocalModelCatalogGroupingTest {
     }
 
     @Test
-    fun `counts installed siblings in the same group`() {
+    fun `counts installed siblings even when only one variant remains available`() {
         val available = catalogModel("p-ultra", "Parakeet Ultra", groupId = "parakeet-tdt", familyName = "Parakeet TDT", versionLabel = "0.6B Ultra Int8")
         val installedCatalog = catalogModel("p-v3", "Parakeet V3", groupId = "parakeet-tdt", familyName = "Parakeet TDT", versionLabel = "0.6B V3 Int8")
         val installed = LocalAsrModel(
@@ -84,15 +89,31 @@ class LocalModelCatalogGroupingTest {
             installedModels = listOf(installed),
             catalogById = mapOf("p-ultra" to available, "p-v3" to installedCatalog),
         ).single()
+        assertFalse(group.isMultiVariant)
         assertEquals(1, group.installedSiblingCount)
+    }
+
+    @Test
+    fun `aggregates all distinct labels across family variants`() {
+        val accurate = catalogModel("w-1", "Model A", groupId = "mixed", familyName = "Mixed", labels = setOf(LocalAsrModelLabel.ACCURATE))
+        val lite = catalogModel("w-2", "Model B", groupId = "mixed", familyName = "Mixed", labels = setOf(LocalAsrModelLabel.LITE))
+
+        val group = groupLocalCatalogModels(listOf(accurate, lite)).single()
+        assertEquals(setOf(LocalAsrModelLabel.ACCURATE, LocalAsrModelLabel.LITE), group.labels)
+    }
+
+    @Test
+    fun `resolves dedicated family description for whisper group`() {
+        assertEquals(R.string.local_model_desc_whisper, familyDescriptionStringResForKey("whisper"))
+        assertNull(familyDescriptionStringResForKey("moonshine-v2"))
     }
 
     @Test
     fun `formats clean mobile variant labels without redundant quantization tokens`() {
         val ultra = catalogModel("p-ultra", "Parakeet TDT 0.6B Ultra", groupId = "parakeet-tdt", familyName = "Parakeet TDT", versionLabel = "0.6B Ultra Int8")
-        val moonJa = catalogModel("m-ja", "Moonshine Base JA", groupId = "moonshine-v2", familyName = "Moonshine", versionLabel = "Base Ja Quantized")
+        val moonJa = catalogModel("m-ja", "Moonshine Base JA", groupId = "moonshine-v2", familyName = "Moonshine", versionLabel = "Base JA Quantized")
 
         assertEquals("0.6B Ultra", formatVariantRowLabel(ultra, "Parakeet TDT"))
-        assertEquals("Base Ja", formatVariantRowLabel(moonJa, "Moonshine"))
+        assertEquals("Base JA", formatVariantRowLabel(moonJa, "Moonshine"))
     }
 }

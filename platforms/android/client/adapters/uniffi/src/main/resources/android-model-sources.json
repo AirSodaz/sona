@@ -108,7 +108,7 @@
       "name": "Whisper Large Turbo",
       "modelType": "whisper",
       "quantization": "int8",
-      "size": "~1.04 GB",
+      "size": "~989 MB",
       "languages": [
         "af",
         "am",
@@ -224,7 +224,7 @@
       "name": "Whisper Medium-AISHELL",
       "modelType": "whisper",
       "quantization": "int8",
-      "size": "~946 MB",
+      "size": "~902 MB",
       "languages": [
         "en",
         "zh"
@@ -242,7 +242,7 @@
       "name": "Canary 180M Flash",
       "modelType": "canary",
       "quantization": "int8",
-      "size": "~207 MB",
+      "size": "~198 MB",
       "languages": [
         "de",
         "en",
@@ -279,7 +279,7 @@
       "name": "X-ASR 160ms",
       "modelType": "zipformer",
       "quantization": "int8",
-      "size": "~134 MB",
+      "size": "~128 MB",
       "languages": [
         "en",
         "zh"
@@ -296,7 +296,7 @@
       "name": "X-ASR 1920ms",
       "modelType": "zipformer",
       "quantization": "int8",
-      "size": "~134 MB",
+      "size": "~128 MB",
       "languages": [
         "en",
         "zh"
@@ -331,7 +331,7 @@
       "name": "Parakeet TDT 0.6B V3",
       "modelType": "parakeet-tdt",
       "quantization": "int8",
-      "size": "~670 MB",
+      "size": "~640 MB",
       "languages": [
         "bg",
         "cs",
@@ -447,7 +447,7 @@
         "batch"
       ],
       "isRecommended": false,
-      "description": "Distilled Parakeet TDT model for 25 European languages"
+      "description": "Compressed Parakeet TDT model for 25 European languages"
     },
     {
       "id": "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
@@ -486,7 +486,7 @@
       "name": "Qwen3 ASR 0.6B",
       "modelType": "qwen3-asr",
       "quantization": "int8",
-      "size": "~987 MB",
+      "size": "~941 MB",
       "languages": [
         "ar",
         "cs",
@@ -532,7 +532,7 @@
       "name": "FunASR Nano",
       "modelType": "funasr-nano",
       "quantization": "int8",
-      "size": "~1.01 GB",
+      "size": "~963 MB",
       "languages": [
         "en",
         "ja",
@@ -551,7 +551,7 @@
       "name": "Dolphin Small Multi-Lang",
       "modelType": "dolphin",
       "quantization": "int8",
-      "size": "~250 MB",
+      "size": "~239 MB",
       "languages": [
         "ar",
         "az",
@@ -607,7 +607,7 @@
       "name": "Omnilingual ASR 300M",
       "modelType": "omnilingual",
       "quantization": "int8",
-      "size": "~247 MB",
+      "size": "~236 MB",
       "languages": [
         "ar",
         "bn",
@@ -651,7 +651,7 @@
       "name": "Moonshine Base ZH",
       "modelType": "moonshine",
       "quantization": "int8",
-      "size": "~141 MB",
+      "size": "~135 MB",
       "languages": [
         "en",
         "zh"
@@ -669,7 +669,7 @@
       "name": "Moonshine Base EN",
       "modelType": "moonshine",
       "quantization": "int8",
-      "size": "~141 MB",
+      "size": "~135 MB",
       "languages": [
         "en"
       ],
@@ -686,7 +686,7 @@
       "name": "Moonshine Tiny EN",
       "modelType": "moonshine",
       "quantization": "int8",
-      "size": "~44 MB",
+      "size": "~42 MB",
       "languages": [
         "en"
       ],

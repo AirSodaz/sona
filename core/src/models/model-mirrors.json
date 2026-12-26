@@ -1,8 +1,5 @@
 {
   "modelscope": {
-    "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx": {
-      "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx": "https://www.modelscope.cn/models/lijiu09/speaker-embedding-models/resolve/master/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-    },
     "confucius4-r2t2-f16-gguf": {
       "Confucius4-R2T2-f16.gguf": "https://www.modelscope.cn/models/netease-youdao/Confucius4-R2T2-GGUF/resolve/master/Confucius4-R2T2-f16.gguf",
       "mmproj-Confucius4-R2T2-f16.gguf": "https://www.modelscope.cn/models/netease-youdao/Confucius4-R2T2-GGUF/resolve/master/mmproj-Confucius4-R2T2-f16.gguf"
@@ -128,9 +125,6 @@
       "tokens.txt": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/tokens.txt"
     },
     "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8": {
-      "decoder.int8.onnx": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/decoder.int8.onnx",
-      "encoder.int8.onnx": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/encoder.int8.onnx",
-      "joiner.int8.onnx": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/joiner.int8.onnx",
       "tokens.txt": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/tokens.txt"
     },
     "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12": {
