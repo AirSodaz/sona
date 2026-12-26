@@ -1,12 +1,12 @@
-import { Fragment, type JSX, type ReactNode, useMemo } from 'react';
+import { Fragment, type JSX, memo, type ReactNode, useMemo } from 'react';
 import { openUrl } from '../../services/tauri/platform/opener';
 import { logger } from '../../utils/logger';
+import { Tooltip } from '../ui/Tooltip';
 
 export type TableAlign = 'left' | 'center' | 'right' | null;
 
 export interface ListItemNode {
   text: string;
-  marker?: string;
   children: ListNode[];
 }
 
@@ -20,22 +20,59 @@ export type SummaryMarkdownBlock =
   | { type: 'heading'; level: number; text: string }
   | { type: 'paragraph'; lines: string[] }
   | { type: 'list'; list: ListNode }
-  | { type: 'blockquote'; lines: string[] }
+  | { type: 'blockquote'; blocks: SummaryMarkdownBlock[] }
   | { type: 'code'; code: string; language?: string }
   | { type: 'hr' }
   | { type: 'table'; headers: string[]; alignments: TableAlign[]; rows: string[][] };
 
-const HEADING_REGEX = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
 const HR_REGEX = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
 const ORDERED_LIST_REGEX = /^(\d{1,4})([.)])\s+(.*)$/;
 const BULLET_LIST_REGEX = /^([-*+•])\s+(.*)$/;
-const TABLE_SEPARATOR_CELL_REGEX = /^:?-{3,}:?$/;
+const TABLE_SEPARATOR_CELL_REGEX = /^:?-{1,}:?$/;
+const MAX_QUOTE_DEPTH = 4;
+
+function parseAtxHeading(trimmedStart: string): { level: number; text: string } | null {
+  const match = /^(#{1,6})(?:[ \t]+(.*))?$/.exec(trimmedStart);
+  if (!match) {
+    return null;
+  }
+  const rawRest = (match[2] ?? '').trim();
+  if (!rawRest) {
+    return null;
+  }
+  const text = rawRest.replace(/[ \t]+#+$/, '').trim();
+  if (!text) {
+    return null;
+  }
+  return { level: match[1].length, text };
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function isAllowedLinkUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
+  if (!trimmed || hasControlChar(trimmed)) {
+    return false;
+  }
   const lower = trimmed.toLowerCase();
   if (lower.startsWith('mailto:')) {
-    return trimmed.length > 'mailto:'.length;
+    const recipient = trimmed.slice('mailto:'.length).trim();
+    if (!recipient || /[\s<>]/.test(recipient)) {
+      return false;
+    }
+    try {
+      return new URL(trimmed).protocol === 'mailto:';
+    } catch {
+      return false;
+    }
   }
   try {
     const parsed = new URL(trimmed);
@@ -57,7 +94,20 @@ async function openSafeExternalUrl(url: string): Promise<void> {
 }
 
 function isEscapableMarkdownChar(ch: string): boolean {
-  return '\\`*_ {}[]()#+-.!~|'.includes(ch) && ch !== ' ';
+  return '\\`*_[]{}()#+-.!~|'.includes(ch);
+}
+
+function unescapeMarkdownString(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] === '\\' && i + 1 < raw.length && isEscapableMarkdownChar(raw[i + 1])) {
+      out += raw[i + 1];
+      i += 1;
+      continue;
+    }
+    out += raw[i];
+  }
+  return out;
 }
 
 function isWordChar(ch: string | undefined): boolean {
@@ -80,8 +130,12 @@ function tryParseLink(text: string, startIndex: number): ParsedLink | null {
       continue;
     }
     if (ch === '`') {
-      const codeEnd = text.indexOf('`', cursor + 1);
-      cursor = codeEnd > cursor ? codeEnd + 1 : cursor + 1;
+      let tickLen = 1;
+      while (cursor + tickLen < text.length && text[cursor + tickLen] === '`') {
+        tickLen += 1;
+      }
+      const closeIdx = findClosingBackticks(text, cursor + tickLen, tickLen);
+      cursor = closeIdx >= 0 ? closeIdx + tickLen : cursor + tickLen;
       continue;
     }
     if (ch === '[') {
@@ -91,8 +145,12 @@ function tryParseLink(text: string, startIndex: number): ParsedLink | null {
       if (cursor === startIndex + 1 || text[cursor + 1] !== '(') {
         return null;
       }
-      const urlStart = cursor + 2;
-      let urlCursor = urlStart;
+      let urlCursor = cursor + 2;
+      while (urlCursor < text.length && /[ \t]/.test(text[urlCursor])) {
+        urlCursor += 1;
+      }
+      const urlStart = urlCursor;
+      let urlEnd = -1;
       let depth = 1;
       while (urlCursor < text.length && depth > 0) {
         const uc = text[urlCursor];
@@ -112,23 +170,83 @@ function tryParseLink(text: string, startIndex: number): ParsedLink | null {
         if (uc === ')') {
           depth -= 1;
           if (depth === 0) {
-            const label = text.slice(startIndex + 1, cursor);
-            const url = text.slice(urlStart, urlCursor).trim();
-            return url ? { label, url, nextIndex: urlCursor + 1 } : null;
+            urlEnd = urlCursor;
+            break;
           }
           urlCursor += 1;
           continue;
         }
         if (/\s/.test(uc)) {
-          return null;
+          if (depth !== 1) {
+            return null;
+          }
+          urlEnd = urlCursor;
+          break;
         }
         urlCursor += 1;
       }
-      return null;
+      if (urlEnd <= urlStart) {
+        return null;
+      }
+
+      // Optional link title after whitespace: [label](url "title") or [label](url 'title')
+      let closeParenIdx = urlEnd;
+      if (text[closeParenIdx] !== ')') {
+        while (closeParenIdx < text.length && /[ \t]/.test(text[closeParenIdx])) {
+          closeParenIdx += 1;
+        }
+        const quote = text[closeParenIdx];
+        if (quote === '"' || quote === "'") {
+          closeParenIdx += 1;
+          while (closeParenIdx < text.length && text[closeParenIdx] !== quote) {
+            if (text[closeParenIdx] === '\\' && closeParenIdx + 1 < text.length) {
+              closeParenIdx += 2;
+              continue;
+            }
+            closeParenIdx += 1;
+          }
+          if (closeParenIdx >= text.length) {
+            return null;
+          }
+          closeParenIdx += 1;
+          while (closeParenIdx < text.length && /[ \t]/.test(text[closeParenIdx])) {
+            closeParenIdx += 1;
+          }
+        }
+        if (text[closeParenIdx] !== ')') {
+          return null;
+        }
+      }
+
+      const label = text.slice(startIndex + 1, cursor);
+      const rawUrl = text.slice(urlStart, urlEnd).trim();
+      const unwrapped =
+        rawUrl.startsWith('<') && rawUrl.endsWith('>') ? rawUrl.slice(1, -1) : rawUrl;
+      const url = unescapeMarkdownString(unwrapped).trim();
+      return url ? { label, url, nextIndex: closeParenIdx + 1 } : null;
     }
     cursor += 1;
   }
   return null;
+}
+
+function findClosingBackticks(text: string, startIndex: number, tickLen: number): number {
+  let cursor = startIndex;
+  while (cursor < text.length) {
+    if (text[cursor] === '`') {
+      let runLen = 1;
+      while (cursor + runLen < text.length && text[cursor + runLen] === '`') {
+        runLen += 1;
+      }
+      if (runLen === tickLen) {
+        return cursor;
+      }
+      cursor += runLen;
+      continue;
+    }
+    cursor += 1;
+  }
+  return -1;
 }
 
 function findClosingDelimiter(
@@ -146,11 +264,17 @@ function findClosingDelimiter(
       continue;
     }
     if (ch === '`' && delimiter !== '`') {
-      const codeEnd = text.indexOf('`', cursor + 1);
-      if (codeEnd > cursor) {
-        cursor = codeEnd + 1;
+      let tickLen = 1;
+      while (cursor + tickLen < text.length && text[cursor + tickLen] === '`') {
+        tickLen += 1;
+      }
+      const codeEnd = findClosingBackticks(text, cursor + tickLen, tickLen);
+      if (codeEnd >= 0) {
+        cursor = codeEnd + tickLen;
         continue;
       }
+      cursor += tickLen;
+      continue;
     }
     if (ch === delimChar && (delimChar === '*' || delimChar === '_')) {
       let runLen = 1;
@@ -191,6 +315,7 @@ function renderInlineMarkdown(text: string, keyPrefix: string, depth = 0): React
     return [text];
   }
   const nodes: ReactNode[] = [];
+  const missedDelimiters = new Set<string>();
   let plainBuffer = '';
   let tokenIndex = 0;
   let i = 0;
@@ -212,14 +337,30 @@ function renderInlineMarkdown(text: string, keyPrefix: string, depth = 0): React
     }
 
     if (ch === '`') {
-      const closeIdx = text.indexOf('`', i + 1);
-      if (closeIdx > i + 1) {
+      let tickLen = 1;
+      while (i + tickLen < text.length && text[i + tickLen] === '`') {
+        tickLen += 1;
+      }
+      const closeIdx = findClosingBackticks(text, i + tickLen, tickLen);
+      if (closeIdx >= 0) {
         flushPlain();
+        let codeContent = text.slice(i + tickLen, closeIdx);
+        if (
+          codeContent.length >= 2 &&
+          codeContent.startsWith(' ') &&
+          codeContent.endsWith(' ') &&
+          /[^ ]/.test(codeContent)
+        ) {
+          codeContent = codeContent.slice(1, -1);
+        }
         const key = `${keyPrefix}-code-${tokenIndex++}`;
-        nodes.push(<code key={key}>{text.slice(i + 1, closeIdx)}</code>);
-        i = closeIdx + 1;
+        nodes.push(<code key={key}>{codeContent}</code>);
+        i = closeIdx + tickLen;
         continue;
       }
+      plainBuffer += text.slice(i, i + tickLen);
+      i += tickLen;
+      continue;
     }
 
     if (ch === '*' || ch === '_') {
@@ -230,10 +371,13 @@ function renderInlineMarkdown(text: string, keyPrefix: string, depth = 0): React
       const isUnderscore = ch === '_';
       const canOpen = !isUnderscore || i === 0 || !isWordChar(text[i - 1]);
       if (canOpen && i + runLen < text.length && !/\s/.test(text[i + runLen])) {
-        const tryLengths = runLen >= 3 ? [3, 1, 2] : runLen === 2 ? [2] : [1];
+        const tryLengths = runLen >= 3 ? [3, 2, 1] : runLen === 2 ? [2] : [1];
         let matched = false;
         for (const len of tryLengths) {
           const delim = ch.repeat(len);
+          if (missedDelimiters.has(delim)) {
+            continue;
+          }
           const closeIdx = findClosingDelimiter(text, delim, i + len, isUnderscore);
           if (closeIdx > i + len) {
             flushPlain();
@@ -254,6 +398,7 @@ function renderInlineMarkdown(text: string, keyPrefix: string, depth = 0): React
             matched = true;
             break;
           }
+          missedDelimiters.add(delim);
         }
         if (matched) continue;
       }
@@ -262,7 +407,12 @@ function renderInlineMarkdown(text: string, keyPrefix: string, depth = 0): React
       continue;
     }
 
-    if (text.startsWith('~~', i) && i + 2 < text.length && !/\s/.test(text[i + 2])) {
+    if (
+      text.startsWith('~~', i) &&
+      !missedDelimiters.has('~~') &&
+      i + 2 < text.length &&
+      !/\s/.test(text[i + 2])
+    ) {
       const closeIdx = findClosingDelimiter(text, '~~', i + 2, false);
       if (closeIdx > i + 2) {
         flushPlain();
@@ -273,6 +423,7 @@ function renderInlineMarkdown(text: string, keyPrefix: string, depth = 0): React
         i = closeIdx + 2;
         continue;
       }
+      missedDelimiters.add('~~');
     }
 
     if (ch === '[') {
@@ -281,14 +432,16 @@ function renderInlineMarkdown(text: string, keyPrefix: string, depth = 0): React
         flushPlain();
         const key = `${keyPrefix}-link-${tokenIndex++}`;
         nodes.push(
-          <button
-            key={key}
-            type="button"
-            className="summary-md-link"
-            onClick={() => void openSafeExternalUrl(parsedLink.url)}
-          >
-            {renderInlineMarkdown(parsedLink.label, key, depth + 1)}
-          </button>
+          <Tooltip key={key} content={parsedLink.url} placement="top">
+            <button
+              type="button"
+              className="summary-md-link"
+              data-href={parsedLink.url}
+              onClick={() => void openSafeExternalUrl(parsedLink.url)}
+            >
+              {renderInlineMarkdown(parsedLink.label, key, depth + 1)}
+            </button>
+          </Tooltip>
         );
         i = parsedLink.nextIndex;
         continue;
@@ -313,10 +466,17 @@ function splitTableCells(line: string): string[] | null {
   let inCode = false;
   for (let i = 0; i < trimmed.length; i += 1) {
     const ch = trimmed[i];
-    if (ch === '\\' && !inCode && i + 1 < trimmed.length && trimmed[i + 1] === '|') {
-      current += '|';
-      i += 1;
-      continue;
+    if (ch === '\\' && !inCode && i + 1 < trimmed.length) {
+      if (trimmed[i + 1] === '|') {
+        current += '|';
+        i += 1;
+        continue;
+      }
+      if (trimmed[i + 1] === '`') {
+        current += '\\`';
+        i += 1;
+        continue;
+      }
     }
     if (ch === '`') {
       inCode = !inCode;
@@ -430,7 +590,9 @@ function buildListBlocks(entries: RawListEntry[]): ListNode[] {
       } else {
         const childList: ListNode = {
           ordered: entry.ordered,
-          ...(entry.ordered && entry.start && entry.start !== 1 ? { start: entry.start } : {}),
+          ...(entry.ordered && entry.start !== undefined && entry.start !== 1
+            ? { start: entry.start }
+            : {}),
           items: [{ text: entry.text, children: [] }],
         };
         parentItem.children.push(childList);
@@ -445,7 +607,9 @@ function buildListBlocks(entries: RawListEntry[]): ListNode[] {
     }
     const newList: ListNode = {
       ordered: entry.ordered,
-      ...(entry.ordered && entry.start && entry.start !== 1 ? { start: entry.start } : {}),
+      ...(entry.ordered && entry.start !== undefined && entry.start !== 1
+        ? { start: entry.start }
+        : {}),
       items: [{ text: entry.text, children: [] }],
     };
     const parentFrame = stack[stack.length - 1];
@@ -460,7 +624,31 @@ function buildListBlocks(entries: RawListEntry[]): ListNode[] {
   return rootLists;
 }
 
-export function parseSummaryMarkdownBlocks(markdown: string): SummaryMarkdownBlock[] {
+function isBlockInterruptingLine(rawLine: string): boolean {
+  const fenceMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(rawLine);
+  if (fenceMatch && (fenceMatch[1][0] !== '`' || !fenceMatch[2].includes('`'))) {
+    return true;
+  }
+  const trimmedStart = rawLine.trimStart();
+  if (trimmedStart.startsWith('>')) {
+    return true;
+  }
+  if (HR_REGEX.test(rawLine)) {
+    return true;
+  }
+  if (parseAtxHeading(trimmedStart)) {
+    return true;
+  }
+  if (parseListLine(rawLine)) {
+    return true;
+  }
+  return false;
+}
+
+export function parseSummaryMarkdownBlocks(
+  markdown: string,
+  quoteDepth = 0
+): SummaryMarkdownBlock[] {
   if (!markdown.trim()) {
     return [];
   }
@@ -485,7 +673,13 @@ export function parseSummaryMarkdownBlocks(markdown: string): SummaryMarkdownBlo
 
   const flushQuote = () => {
     if (quoteLines.length > 0) {
-      blocks.push({ type: 'blockquote', lines: quoteLines });
+      const nestedBlocks =
+        quoteDepth < MAX_QUOTE_DEPTH
+          ? parseSummaryMarkdownBlocks(quoteLines.join('\n'), quoteDepth + 1)
+          : [{ type: 'paragraph' as const, lines: quoteLines }];
+      if (nestedBlocks.length > 0) {
+        blocks.push({ type: 'blockquote', blocks: nestedBlocks });
+      }
       quoteLines = [];
     }
   };
@@ -543,7 +737,17 @@ export function parseSummaryMarkdownBlocks(markdown: string): SummaryMarkdownBlo
     if (!rawLine.trim()) {
       flushParagraph();
       flushQuote();
-      flushList();
+      if (listEntries.length > 0) {
+        // Keep loose lists intact when the next non-blank line continues the list.
+        let lookahead = idx + 1;
+        while (lookahead < lines.length && !lines[lookahead].trim()) {
+          lookahead += 1;
+        }
+        const nextLine = lookahead < lines.length ? lines[lookahead] : null;
+        if (!nextLine || !parseListLine(nextLine)) {
+          flushList();
+        }
+      }
       continue;
     }
 
@@ -565,14 +769,14 @@ export function parseSummaryMarkdownBlocks(markdown: string): SummaryMarkdownBlo
       continue;
     }
 
-    const headingMatch = HEADING_REGEX.exec(trimmedStart);
+    const headingMatch = parseAtxHeading(trimmedStart);
     if (headingMatch) {
       flushParagraph();
       flushList();
       blocks.push({
         type: 'heading',
-        level: headingMatch[1].length,
-        text: headingMatch[2].trim(),
+        level: headingMatch.level,
+        text: headingMatch.text,
       });
       continue;
     }
@@ -588,6 +792,10 @@ export function parseSummaryMarkdownBlocks(markdown: string): SummaryMarkdownBlo
           const rows: string[][] = [];
           idx += 2;
           while (idx < lines.length && lines[idx].trim()) {
+            if (isBlockInterruptingLine(lines[idx])) {
+              idx -= 1;
+              break;
+            }
             const rowCells = splitTableCells(lines[idx]);
             if (!rowCells) {
               idx -= 1;
@@ -596,9 +804,6 @@ export function parseSummaryMarkdownBlocks(markdown: string): SummaryMarkdownBlo
             const normalizedRow = headerCells.map((_, colIdx) => rowCells[colIdx] ?? '');
             rows.push(normalizedRow);
             idx += 1;
-          }
-          if (idx < lines.length && !lines[idx].trim()) {
-            // Leave blank line consumed cleanly
           }
           blocks.push({ type: 'table', headers: headerCells, alignments, rows });
           continue;
@@ -610,6 +815,13 @@ export function parseSummaryMarkdownBlocks(markdown: string): SummaryMarkdownBlo
     if (listEntry) {
       flushParagraph();
       listEntries.push(listEntry);
+      continue;
+    }
+
+    // Indented continuation line inside an active list item
+    if (listEntries.length > 0 && /^(?: {2,}|\t)/.test(rawLine)) {
+      const prev = listEntries[listEntries.length - 1];
+      prev.text = `${prev.text}\n${trimmedStart.trimEnd()}`;
       continue;
     }
 
@@ -653,13 +865,16 @@ function renderListNode(list: ListNode, keyPrefix: string): JSX.Element {
     }
     listItems.push(
       <li key={itemKey} className="md-li">
-        <span>{renderInlineMarkdown(item.text, itemKey)}</span>
+        <span>{renderLinesWithBreaks(item.text.split('\n'), itemKey)}</span>
         {childLists}
       </li>
     );
   }
   return (
-    <ListTag key={keyPrefix} start={list.ordered && list.start ? list.start : undefined}>
+    <ListTag
+      key={keyPrefix}
+      start={list.ordered && list.start !== undefined ? list.start : undefined}
+    >
       {listItems}
     </ListTag>
   );
@@ -698,13 +913,15 @@ function renderMarkdownBlock(
     case 'blockquote':
       return (
         <blockquote key={blockKey}>
-          <p className="md-p">{renderLinesWithBreaks(block.lines, blockKey)}</p>
+          {block.blocks.map((nested, nestedIdx) =>
+            renderMarkdownBlock(nested, `${blockKey}-q-${nestedIdx}`, tableRegionLabel)
+          )}
         </blockquote>
       );
 
     case 'code':
       return (
-        <pre key={blockKey}>
+        <pre key={blockKey} tabIndex={0}>
           <code data-language={block.language}>{block.code}</code>
         </pre>
       );
@@ -775,7 +992,7 @@ export interface SummaryMarkdownContentProps {
  * Supports headings, paragraphs, bold/italic/strikethrough, nested ordered/unordered lists,
  * blockquotes, inline & fenced code, horizontal rules, safe links, and simple GFM tables.
  */
-export function SummaryMarkdownContent({
+export const SummaryMarkdownContent = memo(function SummaryMarkdownContent({
   markdown,
   tableRegionLabel = 'Summary table',
 }: SummaryMarkdownContentProps): JSX.Element {
@@ -786,4 +1003,4 @@ export function SummaryMarkdownContent({
   }
 
   return <div className="markdown-content summary-markdown-content">{renderedBlocks}</div>;
-}
+});

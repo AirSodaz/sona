@@ -215,7 +215,7 @@ export class RecordingStream {
   buildInitialSegments(segments: TranscriptSegment[]): TranscriptSegment[] {
     return segments.map((segment) => {
       const source = this.sources.get(segment.id);
-      const base = source ?? this.clean(segment);
+      const base = source?.isFinal ? source : this.clean(segment);
       if (
         base.text === segment.text &&
         segment.translation === undefined &&

@@ -328,7 +328,9 @@ internal fun DetailProjectPickerSheet(
 internal fun DetailSnapshotsSheet(
     snapshots: List<TranscriptSnapshot>,
     canCreateSnapshot: Boolean = false,
+    canManageSnapshots: Boolean = true,
     busy: Boolean = false,
+    failed: Boolean = false,
     onSelectSnapshot: (String) -> Unit,
     onCreateSnapshot: (String?) -> Unit = {},
     onTogglePin: (TranscriptSnapshot) -> Unit = {},
@@ -357,6 +359,14 @@ internal fun DetailSnapshotsSheet(
                 ),
             verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
+            if (failed) {
+                Text(
+                    text = stringResource(R.string.history_operation_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
             if (canCreateSnapshot) {
                 FilledTonalButton(
                     onClick = {
@@ -456,46 +466,48 @@ internal fun DetailSnapshotsSheet(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (!isInitial) {
+                            if (canManageSnapshots) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!isInitial) {
+                                        IconButton(
+                                            onClick = { onTogglePin(snapshot) },
+                                            enabled = !busy,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (snapshot.pinned) Lucide.PinOff else Lucide.Pin,
+                                                contentDescription = stringResource(
+                                                    if (snapshot.pinned) R.string.history_snapshot_unpin
+                                                    else R.string.history_snapshot_pin,
+                                                ),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
                                     IconButton(
-                                        onClick = { onTogglePin(snapshot) },
+                                        onClick = {
+                                            renameInput = snapshot.label.orEmpty()
+                                            renameTarget = snapshot
+                                        },
                                         enabled = !busy,
                                     ) {
                                         Icon(
-                                            imageVector = if (snapshot.pinned) Lucide.PinOff else Lucide.Pin,
-                                            contentDescription = stringResource(
-                                                if (snapshot.pinned) R.string.history_snapshot_unpin
-                                                else R.string.history_snapshot_pin,
-                                            ),
+                                            imageVector = Lucide.Pencil,
+                                            contentDescription = stringResource(R.string.history_snapshot_rename),
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        renameInput = snapshot.label.orEmpty()
-                                        renameTarget = snapshot
-                                    },
-                                    enabled = !busy,
-                                ) {
-                                    Icon(
-                                        imageVector = Lucide.Pencil,
-                                        contentDescription = stringResource(R.string.history_snapshot_rename),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                if (!isInitial) {
-                                    IconButton(
-                                        onClick = { deleteTarget = snapshot },
-                                        enabled = !busy,
-                                    ) {
-                                        Icon(
-                                            imageVector = Lucide.Trash2,
-                                            contentDescription = stringResource(R.string.history_snapshot_delete),
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                                    if (!isInitial) {
+                                        IconButton(
+                                            onClick = { deleteTarget = snapshot },
+                                            enabled = !busy,
+                                        ) {
+                                            Icon(
+                                                imageVector = Lucide.Trash2,
+                                                contentDescription = stringResource(R.string.history_snapshot_delete),
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -522,6 +534,7 @@ internal fun DetailSnapshotsSheet(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !busy,
                     onClick = {
                         createDialogOpen = false
                         onCreateSnapshot(createLabelInput.trim().takeIf(String::isNotEmpty))
@@ -554,6 +567,7 @@ internal fun DetailSnapshotsSheet(
             },
             confirmButton = {
                 TextButton(
+                    enabled = !busy,
                     onClick = {
                         val id = target.id
                         val nextLabel = renameInput.trim().takeIf(String::isNotEmpty)
@@ -579,6 +593,7 @@ internal fun DetailSnapshotsSheet(
             text = { Text(stringResource(R.string.history_snapshot_delete_confirm)) },
             confirmButton = {
                 TextButton(
+                    enabled = !busy,
                     onClick = {
                         val id = target.id
                         deleteTarget = null
@@ -621,12 +636,14 @@ internal fun DetailSnapshotPreviewSheet(
         compare -> stringResource(R.string.history_restore_rows, selected.size)
         else -> stringResource(R.string.history_restore_all)
     }
-    val canSubmit = canRestore && !busy && (!compare || selected.isNotEmpty()) && (!replacing || preview.changes.isNotEmpty())
+    val canSubmit = canRestore && !busy && (!compare || selected.isNotEmpty()) && preview.changes.isNotEmpty()
+    val snapshotDisplayName = snapshot?.label?.trim()?.takeIf(String::isNotEmpty)
+        ?: snapshot?.reason?.let { stringResource(it.labelRes()) }
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         dismissible = !busy,
-        title = if (snapshot == null) stringResource(R.string.history_apply_dictionary)
-            else stringResource(R.string.history_snapshot_title, stringResource(snapshot.reason.labelRes())),
+        title = if (snapshotDisplayName == null) stringResource(R.string.history_apply_dictionary)
+            else stringResource(R.string.history_snapshot_title, snapshotDisplayName),
         footer = {
             if (failed) Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
             Button(
@@ -692,7 +709,14 @@ internal fun DetailSnapshotPreviewSheet(
         AlertDialog(
             onDismissRequest = { confirming = false },
             title = { Text(restoreLabel) },
-            text = { Text(stringResource(R.string.history_snapshot_confirm)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (replacing) R.string.history_replace_confirm
+                        else R.string.history_snapshot_confirm,
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton(enabled = canSubmit, onClick = {
                     confirming = false

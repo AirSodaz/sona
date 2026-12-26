@@ -154,7 +154,9 @@ export function TranscriptVersionPanel({
             size="md"
             leftIcon={<RotateCcw size={16} />}
             onClick={() => void handleRestoreAll().then((success) => success && onClose())}
-            disabled={isBusy || isDocumentLocked || !selectedRecord}
+            disabled={
+              isBusy || isDocumentLocked || isDiffLoading || !selectedRecord || changedCount === 0
+            }
           >
             {t('versions.restore_all')}
           </Button>

@@ -419,12 +419,19 @@ class RunAudioImport(
                     job.id
                 }
                 is AudioImportTarget.ExistingRecording -> {
-                    val snapshotLabel = when (val engine = job.engine) {
+                    val rawLabel = when (val engine = job.engine) {
                         is AudioImportEngine.Local -> engine.modelId.takeIf(String::isNotBlank)
                         is AudioImportEngine.Online -> listOfNotNull(
                             engine.providerId.takeIf(String::isNotBlank),
                             engine.modelId?.takeIf(String::isNotBlank),
                         ).joinToString(" · ").takeIf(String::isNotBlank)
+                    }
+                    val snapshotLabel = rawLabel?.trim()?.let { trimmed ->
+                        if (trimmed.length <= 120) trimmed
+                        else {
+                            val end = if (trimmed[119].isHighSurrogate()) 119 else 120
+                            trimmed.substring(0, end).trimEnd().takeIf(String::isNotEmpty)
+                        }
                     }
                     val result = history.commitTranscriptChange(
                         target.historyId,

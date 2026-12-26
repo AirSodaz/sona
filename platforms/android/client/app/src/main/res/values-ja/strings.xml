@@ -951,6 +951,7 @@
     <string name="history_restore_rows">選択した項目を復元（%1$d）</string>
     <string name="history_restore_all">スナップショット全体を復元</string>
     <string name="history_snapshot_confirm">選択したスナップショットの内容で現在の文字起こしを置き換えますか？</string>
+    <string name="history_replace_confirm">選択した辞書の置換を現在の文字起こしに適用しますか？</string>
     <string name="history_transcript_conflict">文字起こしが変更されたため、新しいバージョンを上書きしませんでした。</string>
     <string name="history_select_all">すべて選択</string>
     <string name="history_diff_current">現在</string>
@@ -1031,7 +1032,7 @@
     <string name="retranscribe_advanced_options">詳細オプション</string>
     <string name="retranscribe_itn_label">逆テキスト正規化（ITN）</string>
     <string name="retranscribe_diarization_label">話者分離</string>
-    <string name="retranscribe_scope_note">今回の実行にのみ適用され、グローバル設定は変更されません。元の文字起こしはスナップショットとして自動保存され、既存の AI 要約は古い情報としてマークされます。</string>
+    <string name="retranscribe_scope_note">今回の実行にのみ適用され、グローバル設定は変更されません。新しい文字起こし結果はバージョン履歴に保存されます。手動編集を残したい場合は先に手動スナップショットを保存してください。</string>
     <plurals name="retranscribe_target_summary">
         <item quantity="other">%1$d 件をキューに追加します（音声なし・対象外 %2$d 件をスキップ）。</item>
     </plurals>

@@ -12,13 +12,32 @@ import { resolvePolishPreset } from '../utils/polishPresets';
 import { PRESET_MODELS_MAP } from './modelService';
 import { getOnlineAsrProviderDefinition, isOnlineAsrProviderId } from './onlineAsrProviders';
 
+const MAX_SNAPSHOT_LABEL_UTF16_UNITS = 120;
+
+export function truncateSnapshotLabel(label: string | null | undefined): string | undefined {
+  const trimmed = label?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed.length <= MAX_SNAPSHOT_LABEL_UTF16_UNITS) {
+    return trimmed;
+  }
+  let end = MAX_SNAPSHOT_LABEL_UTF16_UNITS;
+  // Avoid splitting a UTF-16 surrogate pair.
+  const lastCodeUnit = trimmed.charCodeAt(end - 1);
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    end -= 1;
+  }
+  const sliced = trimmed.slice(0, end).trimEnd();
+  return sliced || undefined;
+}
+
 export function formatPolishSnapshotLabel(
   presetId: string | null | undefined,
   customPresets: PolishCustomPreset[] | null | undefined
 ): string | undefined {
   const preset = resolvePolishPreset(presetId, customPresets, i18n.t.bind(i18n));
-  const trimmed = preset.name.trim();
-  return trimmed || undefined;
+  return truncateSnapshotLabel(preset.name);
 }
 
 export function formatTranslationSnapshotLabel(
@@ -30,10 +49,10 @@ export function formatTranslationSnapshotLabel(
   }
   const localized = getLocalizedLanguageName(code, i18n.language || 'en');
   if (localized && localized !== code) {
-    return localized;
+    return truncateSnapshotLabel(localized);
   }
   const fallback = LANGUAGE_OPTIONS.find((option) => option.code === code)?.englishName;
-  return fallback || code;
+  return truncateSnapshotLabel(fallback || code);
 }
 
 function formatOnlineProviderLabel(
@@ -73,40 +92,40 @@ export function formatRetranscribeSnapshotLabel(
       const [providerId, subModelId] = key.split('::');
       const onlineLabel = formatOnlineProviderLabel(providerId, subModelId);
       if (onlineLabel) {
-        return onlineLabel;
+        return truncateSnapshotLabel(onlineLabel);
       }
     }
     const onlineLabel = formatOnlineProviderLabel(key);
     if (onlineLabel) {
-      return onlineLabel;
+      return truncateSnapshotLabel(onlineLabel);
     }
     const catalogMatch = catalog?.models?.find((model) => model.id === key)?.name;
     if (catalogMatch) {
-      return catalogMatch;
+      return truncateSnapshotLabel(catalogMatch);
     }
     const presetMatch = PRESET_MODELS_MAP.get(key)?.name;
     if (presetMatch) {
-      return presetMatch;
+      return truncateSnapshotLabel(presetMatch);
     }
   }
 
   if (batchAsr.engine === 'online' && batchAsr.providerId) {
     const onlineLabel = formatOnlineProviderLabel(batchAsr.providerId, batchAsr.modelId);
     if (onlineLabel) {
-      return onlineLabel;
+      return truncateSnapshotLabel(onlineLabel);
     }
   }
 
   if (batchAsr.modelId) {
     const catalogMatch = catalog?.models?.find((model) => model.id === batchAsr.modelId)?.name;
     if (catalogMatch) {
-      return catalogMatch;
+      return truncateSnapshotLabel(catalogMatch);
     }
     const presetMatch = PRESET_MODELS_MAP.get(batchAsr.modelId)?.name;
     if (presetMatch) {
-      return presetMatch;
+      return truncateSnapshotLabel(presetMatch);
     }
-    return batchAsr.modelId;
+    return truncateSnapshotLabel(batchAsr.modelId);
   }
 
   return undefined;
@@ -124,14 +143,11 @@ function hasTextMutation(
   initialSegments: TranscriptSegment[],
   finalSegments: TranscriptSegment[]
 ): boolean {
-  if (initialSegments.length !== finalSegments.length) {
-    return true;
-  }
   const initialById = new Map(initialSegments.map((segment) => [segment.id, segment]));
   for (let index = 0; index < finalSegments.length; index += 1) {
     const finalSeg = finalSegments[index];
-    const initialSeg = initialById.get(finalSeg.id) ?? initialSegments[index];
-    if (!initialSeg || initialSeg.text !== finalSeg.text) {
+    const initialSeg = initialById.get(finalSeg.id);
+    if (initialSeg && initialSeg.text !== finalSeg.text) {
       return true;
     }
   }
@@ -199,6 +215,8 @@ export async function recordAutoPostProcessSnapshots(
 
   const didPolish = allowPolish && hasTextMutation(initialSegments, finalSegments);
   const didTranslate = allowTranslate && hasAddedTranslation(initialSegments, finalSegments);
+  const safePolishLabel = truncateSnapshotLabel(polishLabel);
+  const safeTranslateLabel = truncateSnapshotLabel(translateLabel);
 
   if (didPolish) {
     const polishSegments = didTranslate ? stripSegmentTranslations(finalSegments) : finalSegments;
@@ -206,7 +224,7 @@ export async function recordAutoPostProcessSnapshots(
       historyId,
       'polish',
       polishSegments,
-      polishLabel ? { label: polishLabel } : undefined
+      safePolishLabel ? { label: safePolishLabel } : undefined
     );
   }
 
@@ -215,7 +233,7 @@ export async function recordAutoPostProcessSnapshots(
       historyId,
       'translate',
       finalSegments,
-      translateLabel ? { label: translateLabel } : undefined
+      safeTranslateLabel ? { label: safeTranslateLabel } : undefined
     );
   }
 }

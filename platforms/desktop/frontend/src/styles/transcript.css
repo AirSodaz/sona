@@ -162,9 +162,12 @@
   background: transparent;
   color: var(--color-primary);
   font: inherit;
+  text-align: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .summary-md-link:hover {
@@ -247,6 +250,11 @@
   border-radius: var(--radius-md);
   overflow-x: auto;
   margin-bottom: 1em;
+}
+
+.markdown-content pre:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }
 
 .markdown-content pre code {

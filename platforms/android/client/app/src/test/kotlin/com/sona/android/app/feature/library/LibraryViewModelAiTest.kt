@@ -169,6 +169,7 @@ class LibraryViewModelAiTest {
             assertEquals(LlmPolishMode.FORMAL, llmTasks.lastPolishMode)
             assertEquals("UniFFI", llmTasks.lastPolishKeywords)
             assertEquals(listOf(TranscriptSnapshotReason.TRANSLATE, TranscriptSnapshotReason.POLISH), historyWorkspace.reasons)
+            assertEquals(listOf("Japanese", "Formal Written"), historyWorkspace.labels)
 
             vm.updateSummaryContent("Revised notes")
             advanceUntilIdle()
@@ -212,6 +213,25 @@ class LibraryViewModelAiTest {
             vm.deleteSnapshot("h-1", createdSnap.id)
             advanceUntilIdle()
             assertTrue(vm.state.value.snapshots.isEmpty())
+
+            // Initial snapshots cannot be unpinned or deleted via ViewModel
+            val initialSnap = TranscriptSnapshot(
+                id = "initial-h-1",
+                historyId = "h-1",
+                reason = TranscriptSnapshotReason.INITIAL,
+                createdAtEpochMillis = 1L,
+                segmentCount = 1L,
+                pinned = true,
+                matchesCurrent = true,
+            )
+            historyWorkspace.snapshots.add(initialSnap)
+            vm.loadTranscript("h-1")
+            advanceUntilIdle()
+            vm.toggleSnapshotPin("h-1", initialSnap)
+            vm.deleteSnapshot("h-1", initialSnap.id)
+            advanceUntilIdle()
+            assertEquals(listOf(initialSnap), vm.state.value.snapshots)
+            historyWorkspace.snapshots.clear()
 
             // AI Workspace selections persist back to VocabularyConfigPort, and external updates propagate
             assertEquals("tpl-custom", vocabConfig.settingsFlow.value.summaryTemplateId)

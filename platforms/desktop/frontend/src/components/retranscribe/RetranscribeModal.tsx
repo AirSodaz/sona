@@ -540,7 +540,7 @@ export function RetranscribeModal({
         <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
           {t('retranscribe.scope_note', {
             defaultValue:
-              'Applies to this run only and does not change global settings. A snapshot of the current transcript is saved automatically, and any existing AI summary will be marked outdated.',
+              'Applies to this run only and does not change global settings. The new transcript is saved as a version snapshot; save a manual snapshot first if you want to keep manual edits.',
           })}
         </p>
       </div>

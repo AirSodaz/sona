@@ -6,6 +6,7 @@ import {
   resolveLatestSegmentsForTarget,
   runWithDocumentLock,
 } from '../services/task/taskTarget';
+import { transcriptAutoSaveRuntime } from '../services/transcriptAutoSaveRuntime';
 import { transcriptSnapshotService } from '../services/transcriptSnapshotService';
 import { getAutoSaveLifecycleHooks } from '../stores/autoSaveHooks';
 import { useDialogStore } from '../stores/dialogStore';
@@ -67,6 +68,9 @@ export function useVersionPanel({ isOpen, historyId, sessionId }: UseVersionPane
       setIsLoading(true);
       setError(null);
       try {
+        if (transcriptAutoSaveRuntime.hasPendingWork(historyId)) {
+          await transcriptAutoSaveRuntime.flushPending(historyId).catch(() => {});
+        }
         const nextSnapshots = await transcriptSnapshotService.listSnapshots(historyId);
         setSnapshots(nextSnapshots);
         const nextSelectedId =
@@ -431,6 +435,9 @@ export function useVersionPanel({ isOpen, historyId, sessionId }: UseVersionPane
       setIsBusy(true);
       setError(null);
       try {
+        if (transcriptAutoSaveRuntime.hasPendingWork(historyId)) {
+          await transcriptAutoSaveRuntime.flushPending(historyId).catch(() => {});
+        }
         const created = await transcriptSnapshotService.createManualCheckpoint(
           historyId,
           currentSegments,

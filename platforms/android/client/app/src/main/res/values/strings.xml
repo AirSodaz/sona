@@ -967,6 +967,7 @@
     <string name="history_restore_rows">Restore selected (%1$d)</string>
     <string name="history_restore_all">Restore entire snapshot</string>
     <string name="history_snapshot_confirm">This will replace the current transcript with the selected snapshot.</string>
+    <string name="history_replace_confirm">Apply the selected dictionary replacements to the current transcript?</string>
     <string name="history_transcript_conflict">The transcript changed. Your operation did not overwrite the newer version.</string>
     <string name="history_select_all">Select all</string>
     <string name="history_diff_current">Current</string>
@@ -1052,7 +1053,7 @@
     <string name="retranscribe_advanced_options">Advanced options</string>
     <string name="retranscribe_itn_label">Inverse text normalization (ITN)</string>
     <string name="retranscribe_diarization_label">Speaker diarization</string>
-    <string name="retranscribe_scope_note">Applies to this run only and does not change global settings. A snapshot of the current transcript is saved automatically, and any existing AI summary will be marked outdated.</string>
+    <string name="retranscribe_scope_note">Applies to this run only and does not change global settings. The new transcript is saved as a version snapshot; save a manual snapshot first if you want to keep manual edits.</string>
     <plurals name="retranscribe_target_summary">
         <item quantity="one">Queue %1$d recording (%2$d skipped without audio or ineligible).</item>
         <item quantity="other">Queue %1$d recordings (%2$d skipped without audio or ineligible).</item>

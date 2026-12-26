@@ -363,7 +363,7 @@ class LibraryViewModelTest {
         val record = item("h").copy(projectId = "p")
         loadedItems["h"] = record
         transcripts["h"] = listOf(segment("a"), segment("b"))
-        expectedReason = TranscriptSnapshotReason.MANUAL_EDIT
+        expectedReason = TranscriptSnapshotReason.SPEAKER_EDIT
         pages += page(listOf(record), false)
     }
 

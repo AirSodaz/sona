@@ -92,6 +92,7 @@ export interface TranslationServicePorts {
   patchSegmentTranslationsForSession?: typeof patchSegmentTranslationsForSession;
   patchSegmentTranslationsForHistory: typeof patchSegmentTranslationsForHistory;
   commitSystemTranscriptUpdate?: (id: string, segments: TranscriptSegment[]) => Promise<unknown>;
+  createTranscriptSnapshot?: typeof transcriptSnapshotService.createSnapshot;
   rekeySessionSidecar?: (sessionId: string, nextHistoryId: string) => void;
   runConfiguredSegmentTask: typeof runConfiguredSegmentTask;
   runTranscriptSegmentTaskJob: typeof runTranscriptSegmentTaskJob;
@@ -382,15 +383,22 @@ export class TranslationService {
                 this.ports.commitSystemTranscriptUpdate ??
                 useHistoryStore.getState().commitSystemTranscriptUpdate;
               await commitUpdate(completedHistoryId, merged);
-              try {
-                await transcriptSnapshotService.createSnapshot(
-                  completedHistoryId,
-                  'translate',
-                  merged,
-                  snapshotLabel ? { label: snapshotLabel } : undefined
-                );
-              } catch {
-                // Non-fatal: transcript update already persisted.
+              const didChange = merged.some(
+                (seg, index) => seg.translation !== latestBase[index]?.translation
+              );
+              if (didChange) {
+                const createSnapshot =
+                  this.ports.createTranscriptSnapshot ?? transcriptSnapshotService.createSnapshot;
+                try {
+                  await createSnapshot(
+                    completedHistoryId,
+                    'translate',
+                    merged,
+                    snapshotLabel ? { label: snapshotLabel } : undefined
+                  );
+                } catch {
+                  // Non-fatal: transcript update already persisted.
+                }
               }
               this.ports
                 .getTranscriptSidecarStore()

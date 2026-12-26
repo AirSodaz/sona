@@ -7,6 +7,7 @@ import {
   updateProviderSetting,
 } from '../../../services/llm/state';
 import { DEFAULT_CONFIG } from '../../../stores/configStore';
+import { useDialogStore } from '../../../stores/dialogStore';
 import { useTranscriptStore } from '../../../test-utils/transcriptStoreTestUtils';
 import { TranscriptSummaryPanel } from '../TranscriptSummaryPanel';
 
@@ -207,6 +208,24 @@ describe('TranscriptSummaryPanel', () => {
       });
     });
 
+    // Save via Done button and exit back to Markdown preview
+    await act(async () => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Done draft' } });
+      fireEvent.click(screen.getByRole('button', { name: 'summary.done' }));
+    });
+    await waitFor(() => {
+      expect(mockUpdateSummaryRecord).toHaveBeenCalledWith('Done draft', {
+        sessionId: 'default',
+        historyId: 'history-1',
+      });
+      expect(screen.queryByRole('textbox')).toBeNull();
+    });
+
+    // Re-enter edit mode for template switch & regenerate tests
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'summary.edit' }));
+    });
+
     await act(async () => {
       fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Template draft' } });
       fireEvent.click(screen.getByRole('button', { name: 'summary.templates.general' }));
@@ -258,6 +277,47 @@ describe('TranscriptSummaryPanel', () => {
       });
       expect(mockOnClose).toHaveBeenCalled();
     });
+  });
+
+  it('handles updateSummaryRecord failure without trapping the user on close', async () => {
+    const showErrorSpy = vi.spyOn(useDialogStore.getState(), 'showError').mockResolvedValue();
+    mockUpdateSummaryRecord.mockRejectedValueOnce(new Error('disk full'));
+    useTranscriptStore.setState({
+      sourceHistoryId: 'history-1',
+      segments: [{ id: '1', text: 'Transcript text', start: 0, end: 1, isFinal: true }],
+      summaryStates: {
+        'history-1': {
+          activeTemplateId: 'general',
+          record: {
+            templateId: 'general',
+            content: 'Original summary',
+            generatedAt: '2026-04-22T10:00:00.000Z',
+            sourceFingerprint: '1:Transcript text:0:1:true',
+          },
+          streamingContent: undefined,
+          isGenerating: false,
+          generationProgress: 0,
+        },
+      },
+    });
+
+    render(<TranscriptSummaryPanel isOpen={true} onClose={mockOnClose} />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'summary.edit' }));
+    });
+    await act(async () => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Unsaved edit' } });
+      fireEvent.click(screen.getByLabelText('common.close'));
+    });
+
+    await waitFor(() => {
+      expect(showErrorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'summary.save_failed' })
+      );
+      expect(mockOnClose).toHaveBeenCalled();
+    });
+    showErrorSpy.mockRestore();
   });
 
   it('shows generating status, renders streamed Markdown live, and disables editing while generating', async () => {

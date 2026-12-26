@@ -369,6 +369,7 @@ impl TranscriptLlmJobRequest {
                 self.keywords = None;
                 self.mode = None;
                 self.post_process_replacements = None;
+                self.snapshot_label = None;
             }
         }
     }

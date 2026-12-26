@@ -258,4 +258,46 @@ describe('TranscriptVersionPanel', () => {
       'snapshot-1'
     );
   });
+
+  it('protects initial snapshots from unpinning/deleting, displays current badge, and disables restore_all when unchanged', async () => {
+    const seg = { id: 'seg-1', start: 0, end: 1, text: 'hello', isFinal: true };
+    useTranscriptStore.setState({
+      sourceHistoryId: 'history-a',
+      segments: [seg],
+    });
+    const initialSnapshot = {
+      id: 'initial-history-a',
+      historyId: 'history-a',
+      reason: 'initial' as const,
+      createdAt: 100,
+      segmentCount: 1,
+      pinned: true,
+      matchesCurrent: true,
+    };
+    vi.mocked(transcriptSnapshotService.listSnapshots).mockResolvedValue([initialSnapshot]);
+    vi.mocked(transcriptSnapshotService.loadSnapshot).mockResolvedValue({
+      metadata: initialSnapshot,
+      segments: [seg],
+    });
+    vi.mocked(transcriptSnapshotService.buildDiff).mockResolvedValue({
+      rows: [],
+      changedCount: 0,
+      addedCount: 0,
+      removedCount: 0,
+      modifiedCount: 0,
+    });
+
+    render(<TranscriptVersionPanel isOpen historyId="history-a" onClose={vi.fn()} />);
+
+    await waitFor(() => {
+      screen.getByText('versions.current_badge');
+    });
+
+    expect(screen.queryByRole('button', { name: 'versions.unpin_snapshot' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'versions.delete_snapshot' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'versions.edit_label' })).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: 'versions.restore_all' }) as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
 });

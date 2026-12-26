@@ -146,7 +146,7 @@ export class RetranscribeService {
       const baseConfig = this.ports.getEffectiveConfigSnapshot();
       const chosen = options.retranscribeOptions;
       let catalog = options.catalog ?? null;
-      if (!catalog && chosen?.modelSelectionKey) {
+      if (!catalog) {
         try {
           catalog = await this.ports.getModelCatalogSnapshot();
         } catch {

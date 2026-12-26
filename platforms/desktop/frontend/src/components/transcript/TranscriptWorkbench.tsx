@@ -562,8 +562,7 @@ export function TranscriptWorkbench({
           <span>
             {retranscribeNotice.kind === 'committed'
               ? t('retranscribe.completed_notice', {
-                  defaultValue:
-                    'Re-transcription completed. Previous transcript was saved to version history.',
+                  defaultValue: 'Re-transcription completed and saved to version history.',
                 })
               : retranscribeNotice.kind === 'conflict'
                 ? t('retranscribe.conflict_notice', {

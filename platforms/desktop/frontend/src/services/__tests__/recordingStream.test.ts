@@ -86,4 +86,47 @@ describe('recording stream', () => {
       stream.cancel();
     }
   });
+
+  it('buildInitialSegments applies dictionary replacements to a promoted non-final last segment', () => {
+    const settings = addLlmModel(undefined, { provider: 'local', model: 'test.gguf' });
+    const stream = new RecordingStream(
+      id,
+      {
+        ...DEFAULT_CONFIG,
+        dictionaryContent: 'global:\n  - sona -> Sona\n',
+        llmSettings: setFeatureModelSelection(settings, 'polish', settings.modelOrder[0]),
+      },
+      {
+        ...DEFAULT_PROJECT_PIPELINE,
+        isProjectPipeline: true,
+        enabled: true,
+        autoPolish: true,
+        autoPolishFrequency: 1,
+      },
+      null
+    );
+    try {
+      // Partial segment arrives before stop (isFinal: false -> stored without dictionary cleaning)
+      stream.prepare({
+        removeIds: [],
+        upsertSegments: [{ id: 'last', start: 0, end: 1, text: 'hello sona', isFinal: false }],
+      });
+      // Stop promotes the segment to isFinal: true without another prepare() call
+      const promoted = [
+        {
+          id: 'last',
+          start: 0,
+          end: 1,
+          text: 'hello sona',
+          isFinal: true,
+          translation: '你好 Sona',
+        },
+      ];
+      const initial = stream.buildInitialSegments(promoted);
+      expect(initial[0].text).toBe('hello Sona');
+      expect(initial[0].translation).toBeUndefined();
+    } finally {
+      stream.cancel();
+    }
+  });
 });

@@ -213,6 +213,7 @@ export class BatchItemProcessor {
     };
     let downloadedEmbyPath: string | undefined;
     let savedHistoryId: string | null = item.historyId || null;
+    let milestonesRecorded = false;
 
     if (mediaContext && item.historyId) {
       useMediaServerHistoryStore.getState().setContext(item.historyId, mediaContext);
@@ -621,16 +622,24 @@ export class BatchItemProcessor {
             })
           : segments;
 
+      const buildInitialBaseline = (sourceSegments: TranscriptSegment[]): TranscriptSegment[] =>
+        sourceSegments.map((seg) => {
+          const raw = rawSegmentsById.get(seg.id);
+          if (raw) {
+            return {
+              ...seg,
+              text: raw.text,
+              translation: undefined,
+              draftTranslation: undefined,
+            };
+          }
+          return seg.translation !== undefined || seg.draftTranslation !== undefined
+            ? { ...seg, translation: undefined, draftTranslation: undefined }
+            : seg;
+        });
+
       const initialSegments = stoppedStream
-        ? cleanedSegments.map((seg) => {
-            const raw = rawSegmentsById.get(seg.id);
-            if (raw) {
-              return raw;
-            }
-            return seg.translation !== undefined || seg.draftTranslation !== undefined
-              ? { ...seg, translation: undefined, draftTranslation: undefined }
-              : seg;
-          })
+        ? buildInitialBaseline(cleanedSegments)
         : cleanedSegments.map((seg) =>
             seg.translation !== undefined || seg.draftTranslation !== undefined
               ? { ...seg, translation: undefined, draftTranslation: undefined }
@@ -646,8 +655,10 @@ export class BatchItemProcessor {
       await ensureHistorySaved(initialSegments);
       await persistHistorySnapshot();
 
-      let milestonesRecorded = false;
-      const recordBatchMilestones = async (finalSegments: TranscriptSegment[]) => {
+      const recordBatchMilestones = async (
+        finalSegments: TranscriptSegment[],
+        baselineSegments: TranscriptSegment[] = initialSegments
+      ) => {
         if (
           milestonesRecorded ||
           !savedHistoryId ||
@@ -660,14 +671,17 @@ export class BatchItemProcessor {
         try {
           await recordAutoPostProcessSnapshots({
             historyId: savedHistoryId,
-            initialSegments,
+            initialSegments: baselineSegments,
             finalSegments,
             polishLabel: formatPolishSnapshotLabel(
               pipeline.polishPresetId || config.polishPresetId,
               config.polishCustomPresets
             ),
             translateLabel: formatTranslationSnapshotLabel(resolvedTargetLanguage),
-            allowPolish: Boolean(pipeline.autoPolish),
+            allowPolish: Boolean(
+              pipeline.autoPolish && isFeatureLlmConfigComplete(config, 'polish')
+            ),
+            allowTranslate: Boolean(mediaContext || pipeline.autoTranslate),
             createSnapshot: (historyId, reason, segments, options) =>
               this.ports.historyService.createTranscriptSnapshot(
                 historyId,
@@ -727,7 +741,15 @@ export class BatchItemProcessor {
           isCancelRequested: () => callbacks.isCancelRequested(),
         });
       } catch (pipelineError) {
-        await recordBatchMilestones(currentSegments);
+        const persistedSegments =
+          savedHistoryId && typeof this.ports.historyService.loadTranscript === 'function'
+            ? await this.ports.historyService.loadTranscript(savedHistoryId).catch(() => null)
+            : null;
+        if (persistedSegments && persistedSegments.length > 0) {
+          await recordBatchMilestones(persistedSegments);
+        } else if (!callbacks.isCancelRequested()) {
+          await recordBatchMilestones(currentSegments);
+        }
         throw pipelineError;
       }
 
@@ -799,8 +821,50 @@ export class BatchItemProcessor {
       });
       try {
         if ((!isCancelled || isStream) && currentSegments.length > 0) {
-          await ensureHistorySaved();
+          const partialInitialSegments = currentSegments.map((seg) => {
+            const raw = rawSegmentsById.get(seg.id);
+            if (raw) {
+              return {
+                ...seg,
+                text: raw.text,
+                translation: undefined,
+                draftTranslation: undefined,
+              };
+            }
+            return seg.translation !== undefined || seg.draftTranslation !== undefined
+              ? { ...seg, translation: undefined, draftTranslation: undefined }
+              : seg;
+          });
+          await ensureHistorySaved(partialInitialSegments);
           await persistHistorySnapshot();
+          if (
+            !milestonesRecorded &&
+            savedHistoryId &&
+            typeof this.ports.historyService.createTranscriptSnapshot === 'function'
+          ) {
+            milestonesRecorded = true;
+            await recordAutoPostProcessSnapshots({
+              historyId: savedHistoryId,
+              initialSegments: partialInitialSegments,
+              finalSegments: currentSegments,
+              polishLabel: formatPolishSnapshotLabel(
+                pipeline.polishPresetId || config.polishPresetId,
+                config.polishCustomPresets
+              ),
+              translateLabel: formatTranslationSnapshotLabel(resolvedTargetLanguage),
+              allowPolish: Boolean(
+                pipeline.autoPolish && isFeatureLlmConfigComplete(config, 'polish')
+              ),
+              allowTranslate: Boolean(mediaContext || pipeline.autoTranslate),
+              createSnapshot: (historyId, reason, segments, options) =>
+                this.ports.historyService.createTranscriptSnapshot(
+                  historyId,
+                  reason,
+                  segments,
+                  options
+                ),
+            });
+          }
         }
       } catch (historyError) {
         logger.error('[BatchQueue] Failed to persist partial result after error:', historyError);

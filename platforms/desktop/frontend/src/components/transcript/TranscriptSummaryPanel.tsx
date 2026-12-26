@@ -1,6 +1,6 @@
 import { Check, Pencil } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBoundSessionId } from '../../contexts/TranscriptSessionContext';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
@@ -53,7 +53,6 @@ export function TranscriptSummaryPanel({
   const showError = useDialogStore((state) => state.showError);
 
   const [copied, setCopied] = useState(false);
-  const [editContent, setEditContent] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isManualHintDismissed, setIsManualHintDismissed] = useState<boolean>(() => {
@@ -66,7 +65,8 @@ export function TranscriptSummaryPanel({
   const copyResetTimerRef = useRef<number | null>(null);
   const editContentRef = useRef('');
   const lastSavedContentRef = useRef('');
-  const saveInFlightRef = useRef<Promise<void> | null>(null);
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+  const wasEditingRef = useRef(false);
 
   const handleDismissManualHint = useCallback(() => {
     setIsManualHintDismissed(true);
@@ -98,7 +98,11 @@ export function TranscriptSummaryPanel({
   const activeThought = isGenerating ? streamingThought : record?.thought || '';
   const generationProgress = summaryState?.generationProgress || 0;
   const displayContent = isGenerating ? streamingContent : record?.content || streamingContent;
-  const persistDraftIfNeeded = useCallback(async () => {
+  const [editContent, setEditContent] = useState(displayContent);
+  const deferredDisplayContent = useDeferredValue(displayContent);
+  const previewMarkdown = isGenerating ? deferredDisplayContent : displayContent;
+  const activeCopyContent = isEditing ? editContent : displayContent;
+  const persistDraftIfNeeded = useCallback(async (): Promise<boolean> => {
     if (saveInFlightRef.current) {
       return saveInFlightRef.current;
     }
@@ -107,7 +111,7 @@ export function TranscriptSummaryPanel({
     const hasStoredRecord = !!useTranscriptSidecarStore.getState().getSummaryState(sidecarKey)
       .record;
     if (nextContent === lastSavedContentRef.current || (!hasStoredRecord && !nextContent.trim())) {
-      return;
+      return true;
     }
 
     setIsSaving(true);
@@ -118,6 +122,15 @@ export function TranscriptSummaryPanel({
       })
       .then(() => {
         lastSavedContentRef.current = nextContent;
+        return true;
+      })
+      .catch(async (error) => {
+        await showError({
+          code: 'summary.save_failed',
+          messageKey: 'errors.summary.failed',
+          cause: error,
+        });
+        return false;
       })
       .finally(() => {
         setIsSaving(false);
@@ -126,7 +139,7 @@ export function TranscriptSummaryPanel({
 
     saveInFlightRef.current = savePromise;
     return savePromise;
-  }, [boundSessionId, sidecarKey, sourceHistoryId]);
+  }, [boundSessionId, showError, sidecarKey, sourceHistoryId]);
 
   const handleCloseRequest = useCallback(async () => {
     await persistDraftIfNeeded();
@@ -148,9 +161,7 @@ export function TranscriptSummaryPanel({
 
   useEffect(() => {
     editContentRef.current = displayContent;
-    queueMicrotask(() => {
-      setEditContent(displayContent);
-    });
+    setEditContent(displayContent);
   }, [displayContent]);
 
   useEffect(() => {
@@ -168,9 +179,23 @@ export function TranscriptSummaryPanel({
   }, [isOpen, sourceHistoryId]);
 
   useEffect(() => {
-    if (isOpen && isEditing) {
+    if (!isOpen) {
+      wasEditingRef.current = false;
+      return;
+    }
+    if (isEditing) {
+      wasEditingRef.current = true;
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
+      });
+    } else if (wasEditingRef.current) {
+      wasEditingRef.current = false;
+      requestAnimationFrame(() => {
+        closeButtonRef.current?.focus();
+      });
+    } else {
+      requestAnimationFrame(() => {
+        closeButtonRef.current?.focus();
       });
     }
   }, [isEditing, isOpen]);
@@ -270,11 +295,11 @@ export function TranscriptSummaryPanel({
   };
 
   const handleCopy = async () => {
-    if (!editContent.trim() || !navigator.clipboard?.writeText) {
+    if (!activeCopyContent.trim() || !navigator.clipboard?.writeText) {
       return;
     }
 
-    await navigator.clipboard.writeText(editContent);
+    await navigator.clipboard.writeText(activeCopyContent);
     setCopied(true);
 
     if (copyResetTimerRef.current !== null) {
@@ -292,9 +317,13 @@ export function TranscriptSummaryPanel({
       return;
     }
     if (isEditing) {
-      await persistDraftIfNeeded();
-      setIsEditing(false);
+      const saved = await persistDraftIfNeeded();
+      if (saved) {
+        setIsEditing(false);
+      }
     } else {
+      setEditContent(displayContent);
+      editContentRef.current = displayContent;
       setIsEditing(true);
     }
   };
@@ -486,7 +515,7 @@ export function TranscriptSummaryPanel({
                 feedback={copied ? 'success' : 'idle'}
                 className="transcript-summary-copy-button"
                 onClick={handleCopy}
-                disabled={!editContent.trim()}
+                disabled={!activeCopyContent.trim()}
               >
                 {copied ? t('summary.copied') : t('summary.copy')}
               </Button>
@@ -618,13 +647,13 @@ export function TranscriptSummaryPanel({
                   minHeight: '400px',
                 }}
               />
-            ) : editContent.trim() ? (
+            ) : displayContent.trim() ? (
               <div
                 className="transcript-summary-markdown-view"
                 style={{ flex: 1, minHeight: '400px' }}
               >
                 <SummaryMarkdownContent
-                  markdown={editContent}
+                  markdown={previewMarkdown}
                   tableRegionLabel={t('summary.table_region', { defaultValue: 'Summary table' })}
                 />
               </div>

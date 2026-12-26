@@ -612,7 +612,9 @@ internal fun LibraryDetailScreen(
         DetailSnapshotsSheet(
             snapshots = snapshots,
             canCreateSnapshot = canApplyTranscriptChange && resolvedDetail is LibraryDetailUiState.Ready && resolvedDetail.segments.isNotEmpty(),
+            canManageSnapshots = item?.status == HistoryItemStatus.COMPLETE && item.deletedAtEpochMillis == null,
             busy = operationInProgress,
+            failed = operationError,
             onSelectSnapshot = { snapshotId -> onLoadSnapshot(snapshotId) },
             onCreateSnapshot = onCreateSnapshot,
             onTogglePin = onToggleSnapshotPin,

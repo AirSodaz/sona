@@ -951,6 +951,7 @@
     <string name="history_restore_rows">還原所選（%1$d）</string>
     <string name="history_restore_all">還原整個快照</string>
     <string name="history_snapshot_confirm">將以所選快照內容取代目前文稿，確定要繼續嗎？</string>
+    <string name="history_replace_confirm">確定要將所選詞典替換套用到目前文稿嗎？</string>
     <string name="history_transcript_conflict">文稿已變更，本次操作未覆蓋較新的版本。</string>
     <string name="history_select_all">全選</string>
     <string name="history_diff_current">目前</string>
@@ -1031,7 +1032,7 @@
     <string name="retranscribe_advanced_options">進階選項</string>
     <string name="retranscribe_itn_label">逆文字正規化（ITN）</string>
     <string name="retranscribe_diarization_label">說話者分離</string>
-    <string name="retranscribe_scope_note">僅對本次重新轉錄生效，不會修改全域預設設定；完成後將自動儲存原稿快照，現有 AI 摘要將標記為已過期。</string>
+    <string name="retranscribe_scope_note">僅對本次重新轉錄生效，不會修改全域預設設定；新的轉錄結果將儲存為版本快照，如需保留目前手動修改請先手動儲存快照。</string>
     <plurals name="retranscribe_target_summary">
         <item quantity="other">將 %1$d 筆錄音加入佇列（略過 %2$d 筆無音訊或不可用記錄）。</item>
     </plurals>

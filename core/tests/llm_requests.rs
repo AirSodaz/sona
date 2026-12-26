@@ -477,7 +477,7 @@ fn transcript_job_request_sanitize_for_task() {
                 ],
             },
         ]),
-        snapshot_label: None,
+        snapshot_label: Some("Clean Spoken".to_string()),
     };
 
     // Translate sanitization
@@ -496,6 +496,10 @@ fn transcript_job_request_sanitize_for_task() {
     assert!(translate_req.chunk_size.is_none());
     assert!(translate_req.chunk_char_budget.is_none());
     assert!(translate_req.post_process_replacements.is_some());
+    assert_eq!(
+        translate_req.snapshot_label.as_deref(),
+        Some("Clean Spoken")
+    );
 
     // Polish sanitization
     let mut polish_req = make_request(LlmTaskType::Polish);
@@ -513,6 +517,7 @@ fn transcript_job_request_sanitize_for_task() {
     assert!(polish_req.chunk_size.is_none());
     assert!(polish_req.chunk_char_budget.is_none());
     assert!(polish_req.post_process_replacements.is_none());
+    assert_eq!(polish_req.snapshot_label.as_deref(), Some("Clean Spoken"));
 
     // Summary sanitization
     let mut summary_req = make_request(LlmTaskType::Summary);
@@ -524,6 +529,7 @@ fn transcript_job_request_sanitize_for_task() {
     assert!(summary_req.keywords.is_none());
     assert!(summary_req.mode.is_none());
     assert!(summary_req.post_process_replacements.is_none());
+    assert!(summary_req.snapshot_label.is_none());
     assert_eq!(
         summary_req.template.as_ref().map(|t| t.id.as_str()),
         Some("meeting")

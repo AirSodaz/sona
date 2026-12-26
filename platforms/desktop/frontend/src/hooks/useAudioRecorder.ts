@@ -5,6 +5,7 @@ import {
 } from '../services/asrConfigService';
 import type { LiveRecordingDraftHandle } from '../services/historyService';
 import { historyService } from '../services/historyService';
+import { isFeatureLlmConfigComplete } from '../services/llm/configUtils';
 import { pipelineExecutionEngine } from '../services/pipeline/pipelineExecutionEngine';
 import { type EffectivePipelineSnapshot, resolveItemPipeline } from '../services/projectPipeline';
 import {
@@ -265,12 +266,12 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
               }
             }
             recordingInitialSegmentsRef.current.set(historyId, initialSegments ?? segments);
-            return historyService.completeLiveRecordingDraft(
-              historyId,
-              segments,
-              duration,
-              initialSegments
-            );
+            return historyService
+              .completeLiveRecordingDraft(historyId, segments, duration, initialSegments)
+              .catch((error) => {
+                recordingInitialSegmentsRef.current.delete(historyId);
+                throw error;
+              });
           },
           discardLiveRecordingDraft: async (...args) => {
             try {
@@ -425,19 +426,27 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
           }
           const initialBaseline = recordingInitialSegmentsRef.current.get(historyId);
           recordingInitialSegmentsRef.current.delete(historyId);
+          const liveConfig = useConfigStore.getState().config;
           const effectiveTargetLanguage =
             stream?.translation.targetLanguage ||
+            session?.pipelineSnapshot?.targetLanguage ||
+            (liveConfig.realtimeTranslationEnabled &&
+              liveConfig.realtimeTranslationTargetLanguage) ||
             (effectiveConfig.realtimeTranslationEnabled &&
               effectiveConfig.realtimeTranslationTargetLanguage) ||
             pipeline.targetLanguage ||
             effectiveConfig.translationLanguage ||
             'zh';
           const effectivePolishPresetId = pipeline.polishPresetId || effectiveConfig.polishPresetId;
-          const allowPolishSnapshot = Boolean(stream || pipeline.autoPolish);
+          const allowPolishSnapshot = Boolean(
+            (stream || pipeline.autoPolish) &&
+              isFeatureLlmConfigComplete(stream?.config ?? effectiveConfig, 'polish')
+          );
           const allowTranslateSnapshot = Boolean(
             stream?.translation.enabled ||
               drain ||
               pipeline.autoTranslate ||
+              liveConfig.realtimeTranslationEnabled ||
               effectiveConfig.realtimeTranslationEnabled
           );
           let milestonesRecorded = false;
@@ -500,9 +509,11 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
               globalConfig: stream?.config ?? effectiveConfig,
               baseFileName: `Recording-${historyId}`,
               onSegmentsUpdated: (updatedSegments) => {
+                segments = updatedSegments;
                 setSegmentsForHistory(historyId, updatedSegments);
               },
               onTranscriptPostProcessSettled: async (settledSegments) => {
+                segments = settledSegments;
                 await recordMilestones(settledSegments);
               },
             });
@@ -510,8 +521,13 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
             return result.segments;
           } catch (error) {
             logger.error('[useAudioRecorder] Post-process pipeline failed:', error);
-            await recordMilestones(segments);
-            return segments;
+            const persistedSegments = await historyService
+              .loadTranscript(historyId)
+              .catch(() => null);
+            await recordMilestones(
+              persistedSegments && persistedSegments.length > 0 ? persistedSegments : segments
+            );
+            return persistedSegments && persistedSegments.length > 0 ? persistedSegments : segments;
           }
         },
         commitTranscriptUpdate: async (historyId, segments) => {
@@ -768,6 +784,7 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
           if (unclaimed) {
             streamsRef.current.get(sessionId)?.cancel();
             streamsRef.current.delete(sessionId);
+            recordingInitialSegmentsRef.current.delete(sessionId);
             unclaimed.dispose();
             recordingTranslationDrainsRef.current.delete(sessionId);
           }

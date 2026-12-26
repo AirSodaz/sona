@@ -117,6 +117,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val SEARCH_DEBOUNCE_MS = 220L
+private const val MAX_SNAPSHOT_LABEL_UTF16_UNITS = 120
 
 enum class LibraryListError {
     LOAD_FAILED,
@@ -201,6 +202,13 @@ data class LibraryUiState(
 
     fun activeTranscription(historyId: String): AudioImportTask? = audioImportQueue.tasks.firstOrNull { task ->
         task.historyId == historyId && (task.status == AudioImportTaskStatus.QUEUED || task.status == AudioImportTaskStatus.RUNNING)
+    }
+
+    val canManageSnapshots: Boolean get() {
+        val ready = detail as? LibraryDetailUiState.Ready ?: return false
+        val item = items.firstOrNull { it.historyId == ready.historyId } ?: detailItem ?: return false
+        return item.historyId == ready.historyId && item.status == HistoryItemStatus.COMPLETE &&
+            item.deletedAtEpochMillis == null && !operationInProgress
     }
 
     val canApplyTranscriptChange: Boolean get() {
@@ -1169,7 +1177,7 @@ class LibraryViewModel(
                         if (!commitAiChange(
                                 TranscriptSnapshotReason.TRANSLATE,
                                 result,
-                                snapshotLabel = resolvedTargetName ?: resolvedTarget,
+                                snapshotLabel = (resolvedTargetName ?: resolvedTarget).truncateSnapshotLabel(),
                             )
                         ) return@launch
                         val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
@@ -1198,7 +1206,7 @@ class LibraryViewModel(
                         if (!commitAiChange(
                                 TranscriptSnapshotReason.POLISH,
                                 result,
-                                snapshotLabel = resolvedPreset.name.takeIf(String::isNotBlank),
+                                snapshotLabel = resolvedPreset.name.truncateSnapshotLabel(),
                             )
                         ) return@launch
                         val refreshedSnapshots = runCatching { library.listSnapshots(historyId) }.getOrNull()
@@ -1845,7 +1853,7 @@ class LibraryViewModel(
                 return@mutateWorkspace
             }
             val result = library.commitTranscriptChange(
-                detail.historyId, TranscriptSnapshotReason.MANUAL_EDIT, detail.segments, updated,
+                detail.historyId, TranscriptSnapshotReason.SPEAKER_EDIT, detail.segments, updated,
             )
             if (state.value.detail === detail) {
                 when (result) {
@@ -1885,12 +1893,16 @@ class LibraryViewModel(
         if (detail.historyId != historyId || detail.segments.isEmpty() || !current.canApplyTranscriptChange) return
         val generation = detailGeneration
         mutateWorkspace(refreshAfter = false) {
-            library.createManualSnapshot(historyId, detail.segments, label = label?.trim()?.takeIf(String::isNotEmpty))
+            val created = library.createManualSnapshot(
+                historyId,
+                detail.segments,
+                label = label.truncateSnapshotLabel(),
+            )
             val refreshed = runCatching { library.listSnapshots(historyId) }.getOrNull()
-            if (generation == detailGeneration && refreshed != null) {
+            if (generation == detailGeneration) {
                 mutableState.update {
                     if ((it.detail as? LibraryDetailUiState.Ready)?.historyId == historyId) {
-                        it.copy(snapshots = refreshed)
+                        it.copy(snapshots = refreshed ?: (listOf(created) + it.snapshots))
                     } else it
                 }
             }
@@ -1900,19 +1912,23 @@ class LibraryViewModel(
     fun toggleSnapshotPin(historyId: String, snapshot: TranscriptSnapshot) {
         val current = state.value
         val detail = current.detail as? LibraryDetailUiState.Ready ?: return
-        if (detail.historyId != historyId || current.operationInProgress || snapshot.reason == TranscriptSnapshotReason.INITIAL) return
+        if (detail.historyId != historyId || !current.canManageSnapshots || snapshot.reason == TranscriptSnapshotReason.INITIAL) return
         val generation = detailGeneration
         mutateWorkspace(refreshAfter = false) {
-            library.updateSnapshotMeta(
+            val updated = library.updateSnapshotMeta(
                 historyId = historyId,
                 snapshotId = snapshot.id,
                 pinned = !snapshot.pinned,
             )
             val refreshed = runCatching { library.listSnapshots(historyId) }.getOrNull()
-            if (generation == detailGeneration && refreshed != null) {
+            if (generation == detailGeneration) {
                 mutableState.update {
                     if ((it.detail as? LibraryDetailUiState.Ready)?.historyId == historyId) {
-                        it.copy(snapshots = refreshed)
+                        it.copy(
+                            snapshots = refreshed ?: it.snapshots.map { existing ->
+                                if (existing.id == updated.id) updated else existing
+                            },
+                        )
                     } else it
                 }
             }
@@ -1922,19 +1938,23 @@ class LibraryViewModel(
     fun updateSnapshotLabel(historyId: String, snapshotId: String, label: String?) {
         val current = state.value
         val detail = current.detail as? LibraryDetailUiState.Ready ?: return
-        if (detail.historyId != historyId || current.operationInProgress) return
+        if (detail.historyId != historyId || !current.canManageSnapshots) return
         val generation = detailGeneration
         mutateWorkspace(refreshAfter = false) {
-            library.updateSnapshotMeta(
+            val updated = library.updateSnapshotMeta(
                 historyId = historyId,
                 snapshotId = snapshotId,
-                label = SnapshotLabelPatch.Set(label?.trim()?.takeIf(String::isNotEmpty)),
+                label = SnapshotLabelPatch.Set(label.truncateSnapshotLabel()),
             )
             val refreshed = runCatching { library.listSnapshots(historyId) }.getOrNull()
-            if (generation == detailGeneration && refreshed != null) {
+            if (generation == detailGeneration) {
                 mutableState.update {
                     if ((it.detail as? LibraryDetailUiState.Ready)?.historyId == historyId) {
-                        it.copy(snapshots = refreshed)
+                        it.copy(
+                            snapshots = refreshed ?: it.snapshots.map { existing ->
+                                if (existing.id == updated.id) updated else existing
+                            },
+                        )
                     } else it
                 }
             }
@@ -1945,16 +1965,18 @@ class LibraryViewModel(
         val current = state.value
         val detail = current.detail as? LibraryDetailUiState.Ready ?: return
         val target = current.snapshots.firstOrNull { it.id == snapshotId }
-        if (detail.historyId != historyId || current.operationInProgress || target?.reason == TranscriptSnapshotReason.INITIAL) return
+        if (detail.historyId != historyId || !current.canManageSnapshots || target?.reason == TranscriptSnapshotReason.INITIAL) return
         val generation = detailGeneration
         mutateWorkspace(refreshAfter = false) {
             library.deleteSnapshot(historyId, snapshotId)
             val refreshed = runCatching { library.listSnapshots(historyId) }.getOrNull()
-            if (generation == detailGeneration && refreshed != null) {
+            if (generation == detailGeneration) {
                 mutableState.update {
                     if ((it.detail as? LibraryDetailUiState.Ready)?.historyId == historyId) {
                         it.copy(
-                            snapshots = refreshed,
+                            snapshots = refreshed ?: it.snapshots.filterNot { existing ->
+                                existing.id == snapshotId
+                            },
                             snapshotPreview = it.snapshotPreview?.takeUnless { preview ->
                                 preview.sourceSnapshot?.id == snapshotId
                             },
@@ -1963,6 +1985,14 @@ class LibraryViewModel(
                 }
             }
         }
+    }
+
+    private fun String?.truncateSnapshotLabel(): String? {
+        val trimmed = this?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        if (trimmed.length <= MAX_SNAPSHOT_LABEL_UTF16_UNITS) return trimmed
+        var end = MAX_SNAPSHOT_LABEL_UTF16_UNITS
+        if (trimmed[end - 1].isHighSurrogate()) end -= 1
+        return trimmed.substring(0, end).trimEnd().takeIf(String::isNotEmpty)
     }
 
     fun previewReplacements(historyId: String) {
