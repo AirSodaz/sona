@@ -1,27 +1,27 @@
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-static ORT_INIT_RESULT: OnceLock<Result<(), String>> = OnceLock::new();
+static ORT_DYLIB_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 pub(crate) fn ensure_ort_initialized() -> Result<(), AsrPortError> {
-    let result = ORT_INIT_RESULT.get_or_init(|| {
-        if let Some(dylib_path) = sona_core::runtime::paths::resolve_bundled_onnxruntime_dylib() {
-            let _ = ort::init_from(dylib_path)
-                .map_err(|e| e.to_string())?
-                .commit();
-        } else {
-            let _ = ort::init().commit();
-        }
-        ort::environment::Environment::current()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    });
-    result
-        .clone()
-        .map_err(|msg| AsrPortError::new(AsrPortErrorKind::Model, msg))
+    if ort::environment::Environment::current().is_ok() {
+        return Ok(());
+    }
+    let dylib_path =
+        ORT_DYLIB_PATH.get_or_init(sona_core::runtime::paths::resolve_bundled_onnxruntime_dylib);
+    if let Some(path) = dylib_path {
+        let _ = ort::init_from(path)
+            .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))?
+            .commit();
+    } else {
+        let _ = ort::init().commit();
+    }
+    ort::environment::Environment::current()
+        .map(|_| ())
+        .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))
 }
 
 pub(crate) fn create_session(path: &Path, num_threads: i32) -> Result<Session, AsrPortError> {

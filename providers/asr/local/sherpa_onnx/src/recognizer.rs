@@ -196,6 +196,11 @@ pub fn build_model_config(
             })
         }
         "parakeet-unified" => {
+            if hotwords.is_some_and(|hw| !hw.trim().is_empty()) {
+                debug!(
+                    "Ignoring hotwords for parakeet-unified model (sherpa-onnx only supports greedy_search)"
+                );
+            }
             let encoder = get_path(&fc.encoder)?;
             let decoder = get_path(&fc.decoder)?;
             let joiner = get_path(&fc.joiner)?;

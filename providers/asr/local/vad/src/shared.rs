@@ -44,7 +44,10 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
         .collect();
 
     onnx_files.sort();
-    let prefer_firered = path.is_dir() && path.join("model_meta.json").is_file();
+    let prefer_firered = path.is_dir()
+        && (path.join("model_meta.json").is_file()
+            || path.join("cmvn.json").is_file()
+            || path.join("firered_vad.onnx").is_file());
     let canonical_order: &[&str] = if prefer_firered {
         &[
             "firered_vad.onnx",

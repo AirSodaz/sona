@@ -35,8 +35,7 @@ fn resolve_bundle_dir(model_path: &Path) -> Option<PathBuf> {
     if dir.join("tokenizer.json").is_file() && dir.join("out_dict").is_file() {
         return Some(dir.to_path_buf());
     }
-    if model_path.is_file()
-        && dir.file_name().and_then(|n| n.to_str()) == Some("onnx")
+    if dir.file_name().and_then(|n| n.to_str()) == Some("onnx")
         && let Some(parent) = dir.parent()
         && parent.join("tokenizer.json").is_file()
         && parent.join("out_dict").is_file()
@@ -301,13 +300,14 @@ impl FireRedPuncModel {
                 )
             })?;
             let row = &data[row_start..row_end];
+            let blank_idx = self.labels.iter().position(|l| l == "<space>").unwrap_or(0);
             let best = row
                 .iter()
                 .enumerate()
                 .filter(|(_, v)| v.is_finite())
                 .max_by(|a, b| a.1.total_cmp(b.1))
                 .map(|(idx, _)| idx)
-                .unwrap_or(0);
+                .unwrap_or(blank_idx);
             preds.push(best);
         }
         Ok(preds)
@@ -446,75 +446,114 @@ fn map_punct_for_context(mark: &str, ascii_only_text: bool) -> &str {
     }
 }
 
+fn is_closing_punct(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| {
+            matches!(
+                c,
+                ')' | ']'
+                    | '}'
+                    | '）'
+                    | '］'
+                    | '｝'
+                    | '》'
+                    | '」'
+                    | '』'
+                    | '】'
+                    | '”'
+                    | '’'
+                    | '"'
+                    | '\''
+            )
+        })
+}
+
+fn is_sentence_ending_punct(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| matches!(c, '.' | '?' | '!' | ';' | '。' | '？' | '！' | '；'))
+}
+
 fn is_sentence_or_closing_punct(text: &str) -> bool {
-    text.chars().all(|c| {
-        matches!(
-            c,
-            '.' | ','
-                | '?'
-                | '!'
-                | ';'
-                | ':'
-                | ')'
-                | ']'
-                | '}'
-                | '。'
-                | '，'
-                | '？'
-                | '！'
-                | '、'
-                | '；'
-                | '：'
-                | '）'
-                | '》'
-                | '」'
-                | '』'
-                | '】'
-                | '”'
-                | '’'
-        )
-    })
+    !text.is_empty()
+        && text.chars().all(|c| {
+            matches!(
+                c,
+                '.' | ','
+                    | '?'
+                    | '!'
+                    | ';'
+                    | ':'
+                    | '-'
+                    | '"'
+                    | '\''
+                    | ')'
+                    | ']'
+                    | '}'
+                    | '。'
+                    | '，'
+                    | '？'
+                    | '！'
+                    | '、'
+                    | '；'
+                    | '：'
+                    | '）'
+                    | '］'
+                    | '｝'
+                    | '》'
+                    | '」'
+                    | '』'
+                    | '】'
+                    | '”'
+                    | '’'
+            )
+        })
 }
 
 fn is_local_cjk_context(tokens: &[WordPieceToken], index: usize) -> bool {
     if tokens[index].is_cjk {
         return true;
     }
-    // Walk back to the start of the current word (skipping WordPiece continuations)
-    // so a multi-subword Latin term inside a Chinese clause ("你好，OpenAI。") uses
-    // full-width punctuation, while a separate English sentence uses ASCII punctuation.
+    // Walk to the clause boundaries (bounded by sentence-ending punctuation) so
+    // mixed phrases like "你好，Hello world" keep consistent width within the clause,
+    // while a new English sentence after "你好。" uses ASCII punctuation.
+    let mut clause_start = index;
+    while clause_start > 0 {
+        let prev = &tokens[clause_start - 1];
+        if prev.is_punct && is_sentence_ending_punct(&prev.original) {
+            break;
+        }
+        clause_start -= 1;
+    }
+    let mut clause_end = index + 1;
+    while clause_end < tokens.len() {
+        let curr = &tokens[clause_end];
+        if curr.is_punct && is_sentence_ending_punct(&curr.original) {
+            break;
+        }
+        clause_end += 1;
+    }
+    // If preceded by sentence-ending punct + whitespace and current token is Latin,
+    // treat as a fresh English sentence rather than inheriting the previous clause.
     let mut word_start = index;
-    while word_start > 0 && tokens[word_start].is_continuation {
+    while word_start > clause_start && tokens[word_start].is_continuation {
         word_start -= 1;
     }
-    let prev_cjk = tokens[..word_start]
-        .iter()
-        .rev()
-        .find(|t| !t.is_punct)
-        .is_some_and(|t| t.is_cjk);
-    let next_cjk = tokens[(index + 1)..]
-        .iter()
-        .find(|t| !t.is_punct)
-        .is_some_and(|t| t.is_cjk);
-    if next_cjk {
-        return true;
+    if word_start == clause_start
+        && clause_start > 0
+        && tokens[clause_start].preceded_by_space
+        && !tokens[clause_start].is_cjk
+    {
+        return tokens[clause_start..clause_end].iter().any(|t| t.is_cjk);
     }
-    if prev_cjk {
-        // Keep full-width punctuation after a Chinese clause unless the current
-        // token starts a new ASCII sentence (e.g. preceded by sentence-ending punct + space).
-        let after_ascii_sentence_break = tokens[..word_start]
-            .iter()
-            .rev()
-            .take_while(|t| t.is_punct)
-            .any(|t| matches!(t.original.as_str(), "." | "。" | "?" | "？" | "!" | "！"));
-        return !after_ascii_sentence_break || !tokens[word_start].preceded_by_space;
-    }
-    false
+    tokens[clause_start..clause_end].iter().any(|t| t.is_cjk)
 }
 
 fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String]) -> String {
     let mut out = String::new();
     let mut emitted_ascii_punct = false;
+    let blank_idx = labels.iter().position(|l| l == "<space>").unwrap_or(0);
 
     for (i, tok) in tokens.iter().enumerate() {
         let next_is_continuation = tokens.get(i + 1).is_some_and(|n| n.is_continuation);
@@ -536,7 +575,9 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
         out.push_str(&tok.original);
         emitted_ascii_punct = false;
 
-        if tok.is_punct {
+        // Skip punctuation prediction on punctuation except closing brackets/quotes,
+        // which may legitimately be followed by commas or periods (e.g. "(world),").
+        if tok.is_punct && !is_closing_punct(&tok.original) {
             continue;
         }
 
@@ -546,7 +587,7 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
                 .get(i + 1)
                 .is_some_and(|n| n.is_punct && is_sentence_or_closing_punct(&n.original));
             if !next_is_existing_punct {
-                let pred_idx = preds.get(i).copied().unwrap_or(0);
+                let pred_idx = preds.get(i).copied().unwrap_or(blank_idx);
                 if let Some(label) = labels.get(pred_idx)
                     && label != "<space>"
                     && !label.is_empty()
@@ -679,7 +720,66 @@ mod tests {
         std::fs::write(root.join("out_dict"), b"<space> 0\n").unwrap();
         assert!(FireRedPuncOnnxEngine.can_handle(&root));
         assert!(FireRedPuncOnnxEngine.can_handle(&nested_onnx));
+        assert!(FireRedPuncOnnxEngine.can_handle(&root.join("onnx")));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handles_closing_parens_clause_width_and_non_zero_blank_label() {
+        let labels = parse_out_dict("， 0\n。 1\n<space> 2\n", Path::new("out_dict")).unwrap();
+
+        // Punctuation allowed after closing ')'
+        let paren_tokens = vec![
+            tok("Hello", false, false, false, false),
+            tok("(", false, false, true, true),
+            tok("world", false, false, false, false),
+            tok(")", false, false, true, false),
+            tok("ok", false, false, false, true),
+        ];
+        assert_eq!(
+            reconstruct_text(&paren_tokens, &[2, 2, 2, 0, 1], &labels),
+            "Hello (world), ok."
+        );
+
+        // Mixed clause keeps full-width width consistently across "你好，Hello world"
+        let mixed_clause = vec![
+            tok("你", false, true, false, false),
+            tok("好", false, true, false, false),
+            tok("Hello", false, false, false, true),
+            tok("world", false, false, false, true),
+        ];
+        assert_eq!(
+            reconstruct_text(&mixed_clause, &[2, 0, 0, 1], &labels),
+            "你好， Hello， world。"
+        );
+
+        // Fresh English sentence after "你好。" uses ASCII punctuation
+        let new_sentence = vec![
+            tok("你", false, true, false, false),
+            tok("好", false, true, false, false),
+            tok("。", false, false, true, false),
+            tok("How", false, false, false, true),
+            tok("are", false, false, false, true),
+            tok("you", false, false, false, true),
+        ];
+        assert_eq!(
+            reconstruct_text(&new_sentence, &[2, 2, 2, 2, 2, 1], &labels),
+            "你好。 How are you."
+        );
+
+        // Intra-word apostrophe and hyphen never receive inserted punctuation
+        let intra = vec![
+            tok("I", false, false, false, false),
+            tok("'", false, false, true, false),
+            tok("m", false, false, false, false),
+            tok("well", false, false, false, true),
+            tok("-", false, false, true, false),
+            tok("known", false, false, false, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&intra, &[0, 2, 2, 0, 2, 2], &labels),
+            "I'm well-known"
+        );
     }
 }

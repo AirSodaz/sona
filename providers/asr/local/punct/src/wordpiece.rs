@@ -8,6 +8,7 @@ use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use sona_core::text::cjk::{is_cjk_ideograph_or_kana, is_cjk_punctuation};
 use std::collections::HashMap;
 use std::path::Path;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WordPieceToken {
@@ -25,6 +26,88 @@ pub(crate) struct WordPieceTokenizer {
     cls_id: i64,
     continuing_prefix: String,
     max_input_chars_per_word: usize,
+    lowercase: bool,
+    strip_accents: bool,
+}
+
+fn parse_normalizer_flags(root: &serde_json::Value) -> (bool, bool) {
+    fn inspect(node: &serde_json::Value, lowercase: &mut Option<bool>, strip: &mut Option<bool>) {
+        let Some(obj) = node.as_object() else {
+            return;
+        };
+        let ty = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match ty {
+            "BertNormalizer" => {
+                if let Some(lc) = obj.get("lowercase").and_then(|v| v.as_bool()) {
+                    *lowercase = Some(lc);
+                }
+                if let Some(sa) = obj.get("strip_accents").and_then(|v| v.as_bool()) {
+                    *strip = Some(sa);
+                } else if obj.get("strip_accents").is_some_and(|v| v.is_null())
+                    && let Some(lc) = obj.get("lowercase").and_then(|v| v.as_bool())
+                {
+                    *strip = Some(lc);
+                }
+            }
+            "Lowercase" => {
+                *lowercase = Some(true);
+            }
+            "StripAccents" => {
+                *strip = Some(true);
+            }
+            "Sequence" => {
+                if let Some(list) = obj.get("normalizers").and_then(|v| v.as_array()) {
+                    for child in list {
+                        inspect(child, lowercase, strip);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut lowercase: Option<bool> = None;
+    let mut strip: Option<bool> = None;
+    if let Some(normalizer) = root.get("normalizer") {
+        inspect(normalizer, &mut lowercase, &mut strip);
+    }
+    let lc = lowercase.unwrap_or(true);
+    let sa = strip.unwrap_or(lc);
+    (lc, sa)
+}
+
+fn normalize_char_for_lookup(ch: char, lowercase: bool, strip_accents: bool) -> String {
+    let mut out = String::new();
+    let push_ch = |c: char, out: &mut String| {
+        if strip_accents {
+            for d in c.nfd() {
+                if !is_combining_accent(d) {
+                    out.push(d);
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    };
+    if lowercase {
+        for lc in ch.to_lowercase() {
+            push_ch(lc, &mut out);
+        }
+    } else {
+        push_ch(ch, &mut out);
+    }
+    out
+}
+
+fn is_combining_accent(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
 }
 
 impl WordPieceTokenizer {
@@ -94,7 +177,9 @@ impl WordPieceTokenizer {
         let max_input_chars_per_word = model
             .get("max_input_chars_per_word")
             .and_then(|v| v.as_u64())
-            .unwrap_or(100) as usize;
+            .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
+            .unwrap_or(100);
+        let (lowercase, strip_accents) = parse_normalizer_flags(&root);
 
         let unk_id = vocab.get(unk_token).copied().ok_or_else(|| {
             AsrPortError::new(
@@ -115,6 +200,8 @@ impl WordPieceTokenizer {
             cls_id,
             continuing_prefix,
             max_input_chars_per_word,
+            lowercase,
+            strip_accents,
         })
     }
 
@@ -164,24 +251,24 @@ impl WordPieceTokenizer {
                 continue;
             }
 
-            let lower_chars: Vec<char> = orig_chars
+            let norm_slices: Vec<String> = orig_chars
                 .iter()
-                .map(|c| c.to_lowercase().next().unwrap_or(*c))
+                .map(|&c| normalize_char_for_lookup(c, self.lowercase, self.strip_accents))
                 .collect();
 
             let mut subwords = Vec::new();
             let mut start = 0;
             let mut bad = false;
-            while start < lower_chars.len() {
-                let mut end = lower_chars.len();
+            while start < orig_chars.len() {
+                let mut end = orig_chars.len();
                 let mut found: Option<(i64, usize)> = None;
                 while start < end {
                     candidate.clear();
                     if start > 0 {
                         candidate.push_str(&self.continuing_prefix);
                     }
-                    for &ch in &lower_chars[start..end] {
-                        candidate.push(ch);
+                    for s in &norm_slices[start..end] {
+                        candidate.push_str(s);
                     }
                     if let Some(&id) = self.vocab.get(&candidate) {
                         found = Some((id, end));
@@ -238,9 +325,12 @@ fn is_bert_punctuation(ch: char) -> bool {
         || is_cjk_punctuation(ch)
         || matches!(
             ch,
-            '—' | '–'
-                | '…'
-                | '·'
+            '\u{00A1}'..='\u{00BF}'
+                | '\u{00D7}'
+                | '\u{00F7}'
+                | '\u{2010}'..='\u{2027}'
+                | '\u{2030}'..='\u{205E}'
+                | '\u{20A0}'..='\u{20CF}'
                 | '～'
                 | '「'
                 | '」'
@@ -250,10 +340,6 @@ fn is_bert_punctuation(ch: char) -> bool {
                 | '】'
                 | '《'
                 | '》'
-                | '“'
-                | '”'
-                | '‘'
-                | '’'
         )
 }
 
@@ -261,9 +347,10 @@ fn is_ignored_char(ch: char) -> bool {
     if ch == '\0' || ch == '\u{FFFD}' {
         return true;
     }
+    // Preserve ZWNJ (\u{200C}) and ZWJ (\u{200D}) for Persian/Indic text and emoji sequences.
     if matches!(
         ch,
-        '\u{FEFF}' | '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{00AD}'
+        '\u{FEFF}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{00AD}'
     ) {
         return true;
     }
@@ -415,5 +502,58 @@ mod tests {
         })
         .to_string();
         assert!(WordPieceTokenizer::from_json_str(&missing_cls, Path::new("t.json")).is_err());
+    }
+
+    #[test]
+    fn respects_normalizer_flags_preserves_zwj_zwnj_and_splits_latin1_punct() {
+        let uncased_json = serde_json::json!({
+            "normalizer": { "type": "BertNormalizer", "lowercase": true, "strip_accents": null },
+            "model": {
+                "vocab": {
+                    "[UNK]": 0,
+                    "[CLS]": 1,
+                    "cafe": 2,
+                    "naive": 3,
+                    "hola": 4,
+                    "¿": 5,
+                    "€": 6,
+                    "100": 7,
+                    "a\u{200c}b": 8
+                }
+            }
+        })
+        .to_string();
+        let uncased =
+            WordPieceTokenizer::from_json_str(&uncased_json, Path::new("t.json")).unwrap();
+        let toks = uncased.tokenize("Café naïve ¿hola €100 a\u{200c}b");
+        assert_eq!(toks[0].id, 2);
+        assert_eq!(toks[0].original, "Café");
+        assert_eq!(toks[1].id, 3);
+        assert_eq!(toks[1].original, "naïve");
+        assert_eq!(toks[2].id, 5);
+        assert_eq!(toks[2].original, "¿");
+        assert!(toks[2].is_punct);
+        assert_eq!(toks[3].id, 4);
+        assert_eq!(toks[4].id, 6);
+        assert_eq!(toks[4].original, "€");
+        assert!(toks[4].is_punct);
+        assert_eq!(toks[5].id, 7);
+        assert_eq!(toks[6].original, "a\u{200c}b");
+        assert_eq!(toks[6].id, 8);
+
+        let cased_json = serde_json::json!({
+            "normalizer": { "type": "BertNormalizer", "lowercase": false, "strip_accents": false },
+            "model": {
+                "vocab": { "[UNK]": 0, "[CLS]": 1, "Hello": 2, "hello": 3 }
+            }
+        })
+        .to_string();
+        let cased = WordPieceTokenizer::from_json_str(&cased_json, Path::new("t.json")).unwrap();
+        assert_eq!(cased.tokenize("Hello")[0].id, 2);
+        assert_eq!(cased.tokenize("hello")[0].id, 3);
+
+        // Emoji ZWJ sequence must survive untouched
+        let emoji = "👨\u{200D}👩\u{200D}👧";
+        assert_eq!(cased.tokenize(emoji)[0].original, emoji);
     }
 }

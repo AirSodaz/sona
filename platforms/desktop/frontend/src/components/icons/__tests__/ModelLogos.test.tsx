@@ -219,6 +219,8 @@ describe('ModelLogos - resolveModelBrand', () => {
     expect(
       resolveModelBrand({ id: 'sherpa-onnx-punct-ct-transformer', type: 'punctuation' })
     ).toBeNull();
+    expect(isAsrModel({ id: 'firered-punc-q8w', name: 'FireRedPunc' })).toBe(false);
+    expect(resolveModelBrand({ id: 'firered-punc-q8w', name: 'FireRedPunc' })).toBeNull();
     expect(
       resolveModelBrand({ id: 'pyannote-segmentation-3-0', type: 'speaker-segmentation' })
     ).toBeNull();

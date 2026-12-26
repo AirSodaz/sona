@@ -1245,6 +1245,7 @@ private fun AvailableModelFamilyCard(
     val pinnedVariantIds = remember(
         group.models,
         downloadManager.activeTask,
+        downloadManager.queuedModels,
         downloadManager.pausedByModelId,
         downloadManager.failedByModelId,
     ) {
@@ -1340,10 +1341,12 @@ private fun AvailableModelFamilyCard(
                 )
             }
 
-            ModelRatingMeters(
-                ratings = group.ratings,
-                compact = true,
-            )
+            if (!group.hasDistinctVariantRatings) {
+                ModelRatingMeters(
+                    ratings = group.ratings,
+                    compact = true,
+                )
+            }
         }
 
         TwoLineItemDivider(startIndent = 14.dp)
@@ -1389,9 +1392,6 @@ private fun AvailableModelFamilyCard(
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clickable(role = Role.Button, onClick = onToggleExpanded)
-                    .semantics {
-                        stateDescription = toggleLabel
-                    }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,

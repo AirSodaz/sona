@@ -168,7 +168,9 @@ fn streaming_model_entry_id(key: &ModelConfigKey, provider_label: &str) -> Strin
     mix(&key.num_threads.to_le_bytes());
     mix(&[u8::from(key.enable_itn)]);
     mix(key.language.as_bytes());
-    if let Some(hotwords) = key.hotwords.as_deref() {
+    if key.model_type != "parakeet-unified"
+        && let Some(hotwords) = key.hotwords.as_deref()
+    {
         mix(hotwords.as_bytes());
     }
     format!(

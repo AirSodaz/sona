@@ -11,9 +11,12 @@ role = "provider"
 
 [dependencies]
 ndarray = { version = "0.17", default-features = false }
+serde = { workspace = true, features = ["derive"] }
+serde-saphyr = "1.3"
 serde_json = { workspace = true }
 sherpa-onnx = { workspace = true }
 sona-core = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "download-binaries", "copy-dylibs", "tls-rustls", "api-28", "ndarray"] }

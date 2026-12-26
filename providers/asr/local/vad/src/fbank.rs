@@ -683,8 +683,12 @@ impl FbankExtractor {
             for (w_idx, &weight) in filter.weights.iter().enumerate() {
                 energy += weight * power[filter.offset + w_idx];
             }
-            // Log energy with float epsilon floor matching Kaldi
-            out[bin_idx] = energy.max(f32::EPSILON).ln();
+            // Log energy with float epsilon floor matching Kaldi; preserve NaN instead of masking it.
+            out[bin_idx] = if energy.is_nan() {
+                f32::NAN
+            } else {
+                energy.max(f32::EPSILON).ln()
+            };
         }
 
         out
@@ -1162,5 +1166,14 @@ mod tests {
                 "expected error for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn extract_frame_propagates_nan_instead_of_masking_as_floor() {
+        let povey = FbankExtractor::new_povey();
+        let mut samples = vec![0.0f32; FRAME_LENGTH_SAMPLES];
+        samples[10] = f32::NAN;
+        let feat = povey.extract_frame(&samples);
+        assert!(feat.iter().all(|v| v.is_nan()));
     }
 }

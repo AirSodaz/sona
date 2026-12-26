@@ -187,6 +187,13 @@ impl VadEnginePort for SileroOnnxEngine {
     }
 
     fn can_handle(&self, model_path: &Path) -> bool {
+        if model_path.is_file()
+            && model_path
+                .extension()
+                .is_none_or(|e| !e.eq_ignore_ascii_case("onnx"))
+        {
+            return false;
+        }
         !is_firered_vad_model_path(model_path) && !is_fsmn_vad_model_path(model_path)
     }
 
@@ -337,9 +344,9 @@ impl VadEnginePort for FireRedVadOnnxEngine {
         reject_unsupported_rate("FireRedVadOnnxEngine", sample_rate)?;
         reject_unsupported_rate("FireRedVadOnnxEngine", options.sample_rate)?;
         let onnx_path = resolve_model_onnx_path(&options.model_path)?;
-        FireRedVadRunner::validate_bundle_files(&onnx_path)?;
+        let (meta, cmvn) = FireRedVadRunner::validate_bundle_files(&onnx_path)?;
         let session = get_or_create_session(&onnx_path)?;
-        let mut runner = FireRedVadRunner::from_session(session, Some(&onnx_path))?;
+        let mut runner = FireRedVadRunner::from_session_with_bundle(session, meta, cmvn)?;
 
         let probs = runner.predict_probs_batch(samples)?;
         let mut batch_options = options.clone();
@@ -360,9 +367,9 @@ impl VadEnginePort for FireRedVadOnnxEngine {
     ) -> Result<Box<dyn StreamingVadPort>, AsrPortError> {
         reject_unsupported_rate("FireRedVadOnnxEngine", options.sample_rate)?;
         let onnx_path = resolve_model_onnx_path(&options.model_path)?;
-        FireRedVadRunner::validate_bundle_files(&onnx_path)?;
+        let (meta, cmvn) = FireRedVadRunner::validate_bundle_files(&onnx_path)?;
         let session = get_or_create_session(&onnx_path)?;
-        let runner = FireRedVadRunner::from_session(session, Some(&onnx_path))?;
+        let runner = FireRedVadRunner::from_session_with_bundle(session, meta, cmvn)?;
         Ok(Box::new(NativeStreamingVad::new(
             Box::new(runner),
             options,
@@ -384,7 +391,10 @@ impl VadEnginePort for FireRedVadOnnxEngine {
 }
 
 pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
-    if model_path.is_file() && model_path.extension().is_none_or(|e| e != "onnx") {
+    let is_onnx = model_path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("onnx"));
+    if model_path.is_file() && !is_onnx {
         return false;
     }
     let is_firered = |s: &str| {
@@ -395,31 +405,6 @@ pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
         let lower = s.to_ascii_lowercase();
         lower.contains("silero") || lower.contains("fsmn")
     };
-    if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
-        if is_firered(name) {
-            return true;
-        }
-        // Do not hijack Silero/FSMN models that happen to live under a `*firered*` directory.
-        if is_other_vad(name) {
-            return false;
-        }
-    }
-    let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
-    if !parent.as_os_str().is_empty()
-        && parent
-            .file_name()
-            .and_then(|f| f.to_str())
-            .is_some_and(is_firered)
-    {
-        return true;
-    }
-    if model_path.is_file()
-        && model_path.extension().is_some_and(|e| e == "onnx")
-        && parent.join("cmvn.json").is_file()
-        && parent.join("model_meta.json").is_file()
-    {
-        return true;
-    }
     if model_path.is_dir()
         && (model_path.join("firered_vad.onnx").is_file()
             || (model_path.join("cmvn.json").is_file()
@@ -427,11 +412,43 @@ pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
     {
         return true;
     }
+    if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
+        // Do not hijack Silero/FSMN models even if their name also mentions firered.
+        if is_other_vad(name) {
+            return false;
+        }
+        if is_firered(name) {
+            return true;
+        }
+    }
+    let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
+    let parent_has_firered_bundle =
+        parent.join("cmvn.json").is_file() && parent.join("model_meta.json").is_file();
+    let parent_has_fsmn_bundle =
+        parent.join("am.mvn").is_file() || parent.join("vad.mvn").is_file();
+    if model_path.is_dir() {
+        return false;
+    }
+    if is_onnx && parent_has_firered_bundle {
+        return true;
+    }
+    if !parent.as_os_str().is_empty()
+        && !parent_has_fsmn_bundle
+        && parent
+            .file_name()
+            .and_then(|f| f.to_str())
+            .is_some_and(is_firered)
+    {
+        return true;
+    }
     false
 }
 
 pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
-    if model_path.is_file() && model_path.extension().is_none_or(|e| e != "onnx") {
+    let is_onnx = model_path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("onnx"));
+    if model_path.is_file() && !is_onnx {
         return false;
     }
     let check_str = |s: &str| s.to_ascii_lowercase().contains("fsmn");
@@ -442,6 +459,12 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
             || lower.contains("fire-red")
             || lower.contains("fire_red")
     };
+    if model_path.is_dir()
+        && model_path.join("cmvn.json").is_file()
+        && model_path.join("model_meta.json").is_file()
+    {
+        return false;
+    }
     if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
         if check_other(name) {
             return false;
@@ -451,6 +474,13 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
         }
     }
     let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
+    let parent_has_firered_bundle =
+        parent.join("cmvn.json").is_file() && parent.join("model_meta.json").is_file();
+    let sibling_mvn =
+        is_onnx && (parent.join("am.mvn").is_file() || parent.join("vad.mvn").is_file());
+    if sibling_mvn && !parent_has_firered_bundle {
+        return true;
+    }
     if !parent.as_os_str().is_empty()
         && parent
             .file_name()
@@ -466,11 +496,6 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
             .file_name()
             .and_then(|f| f.to_str())
             .is_some_and(check_str);
-    let sibling_mvn = model_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .is_some_and(|name| name == "model.onnx" || name.ends_with(".onnx"))
-        && (parent.join("am.mvn").is_file() || parent.join("vad.mvn").is_file());
 
     if parent_matches || sibling_mvn {
         return true;
@@ -603,6 +628,55 @@ mod tests {
         let cmvn = dir.join("cmvn.json");
         std::fs::write(&cmvn, b"{}").unwrap();
         assert!(!FireRedVadOnnxEngine.can_handle(&cmvn));
+        assert!(!SileroOnnxEngine.can_handle(&cmvn));
+        assert!(!FsmnVadOnnxEngine.can_handle(&cmvn));
+        assert!(crate::built_in_engines().resolve(Some(&cmvn)).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn firered_routing_precedence_and_onnx_resolution_edge_cases() {
+        let silero = SileroOnnxEngine;
+        let fsmn = FsmnVadOnnxEngine;
+        let firered = FireRedVadOnnxEngine;
+
+        // `other` takes precedence over `firered` in filename
+        assert!(!firered.can_handle(Path::new("models/silero_firered_test.onnx")));
+        assert!(silero.can_handle(Path::new("models/silero_firered_test.onnx")));
+
+        let root = std::env::temp_dir().join(format!(
+            "sona-firered-routing-edges-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // FireRed directory with both firered_vad.onnx and model.onnx (no model_meta.json)
+        let dual_dir = root.join("dual");
+        std::fs::create_dir_all(&dual_dir).unwrap();
+        std::fs::write(dual_dir.join("firered_vad.onnx"), b"fr").unwrap();
+        std::fs::write(dual_dir.join("model.onnx"), b"other").unwrap();
+        assert_eq!(
+            resolve_model_onnx_path(&dual_dir).unwrap(),
+            dual_dir.join("firered_vad.onnx")
+        );
+
+        // FSMN model.onnx + am.mvn inside a *firered* directory must route to FSMN
+        let fsmn_in_fr = root.join("firered-test");
+        std::fs::create_dir_all(&fsmn_in_fr).unwrap();
+        let fsmn_model = fsmn_in_fr.join("model.onnx");
+        std::fs::write(&fsmn_model, b"fsmn").unwrap();
+        std::fs::write(fsmn_in_fr.join("am.mvn"), b"mvn").unwrap();
+        assert!(!firered.can_handle(&fsmn_model));
+        assert!(fsmn.can_handle(&fsmn_model));
+
+        // Directory named `fsmn` containing cmvn.json + model_meta.json routes exclusively to FireRed
+        let fr_in_fsmn = root.join("fsmn");
+        std::fs::create_dir_all(&fr_in_fsmn).unwrap();
+        std::fs::write(fr_in_fsmn.join("cmvn.json"), b"{}").unwrap();
+        std::fs::write(fr_in_fsmn.join("model_meta.json"), b"{}").unwrap();
+        assert!(firered.can_handle(&fr_in_fsmn));
+        assert!(!fsmn.can_handle(&fr_in_fsmn));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

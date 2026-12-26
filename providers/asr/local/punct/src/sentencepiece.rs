@@ -41,10 +41,20 @@ pub(crate) struct PieceEntry {
     pub piece_type: PieceType,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EncodedPiece {
+    pub id: i64,
+    pub text: String,
+    pub starts_with_space: bool,
+    pub is_byte_continuation: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SentencePieceModel {
     pub pieces: Vec<PieceEntry>,
     pub piece_to_id: HashMap<String, i64>,
+    pub byte_pieces: [Option<i64>; 256],
+    pub byte_fallback: bool,
     pub unk_id: i64,
     pub bos_id: i64,
     pub eos_id: i64,
@@ -71,6 +81,8 @@ impl SentencePieceModel {
         let mut pieces = Vec::new();
         let mut piece_to_id = HashMap::new();
         let mut special_piece_to_id = HashMap::new();
+        let mut byte_pieces = [None; 256];
+        let mut byte_fallback = false;
         let mut max_piece_len = 0usize;
         let mut min_normal_score = 0.0f32;
         let mut has_normal_score = false;
@@ -113,12 +125,48 @@ impl SentencePieceModel {
                         }
                         piece_to_id.entry(entry.piece.clone()).or_insert(token_id);
                     } else {
+                        if entry.piece_type == PieceType::Byte
+                            && let Some(byte_val) = parse_byte_piece(&entry.piece)
+                        {
+                            byte_pieces[usize::from(byte_val)].get_or_insert(token_id);
+                        }
                         special_piece_to_id
                             .entry(entry.piece.clone())
                             .or_insert(token_id);
                     }
                 }
                 pieces.push(entry);
+            } else if field_num == 2 && wire_type == 2 {
+                let (len, new_idx) = read_varint(bytes, idx)?;
+                idx = new_idx;
+                let spec_len = usize::try_from(len).map_err(|_| {
+                    AsrPortError::new(
+                        AsrPortErrorKind::Model,
+                        "SentencePiece trainer_spec length exceeds platform address space",
+                    )
+                })?;
+                let sub_end = idx
+                    .checked_add(spec_len)
+                    .filter(|&end| end <= bytes.len())
+                    .ok_or_else(|| {
+                        AsrPortError::new(
+                            AsrPortErrorKind::Model,
+                            "Unexpected EOF reading SentencePiece trainer_spec",
+                        )
+                    })?;
+                let (model_type, spec_byte_fallback) = parse_trainer_spec(&bytes[idx..sub_end])?;
+                idx = sub_end;
+                if let Some(mt) = model_type
+                    && mt != 1
+                {
+                    return Err(AsrPortError::new(
+                        AsrPortErrorKind::Model,
+                        format!(
+                            "Unsupported SentencePiece model_type={mt} (only UNIGRAM=1 is supported)"
+                        ),
+                    ));
+                }
+                byte_fallback = spec_byte_fallback;
             } else {
                 idx = skip_field(bytes, idx, wire_type)?;
             }
@@ -145,6 +193,8 @@ impl SentencePieceModel {
         Ok(Self {
             pieces,
             piece_to_id,
+            byte_pieces,
+            byte_fallback,
             unk_id,
             bos_id,
             eos_id,
@@ -157,27 +207,45 @@ impl SentencePieceModel {
         })
     }
 
-    /// Encodes `text` using Viterbi Unigram segmentation, returning `(token_id, piece_text)`
-    /// pairs without BOS/EOS wrappers. Unknown characters preserve their literal text so
-    /// reconstruction never drops characters.
+    #[cfg(test)]
     pub fn encode_with_pieces(&self, text: &str) -> Vec<(i64, String)> {
+        self.encode_pieces(text)
+            .into_iter()
+            .map(|p| {
+                let text = if p.starts_with_space {
+                    format!("\u{2581}{}", p.text)
+                } else {
+                    p.text
+                };
+                (p.id, text)
+            })
+            .collect()
+    }
+
+    /// Encodes `text` using Viterbi Unigram segmentation, returning structured pieces
+    /// without BOS/EOS wrappers. Preserves literal `▁`, merges consecutive `<unk>` runs,
+    /// and emits `<0xXX>` byte-fallback tokens when enabled by `TrainerSpec`.
+    pub fn encode_pieces(&self, text: &str) -> Vec<EncodedPiece> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Vec::new();
         }
 
         let mut normalized = String::with_capacity(trimmed.len() + 8);
+        let mut is_boundary: Vec<bool> = Vec::with_capacity(trimmed.len() + 8);
         for ch in trimmed.chars() {
-            // Avoid colliding literal `▁` in user text with SentencePiece's word-boundary marker.
-            if ch.is_whitespace() || ch == '\u{2581}' {
-                if !normalized.ends_with('\u{2581}') {
+            if ch.is_whitespace() {
+                if !is_boundary.last().copied().unwrap_or(false) {
                     normalized.push('\u{2581}');
+                    is_boundary.push(true);
                 }
             } else {
                 if normalized.is_empty() {
                     normalized.push('\u{2581}');
+                    is_boundary.push(true);
                 }
                 normalized.push(ch);
+                is_boundary.push(false);
             }
         }
 
@@ -213,6 +281,14 @@ impl SentencePieceModel {
             }
             let max_l = self.max_piece_len.min(n - i);
             for len in 1..=max_l {
+                // Never match a literal user `▁` as a synthetic word-boundary marker.
+                let has_literal_marker = normalized[offsets[i]..offsets[i + len]]
+                    .char_indices()
+                    .enumerate()
+                    .any(|(rel, (_, c))| c == '\u{2581}' && !is_boundary[i + rel]);
+                if has_literal_marker {
+                    continue;
+                }
                 let sub = &normalized[offsets[i]..offsets[i + len]];
                 if let Some(&token_id) = self.piece_to_id.get(sub) {
                     let score = self
@@ -237,25 +313,132 @@ impl SentencePieceModel {
             }
         }
 
-        let mut tokens = Vec::new();
+        let mut raw_spans = Vec::new();
         let mut curr = n;
         while curr > 0 {
             let (prev, token_id) = best_prev[curr];
-            let slice = &normalized[offsets[prev]..offsets[curr]];
-            let piece_text = if token_id == self.unk_id {
-                slice.to_string()
-            } else {
-                self.pieces
-                    .get(token_id as usize)
-                    .map(|p| p.piece.clone())
-                    .unwrap_or_else(|| slice.to_string())
-            };
-            tokens.push((token_id, piece_text));
+            raw_spans.push((prev, curr, token_id));
             curr = prev;
         }
-        tokens.reverse();
+        raw_spans.reverse();
+
+        let mut tokens: Vec<EncodedPiece> = Vec::new();
+        for (start, end, token_id) in raw_spans {
+            let slice = &normalized[offsets[start]..offsets[end]];
+            let starts_with_space = is_boundary[start];
+            let bare_slice = if starts_with_space {
+                slice.strip_prefix('\u{2581}').unwrap_or(slice)
+            } else {
+                slice
+            };
+
+            if token_id == self.unk_id {
+                if self.byte_fallback
+                    && !bare_slice.is_empty()
+                    && bare_slice
+                        .bytes()
+                        .all(|b| self.byte_pieces[usize::from(b)].is_some())
+                {
+                    let mut pending_space = starts_with_space;
+                    for ch in bare_slice.chars() {
+                        let mut buf = [0u8; 4];
+                        let bytes = ch.encode_utf8(&mut buf).as_bytes();
+                        for (bi, &byte) in bytes.iter().enumerate() {
+                            let byte_id = self.byte_pieces[usize::from(byte)].unwrap();
+                            tokens.push(EncodedPiece {
+                                id: byte_id,
+                                text: if bi == 0 {
+                                    ch.to_string()
+                                } else {
+                                    String::new()
+                                },
+                                starts_with_space: bi == 0 && pending_space,
+                                is_byte_continuation: bi > 0,
+                            });
+                        }
+                        pending_space = false;
+                    }
+                    continue;
+                }
+
+                // Merge consecutive <unk> runs into a single token (standard Unigram behavior).
+                if let Some(last) = tokens.last_mut()
+                    && last.id == self.unk_id
+                    && !last.is_byte_continuation
+                {
+                    if starts_with_space && !bare_slice.is_empty() {
+                        last.text.push(' ');
+                    }
+                    last.text.push_str(bare_slice);
+                    continue;
+                }
+
+                tokens.push(EncodedPiece {
+                    id: self.unk_id,
+                    text: bare_slice.to_string(),
+                    starts_with_space,
+                    is_byte_continuation: false,
+                });
+            } else {
+                let raw_piece = self
+                    .pieces
+                    .get(token_id as usize)
+                    .map(|p| p.piece.as_str())
+                    .unwrap_or(slice);
+                let text = if starts_with_space {
+                    raw_piece
+                        .strip_prefix('\u{2581}')
+                        .unwrap_or(raw_piece)
+                        .to_string()
+                } else {
+                    raw_piece.to_string()
+                };
+                tokens.push(EncodedPiece {
+                    id: token_id,
+                    text,
+                    starts_with_space,
+                    is_byte_continuation: false,
+                });
+            }
+        }
         tokens
     }
+}
+
+fn parse_byte_piece(piece: &str) -> Option<u8> {
+    let hex = piece.strip_prefix("<0x")?.strip_suffix('>')?;
+    if hex.len() != 2 {
+        return None;
+    }
+    u8::from_str_radix(hex, 16).ok()
+}
+
+fn parse_trainer_spec(bytes: &[u8]) -> Result<(Option<u64>, bool), AsrPortError> {
+    let mut idx = 0;
+    let mut model_type = None;
+    let mut byte_fallback = false;
+    while idx < bytes.len() {
+        let (tag, new_idx) = read_varint(bytes, idx)?;
+        idx = new_idx;
+        let wire_type = tag & 0x7;
+        let field_num = tag >> 3;
+        match (field_num, wire_type) {
+            (3, 0) => {
+                let (val, new_idx) = read_varint(bytes, idx)?;
+                idx = new_idx;
+                model_type = Some(val);
+            }
+            (35, 0) => {
+                let (val, new_idx) = read_varint(bytes, idx)?;
+                idx = new_idx;
+                byte_fallback = val != 0;
+            }
+            _ => {
+                idx = skip_field(bytes, idx, wire_type)?;
+            }
+        }
+    }
+    Ok((model_type, byte_fallback))
 }
 
 fn parse_sentencepiece_entry(bytes: &[u8]) -> Result<PieceEntry, AsrPortError> {
@@ -326,6 +509,12 @@ fn read_varint(bytes: &[u8], mut idx: usize) -> Result<(u64, usize), AsrPortErro
     while idx < bytes.len() {
         let b = bytes[idx];
         idx += 1;
+        if shift == 63 && b > 1 {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                "Protobuf varint overflow in SentencePiece model",
+            ));
+        }
         result |= ((b & 0x7f) as u64) << shift;
         if (b & 0x80) == 0 {
             return Ok((result, idx));
@@ -445,6 +634,82 @@ mod tests {
     fn rejects_empty_and_truncated_models() {
         assert!(SentencePieceModel::from_bytes(&[]).is_err());
         assert!(SentencePieceModel::from_bytes(&[0x0a, 0x10, 0x01]).is_err());
+    }
+
+    fn push_trainer_spec(buf: &mut Vec<u8>, model_type: Option<u64>, byte_fallback: bool) {
+        let mut spec = Vec::new();
+        if let Some(mt) = model_type {
+            spec.push(0x18); // field 3, varint
+            push_varint(&mut spec, mt);
+        }
+        if byte_fallback {
+            // field 35, wire type 0 => (35 << 3) | 0 = 280
+            push_varint(&mut spec, 35 << 3);
+            push_varint(&mut spec, 1);
+        }
+        buf.push(0x12); // ModelProto field 2 (trainer_spec)
+        push_varint(buf, spec.len() as u64);
+        buf.extend_from_slice(&spec);
+    }
+
+    #[test]
+    fn rejects_non_unigram_and_overflowing_varint() {
+        let mut bpe = Vec::new();
+        push_piece(&mut bpe, "<unk>", -1.0, PieceType::Unknown as u64);
+        push_trainer_spec(&mut bpe, Some(2), false); // BPE = 2
+        assert!(SentencePieceModel::from_bytes(&bpe).is_err());
+
+        // 10th byte with bit 1 set overflows u64
+        let bad_varint = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02];
+        assert!(read_varint(&bad_varint, 0).is_err());
+    }
+
+    #[test]
+    fn merges_consecutive_unks_preserves_literal_marker_and_supports_byte_fallback() {
+        let mut proto = Vec::new();
+        push_piece(&mut proto, "<unk>", -1.0, PieceType::Unknown as u64);
+        push_piece(&mut proto, "<s>", 0.0, PieceType::Control as u64);
+        push_piece(&mut proto, "</s>", 0.0, PieceType::Control as u64);
+        push_piece(&mut proto, "\u{2581}hi", -1.0, PieceType::Normal as u64);
+        let model = SentencePieceModel::from_bytes(&proto).unwrap();
+
+        let unk_run = model.encode_pieces("xyz");
+        assert_eq!(unk_run.len(), 1);
+        assert_eq!(unk_run[0].id, model.unk_id);
+        assert_eq!(unk_run[0].text, "xyz");
+        assert!(unk_run[0].starts_with_space);
+
+        let literal_marker = model.encode_pieces("\u{2581}");
+        assert_eq!(literal_marker.len(), 1);
+        assert_eq!(literal_marker[0].text, "\u{2581}");
+        assert!(literal_marker[0].starts_with_space);
+
+        // Byte fallback enabled with full 256-byte table
+        let mut bf_proto = Vec::new();
+        push_piece(&mut bf_proto, "<unk>", -1.0, PieceType::Unknown as u64);
+        push_piece(&mut bf_proto, "<s>", 0.0, PieceType::Control as u64);
+        push_piece(&mut bf_proto, "</s>", 0.0, PieceType::Control as u64);
+        push_piece(&mut bf_proto, "\u{2581}", -5.0, PieceType::Normal as u64);
+        for b in 0u8..=255 {
+            push_piece(
+                &mut bf_proto,
+                &format!("<0x{b:02X}>"),
+                0.0,
+                PieceType::Byte as u64,
+            );
+        }
+        push_trainer_spec(&mut bf_proto, Some(1), true);
+        let bf_model = SentencePieceModel::from_bytes(&bf_proto).unwrap();
+        let pieces = bf_model.encode_pieces("é");
+        // Leading `▁` token + 2 UTF-8 byte tokens (0xC3, 0xA9)
+        assert_eq!(pieces.len(), 3);
+        assert!(pieces[0].starts_with_space);
+        assert_eq!(pieces[0].text, "");
+        assert_eq!(pieces[1].text, "é");
+        assert!(!pieces[1].starts_with_space);
+        assert!(!pieces[1].is_byte_continuation);
+        assert_eq!(pieces[2].text, "");
+        assert!(pieces[2].is_byte_continuation);
     }
 
     #[test]

@@ -946,3 +946,42 @@ fn build_model_config_supports_parakeet_unified_online_without_hotwords() {
     .expect_err("parakeet-unified must be rejected by offline batch config");
     assert!(err.message.contains("Unsupported offline model type"));
 }
+
+#[test]
+fn build_model_config_rejects_missing_files_for_firered_ctc_and_parakeet_unified() {
+    let model_path = Path::new("C:/models/missing-files");
+
+    let incomplete_ctc = Some(ModelFileConfig {
+        model: Some("model.int8.onnx".to_string()),
+        ..Default::default()
+    });
+    assert!(
+        build_offline_model_config(
+            model_path,
+            "fire-red-asr-ctc",
+            &incomplete_ctc,
+            false,
+            "auto",
+            None,
+        )
+        .is_err()
+    );
+
+    let incomplete_unified = Some(ModelFileConfig {
+        encoder: Some("encoder.int8.onnx".to_string()),
+        decoder: Some("decoder.int8.onnx".to_string()),
+        tokens: Some("tokens.txt".to_string()),
+        ..Default::default()
+    });
+    assert!(
+        build_model_config(
+            model_path,
+            "parakeet-unified",
+            &incomplete_unified,
+            false,
+            "en",
+            None,
+        )
+        .is_err()
+    );
+}

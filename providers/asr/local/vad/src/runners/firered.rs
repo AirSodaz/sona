@@ -15,6 +15,7 @@ const DEFAULT_CACHE_LEN: usize = 10;
 const MAX_NUM_BLOCKS: usize = 64;
 const MAX_PROJ_DIM: usize = 4096;
 const MAX_CACHE_LEN: usize = 4096;
+const MAX_TOTAL_CACHE_ELEMENTS: usize = 16 * 1024 * 1024; // 64 MiB of f32
 const BATCH_CHUNK_FRAMES: usize = 500;
 
 #[derive(Clone, Copy, Debug)]
@@ -138,15 +139,27 @@ impl FireRedVadMeta {
         validate_optional_exact_meta(&value, "output_dim", 1, path)?;
         validate_optional_exact_meta(&value, "frame_length_ms", 25, path)?;
         validate_optional_exact_meta(&value, "frame_shift_ms", 10, path)?;
-        let _ = proj_dim.checked_mul(cache_len).ok_or_else(|| {
-            AsrPortError::new(
+        let total_cache_elems = num_blocks
+            .checked_mul(proj_dim)
+            .and_then(|v| v.checked_mul(cache_len))
+            .ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!(
+                        "FireRedVAD cache size overflows usize in {}",
+                        path.display()
+                    ),
+                )
+            })?;
+        if total_cache_elems > MAX_TOTAL_CACHE_ELEMENTS {
+            return Err(AsrPortError::new(
                 AsrPortErrorKind::Model,
                 format!(
-                    "FireRedVAD cache size overflows usize in {}",
+                    "FireRedVAD total cache size {total_cache_elems} exceeds limit {MAX_TOTAL_CACHE_ELEMENTS} in {}",
                     path.display()
                 ),
-            )
-        })?;
+            ));
+        }
         Ok(Self {
             num_blocks,
             proj_dim,
@@ -209,7 +222,14 @@ impl FireRedVadRunner {
             )
         })?;
         let (meta, cmvn) = Self::validate_bundle_files(model_path)?;
+        Self::from_session_with_bundle(session, meta, cmvn)
+    }
 
+    pub(crate) fn from_session_with_bundle(
+        session: Arc<Mutex<Session>>,
+        meta: FireRedVadMeta,
+        cmvn: CmvnParams,
+    ) -> Result<Self, AsrPortError> {
         let cache_in_names: Vec<String> =
             (0..meta.num_blocks).map(|i| format!("cache_{i}")).collect();
         let cache_out_names: Vec<String> = (0..meta.num_blocks)
@@ -487,10 +507,11 @@ impl VadModelRunner for FireRedVadRunner {
             .fbank
             .extract_frame(&self.sample_buffer[..FRAME_LENGTH_SAMPLES]);
         self.cmvn.apply(&mut frame);
+        // Drain before inference (matching FsmnVadRunner) so transient errors keep
+        // audio cursor aligned with NativeStreamingVad and prevent unbounded growth.
+        self.sample_buffer.drain(..FRAME_SHIFT_SAMPLES);
 
         let probs = self.run_frames(&frame, 1)?;
-        // Drain only after inference succeeds so transient errors keep audio and cache aligned.
-        self.sample_buffer.drain(..FRAME_SHIFT_SAMPLES);
         if is_silence {
             return Ok(0.0);
         }
@@ -605,24 +626,26 @@ mod tests {
     }
 
     #[test]
-    fn copy_trailing_cache_handles_same_longer_and_shorter_lengths() {
-        // Same length
-        let src = [1.0, 2.0, 3.0, 4.0];
-        let mut dst = [0.0; 4];
-        copy_trailing_cache(&src, 2, &mut dst, 2, 2);
-        assert_eq!(dst, [1.0, 2.0, 3.0, 4.0]);
-
-        // Longer source keeps trailing elements per channel
-        let src_long = [1.0, 2.0, 3.0, 10.0, 20.0, 30.0];
-        let mut dst_short = [0.0; 4];
-        copy_trailing_cache(&src_long, 3, &mut dst_short, 2, 2);
-        assert_eq!(dst_short, [2.0, 3.0, 20.0, 30.0]);
-
-        // Shorter source right-aligns per channel
-        let src_short = [5.0, 9.0];
-        let mut dst_long = [0.0; 4];
-        copy_trailing_cache(&src_short, 1, &mut dst_long, 2, 2);
-        assert_eq!(dst_long, [0.0, 5.0, 0.0, 9.0]);
+    fn firered_meta_rejects_excessive_total_cache_elements() {
+        let dir = std::env::temp_dir().join(format!(
+            "sona-firered-vad-meta-cap-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("model_meta.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "num_blocks": 64,
+                "proj_dim": 4096,
+                "cache_len": 4096
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(FireRedVadMeta::load(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

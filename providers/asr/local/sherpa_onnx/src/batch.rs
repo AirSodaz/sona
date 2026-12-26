@@ -1250,13 +1250,21 @@ pub(crate) fn finalize_transcript_text(
     apply_optional_punctuation(punctuation, &result)
 }
 
+fn is_rumble_model_path(model_path: &Path) -> bool {
+    let matches_component = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|s| s.to_ascii_lowercase().contains("rumble"))
+    };
+    if matches_component(model_path) {
+        return true;
+    }
+    model_path.is_file() && model_path.parent().is_some_and(matches_component)
+}
+
 fn is_batch_vad_forced_model(model_type: &str, model_path: &Path) -> bool {
     // Rumble-2-Flash reuses the qwen3-asr runtime type, but its catalog rules require VAD.
-    if model_path
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .contains("rumble")
-    {
+    if is_rumble_model_path(model_path) {
         return true;
     }
     !matches!(model_type, "qwen3-asr" | "parakeet-tdt")
@@ -1677,8 +1685,12 @@ mod tests {
             Path::new("C:/models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25")
         ));
         assert!(!is_batch_vad_forced_model(
+            "qwen3-asr",
+            Path::new("C:/Users/grumble/models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25")
+        ));
+        assert!(!is_batch_vad_forced_model(
             "parakeet-tdt",
-            Path::new("C:/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
+            Path::new("C:/Users/grumble/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
         ));
         assert!(is_batch_vad_forced_model(
             "qwen3-asr",

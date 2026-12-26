@@ -2,7 +2,7 @@
 //! true-casing, and sentence-boundary models (`pcs-47lang` & `xlm-roberta` 47-lang).
 
 use crate::ort_runtime::create_session;
-use crate::sentencepiece::SentencePieceModel;
+use crate::sentencepiece::{EncodedPiece, SentencePieceModel};
 use crate::shared::{NUM_THREADS, resolve_model_onnx_path};
 use ndarray::Array2;
 use ort::session::Session;
@@ -29,28 +29,28 @@ struct PunctCapSegConfig {
     post_labels: Vec<String>,
 }
 
+fn has_punct_cap_seg_config(dir: &Path) -> bool {
+    let config_path = dir.join("config.yaml");
+    if !config_path.is_file() {
+        return false;
+    }
+    std::fs::read_to_string(&config_path)
+        .ok()
+        .is_some_and(|t| parse_punct_cap_seg_yaml(&t, &config_path).is_ok())
+}
+
 fn resolve_bundle_dir(model_path: &Path) -> Option<PathBuf> {
     let dir = if model_path.is_dir() {
         model_path
     } else {
         model_path.parent()?
     };
-    let has_bundle = |d: &Path| {
-        let config_path = d.join("config.yaml");
-        if !config_path.is_file() {
-            return false;
-        }
-        std::fs::read_to_string(&config_path)
-            .ok()
-            .is_some_and(|t| t.contains("pre_labels:") && t.contains("post_labels:"))
-    };
-    if has_bundle(dir) {
+    if has_punct_cap_seg_config(dir) {
         return Some(dir.to_path_buf());
     }
-    if model_path.is_file()
-        && dir.file_name().and_then(|n| n.to_str()) == Some("onnx")
+    if dir.file_name().and_then(|n| n.to_str()) == Some("onnx")
         && let Some(parent) = dir.parent()
-        && has_bundle(parent)
+        && has_punct_cap_seg_config(parent)
     {
         return Some(parent.to_path_buf());
     }
@@ -172,13 +172,7 @@ impl PunctCapSegModel {
             .inputs()
             .iter()
             .any(|i| i.name() == "attention_mask");
-        let lowercase_input = sp_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.to_ascii_lowercase().contains("lowercase"))
-            || ["\u{2581}The", "\u{2581}In", "\u{2581}A", "\u{2581}I"]
-                .iter()
-                .all(|tok| !tokenizer.piece_to_id.contains_key(*tok));
+        let lowercase_input = detect_lowercase_vocab(sp_path, &tokenizer.piece_to_id);
 
         Ok(Self {
             session: Mutex::new(session),
@@ -496,12 +490,12 @@ impl PunctuationModel for PunctCapSegModel {
         } else {
             trimmed.to_string()
         };
-        let encoded = self.tokenizer.encode_with_pieces(&input_text);
+        let encoded = self.tokenizer.encode_pieces(&input_text);
         if encoded.is_empty() {
             return Ok(text.to_string());
         }
 
-        let token_ids: Vec<i64> = encoded.iter().map(|(id, _)| *id).collect();
+        let token_ids: Vec<i64> = encoded.iter().map(|p| p.id).collect();
         let max_window = self.config.max_length.saturating_sub(2).max(2);
         let stride = (max_window * 3 / 4).max(1);
 
@@ -542,23 +536,51 @@ impl PunctuationModel for PunctCapSegModel {
     }
 }
 
+fn detect_lowercase_vocab(
+    sp_path: &Path,
+    piece_to_id: &std::collections::HashMap<String, i64>,
+) -> bool {
+    if sp_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().contains("lowercase"))
+    {
+        return true;
+    }
+    let mut alpha_pieces = 0usize;
+    let mut upper_pieces = 0usize;
+    for piece in piece_to_id.keys() {
+        if piece.chars().any(|c| c.is_alphabetic()) {
+            alpha_pieces += 1;
+            if piece.chars().any(|c| c.is_uppercase()) {
+                upper_pieces += 1;
+            }
+        }
+    }
+    alpha_pieces >= 100 && upper_pieces * 200 < alpha_pieces
+}
+
 fn reconstruct_punct_cap_seg(
-    encoded: &[(i64, String)],
+    encoded: &[EncodedPiece],
     preds: &[TokenPrediction],
     config: &PunctCapSegConfig,
 ) -> String {
     let mut out = String::new();
 
-    for (i, (_, piece)) in encoded.iter().enumerate() {
+    for (i, piece) in encoded.iter().enumerate() {
         let pred = &preds[i];
-        let starts_with_space = piece.starts_with('\u{2581}');
-        let bare = piece.strip_prefix('\u{2581}').unwrap_or(piece.as_str());
+        let starts_with_space = piece.starts_with_space;
+        let bare = piece.text.as_str();
 
-        let pre = config
-            .pre_labels
-            .get(pred.pre_label)
-            .map(String::as_str)
-            .filter(|&l| l != "<NULL>");
+        let pre = if piece.is_byte_continuation {
+            None
+        } else {
+            config
+                .pre_labels
+                .get(pred.pre_label)
+                .map(String::as_str)
+                .filter(|&l| l != "<NULL>")
+        };
         let post_raw = config
             .post_labels
             .get(pred.post_label)
@@ -615,129 +637,54 @@ fn reconstruct_punct_cap_seg(
             }
         }
 
-        if let Some(post_mark) = post {
-            // Avoid emitting post-punctuation before any text or duplicating a trailing mark
-            if !out.is_empty() && !out.ends_with(post_mark) {
-                out.push_str(post_mark);
-            }
+        if let Some(post_mark) = post
+            && !out.is_empty()
+            && !out.ends_with(post_mark)
+            && !encoded.get(i + 1).is_some_and(|n| n.is_byte_continuation)
+        {
+            out.push_str(post_mark);
         }
     }
 
     out.trim().to_string()
 }
 
-fn strip_yaml_comment(line: &str) -> &str {
-    let mut in_quote: Option<char> = None;
-    let mut escaped = false;
-    let mut chars = line.char_indices().peekable();
-    while let Some((idx, ch)) = chars.next() {
-        if let Some(q) = in_quote {
-            if q == '"' && escaped {
-                escaped = false;
-            } else if q == '"' && ch == '\\' {
-                escaped = true;
-            } else if ch == q {
-                if q == '\'' && chars.peek().is_some_and(|&(_, next)| next == '\'') {
-                    let _ = chars.next();
-                } else {
-                    in_quote = None;
-                }
-            }
-        } else if ch == '"' || ch == '\'' {
-            in_quote = Some(ch);
-        } else if ch == '#' {
-            return line[..idx].trim_end();
-        }
-    }
-    line
+fn default_max_length() -> usize {
+    128
+}
+
+#[derive(serde::Deserialize)]
+struct RawPunctCapSegConfig {
+    #[serde(default = "default_max_length")]
+    max_length: usize,
+    pre_labels: Vec<String>,
+    post_labels: Vec<String>,
 }
 
 fn parse_punct_cap_seg_yaml(
     content: &str,
     source: &Path,
 ) -> Result<PunctCapSegConfig, AsrPortError> {
-    let mut max_length = 128usize;
-    let mut pre_labels = Vec::new();
-    let mut post_labels = Vec::new();
-
-    #[derive(Clone, Copy)]
-    enum Section {
-        None,
-        Pre,
-        Post,
+    let raw: RawPunctCapSegConfig = serde_saphyr::from_str(content).map_err(|err| {
+        AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "Failed to parse PunctCapSeg config {}: {err}",
+                source.display()
+            ),
+        )
+    })?;
+    if raw.max_length < 4 {
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "max_length {} must be >= 4 in PunctCapSeg config {}",
+                raw.max_length,
+                source.display()
+            ),
+        ));
     }
-    let mut section = Section::None;
-
-    for raw_line in content.lines() {
-        let line = strip_yaml_comment(raw_line.trim()).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("max_length:") {
-            section = Section::None;
-            let val = rest.trim().parse::<usize>().map_err(|err| {
-                AsrPortError::new(
-                    AsrPortErrorKind::Model,
-                    format!(
-                        "Invalid max_length '{rest}' in PunctCapSeg config {}: {err}",
-                        source.display()
-                    ),
-                )
-            })?;
-            if val < 4 {
-                return Err(AsrPortError::new(
-                    AsrPortErrorKind::Model,
-                    format!(
-                        "max_length {val} must be >= 4 in PunctCapSeg config {}",
-                        source.display()
-                    ),
-                ));
-            }
-            max_length = val;
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("pre_labels:") {
-            section = Section::Pre;
-            let closed = extract_yaml_items(rest, &mut pre_labels);
-            if closed {
-                section = Section::None;
-            }
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("post_labels:") {
-            section = Section::Post;
-            let closed = extract_yaml_items(rest, &mut post_labels);
-            if closed {
-                section = Section::None;
-            }
-            continue;
-        }
-
-        let is_quoted_or_list = line.starts_with('"')
-            || line.starts_with('\'')
-            || line.starts_with('-')
-            || line.starts_with(']');
-        if !is_quoted_or_list && (line.ends_with(':') || line.contains(':')) {
-            section = Section::None;
-            continue;
-        }
-
-        match section {
-            Section::Pre => {
-                if extract_yaml_items(line, &mut pre_labels) {
-                    section = Section::None;
-                }
-            }
-            Section::Post => {
-                if extract_yaml_items(line, &mut post_labels) {
-                    section = Section::None;
-                }
-            }
-            Section::None => {}
-        }
-    }
-
-    if pre_labels.is_empty() || post_labels.is_empty() {
+    if raw.pre_labels.is_empty() || raw.post_labels.is_empty() {
         return Err(AsrPortError::new(
             AsrPortErrorKind::Model,
             format!(
@@ -746,59 +693,11 @@ fn parse_punct_cap_seg_yaml(
             ),
         ));
     }
-
     Ok(PunctCapSegConfig {
-        max_length,
-        pre_labels,
-        post_labels,
+        max_length: raw.max_length,
+        pre_labels: raw.pre_labels,
+        post_labels: raw.post_labels,
     })
-}
-
-/// Parses quoted or unquoted YAML sequence items from a line, returning `true`
-/// if an unquoted flow-sequence closing bracket `]` was encountered.
-fn extract_yaml_items(line: &str, out: &mut Vec<String>) -> bool {
-    let stripped = line.trim();
-    if let Some(block_item) = stripped.strip_prefix("- ") {
-        let val = block_item.trim();
-        if val.starts_with('"') || val.starts_with('\'') {
-            return extract_quoted_or_close(val, out);
-        }
-        if !val.is_empty() {
-            out.push(val.to_string());
-        }
-        return false;
-    }
-    extract_quoted_or_close(stripped, out)
-}
-
-fn extract_quoted_or_close(line: &str, out: &mut Vec<String>) -> bool {
-    let mut chars = line.chars().peekable();
-    let mut closed = false;
-    while let Some(ch) = chars.next() {
-        if ch == '"' || ch == '\'' {
-            let quote = ch;
-            let mut item = String::new();
-            while let Some(c) = chars.next() {
-                if quote == '"' && c == '\\' {
-                    if let Some(escaped) = chars.next() {
-                        item.push(escaped);
-                    }
-                } else if quote == '\'' && c == '\'' && chars.peek().copied() == Some('\'') {
-                    let _ = chars.next();
-                    item.push('\'');
-                } else if c == quote {
-                    break;
-                } else {
-                    item.push(c);
-                }
-            }
-            out.push(item);
-        } else if ch == ']' {
-            closed = true;
-            break;
-        }
-    }
-    closed
 }
 
 #[cfg(test)]
@@ -848,7 +747,13 @@ post_labels: [
                 "。".into(),
             ],
         };
-        let encoded = vec![(10, "\u{2581}hello".into()), (11, "\u{2581}us".into())];
+        let ep = |id: i64, text: &str, starts_with_space: bool| EncodedPiece {
+            id,
+            text: text.into(),
+            starts_with_space,
+            is_byte_continuation: false,
+        };
+        let encoded = vec![ep(10, "hello", true), ep(11, "us", true)];
         let preds = vec![
             TokenPrediction {
                 pre_label: 0,
@@ -869,9 +774,9 @@ post_labels: [
 
         // CJK (Japanese/Chinese) omits extraneous spaces between ideograph/kana pieces
         let ja = vec![
-            (20, "\u{2581}今日".into()),
-            (21, "\u{2581}は".into()),
-            (22, "\u{2581}晴れ".into()),
+            ep(20, "今日", true),
+            ep(21, "は", true),
+            ep(22, "晴れ", true),
         ];
         let ja_preds = vec![
             TokenPrediction {
@@ -897,10 +802,10 @@ post_labels: [
 
         // Korean (Hangul) preserves word spaces
         let ko = vec![
-            (30, "\u{2581}안녕하세요".into()),
-            (31, "\u{2581}오늘".into()),
-            (32, "\u{2581}날씨가".into()),
-            (33, "\u{2581}좋네요".into()),
+            ep(30, "안녕하세요", true),
+            ep(31, "오늘", true),
+            ep(32, "날씨가", true),
+            ep(33, "좋네요", true),
         ];
         let ko_preds = vec![
             TokenPrediction {
@@ -931,27 +836,45 @@ post_labels: [
     }
 
     #[test]
-    fn yaml_parser_handles_single_quoted_colon_inline_comments_and_escaped_quotes() {
-        let yaml = r#"
+    fn yaml_parser_handles_unquoted_flow_unicode_escapes_and_multiline_colon_lists() {
+        let yaml = r##"
 max_length: 256 # model limit
-pre_labels: [
-  '<NULL>',
-  '¿',
-] # end pre ]
-post_labels: [
-  '<NULL>',
-  ':',
-  '''',
-  '.',
-]
-"#;
+pre_labels:
+  - "<NULL>"
+  - "¿"
+  - "#"
+post_labels:
+  ["<NULL>", ., "\u3002", ":", '''']
+"##;
         let cfg = parse_punct_cap_seg_yaml(yaml, Path::new("config.yaml")).unwrap();
         assert_eq!(cfg.max_length, 256);
-        assert_eq!(cfg.pre_labels, vec!["<NULL>", "¿"]);
-        assert_eq!(cfg.post_labels, vec!["<NULL>", ":", "'", "."]);
+        assert_eq!(cfg.pre_labels, vec!["<NULL>", "¿", "#"]);
+        assert_eq!(cfg.post_labels, vec!["<NULL>", ".", "。", ":", "'"]);
 
         let too_small = "max_length: 2\npre_labels: [\"<NULL>\"]\npost_labels: [\"<NULL>\"]\n";
         assert!(parse_punct_cap_seg_yaml(too_small, Path::new("config.yaml")).is_err());
+
+        // Comment-only config must not pass `can_handle`
+        let root = std::env::temp_dir().join(format!(
+            "sona-punct-cap-seg-comment-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("model.onnx"), b"stub").unwrap();
+        std::fs::write(root.join("sp.model"), b"stub").unwrap();
+        std::fs::write(root.join("config.yaml"), b"# pre_labels:\n# post_labels:\n").unwrap();
+        assert!(!PunctCapSegOnnxEngine.can_handle(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lowercase_vocab_heuristic_preserves_non_english_cased_vocab() {
+        let mut pieces = std::collections::HashMap::new();
+        for i in 0..120 {
+            pieces.insert(format!("\u{2581}Слово{i}"), i as i64);
+        }
+        assert!(!detect_lowercase_vocab(Path::new("sp.model"), &pieces));
     }
 
     #[test]

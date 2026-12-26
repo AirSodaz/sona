@@ -10,7 +10,9 @@ use axum::response::Response;
 use axum::{Router, routing::get};
 use serde::{Deserialize, Serialize};
 
-use sona_core::models::preset_models::{DEFAULT_PUNCTUATION_MODEL_ID, find_preset_model};
+use sona_core::models::preset_models::{
+    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID, find_preset_model,
+};
 use sona_core::ports::asr::{
     AsrEngineConfig, AsrMode, AsrRuntimeObserver, AsrStreamingErrorEvent, AsrTranscriptUpdateEvent,
     AsrTranscriptionRequest, LocalAsrEngine, OnlineAsrProviderRequest, StreamingAudioFrameCursor,
@@ -42,7 +44,7 @@ fn default_language() -> String {
 }
 
 fn default_vad_model_id() -> String {
-    "silero-vad".to_string()
+    DEFAULT_VAD_MODEL_ID.to_string()
 }
 
 #[derive(Serialize, Debug)]
@@ -487,8 +489,14 @@ mod tests {
     #[test]
     fn resolves_default_vad_id_to_installed_model_path() {
         let models_dir = Path::new("C:/models");
-        let path = resolve_vad_model_path(models_dir, "silero-vad");
-        assert_eq!(path, PathBuf::from("C:/models").join("silero_vad.onnx"));
+        let path = resolve_vad_model_path(models_dir, DEFAULT_VAD_MODEL_ID);
+        assert_eq!(path, PathBuf::from("C:/models").join(DEFAULT_VAD_MODEL_ID));
+
+        let silero_path = resolve_vad_model_path(models_dir, "silero-vad");
+        assert_eq!(
+            silero_path,
+            PathBuf::from("C:/models").join("silero_vad.onnx")
+        );
     }
 
     #[test]
@@ -535,7 +543,7 @@ mod tests {
                 assert_eq!(model_id, "sherpa-onnx-sense-voice");
                 assert_eq!(language, "auto");
                 assert_eq!(hotwords, None);
-                assert_eq!(vad_model_id, "silero-vad");
+                assert_eq!(vad_model_id, DEFAULT_VAD_MODEL_ID);
                 assert_eq!(punctuation_model_id, None);
             }
             _ => panic!("Expected ClientMessage::Start"),

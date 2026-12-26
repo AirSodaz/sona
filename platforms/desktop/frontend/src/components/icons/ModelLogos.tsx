@@ -724,7 +724,7 @@ export function isAsrModel(model: {
   const token =
     `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`.toLowerCase();
   if (
-    (token.includes('punct') && !token.includes('asr') && !token.includes('zipformer')) ||
+    (token.includes('punc') && !token.includes('asr') && !token.includes('zipformer')) ||
     token.includes('ct-transformer') ||
     token.includes('vad') ||
     token.includes('silero') ||
