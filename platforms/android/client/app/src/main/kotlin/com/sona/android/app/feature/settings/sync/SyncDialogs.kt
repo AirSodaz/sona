@@ -92,6 +92,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.zxing.qrcode.QRCodeReader
@@ -258,10 +259,49 @@ internal fun ImportPairingCodeDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = stringResource(R.string.sync_pairing_modal_title),
         dismissible = !busy,
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Button(
+                    onClick = submitImport,
+                    enabled = !busy && pairingTokenInput.isNotBlank() && (!isEncryptedV3 || pairingSecretInput.isNotBlank()),
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (isEncryptedV3) R.string.sync_pairing_join_action else R.string.sync_action_import,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -407,25 +447,6 @@ internal fun ImportPairingCodeDialog(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        ) {
-            TextButton(onClick = dismissWithAnimation, enabled = !busy) {
-                Text(stringResource(R.string.action_cancel))
-            }
-            Button(
-                onClick = submitImport,
-                enabled = !busy && pairingTokenInput.isNotBlank() && (!isEncryptedV3 || pairingSecretInput.isNotBlank()),
-            ) {
-                Text(
-                    stringResource(
-                        if (isEncryptedV3) R.string.sync_pairing_join_action else R.string.sync_action_import,
-                    ),
-                )
-            }
-        }
     }
 
     if (showLiveQrScanner) {
@@ -465,9 +486,21 @@ private fun SyncLiveQrScannerDialog(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.sync_scan_qr_camera),
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            OutlinedButton(
+                onClick = dismissWithAnimation,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -500,6 +533,7 @@ private fun SyncLiveQrScannerDialog(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                                 scaleType = PreviewView.ScaleType.FILL_CENTER
                             }
                             runCatching {
@@ -606,14 +640,6 @@ private fun SyncLiveQrScannerDialog(
                     )
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(onClick = dismissWithAnimation) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
         }
     }
 }
@@ -659,10 +685,21 @@ internal fun PairNewDeviceDialog(
         title = stringResource(R.string.sync_pair_device_modal_title),
         dismissible = !busy,
         secure = pairingBundle != null,
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            OutlinedButton(
+                onClick = dismissWithAnimation,
+                enabled = !busy,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -875,15 +912,6 @@ internal fun PairNewDeviceDialog(
             Text(stringResource(R.string.sync_pair_step_2), style = MaterialTheme.typography.bodySmall)
             Text(stringResource(R.string.sync_pair_step_3), style = MaterialTheme.typography.bodySmall)
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            TextButton(onClick = dismissWithAnimation, enabled = !busy) {
-                Text(stringResource(R.string.action_close))
-            }
-        }
     }
 }
 
@@ -901,9 +929,51 @@ internal fun MultiVaultSelectionDialog(
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.sync_multi_vault_title),
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Button(
+                    onClick = {
+                        if (allowCreateNew && isCreatingNew) onCreateNew() else onJoinSelected(selectedVaultToJoin)
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (allowCreateNew && isCreatingNew) R.string.sync_create else R.string.sync_join_selected_vault,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+    ) {
         Column(
-            modifier = Modifier.selectableGroup(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
@@ -966,22 +1036,6 @@ internal fun MultiVaultSelectionDialog(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        ) {
-            TextButton(onClick = dismissWithAnimation) {
-                Text(stringResource(R.string.action_cancel))
-            }
-            Button(
-                onClick = {
-                    if (allowCreateNew && isCreatingNew) onCreateNew() else onJoinSelected(selectedVaultToJoin)
-                },
-            ) {
-                Text(stringResource(if (allowCreateNew && isCreatingNew) R.string.sync_create else R.string.sync_join_selected_vault))
-            }
-        }
     }
 }
 
@@ -1030,47 +1084,77 @@ internal fun JoinPreviewConfirmDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = stringResource(R.string.sync_join_preview_title),
         dismissible = !busy,
-    ) { dismissWithAnimation ->
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = stringResource(R.string.sync_join_preview_desc, vaultId),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Surface(
-                    shape = SonaCardDefaults.SubGroupShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth(),
+        footer = { dismissWithAnimation ->
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.sync_preview_local_ops, preview.localOperationCount.toInt()),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(
-                            text = stringResource(R.string.sync_preview_remote_ops, preview.remoteOperationCount.toInt()),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(
-                            text = stringResource(R.string.sync_preview_conflicts_count, preview.projectedConflictCount.toInt()),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (preview.projectedConflictCount > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        ) {
-            TextButton(onClick = dismissWithAnimation, enabled = !busy) {
-                Text(stringResource(R.string.action_cancel))
+                Button(
+                    onClick = onConfirm,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(R.string.sync_confirm_merge_join),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            Button(onClick = onConfirm, enabled = !busy) {
-                Text(stringResource(R.string.sync_confirm_merge_join))
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.sync_join_preview_desc, vaultId),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Surface(
+                shape = SonaCardDefaults.SubGroupShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.sync_preview_local_ops, preview.localOperationCount.toInt()),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    )
+                    Text(
+                        text = stringResource(R.string.sync_preview_remote_ops, preview.remoteOperationCount.toInt()),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    )
+                    Text(
+                        text = stringResource(R.string.sync_preview_conflicts_count, preview.projectedConflictCount.toInt()),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                        color = if (preview.projectedConflictCount > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
     }
@@ -1104,10 +1188,21 @@ internal fun RecoveryKeyBackupDialog(
         title = stringResource(R.string.sync_backup_wizard_title),
         dismissible = false,
         secure = true,
-    ) { _ ->
+        footer = {
+            Button(
+                onClick = onAcknowledge,
+                enabled = confirmedSaved,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.sync_backup_wizard_done))
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1181,14 +1276,6 @@ internal fun RecoveryKeyBackupDialog(
                     )
                 }
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        Button(
-            onClick = onAcknowledge,
-            enabled = confirmedSaved,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.sync_backup_wizard_done))
-        }
     }
 }
 
@@ -1227,10 +1314,83 @@ internal fun EditStorageProviderDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = stringResource(R.string.sync_edit_storage_title),
         dismissible = !busy,
-    ) { dismissWithAnimation ->
+        footer = { dismissWithAnimation ->
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = dismissWithAnimation,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Button(
+                    enabled = !busy,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val urlCheck = validateSyncServerUrl(if (isS3) s3Endpoint else serverUrl)
+                        val err = when {
+                            isS3 && (s3Endpoint.isBlank() || s3Bucket.isBlank() || s3Region.isBlank() || s3AccessKeyId.isBlank() || s3SecretKey.isBlank()) ->
+                                R.string.sync_validation_fill_all
+                            !isS3 && (serverUrl.isBlank() || webDavRoot.isBlank() || username.isBlank() || webDavPassword.isBlank()) ->
+                                R.string.sync_validation_fill_all
+                            !urlCheck.valid && (urlCheck.error == SyncUrlValidationError.HTTP_NOT_LOCAL || urlCheck.error == SyncUrlValidationError.UNSUPPORTED_SCHEME) ->
+                                R.string.sync_error_https_required
+                            !urlCheck.valid -> R.string.sync_error_invalid_url
+                            else -> null
+                        }
+                        if (err != null) {
+                            validationErrorRes = err
+                            return@Button
+                        }
+                        val config = if (isS3) {
+                            S3SyncProvider(
+                                endpoint = s3Endpoint.trim(),
+                                region = s3Region.trim(),
+                                bucket = s3Bucket.trim(),
+                                remoteRoot = s3Root.trim(),
+                                accessKeyId = s3AccessKeyId.trim(),
+                                secretAccessKey = s3SecretKey,
+                                forcePathStyle = s3ForcePathStyle,
+                            )
+                        } else {
+                            WebDavSyncProvider(
+                                serverUrl = serverUrl.trim(),
+                                remoteRoot = webDavRoot.trim(),
+                                username = username.trim(),
+                                password = webDavPassword,
+                            )
+                        }
+                        submitted = true
+                        onSave(config)
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_save),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1341,57 +1501,6 @@ internal fun EditStorageProviderDialog(
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        ) {
-            TextButton(onClick = dismissWithAnimation, enabled = !busy) {
-                Text(stringResource(R.string.action_cancel))
-            }
-            Button(
-                enabled = !busy,
-                onClick = {
-                    val urlCheck = validateSyncServerUrl(if (isS3) s3Endpoint else serverUrl)
-                    val err = when {
-                        isS3 && (s3Endpoint.isBlank() || s3Bucket.isBlank() || s3Region.isBlank() || s3AccessKeyId.isBlank() || s3SecretKey.isBlank()) ->
-                            R.string.sync_validation_fill_all
-                        !isS3 && (serverUrl.isBlank() || webDavRoot.isBlank() || username.isBlank() || webDavPassword.isBlank()) ->
-                            R.string.sync_validation_fill_all
-                        !urlCheck.valid && (urlCheck.error == SyncUrlValidationError.HTTP_NOT_LOCAL || urlCheck.error == SyncUrlValidationError.UNSUPPORTED_SCHEME) ->
-                            R.string.sync_error_https_required
-                        !urlCheck.valid -> R.string.sync_error_invalid_url
-                        else -> null
-                    }
-                    if (err != null) {
-                        validationErrorRes = err
-                        return@Button
-                    }
-                    val config = if (isS3) {
-                        S3SyncProvider(
-                            endpoint = s3Endpoint.trim(),
-                            region = s3Region.trim(),
-                            bucket = s3Bucket.trim(),
-                            remoteRoot = s3Root.trim(),
-                            accessKeyId = s3AccessKeyId.trim(),
-                            secretAccessKey = s3SecretKey,
-                            forcePathStyle = s3ForcePathStyle,
-                        )
-                    } else {
-                        WebDavSyncProvider(
-                            serverUrl = serverUrl.trim(),
-                            remoteRoot = webDavRoot.trim(),
-                            username = username.trim(),
-                            password = webDavPassword,
-                        )
-                    }
-                    submitted = true
-                    onSave(config)
-                },
-            ) {
-                Text(stringResource(R.string.action_save))
             }
         }
     }

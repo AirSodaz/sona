@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,8 +64,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -142,6 +145,7 @@ internal fun SettingsScreen(
     onShowingSinglePaneListChanged: (Boolean) -> Unit = {},
     onCloseToLibrary: (() -> Unit)? = null,
     isTabActive: Boolean = true,
+    scrollToTopToken: Int = 0,
     bottomOverlayPadding: Dp = 0.dp,
 ) {
     val rootSummary by viewModels.settingsRootSummaryFlow.collectAsStateWithLifecycle(
@@ -277,6 +281,7 @@ internal fun SettingsScreen(
                         appLanguage = viewModels.appLanguageProvider(),
                         onAppLanguageChanged = viewModels.onAppLanguageChanged,
                         summary = rootSummary,
+                        scrollToTopToken = scrollToTopToken,
                         extraBottomPadding = bottomOverlayPadding,
                         onSectionSelected = { section ->
                             if (section != SettingsSection.ONLINE_MODELS) {
@@ -327,8 +332,24 @@ internal fun SettingsScreen(
         var isPopAnimation by remember { mutableStateOf(false) }
         var popSwipeEdge by remember { mutableIntStateOf(0) }
         var isPredictiveScrubbing by remember { mutableStateOf(false) }
+        var rootListScrollToTopToken by remember { mutableIntStateOf(0) }
+        var handledScrollToTopToken by remember { mutableIntStateOf(scrollToTopToken) }
+        val reselectHaptic = LocalHapticFeedback.current
         val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
         val currentParsedStack by rememberUpdatedState(parsedDetailStack)
+
+        LaunchedEffect(scrollToTopToken) {
+            if (scrollToTopToken > handledScrollToTopToken) {
+                handledScrollToTopToken = scrollToTopToken
+                if (currentParsedStack.isNotEmpty()) {
+                    reselectHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    currentConsumeCloudFocus()
+                    detailSectionStack = emptyList()
+                } else {
+                    rootListScrollToTopToken += 1
+                }
+            }
+        }
 
         val pushSinglePaneSection: (SettingsSection, Boolean) -> Unit = { section, resetStack ->
             predictiveBackCommitting = false
@@ -508,6 +529,7 @@ internal fun SettingsScreen(
                         appLanguage = viewModels.appLanguageProvider(),
                         onAppLanguageChanged = viewModels.onAppLanguageChanged,
                         summary = rootSummary,
+                        scrollToTopToken = rootListScrollToTopToken,
                         extraBottomPadding = bottomOverlayPadding,
                         onSectionSelected = { section ->
                             if (section != SettingsSection.ONLINE_MODELS) {
@@ -683,6 +705,7 @@ internal fun SettingsRootList(
     onAppLanguageChanged: (AppLanguage) -> Unit,
     summary: SettingsRootSummary,
     onSectionSelected: (SettingsSection) -> Unit,
+    scrollToTopToken: Int = 0,
     extraBottomPadding: Dp = 0.dp,
 ) {
     var languageSheetVisible by rememberSaveable { mutableStateOf(false) }
@@ -703,7 +726,24 @@ internal fun SettingsRootList(
     }
 
     val headerCollapseState = rememberSonaCollapsibleHeaderState()
+    val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
     val horizontalInset = rememberSonaListHorizontalPadding()
+    var handledScrollToTopToken by remember { mutableIntStateOf(scrollToTopToken) }
+
+    LaunchedEffect(scrollToTopToken) {
+        if (scrollToTopToken > handledScrollToTopToken) {
+            handledScrollToTopToken = scrollToTopToken
+            val needsScroll = listState.firstVisibleItemIndex > 0 ||
+                listState.firstVisibleItemScrollOffset > 0
+            val headerCollapsed = headerCollapseState.collapseOffsetPx > 0.5f
+            if (needsScroll || headerCollapsed) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                headerCollapseState.expandImmediately()
+                listState.animateScrollToItem(0)
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -733,6 +773,7 @@ internal fun SettingsRootList(
 
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = horizontalInset,

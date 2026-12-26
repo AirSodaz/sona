@@ -19,12 +19,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -101,7 +100,9 @@ import com.composables.icons.lucide.Layers
 import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MonitorSmartphone
+import com.composables.icons.lucide.Pause
 import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Play
 import com.composables.icons.lucide.QrCode
 import com.composables.icons.lucide.RefreshCw
 import com.composables.icons.lucide.Shield
@@ -479,7 +480,7 @@ internal fun SyncConnectedSection(
                 val pushed = maxOf(runResult.publishedOperationCount, runResult.pushedSegmentCount)
                 Text(
                     text = stringResource(R.string.sync_last_transfer_value, pulled.toInt(), pushed.toInt()),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -519,7 +520,7 @@ internal fun SyncConnectedSection(
                     modifier = Modifier.weight(0.95f),
                 ) {
                     Icon(
-                        if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        if (isPaused) Lucide.Play else Lucide.Pause,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
@@ -766,7 +767,13 @@ internal fun SyncConnectedSection(
                 }
             },
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SettingsCategoryHeader(title = stringResource(R.string.sync_registered_devices_header))
                     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
@@ -916,7 +923,7 @@ internal fun SyncConnectedSection(
                                     }
                                     Text(
                                         text = entry.errorMessage ?: "↓${maxOf(entry.appliedCount, entry.pulledCount)} · ↑${maxOf(entry.publishedCount, entry.pushedCount)} · ${entry.durationMillis}ms",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                         color = if (entry.errorMessage != null) {
                                             MaterialTheme.colorScheme.error
                                         } else {
@@ -938,7 +945,13 @@ internal fun SyncConnectedSection(
             title = stringResource(R.string.sync_security_title),
             secure = true,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SettingsCategoryHeader(title = stringResource(R.string.sync_recovery_key_manage_title))
                     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
@@ -1270,7 +1283,13 @@ internal fun SyncConnectedSection(
                 }
             },
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = stringResource(R.string.sync_v4_upgrade_confirm_desc),
                     style = MaterialTheme.typography.bodySmall,

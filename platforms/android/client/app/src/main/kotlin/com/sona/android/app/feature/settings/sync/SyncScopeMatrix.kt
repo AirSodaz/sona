@@ -1,5 +1,9 @@
 package com.sona.android.app.feature.settings.sync
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,7 +14,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +43,7 @@ import com.sona.android.app.ui.component.SonaCardDefaults
 import com.sona.android.app.ui.component.SonaSettingsBadge
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.liquid.LiquidChip
+import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncScopeConfig
@@ -198,52 +205,84 @@ internal fun SyncScopeMatrix(
             onDismissRequest = { detailsSheetOpen = false },
             title = stringResource(R.string.sync_customize_modules_secrets),
             footer = { dismissWithAnimation ->
-                if (hasPendingChanges && onApply != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (onCancel != null) {
-                            OutlinedButton(
+                val showApplyActions = hasPendingChanges && onApply != null
+                AnimatedContent(
+                    targetState = showApplyActions,
+                    transitionSpec = {
+                        fadeIn(SonaLiquidMotion.smoothFadeSpec()) togetherWith
+                            fadeOut(SonaLiquidMotion.smoothFadeSpec())
+                    },
+                    label = "syncScopeSheetFooter",
+                ) { pending ->
+                    if (pending && onApply != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (onCancel != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onCancel()
+                                        dismissWithAnimation()
+                                    },
+                                    enabled = enabled,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_cancel),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Button(
                                 onClick = {
-                                    onCancel()
+                                    onApply()
                                     dismissWithAnimation()
                                 },
                                 enabled = enabled,
                                 shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1.3f),
                             ) {
-                                Text(stringResource(R.string.action_cancel))
+                                Text(
+                                    text = stringResource(R.string.sync_apply_scope_change),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
+                    } else {
                         Button(
-                            onClick = {
-                                onApply()
-                                dismissWithAnimation()
-                            },
-                            enabled = enabled,
+                            onClick = dismissWithAnimation,
                             shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1.3f),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.sync_apply_scope_change))
+                            Text(
+                                text = stringResource(R.string.action_done),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                    }
-                } else {
-                    Button(
-                        onClick = dismissWithAnimation,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(stringResource(R.string.action_done))
                     }
                 }
             },
         ) {
-            SyncScopeDetailsContent(
-                value = value,
-                onChange = onChange,
-                enabled = enabled,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SyncScopeDetailsContent(
+                    value = value,
+                    onChange = onChange,
+                    enabled = enabled,
+                )
+            }
         }
     }
 }

@@ -598,9 +598,8 @@
     <plurals name="sync_pill_conflicts_short">
         <item quantity="other">%1$d 件の競合</item>
     </plurals>
-    <string name="sync_quick_status_summary">前回の同期: %1$s · アップロード待ち: %2$d</string>
     <string name="sync_quick_conflicts_hint">競合センターで確認が必要な同時編集があります。</string>
-    <string name="sync_open_settings_action">クラウド同期設定を開く</string>
+    <string name="sync_open_settings_action">設定を開く</string>
     <string name="action_show_password">パスワードを表示</string>
     <string name="action_hide_password">パスワードを隠す</string>
     <string name="action_dismiss">閉じる</string>
@@ -644,6 +643,11 @@
     <string name="about_update_view_release">GitHub で表示</string>
     <string name="about_update_compare_on_github">GitHub で比較</string>
     <string name="about_update_other_changes_toggle">その他の変更 (%1$d)</string>
+    <string name="about_update_section_breaking">破壊的変更</string>
+    <string name="about_update_section_features">新機能</string>
+    <string name="about_update_section_fixes">不具合修正</string>
+    <string name="about_update_section_performance">パフォーマンス改善</string>
+    <string name="about_update_section_other">その他の変更</string>
     <string name="about_update_nightly_since_previous">前回の Nightly からの変更点</string>
     <string name="about_update_nightly_skipped_hint">複数の Nightly ビルドをスキップしている可能性があります。以下のノートには前回の Nightly からの変更のみが含まれます。</string>
     <string name="about_update_nightly_compare_full">完全な比較を表示</string>

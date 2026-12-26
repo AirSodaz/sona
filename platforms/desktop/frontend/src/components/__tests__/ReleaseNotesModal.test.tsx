@@ -80,7 +80,7 @@ describe('ReleaseNotesModal', () => {
     render(<ReleaseNotesModal />);
 
     expect(screen.getByText('Updated to v0.10.13')).toBeDefined();
-    expect(screen.getByText('desktop:')).toBeDefined();
+    expect(screen.getByText('desktop')).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
 

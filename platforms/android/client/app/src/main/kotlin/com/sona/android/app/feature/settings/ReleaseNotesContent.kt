@@ -2,17 +2,18 @@ package com.sona.android.app.feature.settings
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +49,10 @@ import com.composables.icons.lucide.TriangleAlert
 import com.composables.icons.lucide.Wrench
 import com.composables.icons.lucide.Zap
 import com.sona.android.app.R
+import com.sona.android.app.ui.liquid.LocalInSonaSheet
+import com.sona.android.app.ui.liquid.LocalSonaSurfaceLevel
+import com.sona.android.app.ui.liquid.SonaTonalTag
+import com.sona.android.app.ui.liquid.resolveColor
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.application.settings.ReleaseNotesBlock
 import com.sona.android.application.settings.ReleaseNotesInline
@@ -86,7 +91,7 @@ internal fun ReleaseNotesContent(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         sections.forEachIndexed { index, section ->
             val isCollapsibleOther = section.kind == ReleaseNotesSectionKind.OTHER &&
@@ -110,6 +115,22 @@ internal fun ReleaseNotesContent(
 }
 
 @Composable
+private fun localizedCanonicalSectionHeading(
+    heading: String,
+    kind: ReleaseNotesSectionKind,
+): String? {
+    if (!ReleaseNotesParser.isCanonicalSectionHeading(heading, kind)) return null
+    return when (kind) {
+        ReleaseNotesSectionKind.BREAKING -> stringResource(R.string.about_update_section_breaking)
+        ReleaseNotesSectionKind.FEATURES -> stringResource(R.string.about_update_section_features)
+        ReleaseNotesSectionKind.FIXES -> stringResource(R.string.about_update_section_fixes)
+        ReleaseNotesSectionKind.PERFORMANCE -> stringResource(R.string.about_update_section_performance)
+        ReleaseNotesSectionKind.OTHER -> stringResource(R.string.about_update_section_other)
+        ReleaseNotesSectionKind.DEFAULT -> null
+    }
+}
+
+@Composable
 private fun ReleaseNotesSectionView(
     section: ReleaseNotesSection,
     isCollapsibleOther: Boolean,
@@ -118,31 +139,90 @@ private fun ReleaseNotesSectionView(
     onOpenUrl: (String) -> Unit,
 ) {
     val sectionStyle = sectionVisualStyle(section.kind)
-    Column(
+    val baseCardColor = if (LocalInSonaSheet.current) {
+        LocalSonaSurfaceLevel.current.next.resolveColor()
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val cardColor = if (section.kind == ReleaseNotesSectionKind.BREAKING) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
+    } else {
+        baseCardColor
+    }
+    val cardBorder = if (section.kind == ReleaseNotesSectionKind.BREAKING) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f))
+    } else {
+        null
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = cardColor,
+        border = cardBorder,
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        section.heading?.let { heading ->
-            if (isCollapsibleOther) {
-                val chevronRotation by animateFloatAsState(
-                    targetValue = if (isExpanded) 180f else 0f,
-                    label = "otherChangesChevron",
-                )
-                val toggleLabel = if (heading.trim().equals("other changes", ignoreCase = true)) {
-                    stringResource(R.string.about_update_other_changes_toggle, section.itemCount)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = 14.dp,
+                    vertical = if (isCollapsibleOther && !isExpanded) 8.dp else 12.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            section.heading?.let { heading ->
+                val localizedTitle = localizedCanonicalSectionHeading(heading, section.kind)
+                if (isCollapsibleOther) {
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (isExpanded) 180f else 0f,
+                        label = "otherChangesChevron",
+                    )
+                    val toggleLabel = if (localizedTitle != null) {
+                        stringResource(R.string.about_update_other_changes_toggle, section.itemCount)
+                    } else {
+                        "$heading (${section.itemCount})"
+                    }
+                    Surface(
+                        onClick = onToggleOther,
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                sectionStyle.icon?.let { icon ->
+                                    SectionHeadingIcon(icon = icon, tint = sectionStyle.tint)
+                                }
+                                Text(
+                                    text = toggleLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            Icon(
+                                imageVector = Lucide.ChevronDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .rotate(chevronRotation),
+                            )
+                        }
+                    }
                 } else {
-                    "$heading (${section.itemCount})"
-                }
-                Surface(
-                    onClick = onToggleOther,
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -152,101 +232,114 @@ private fun ReleaseNotesSectionView(
                             modifier = Modifier.weight(1f),
                         ) {
                             sectionStyle.icon?.let { icon ->
-                                SectionIconPill(icon = icon, tint = sectionStyle.tint)
+                                SectionHeadingIcon(icon = icon, tint = sectionStyle.tint)
                             }
-                            Text(
-                                text = toggleLabel,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                            if (localizedTitle != null) {
+                                Text(
+                                    text = localizedTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            } else {
+                                Text(
+                                    text = buildInlineAnnotatedString(heading, onOpenUrl),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        if (section.itemCount > 0) {
+                            SonaTonalTag(
+                                text = section.itemCount.toString(),
+                                compact = true,
+                                tabularNumbers = true,
                             )
                         }
-                        Icon(
-                            imageVector = Lucide.ChevronDown,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .rotate(chevronRotation),
-                        )
                     }
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    sectionStyle.icon?.let { icon ->
-                        SectionIconPill(icon = icon, tint = sectionStyle.tint)
-                    }
-                    Text(
-                        text = buildInlineAnnotatedString(heading, onOpenUrl),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
                 }
             }
-        }
 
-        AnimatedVisibility(visible = isExpanded) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                section.blocks.forEach { block ->
-                    when (block) {
-                        is ReleaseNotesBlock.ListBlock -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                block.items.forEach { item ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top,
-                                    ) {
-                                        Text(
-                                            text = "•",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = sectionStyle.tint,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(top = 0.dp, end = 8.dp),
-                                        )
-                                        Text(
-                                            text = buildInlineAnnotatedString(item, onOpenUrl),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.weight(1f),
-                                        )
+            AnimatedVisibility(visible = isExpanded) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    section.blocks.forEach { block ->
+                        when (block) {
+                            is ReleaseNotesBlock.ListBlock -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    block.items.forEach { item ->
+                                        val (scope, remainder) = remember(item) {
+                                            ReleaseNotesParser.splitLeadingScope(item)
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 9.dp)
+                                                    .size(4.dp)
+                                                    .background(
+                                                        color = if (section.kind == ReleaseNotesSectionKind.BREAKING) {
+                                                            sectionStyle.tint.copy(alpha = 0.85f)
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                                        },
+                                                        shape = CircleShape,
+                                                    ),
+                                            )
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                if (!scope.isNullOrBlank()) {
+                                                    SonaTonalTag(
+                                                        text = scope,
+                                                        compact = true,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = buildInlineAnnotatedString(remainder, onOpenUrl),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        is ReleaseNotesBlock.ParagraphBlock -> {
-                            Text(
-                                text = buildInlineAnnotatedString(block.text, onOpenUrl),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                            is ReleaseNotesBlock.ParagraphBlock -> {
+                                Text(
+                                    text = buildInlineAnnotatedString(block.text, onOpenUrl),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
 
-                        is ReleaseNotesBlock.CodeBlock -> {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(12.dp),
+                            is ReleaseNotesBlock.CodeBlock -> {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = block.code,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace,
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(12.dp),
+                                    ) {
+                                        Text(
+                                            text = block.code,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -281,7 +374,7 @@ private fun sectionVisualStyle(kind: ReleaseNotesSectionKind): SectionVisualStyl
         )
         ReleaseNotesSectionKind.PERFORMANCE -> SectionVisualStyle(
             icon = Lucide.Zap,
-            tint = semantic.statusWarning,
+            tint = colorScheme.onSurfaceVariant,
         )
         ReleaseNotesSectionKind.OTHER -> SectionVisualStyle(
             icon = Lucide.GitCommitHorizontal,
@@ -295,24 +388,16 @@ private fun sectionVisualStyle(kind: ReleaseNotesSectionKind): SectionVisualStyl
 }
 
 @Composable
-private fun SectionIconPill(
+private fun SectionHeadingIcon(
     icon: ImageVector,
     tint: Color,
 ) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = tint.copy(alpha = 0.14f),
-        modifier = Modifier.size(24.dp),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-    }
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = tint,
+        modifier = Modifier.size(16.dp),
+    )
 }
 
 @Composable
@@ -366,9 +451,9 @@ private fun buildInlineAnnotatedString(
                         tag = token.url,
                         styles = TextLinkStyles(
                             style = SpanStyle(
-                                color = primaryColor,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                                 fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
+                                fontFeatureSettings = "tnum",
                             ),
                         ),
                         linkInteractionListener = { onOpenUrl(token.url) },

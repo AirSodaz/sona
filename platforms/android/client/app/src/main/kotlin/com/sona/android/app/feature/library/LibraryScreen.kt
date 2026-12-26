@@ -189,6 +189,7 @@ internal fun LibraryScreen(
     onRunSync: () -> Unit = {},
     onOpenSyncSettings: () -> Unit = {},
     isTabActive: Boolean = true,
+    scrollToTopToken: Int = 0,
     extraBottomPadding: Dp = 0.dp,
 ) {
     var showBatchSummary by remember(state.selectedIds, state.query.scope) { mutableStateOf(false) }
@@ -387,6 +388,25 @@ internal fun LibraryScreen(
     LaunchedEffect(state.items.isEmpty()) {
         if (state.items.isEmpty()) {
             headerCollapseState.expandImmediately()
+        }
+    }
+
+    val scrollToTopHaptic = LocalHapticFeedback.current
+    var handledScrollToTopToken by remember { mutableIntStateOf(scrollToTopToken) }
+    LaunchedEffect(scrollToTopToken) {
+        if (scrollToTopToken > handledScrollToTopToken) {
+            handledScrollToTopToken = scrollToTopToken
+            val needsScroll = listState.firstVisibleItemIndex > 0 ||
+                listState.firstVisibleItemScrollOffset > 0
+            val headerCollapsed = headerCollapseState.collapseOffsetPx > 0.5f
+            if (needsScroll || headerCollapsed) {
+                scrollToTopHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                headerCollapseState.expandImmediately()
+                if (listState.firstVisibleItemIndex > 12) {
+                    listState.scrollToItem(12)
+                }
+                listState.animateScrollToItem(0)
+            }
         }
     }
 

@@ -171,7 +171,6 @@ class SonaSheetPhysicsTest {
         assertEquals(1f, atHalf.floatFactor, 0.001f)
         assertEquals(SonaSheetSpec.FLOAT_INSET_DP, atHalf.horizontalInsetDp, 0.001f)
         assertEquals(SonaSheetSpec.SHEET_CORNER_DP, atHalf.bottomCornerDp, 0.001f)
-        assertEquals(0f, atHalf.overhangLiftPx, 0.001f)
 
         // Expanded at 90%: docked edge-to-edge (0dp inset, flat bottom corners)
         val atFull = SonaSheetPhysics.computeSheetPlacement(
@@ -200,7 +199,7 @@ class SonaSheetPhysicsTest {
         assertEquals(0f, withIme.horizontalInsetDp, 0.001f)
         assertEquals(0f, withIme.bottomCornerDp, 0.001f)
 
-        // Dragging below shortest stop computes positive overhang lift and faded scrim
+        // Dragging below shortest stop fades scrim proportionally to presentation
         val dismissing = SonaSheetPhysics.computeSheetPlacement(
             shownHeightPx = 500f,
             stops = stops,
@@ -209,8 +208,65 @@ class SonaSheetPhysicsTest {
             keyboardUnfloatPx = 240f,
             availableHeightPx = 1000f,
         )
-        assertEquals(250f, dismissing.overhangLiftPx, 0.5f)
         assertEquals(SonaSheetSpec.SCRIM_MAX_ALPHA * 0.5f, dismissing.scrimAlpha, 0.001f)
+    }
+
+    @Test
+    fun `resolveNextNaturalContentHeight captures medium content height during drag and avoids jitter on collapse`() {
+        // Medium sheet (~680px) resting at 500px hits ceiling -> stays infinity while idle
+        assertEquals(
+            Float.POSITIVE_INFINITY,
+            SonaSheetPhysics.resolveNextNaturalContentHeight(
+                currentNaturalHeightPx = Float.POSITIVE_INFINITY,
+                fitsContent = true,
+                bodyMaxH = 400,
+                bodyMeasuredHeight = 400,
+                measuredTotalPx = 500f,
+                isDraggingOrSettling = false,
+            ),
+        )
+
+        // While dragging/settling past 680px, body no longer fills room -> immediately captures 680px
+        assertEquals(
+            680f,
+            SonaSheetPhysics.resolveNextNaturalContentHeight(
+                currentNaturalHeightPx = Float.POSITIVE_INFINITY,
+                fitsContent = true,
+                bodyMaxH = 600,
+                bodyMeasuredHeight = 580,
+                measuredTotalPx = 680f,
+                isDraggingOrSettling = true,
+            ),
+            0.001f,
+        )
+
+        // While dragging back down below 680px, body fills room again -> preserves 680px without stop jitter
+        assertEquals(
+            680f,
+            SonaSheetPhysics.resolveNextNaturalContentHeight(
+                currentNaturalHeightPx = 680f,
+                fitsContent = true,
+                bodyMaxH = 450,
+                bodyMeasuredHeight = 450,
+                measuredTotalPx = 550f,
+                isDraggingOrSettling = true,
+            ),
+            0.001f,
+        )
+
+        // Zero bodyMaxH (e.g., compressed by IME) never collapses natural height to chromeHeight
+        assertEquals(
+            680f,
+            SonaSheetPhysics.resolveNextNaturalContentHeight(
+                currentNaturalHeightPx = 680f,
+                fitsContent = true,
+                bodyMaxH = 0,
+                bodyMeasuredHeight = 0,
+                measuredTotalPx = 100f,
+                isDraggingOrSettling = true,
+            ),
+            0.001f,
+        )
     }
 
     @Test
@@ -236,8 +292,8 @@ class SonaSheetPhysicsTest {
         val hardTug = SonaSheetPhysics.computeCompactUpwardFeedback(1000f, 42f)
         assertTrue(tug.translationYPx < 0f && tug.translationYPx > -42f)
         assertTrue(hardTug.translationYPx < tug.translationYPx && hardTug.translationYPx > -42f)
-        assertTrue(tug.scaleY > 1f && tug.scaleY < 1f + SonaSheetSpec.COMPACT_BOUNCE_MAX_SCALE_Y)
-        assertTrue(hardTug.scaleY <= 1f + SonaSheetSpec.COMPACT_BOUNCE_MAX_SCALE_Y)
+        assertEquals(1f, tug.scaleY, 0.001f)
+        assertEquals(1f, hardTug.scaleY, 0.001f)
     }
 
     @Test

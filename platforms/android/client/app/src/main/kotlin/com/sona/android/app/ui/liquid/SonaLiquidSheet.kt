@@ -355,7 +355,9 @@ private fun SonaSnapSheetViewport(
                             initialVelocity = launch.velocityPxPerSec,
                         )
                     } finally {
-                        isSettling = false
+                        if (settleJob === coroutineContext[Job]) {
+                            isSettling = false
+                        }
                         currentOnDismissRequest()
                     }
                 }
@@ -386,9 +388,50 @@ private fun SonaSnapSheetViewport(
         hasRisen = true
     }
 
-    // Track dynamic content / keyboard / stop adjustments while idle.
+    // Track dynamic content / keyboard / stop adjustments while idle, and tighten an in-flight
+    // upward settle immediately if natural content height is discovered below the 90% detent.
     LaunchedEffect(targetStopHeightPx) {
-        if (!initialized || isDragging || isSettling || isDismissing || targetStopHeightPx <= 0f) {
+        if (!initialized || isDragging || isDismissing || targetStopHeightPx <= 0f) {
+            return@LaunchedEffect
+        }
+        if (isSettling) {
+            if (currentStopIndex > 0 && targetStopHeightPx < heightAnim.targetValue - 1f) {
+                settleJob?.cancel()
+                val carryVelocity = heightAnim.velocity
+                settleJob = scope.launch {
+                    isSettling = true
+                    try {
+                        coroutineScope {
+                            if (overshootAnim.value > 0f) {
+                                launch {
+                                    overshootAnim.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 1f,
+                                            stiffness = SonaSheetSpec.SPRING_STIFFNESS,
+                                            visibilityThreshold = 0.5f,
+                                        ),
+                                    )
+                                }
+                            }
+                            val launchParams = SonaSheetPhysics.computeLaunchSpring(
+                                distancePx = targetStopHeightPx - heightAnim.value,
+                                velocityPxPerSec = carryVelocity,
+                                overshoots = false,
+                            )
+                            heightAnim.animateTo(
+                                targetValue = targetStopHeightPx,
+                                animationSpec = launchParams.toSpringSpec(visibilityThreshold = 0.5f),
+                                initialVelocity = launchParams.velocityPxPerSec,
+                            )
+                        }
+                    } finally {
+                        if (settleJob === coroutineContext[Job]) {
+                            isSettling = false
+                        }
+                    }
+                }
+            }
             return@LaunchedEffect
         }
         if (abs(heightAnim.value - targetStopHeightPx) > 1f) {
@@ -571,7 +614,9 @@ private fun SonaSnapSheetViewport(
                     }
                 }
             } finally {
-                isSettling = false
+                if (settleJob === coroutineContext[Job]) {
+                    isSettling = false
+                }
             }
         }
     }
@@ -883,14 +928,11 @@ private fun SonaSnapSheetViewport(
                                     ),
                             )
 
-                            // Slot 3: Optional sticky footer with overhang lift
+                            // Slot 3: Optional sticky footer moving rigidly with the sheet
                             if (footer != null) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .graphicsLayer {
-                                            translationY = -placement.overhangLiftPx
-                                        }
                                         .background(sheetSurfaceColor),
                                 ) {
                                     HorizontalDivider(
@@ -920,9 +962,6 @@ private fun SonaSnapSheetViewport(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .graphicsLayer {
-                                            translationY = -placement.overhangLiftPx
-                                        }
                                         .background(
                                             Brush.verticalGradient(
                                                 colors = listOf(
@@ -962,11 +1001,14 @@ private fun SonaSnapSheetViewport(
                         val maxTallestPx = min(tallestDetentPx, peakMaxPx)
                         val maxShortestPx = min(shortestDetentPx, peakMaxPx)
 
-                        // Determine layout ceiling for body so short sheets can grow dynamically
-                        // while long sheets track the live dragged/settled viewport cleanly.
+                        // Continuously track activeHeightPx during drag and spring settle so body
+                        // and sticky footer stay seamlessly aligned without bottom-edge crushing.
                         val roomForBodyPx = when {
                             !isExpandable -> maxShortestPx
-                            isDragging -> max(activeHeightPx, maxShortestPx)
+                            isDragging || isSettling -> activeHeightPx.coerceIn(
+                                minimumValue = min(maxShortestPx, maxTallestPx),
+                                maximumValue = max(maxShortestPx, maxTallestPx),
+                            )
                             currentStopIndex > 0 -> maxTallestPx
                             else -> maxShortestPx
                         }
@@ -984,13 +1026,14 @@ private fun SonaSnapSheetViewport(
 
                         val measuredBodyHeight = max(bodyPlaceable.height, floatingFooterPlaceable.height)
                         val measuredTotal = (chromeHeight + measuredBodyHeight).toFloat()
-                        val fillsRoom = bodyMaxH > 0 && bodyPlaceable.height >= bodyMaxH
-                        val nextNatural = when {
-                            !fitsContent -> Float.POSITIVE_INFINITY
-                            !fillsRoom -> measuredTotal
-                            roomForBodyPx >= maxTallestPx - 1f -> Float.POSITIVE_INFINITY
-                            else -> Float.POSITIVE_INFINITY
-                        }
+                        val nextNatural = SonaSheetPhysics.resolveNextNaturalContentHeight(
+                            currentNaturalHeightPx = naturalTotalHeightPx,
+                            fitsContent = fitsContent,
+                            bodyMaxH = bodyMaxH,
+                            bodyMeasuredHeight = bodyPlaceable.height,
+                            measuredTotalPx = measuredTotal,
+                            isDraggingOrSettling = isDragging || isSettling,
+                        )
                         if (nextNatural != naturalTotalHeightPx) {
                             naturalTotalHeightPx = nextNatural
                         }
