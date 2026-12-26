@@ -51,12 +51,17 @@ internal fun resolveModelBrandDrawable(
 ): Int? {
     val token = "${groupId.orEmpty()} $id $modelType $displayName".lowercase(Locale.ROOT)
     return when {
+        token.contains("rumble") -> R.drawable.ic_model_rumble
+        token.contains("haas") -> R.drawable.ic_model_haas
         token.contains("qwen") || token.contains("sense-voice") || token.contains("sensevoice") ->
             R.drawable.ic_model_sensevoice
+        token.contains("fire-red") || token.contains("firered") -> R.drawable.ic_model_firered
+        token.contains("whisper") -> R.drawable.ic_model_whisper
         token.contains("moonshine") -> R.drawable.ic_model_moonshine
         token.contains("paraformer") || token.contains("funasr") -> R.drawable.ic_model_funasr
         token.contains("dolphin") -> R.drawable.ic_model_dolphin
-        token.contains("parakeet") || token.contains("nemo") -> R.drawable.ic_model_nvidia
+        token.contains("parakeet") || token.contains("nemo") || token.contains("canary") ->
+            R.drawable.ic_model_nvidia
         token.contains("zipformer") || token.contains("x-asr") -> R.drawable.ic_model_zipformer
         token.contains("omnilingual") -> R.drawable.ic_model_meta
         else -> null
@@ -263,10 +268,17 @@ internal fun descriptionStringResForKey(descriptionKey: String): Int? = when (de
     "settings.descriptions.paraformer" -> R.string.local_model_desc_paraformer
     "settings.descriptions.dolphin" -> R.string.local_model_desc_dolphin
     "settings.descriptions.parakeet_tdt" -> R.string.local_model_desc_parakeet_tdt
+    "settings.descriptions.parakeet_unified" -> R.string.local_model_desc_parakeet_unified
     "settings.descriptions.qwen3_asr" -> R.string.local_model_desc_qwen3_asr
     "settings.descriptions.funasr_nano" -> R.string.local_model_desc_funasr_nano
     "settings.descriptions.x_asr" -> R.string.local_model_desc_x_asr
     "settings.descriptions.omnilingual_asr" -> R.string.local_model_desc_omnilingual_asr
+    "settings.descriptions.canary" -> R.string.local_model_desc_canary
+    "settings.descriptions.firered_asr" -> R.string.local_model_desc_firered_asr
+    "settings.descriptions.rumble_2_flash" -> R.string.local_model_desc_rumble_2_flash
+    "settings.descriptions.haas_ja" -> R.string.local_model_desc_haas_ja
+    "settings.descriptions.whisper_turbo" -> R.string.local_model_desc_whisper_turbo
+    "settings.descriptions.whisper_medium_aishell" -> R.string.local_model_desc_whisper_medium_aishell
     else -> null
 }
 

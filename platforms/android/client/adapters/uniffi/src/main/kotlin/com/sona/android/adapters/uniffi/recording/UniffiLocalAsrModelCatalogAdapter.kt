@@ -75,6 +75,7 @@ class UniffiLocalAsrModelCatalogAdapter(
             ),
             versionLabel = versionLabel,
             groupId = groupId,
+            familyName = name.ifBlank { null },
             engine = engine.ifBlank { "sherpa-onnx" },
             descriptionKey = description,
             fallbackDescription = source?.description,

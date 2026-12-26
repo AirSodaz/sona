@@ -68,6 +68,7 @@ internal fun filterLocalCatalogModels(
         if (normalizedQuery.isEmpty()) return@filter true
 
         model.displayName.lowercase(locale).contains(normalizedQuery) ||
+            model.familyName.orEmpty().lowercase(locale).contains(normalizedQuery) ||
             model.modelType.lowercase(locale).contains(normalizedQuery) ||
             model.versionLabel.orEmpty().lowercase(locale).contains(normalizedQuery) ||
             model.languages.any { code ->

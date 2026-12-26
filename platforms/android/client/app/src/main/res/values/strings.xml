@@ -1107,6 +1107,22 @@
     <string name="local_model_desc_funasr_nano">Developed by Alibaba FunASR. A large and highly accurate local model, supporting multiple dialects and complex transcription tasks.</string>
     <string name="local_model_desc_x_asr">Developed by SJTU and partners. A bilingual Chinese-English streaming ASR model based on the Zipformer-Transducer architecture with built-in punctuation and low latency.</string>
     <string name="local_model_desc_omnilingual_asr">Developed by Meta AI (FAIR). A massive multilingual ASR model supporting over 1,600 languages based on Wav2Vec 2.0 and CTC architecture for fast offline transcription.</string>
+    <string name="local_model_desc_canary">Developed by NVIDIA. FastConformer multilingual ASR model supporting English, Spanish, German, and French with native punctuation and capitalization.</string>
+    <string name="local_model_desc_firered_asr">Developed by Xiaohongshu (FireRed Team). Fast Chinese and English CTC model with strong mixed-language accuracy and native token timestamps.</string>
+    <string name="local_model_desc_rumble_2_flash">Developed by Reson8. Lightweight 0.5B multilingual ASR model supporting 45 languages with strong robustness for noisy audio and phone calls.</string>
+    <string name="local_model_desc_parakeet_unified">Developed by NVIDIA. True low-latency streaming English FastConformer-Transducer model with selectable 240ms and 1120ms chunk latencies.</string>
+    <string name="local_model_desc_haas_ja">Developed by Third Intelligence. High-accuracy 0.6B Japanese FastConformer-TDT model featuring a Kimi Delta Attention prediction network.</string>
+    <string name="local_model_desc_whisper_turbo">Developed by OpenAI. A streamlined version of Whisper designed for fast and accurate local transcription across 99 languages.</string>
+    <string name="local_model_desc_whisper_medium_aishell">Based on OpenAI Whisper medium, fine-tuned on the AISHELL dataset for improved Chinese speech recognition.</string>
+    <string name="local_model_family_collapse">Show fewer</string>
+    <plurals name="local_model_family_expand_all">
+        <item quantity="one">Show %1$d variant</item>
+        <item quantity="other">Show all %1$d variants</item>
+    </plurals>
+    <plurals name="local_model_family_installed_count">
+        <item quantity="one">%1$d installed</item>
+        <item quantity="other">%1$d installed</item>
+    </plurals>
     <string name="local_model_rating_accuracy">Accuracy</string>
     <string name="local_model_rating_speed">Speed</string>
     <string name="local_model_rating_a11y" tools:ignore="PluralsCandidate">%1$s %2$d out of 5</string>

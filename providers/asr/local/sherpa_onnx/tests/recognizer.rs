@@ -865,3 +865,73 @@ fn build_model_config_rejects_canary_when_files_missing() {
             .contains("Required file name not specified in config")
     );
 }
+
+#[test]
+fn build_model_config_constructs_offline_fire_red_asr_ctc_when_files_present() {
+    let model_path = Path::new("C:/models/firered-ctc");
+    let file_config = Some(ModelFileConfig {
+        model: Some("model.int8.onnx".to_string()),
+        tokens: Some("tokens.txt".to_string()),
+        ..Default::default()
+    });
+
+    let model_type = build_offline_model_config(
+        model_path,
+        "fire-red-asr-ctc",
+        &file_config,
+        false,
+        "auto",
+        None,
+    )
+    .expect("fire-red-asr-ctc config should succeed with valid files");
+
+    assert_eq!(model_type.model_type_name(), "fire-red-asr-ctc");
+    assert!(model_type.is_offline());
+
+    match model_type {
+        ModelType::OfflineFireRedAsrCtc { model, tokens } => {
+            assert_eq!(model, model_path.join("model.int8.onnx"));
+            assert_eq!(tokens, model_path.join("tokens.txt"));
+        }
+        other => panic!("expected OfflineFireRedAsrCtc, got {other:?}"),
+    }
+}
+
+#[test]
+fn build_model_config_supports_parakeet_unified_online_transducer() {
+    let model_path = Path::new("C:/models/parakeet-unified");
+    let file_config = Some(ModelFileConfig {
+        encoder: Some("encoder.int8.onnx".to_string()),
+        decoder: Some("decoder.int8.onnx".to_string()),
+        joiner: Some("joiner.int8.onnx".to_string()),
+        tokens: Some("tokens.txt".to_string()),
+        ..Default::default()
+    });
+
+    let model_type = build_model_config(
+        model_path,
+        "parakeet-unified",
+        &file_config,
+        false,
+        "en",
+        None,
+    )
+    .expect("parakeet-unified config should succeed with valid files");
+
+    assert!(!model_type.is_offline());
+    match model_type {
+        ModelType::OnlineTransducer {
+            encoder,
+            decoder,
+            joiner,
+            tokens,
+            ..
+        } => {
+            assert_eq!(encoder, model_path.join("encoder.int8.onnx"));
+            assert_eq!(decoder, model_path.join("decoder.int8.onnx"));
+            assert_eq!(joiner, model_path.join("joiner.int8.onnx"));
+            assert_eq!(tokens, model_path.join("tokens.txt"));
+        }
+        other => panic!("expected OnlineTransducer, got {other:?}"),
+    }
+}

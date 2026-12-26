@@ -134,6 +134,38 @@ fn parakeet_tdt_presets_are_verified_batch_bundles() {
             "joiner.onnx",
             5,
         ),
+        (
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+            "0.6B Ultra Int8",
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "joiner.int8.onnx",
+            4,
+        ),
+        (
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra",
+            "0.6B Ultra Fp32",
+            "encoder.onnx",
+            "decoder.onnx",
+            "joiner.onnx",
+            5,
+        ),
+        (
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
+            "0.6B Redux Int8",
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "joiner.int8.onnx",
+            6,
+        ),
+        (
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux",
+            "0.6B Redux Fp32",
+            "encoder.onnx",
+            "decoder.onnx",
+            "joiner.onnx",
+            6,
+        ),
     ] {
         let model = find_preset_model(id).unwrap();
 
@@ -190,6 +222,62 @@ fn moonshine_presets_are_verified_batch_bundles() {
             "encoder_model.ort",
             "decoder_model_merged.ort",
             vec!["en"],
+            LanguageMode::Fixed,
+        ),
+        (
+            "sherpa-onnx-moonshine-base-ja-quantized-2026-02-27",
+            "Base Ja Quantized",
+            "encoder_model.ort",
+            "decoder_model_merged.ort",
+            vec!["ja"],
+            LanguageMode::Fixed,
+        ),
+        (
+            "sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27",
+            "Tiny Ja Quantized",
+            "encoder_model.ort",
+            "decoder_model_merged.ort",
+            vec!["ja"],
+            LanguageMode::Fixed,
+        ),
+        (
+            "sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27",
+            "Tiny Ko Quantized",
+            "encoder_model.ort",
+            "decoder_model_merged.ort",
+            vec!["ko"],
+            LanguageMode::Fixed,
+        ),
+        (
+            "sherpa-onnx-moonshine-base-es-quantized-2026-02-27",
+            "Base Es Quantized",
+            "encoder_model.ort",
+            "decoder_model_merged.ort",
+            vec!["es"],
+            LanguageMode::Fixed,
+        ),
+        (
+            "sherpa-onnx-moonshine-base-ar-quantized-2026-02-27",
+            "Base Ar Quantized",
+            "encoder_model.ort",
+            "decoder_model_merged.ort",
+            vec!["ar"],
+            LanguageMode::Fixed,
+        ),
+        (
+            "sherpa-onnx-moonshine-base-vi-quantized-2026-02-27",
+            "Base Vi Quantized",
+            "encoder_model.ort",
+            "decoder_model_merged.ort",
+            vec!["vi"],
+            LanguageMode::Fixed,
+        ),
+        (
+            "sherpa-onnx-moonshine-base-uk-quantized-2026-02-27",
+            "Base Uk Quantized",
+            "encoder_model.ort",
+            "decoder_model_merged.ort",
+            vec!["uk"],
             LanguageMode::Fixed,
         ),
     ] {
@@ -325,7 +413,7 @@ fn firered_asr2_aed_presets_are_verified_bundles() {
     ) in [
         (
             "sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26",
-            "Int8",
+            "AED Int8",
             "encoder.int8.onnx",
             "decoder.int8.onnx",
             3,
@@ -334,7 +422,7 @@ fn firered_asr2_aed_presets_are_verified_bundles() {
         ),
         (
             "sherpa-onnx-fire-red-asr2-zh_en-2026-02-26",
-            "Fp32",
+            "AED Fp32",
             "encoder.onnx",
             "decoder.onnx",
             4,
@@ -349,7 +437,7 @@ fn firered_asr2_aed_presets_are_verified_bundles() {
         assert!(model.supports_mode("streaming"));
         assert_eq!(model.language_mode, LanguageMode::Auto);
         assert_eq!(model.languages, vec!["en", "zh"]);
-        assert_eq!(model.group_id.as_deref(), Some("firered-asr2-aed"));
+        assert_eq!(model.group_id.as_deref(), Some("firered-asr2"));
         assert_eq!(model.version_label.as_deref(), Some(expected_version));
         assert_eq!(model.is_recommended, expected_recommended);
 
@@ -383,7 +471,8 @@ fn asr_catalog_sections_follow_specified_display_order() {
             "sensevoice",
             "qwen3-asr",
             "confucius4-r2t2",
-            "firered-asr2-aed",
+            "firered-asr2",
+            "rumble-2-flash",
             "whisper",
             "omnilingual-asr",
             "paraformer",
@@ -391,10 +480,11 @@ fn asr_catalog_sections_follow_specified_display_order() {
             "sherpa-onnx-streaming-zipformer-zh-xlarge-int8-2025-06-30",
             "x-asr",
             "parakeet-tdt",
+            "parakeet-unified",
             "dolphin",
             "moonshine-v2",
-            "canary-180m-flash",
-            "canary-1b",
+            "canary",
+            "haas-ja",
         ]
     );
 }
@@ -1208,19 +1298,124 @@ fn canary_presets_are_verified_bundles() {
         ),
     ] {
         let model = find_preset_model(id).unwrap();
+        assert_eq!(model.name, "Canary");
+        assert_eq!(model.group_id.as_deref(), Some("canary"));
         assert_eq!(model.model_type, "canary");
         assert_eq!(model.engine.as_deref(), Some("sherpa-onnx"));
+        assert!(model.supports_mode("streaming"));
+        assert!(model.supports_mode("batch"));
         assert_eq!(model.languages, vec!["de", "en", "es", "fr"]);
 
         let rules = model.resolved_rules();
         assert!(rules.requires_vad);
         assert!(!rules.requires_punctuation);
+        assert!(rules.initial_refresh_rate_ms.is_some());
 
         let file_config = model.file_config.as_ref().unwrap();
         assert_eq!(file_config.encoder.as_deref(), Some(expected_encoder));
         assert_eq!(file_config.decoder.as_deref(), Some(expected_decoder));
         assert_eq!(file_config.tokens.as_deref(), Some("tokens.txt"));
     }
+}
+
+#[test]
+fn new_sherpa_204_presets_are_verified_bundles() {
+    for (id, expected_version, expected_model, expected_artifacts) in [
+        (
+            "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
+            "CTC Int8",
+            "model.int8.onnx",
+            2,
+        ),
+        (
+            "sherpa-onnx-fire-red-asr2-ctc-zh_en-2026-02-25",
+            "CTC Fp32",
+            "model.onnx",
+            3,
+        ),
+    ] {
+        let model = find_preset_model(id).unwrap();
+        assert_eq!(model.name, "FireRedASR2");
+        assert_eq!(model.group_id.as_deref(), Some("firered-asr2"));
+        assert_eq!(model.model_type, "fire-red-asr-ctc");
+        assert_eq!(model.version_label.as_deref(), Some(expected_version));
+        assert!(model.supports_mode("streaming"));
+        assert!(model.supports_mode("batch"));
+        assert_eq!(model.artifacts.len(), expected_artifacts);
+        let fc = model.file_config.as_ref().unwrap();
+        assert_eq!(fc.model.as_deref(), Some(expected_model));
+        assert_eq!(fc.tokens.as_deref(), Some("tokens.txt"));
+    }
+
+    for (id, expected_version, expected_encoder, expected_decoder) in [
+        (
+            "sherpa-onnx-rumble-2-flash-int8-2026-12-04",
+            "Int8",
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+        ),
+        (
+            "sherpa-onnx-rumble-2-flash-2026-12-04",
+            "Fp32",
+            "encoder.onnx",
+            "decoder.onnx",
+        ),
+    ] {
+        let model = find_preset_model(id).unwrap();
+        assert_eq!(model.group_id.as_deref(), Some("rumble-2-flash"));
+        assert_eq!(model.model_type, "qwen3-asr");
+        assert_eq!(model.version_label.as_deref(), Some(expected_version));
+        assert_eq!(model.languages.len(), 45);
+        assert_eq!(model.language_mode, LanguageMode::Auto);
+        let fc = model.file_config.as_ref().unwrap();
+        assert_eq!(fc.conv_frontend.as_deref(), Some("conv_frontend.onnx"));
+        assert_eq!(fc.encoder.as_deref(), Some(expected_encoder));
+        assert_eq!(fc.decoder.as_deref(), Some(expected_decoder));
+        assert_eq!(fc.tokenizer.as_deref(), Some("tokenizer"));
+    }
+
+    for (id, expected_version, expected_encoder) in [
+        (
+            "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
+            "240ms Int8",
+            "encoder.int8.onnx",
+        ),
+        (
+            "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms",
+            "240ms Fp32",
+            "encoder.onnx",
+        ),
+        (
+            "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms",
+            "1120ms Int8",
+            "encoder.int8.onnx",
+        ),
+        (
+            "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms",
+            "1120ms Fp32",
+            "encoder.onnx",
+        ),
+    ] {
+        let model = find_preset_model(id).unwrap();
+        assert_eq!(model.group_id.as_deref(), Some("parakeet-unified"));
+        assert_eq!(model.model_type, "parakeet-unified");
+        assert_eq!(model.version_label.as_deref(), Some(expected_version));
+        assert!(model.supports_mode("streaming"));
+        assert!(!model.supports_mode("batch"));
+        assert_eq!(model.languages, vec!["en"]);
+        assert_eq!(model.language_mode, LanguageMode::Fixed);
+        let fc = model.file_config.as_ref().unwrap();
+        assert_eq!(fc.encoder.as_deref(), Some(expected_encoder));
+        assert_eq!(fc.tokens.as_deref(), Some("tokens.txt"));
+    }
+
+    let haas = find_preset_model("sherpa-onnx-nemo-haas-ja-v1.0-int8").unwrap();
+    assert_eq!(haas.group_id.as_deref(), Some("haas-ja"));
+    assert_eq!(haas.model_type, "parakeet-tdt");
+    assert_eq!(haas.languages, vec!["ja"]);
+    assert_eq!(haas.language_mode, LanguageMode::Fixed);
+    assert!(haas.supports_mode("streaming"));
+    assert!(haas.supports_mode("batch"));
 }
 #[test]
 fn opus_mt_presets_are_verified_bundles() {

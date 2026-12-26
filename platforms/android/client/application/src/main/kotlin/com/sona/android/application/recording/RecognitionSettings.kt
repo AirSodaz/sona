@@ -88,6 +88,7 @@ data class LocalAsrCatalogModel(
     ),
     val versionLabel: String? = null,
     val groupId: String? = null,
+    val familyName: String? = null,
     val engine: String = "sherpa-onnx",
     val descriptionKey: String = "",
     val fallbackDescription: String? = null,

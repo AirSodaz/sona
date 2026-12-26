@@ -531,7 +531,7 @@
   },
   {
     "id": "sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26",
-    "name": "FireRedASR2-AED",
+    "name": "FireRedASR2",
     "description": "settings.descriptions.firered_asr",
     "type": "fire-red-asr",
     "modes": [
@@ -581,15 +581,15 @@
       "decoder": "decoder.int8.onnx",
       "tokens": "tokens.txt"
     },
-    "groupId": "firered-asr2-aed",
-    "versionLabel": "Int8",
+    "groupId": "firered-asr2",
+    "versionLabel": "AED Int8",
     "labels": [
       "accurate"
     ]
   },
   {
     "id": "sherpa-onnx-fire-red-asr2-zh_en-2026-02-26",
-    "name": "FireRedASR2-AED",
+    "name": "FireRedASR2",
     "description": "settings.descriptions.firered_asr",
     "type": "fire-red-asr",
     "modes": [
@@ -644,7 +644,411 @@
       "decoder": "decoder.onnx",
       "tokens": "tokens.txt"
     },
-    "groupId": "firered-asr2-aed",
+    "groupId": "firered-asr2",
+    "versionLabel": "AED Fp32",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
+    "name": "FireRedASR2",
+    "description": "settings.descriptions.firered_asr",
+    "type": "fire-red-asr-ctc",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "languageMode": "auto",
+    "size": "~740 MB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": true,
+      "timestampSupportHint": "token",
+      "initialRefreshRateMs": 300
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25/resolve/main/model.int8.onnx",
+        "filename": "model.int8.onnx",
+        "sha256": "ca3dbabd82170110cc0b343c2890866d449984bc9cd92b9a18371ff80a81bb99",
+        "sizeBytes": 775861420
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b",
+        "sizeBytes": 79172
+      }
+    ],
+    "fileConfig": {
+      "model": "model.int8.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "firered-asr2",
+    "versionLabel": "CTC Int8",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-fire-red-asr2-ctc-zh_en-2026-02-25",
+    "name": "FireRedASR2",
+    "description": "settings.descriptions.firered_asr",
+    "type": "fire-red-asr-ctc",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "languageMode": "auto",
+    "size": "~2.74 GB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 4
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": true,
+      "timestampSupportHint": "token",
+      "initialRefreshRateMs": 500
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-2026-02-25/resolve/main/model.onnx",
+        "filename": "model.onnx",
+        "sha256": "125cbbc046c6a299a36022582cabd98443156e5f04a1db7eb89243b421ec9070",
+        "sizeBytes": 678133
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-2026-02-25/resolve/main/model.weights",
+        "filename": "model.weights",
+        "sha256": "ee8ed03b1a0968418981d88d927d5e8daaa9260bc668b36ea6b3c6eb243d6d04",
+        "sizeBytes": 2937780204
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-fire-red-asr2-ctc-zh_en-2026-02-25/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "1bc613de2112d257e61a349c3e72d1b1a9cf19c33d3ca954197ad2171e5ea07b",
+        "sizeBytes": 79172
+      }
+    ],
+    "fileConfig": {
+      "model": "model.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "firered-asr2",
+    "versionLabel": "CTC Fp32",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-rumble-2-flash-int8-2026-12-04",
+    "name": "Rumble-2-Flash",
+    "description": "settings.descriptions.rumble_2_flash",
+    "type": "qwen3-asr",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "af",
+      "ar",
+      "bn",
+      "bs",
+      "ca",
+      "ceb",
+      "cs",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "eu",
+      "fa",
+      "fi",
+      "fil",
+      "fr",
+      "hi",
+      "hr",
+      "hu",
+      "id",
+      "is",
+      "it",
+      "ja",
+      "ko",
+      "lt",
+      "lv",
+      "mk",
+      "ms",
+      "mt",
+      "nb",
+      "nl",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sq",
+      "sr",
+      "sv",
+      "th",
+      "tr",
+      "uk",
+      "vi",
+      "yue",
+      "zh"
+    ],
+    "languageMode": "auto",
+    "size": "~628 MB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 400
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/tokenizer/added_tokens.json",
+        "filename": "tokenizer/added_tokens.json",
+        "sha256": "ca825ba68681938616256c9a740b1bf1a5c226b64f0c65fb1abec023eeb6145e",
+        "sizeBytes": 1639
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/tokenizer/config.json",
+        "filename": "tokenizer/config.json",
+        "sha256": "d26bf65930f3a74b44a781ddb007cd206cacb080b618f9ec96ce05392cb7f166",
+        "sizeBytes": 2710
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/tokenizer/generation_config.json",
+        "filename": "tokenizer/generation_config.json",
+        "sha256": "14c323ea60f6cb2638bb5a9265aee48a12856df12bdd18a18e86c4642f05e117",
+        "sizeBytes": 162
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/tokenizer/merges.txt",
+        "filename": "tokenizer/merges.txt",
+        "sha256": "ca57770275b525f8766ed68bf4b2d1d66b85adc41b06d8b5686cc3ca2b808aa9",
+        "sizeBytes": 1075910
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/tokenizer/special_tokens_map.json",
+        "filename": "tokenizer/special_tokens_map.json",
+        "sha256": "ced5ccb5336053ae8516dfb0dbab8498dfff73150d67d5a29f403471bba8d988",
+        "sizeBytes": 4264
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/tokenizer/tokenizer.json",
+        "filename": "tokenizer/tokenizer.json",
+        "sha256": "60d63d6d615abcf61470a29a74b8c7434a96f87f2e97bca710cb767e076c0040",
+        "sizeBytes": 7422837
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/tokenizer/tokenizer_config.json",
+        "filename": "tokenizer/tokenizer_config.json",
+        "sha256": "aff598d797fad6076b5cae243cdec760d3502f20aa5754f3c7f55ae4877fc5cb",
+        "sizeBytes": 13640
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/tokenizer/vocab.json",
+        "filename": "tokenizer/vocab.json",
+        "sha256": "c5e356c0638515539c196bca5da724fcf35a91fceaf1a2204c2a7193adc21059",
+        "sizeBytes": 1961918
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/conv_frontend.onnx",
+        "filename": "conv_frontend.onnx",
+        "sha256": "4d705c520fc7cd77faed8443ca62adb342378b64582d342a89d60a8b9567b0cd",
+        "sizeBytes": 44147300
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/decoder.int8.onnx",
+        "filename": "decoder.int8.onnx",
+        "sha256": "cce835bdd140e68fb1e7fdae13b54f39137c835545176418e9798cc60d7d1caa",
+        "sizeBytes": 426401381
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-int8-2026-12-04/resolve/main/encoder.int8.onnx",
+        "filename": "encoder.int8.onnx",
+        "sha256": "929b6873de1261ef9fa50a8c875fd0af44bb095d042ecb67c7d1db93c3254cae",
+        "sizeBytes": 177181270
+      }
+    ],
+    "fileConfig": {
+      "convFrontend": "conv_frontend.onnx",
+      "encoder": "encoder.int8.onnx",
+      "decoder": "decoder.int8.onnx",
+      "tokenizer": "tokenizer"
+    },
+    "groupId": "rumble-2-flash",
+    "versionLabel": "Int8",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-rumble-2-flash-2026-12-04",
+    "name": "Rumble-2-Flash",
+    "description": "settings.descriptions.rumble_2_flash",
+    "type": "qwen3-asr",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "af",
+      "ar",
+      "bn",
+      "bs",
+      "ca",
+      "ceb",
+      "cs",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "eu",
+      "fa",
+      "fi",
+      "fil",
+      "fr",
+      "hi",
+      "hr",
+      "hu",
+      "id",
+      "is",
+      "it",
+      "ja",
+      "ko",
+      "lt",
+      "lv",
+      "mk",
+      "ms",
+      "mt",
+      "nb",
+      "nl",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sq",
+      "sr",
+      "sv",
+      "th",
+      "tr",
+      "uk",
+      "vi",
+      "yue",
+      "zh"
+    ],
+    "languageMode": "auto",
+    "size": "~2.29 GB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 3
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 600
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/tokenizer/added_tokens.json",
+        "filename": "tokenizer/added_tokens.json",
+        "sha256": "ca825ba68681938616256c9a740b1bf1a5c226b64f0c65fb1abec023eeb6145e",
+        "sizeBytes": 1639
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/tokenizer/config.json",
+        "filename": "tokenizer/config.json",
+        "sha256": "d26bf65930f3a74b44a781ddb007cd206cacb080b618f9ec96ce05392cb7f166",
+        "sizeBytes": 2710
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/tokenizer/generation_config.json",
+        "filename": "tokenizer/generation_config.json",
+        "sha256": "14c323ea60f6cb2638bb5a9265aee48a12856df12bdd18a18e86c4642f05e117",
+        "sizeBytes": 162
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/tokenizer/merges.txt",
+        "filename": "tokenizer/merges.txt",
+        "sha256": "ca57770275b525f8766ed68bf4b2d1d66b85adc41b06d8b5686cc3ca2b808aa9",
+        "sizeBytes": 1075910
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/tokenizer/special_tokens_map.json",
+        "filename": "tokenizer/special_tokens_map.json",
+        "sha256": "ced5ccb5336053ae8516dfb0dbab8498dfff73150d67d5a29f403471bba8d988",
+        "sizeBytes": 4264
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/tokenizer/tokenizer.json",
+        "filename": "tokenizer/tokenizer.json",
+        "sha256": "60d63d6d615abcf61470a29a74b8c7434a96f87f2e97bca710cb767e076c0040",
+        "sizeBytes": 7422837
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/tokenizer/tokenizer_config.json",
+        "filename": "tokenizer/tokenizer_config.json",
+        "sha256": "aff598d797fad6076b5cae243cdec760d3502f20aa5754f3c7f55ae4877fc5cb",
+        "sizeBytes": 13640
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/tokenizer/vocab.json",
+        "filename": "tokenizer/vocab.json",
+        "sha256": "c5e356c0638515539c196bca5da724fcf35a91fceaf1a2204c2a7193adc21059",
+        "sizeBytes": 1961918
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/conv_frontend.onnx",
+        "filename": "conv_frontend.onnx",
+        "sha256": "4d705c520fc7cd77faed8443ca62adb342378b64582d342a89d60a8b9567b0cd",
+        "sizeBytes": 44147300
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/decoder.onnx",
+        "filename": "decoder.onnx",
+        "sha256": "894acbaabdb686a4908a0ac6210146ea8ee358946085ea42ffccc6d195925185",
+        "sizeBytes": 1697484895
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-rumble-2-flash-2026-12-04/resolve/main/encoder.onnx",
+        "filename": "encoder.onnx",
+        "sha256": "2b13f9deda3c3b2198003b994f02575a704b2eb58e90f51eda651388d2322f10",
+        "sizeBytes": 701623669
+      }
+    ],
+    "fileConfig": {
+      "convFrontend": "conv_frontend.onnx",
+      "encoder": "encoder.onnx",
+      "decoder": "decoder.onnx",
+      "tokenizer": "tokenizer"
+    },
+    "groupId": "rumble-2-flash",
     "versionLabel": "Fp32",
     "labels": [
       "accurate"
@@ -2208,6 +2612,670 @@
     "versionLabel": "0.6B V3 Fp32"
   },
   {
+    "id": "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+    "name": "Parakeet TDT",
+    "description": "settings.descriptions.parakeet_tdt",
+    "type": "parakeet-tdt",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "bg",
+      "cs",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "et",
+      "fi",
+      "fr",
+      "hr",
+      "hu",
+      "it",
+      "lt",
+      "lv",
+      "mt",
+      "nl",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sk",
+      "sl",
+      "sv",
+      "uk"
+    ],
+    "languageMode": "auto",
+    "size": "~640 MB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/main/decoder.int8.onnx",
+        "filename": "decoder.int8.onnx",
+        "sha256": "1fab98fe6c12aded87d2da66272cc9e148d0a0044ce3850a12fe56302ec4a922",
+        "sizeBytes": 11845274
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/main/encoder.int8.onnx",
+        "filename": "encoder.int8.onnx",
+        "sha256": "11c856ea0e80397aeff33bdb14ff80e7adf67d331da1797626a9c57b16aa1250",
+        "sizeBytes": 653312951
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/main/joiner.int8.onnx",
+        "filename": "joiner.int8.onnx",
+        "sha256": "8a71aaccfdba3d451775507a889afd2257d2e754463fd81095a8c8f290f924c2",
+        "sizeBytes": 6355277
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        "sizeBytes": 93939
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.int8.onnx",
+      "decoder": "decoder.int8.onnx",
+      "joiner": "joiner.int8.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "parakeet-tdt",
+    "versionLabel": "0.6B Ultra Int8",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra",
+    "name": "Parakeet TDT",
+    "description": "settings.descriptions.parakeet_tdt",
+    "type": "parakeet-tdt",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "bg",
+      "cs",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "et",
+      "fi",
+      "fr",
+      "hr",
+      "hu",
+      "it",
+      "lt",
+      "lv",
+      "mt",
+      "nl",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sk",
+      "sl",
+      "sv",
+      "uk"
+    ],
+    "languageMode": "auto",
+    "size": "~2.37 GB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 3
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra/resolve/main/decoder.onnx",
+        "filename": "decoder.onnx",
+        "sha256": "59edabf67b214d200302f738f54ba8b63210411287f7bf5801034aa0f8afbdc7",
+        "sizeBytes": 47233744
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra/resolve/main/encoder.onnx",
+        "filename": "encoder.onnx",
+        "sha256": "9324450aa8705924a7e7774757e320d2c0edff2e6e9b72437583c2431c7d0be3",
+        "sizeBytes": 41838396
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra/resolve/main/encoder.weights",
+        "filename": "encoder.weights",
+        "sha256": "35014118835d0efb8423246e118c18ab5bd386f334d6d8860560bda840ac04f1",
+        "sizeBytes": 2435420160
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra/resolve/main/joiner.onnx",
+        "filename": "joiner.onnx",
+        "sha256": "c332370250ea0a6162df65961ae4d6e12b958c1d0c49fe079d2e3d5f7e2ec028",
+        "sizeBytes": 25286331
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        "sizeBytes": 93939
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "parakeet-tdt",
+    "versionLabel": "0.6B Ultra Fp32",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
+    "name": "Parakeet TDT",
+    "description": "settings.descriptions.parakeet_tdt",
+    "type": "parakeet-tdt",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "bg",
+      "cs",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "et",
+      "fi",
+      "fr",
+      "hr",
+      "hu",
+      "it",
+      "lt",
+      "lv",
+      "mt",
+      "nl",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sk",
+      "sl",
+      "sv",
+      "uk"
+    ],
+    "languageMode": "auto",
+    "size": "~640 MB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8/resolve/main/decoder.int8.onnx",
+        "filename": "decoder.int8.onnx",
+        "sha256": "208eb17e9580245ee596a467045e5bd013e4a4225df30f53b801743406223453",
+        "sizeBytes": 11845274
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8/resolve/main/encoder.int8.onnx",
+        "filename": "encoder.int8.onnx",
+        "sha256": "30217e6dd12b1c77133e311f156695576576b8acc1b59f3845beb7c0a9eae8a0",
+        "sizeBytes": 42486897
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8/resolve/main/encoder.int8.weights",
+        "filename": "encoder.int8.weights",
+        "sha256": "4e47237aef46d5a50fa09417b004f3bd1daffc5ead2687d4b7664ac9b9edb332",
+        "sizeBytes": 609820416
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8/resolve/main/joiner.int8.onnx",
+        "filename": "joiner.int8.onnx",
+        "sha256": "b37a7e10c1747684caba81f4209068a9dc8427f80ba4a180b9d9b05d045d2e40",
+        "sizeBytes": 6355277
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8/resolve/main/ort.config",
+        "filename": "ort.config",
+        "sha256": "50e7833bd35c72db4196a611dfa432ad0446a7c2fa06dbaa93b6d4ae2c864b14",
+        "sizeBytes": 43
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        "sizeBytes": 93939
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.int8.onnx",
+      "decoder": "decoder.int8.onnx",
+      "joiner": "joiner.int8.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "parakeet-tdt",
+    "versionLabel": "0.6B Redux Int8"
+  },
+  {
+    "id": "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux",
+    "name": "Parakeet TDT",
+    "description": "settings.descriptions.parakeet_tdt",
+    "type": "parakeet-tdt",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "bg",
+      "cs",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "et",
+      "fi",
+      "fr",
+      "hr",
+      "hu",
+      "it",
+      "lt",
+      "lv",
+      "mt",
+      "nl",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sk",
+      "sl",
+      "sv",
+      "uk"
+    ],
+    "languageMode": "auto",
+    "size": "~2.37 GB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 3
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux/resolve/main/decoder.onnx",
+        "filename": "decoder.onnx",
+        "sha256": "eb0481a463f9a099be95ed887ac923164d3dc94a4325853aafbe99008e76c8d5",
+        "sizeBytes": 47233744
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux/resolve/main/encoder.onnx",
+        "filename": "encoder.onnx",
+        "sha256": "6ebce75dfa50f9c268602898159dad8aee4a76dbd0182f79c8303ea8b562f246",
+        "sizeBytes": 41829879
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux/resolve/main/encoder.weights",
+        "filename": "encoder.weights",
+        "sha256": "eb9edd8fd79f63fd249824da1c9e198ded73b75e0f8de535b7538a4d9fc38521",
+        "sizeBytes": 2435420160
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux/resolve/main/joiner.onnx",
+        "filename": "joiner.onnx",
+        "sha256": "1fc13e673a5c6ab247703047b19a88d347ede518ac606b858b216738cf43a1f3",
+        "sizeBytes": 25286331
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux/resolve/main/ort.config",
+        "filename": "ort.config",
+        "sha256": "50e7833bd35c72db4196a611dfa432ad0446a7c2fa06dbaa93b6d4ae2c864b14",
+        "sizeBytes": 43
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-redux/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        "sizeBytes": 93939
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "parakeet-tdt",
+    "versionLabel": "0.6B Redux Fp32"
+  },
+  {
+    "id": "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
+    "name": "Parakeet Unified",
+    "description": "settings.descriptions.parakeet_unified",
+    "type": "parakeet-unified",
+    "modes": [
+      "streaming"
+    ],
+    "languages": [
+      "en"
+    ],
+    "languageMode": "fixed",
+    "size": "~632 MB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": false,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "token"
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms/resolve/main/decoder.int8.onnx",
+        "filename": "decoder.int8.onnx",
+        "sha256": "34fea72425d2506600772ba191a6d3f99c0710abdb68d9a3dc89fa8cb2aa473a",
+        "sizeBytes": 7257777
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms/resolve/main/encoder.int8.onnx",
+        "filename": "encoder.int8.onnx",
+        "sha256": "905f75468d9fc8e790c6364774bfc139b1b9b4b0845cf380714b5952666eb29b",
+        "sizeBytes": 42579259
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms/resolve/main/encoder.int8.weights",
+        "filename": "encoder.int8.weights",
+        "sha256": "aa6a09d9d6d40f7a10806b3ca7601216ad961f6a4ce531546535a22a7b904b41",
+        "sizeBytes": 611491584
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms/resolve/main/joiner.int8.onnx",
+        "filename": "joiner.int8.onnx",
+        "sha256": "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a",
+        "sizeBytes": 1735860
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms/resolve/main/ort.config",
+        "filename": "ort.config",
+        "sha256": "50e7833bd35c72db4196a611dfa432ad0446a7c2fa06dbaa93b6d4ae2c864b14",
+        "sizeBytes": 43
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff",
+        "sizeBytes": 8952
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.int8.onnx",
+      "decoder": "decoder.int8.onnx",
+      "joiner": "joiner.int8.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "parakeet-unified",
+    "versionLabel": "240ms Int8",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms",
+    "name": "Parakeet Unified",
+    "description": "settings.descriptions.parakeet_unified",
+    "type": "parakeet-unified",
+    "modes": [
+      "streaming"
+    ],
+    "languages": [
+      "en"
+    ],
+    "languageMode": "fixed",
+    "size": "~2.34 GB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 4
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": false,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "token"
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms/resolve/main/decoder.onnx",
+        "filename": "decoder.onnx",
+        "sha256": "ad066dc3b26a752aa703a844559b59473f4f11c6e6c9eb711ab5edf23632cc5f",
+        "sizeBytes": 28883721
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms/resolve/main/encoder.onnx",
+        "filename": "encoder.onnx",
+        "sha256": "b0f6193e1ab53bb45f70877b9750e532bdb9d2092410abde17285539f4c64878",
+        "sizeBytes": 41899363
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms/resolve/main/encoder.weights",
+        "filename": "encoder.weights",
+        "sha256": "254bdcedb187c7c1a0ac1b14974910aab477aefb7ce0b5567c32bb15683561bb",
+        "sizeBytes": 2437091328
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms/resolve/main/joiner.onnx",
+        "filename": "joiner.onnx",
+        "sha256": "25b22d9b6d6c4394508ea553f1aa851f7bef6ddc0d6019e16a914de8c1b5022d",
+        "sizeBytes": 6894757
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms/resolve/main/ort.config",
+        "filename": "ort.config",
+        "sha256": "50e7833bd35c72db4196a611dfa432ad0446a7c2fa06dbaa93b6d4ae2c864b14",
+        "sizeBytes": 43
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff",
+        "sizeBytes": 8952
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "parakeet-unified",
+    "versionLabel": "240ms Fp32",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms",
+    "name": "Parakeet Unified",
+    "description": "settings.descriptions.parakeet_unified",
+    "type": "parakeet-unified",
+    "modes": [
+      "streaming"
+    ],
+    "languages": [
+      "en"
+    ],
+    "languageMode": "fixed",
+    "size": "~632 MB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 4
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": false,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "token"
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms/resolve/main/decoder.int8.onnx",
+        "filename": "decoder.int8.onnx",
+        "sha256": "34fea72425d2506600772ba191a6d3f99c0710abdb68d9a3dc89fa8cb2aa473a",
+        "sizeBytes": 7257777
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms/resolve/main/encoder.int8.onnx",
+        "filename": "encoder.int8.onnx",
+        "sha256": "dc6aec19325325e5074fd7981855b21738832a75d59370b29227bb502804c609",
+        "sizeBytes": 42579500
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms/resolve/main/encoder.int8.weights",
+        "filename": "encoder.int8.weights",
+        "sha256": "aa6a09d9d6d40f7a10806b3ca7601216ad961f6a4ce531546535a22a7b904b41",
+        "sizeBytes": 611491584
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms/resolve/main/joiner.int8.onnx",
+        "filename": "joiner.int8.onnx",
+        "sha256": "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a",
+        "sizeBytes": 1735860
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms/resolve/main/ort.config",
+        "filename": "ort.config",
+        "sha256": "50e7833bd35c72db4196a611dfa432ad0446a7c2fa06dbaa93b6d4ae2c864b14",
+        "sizeBytes": 43
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff",
+        "sizeBytes": 8952
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.int8.onnx",
+      "decoder": "decoder.int8.onnx",
+      "joiner": "joiner.int8.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "parakeet-unified",
+    "versionLabel": "1120ms Int8",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms",
+    "name": "Parakeet Unified",
+    "description": "settings.descriptions.parakeet_unified",
+    "type": "parakeet-unified",
+    "modes": [
+      "streaming"
+    ],
+    "languages": [
+      "en"
+    ],
+    "languageMode": "fixed",
+    "size": "~2.34 GB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 3
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": false,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "token"
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms/resolve/main/decoder.onnx",
+        "filename": "decoder.onnx",
+        "sha256": "ad066dc3b26a752aa703a844559b59473f4f11c6e6c9eb711ab5edf23632cc5f",
+        "sizeBytes": 28883721
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms/resolve/main/encoder.onnx",
+        "filename": "encoder.onnx",
+        "sha256": "5960a07357ff4395144a773048b70e41489cd9a1bd6c4afe2b73bc81633b615f",
+        "sizeBytes": 41899532
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms/resolve/main/encoder.weights",
+        "filename": "encoder.weights",
+        "sha256": "254bdcedb187c7c1a0ac1b14974910aab477aefb7ce0b5567c32bb15683561bb",
+        "sizeBytes": 2437091328
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms/resolve/main/joiner.onnx",
+        "filename": "joiner.onnx",
+        "sha256": "25b22d9b6d6c4394508ea553f1aa851f7bef6ddc0d6019e16a914de8c1b5022d",
+        "sizeBytes": 6894757
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms/resolve/main/ort.config",
+        "filename": "ort.config",
+        "sha256": "50e7833bd35c72db4196a611dfa432ad0446a7c2fa06dbaa93b6d4ae2c864b14",
+        "sizeBytes": 43
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff",
+        "sizeBytes": 8952
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "parakeet-unified",
+    "versionLabel": "1120ms Fp32",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
     "id": "sherpa-onnx-dolphin-small-ctc-multi-lang-int8-2025-04-02",
     "name": "Dolphin",
     "description": "settings.descriptions.dolphin",
@@ -2551,11 +3619,404 @@
     ]
   },
   {
+    "id": "sherpa-onnx-moonshine-base-ja-quantized-2026-02-27",
+    "name": "Moonshine",
+    "description": "settings.descriptions.moonshine",
+    "type": "moonshine",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "ja"
+    ],
+    "languageMode": "fixed",
+    "size": "~135 MB",
+    "ratings": {
+      "accuracy": 2,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27/resolve/main/decoder_model_merged.ort",
+        "filename": "decoder_model_merged.ort",
+        "sha256": "35a522052d2d8695d0dd2870666f088d633111e08cfbed0418f61c4122b4ba25",
+        "sizeBytes": 109424424
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27/resolve/main/encoder_model.ort",
+        "filename": "encoder_model.ort",
+        "sha256": "3230cafb84d5f08800e60de6f932aad7c69c649a37fa6997fe04fe25f808b56b",
+        "sizeBytes": 31326816
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ja-quantized-2026-02-27/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049",
+        "sizeBytes": 549350
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder_model.ort",
+      "decoder": "decoder_model_merged.ort",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "moonshine-v2",
+    "versionLabel": "Base Ja Quantized",
+    "labels": [
+      "lite"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27",
+    "name": "Moonshine",
+    "description": "settings.descriptions.moonshine",
+    "type": "moonshine",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "ja"
+    ],
+    "languageMode": "fixed",
+    "size": "~69 MB",
+    "ratings": {
+      "accuracy": 2,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27/resolve/main/decoder_model_merged.ort",
+        "filename": "decoder_model_merged.ort",
+        "sha256": "9fcd9b71323a496b307e20dd305c4e9a1b533c7bedd6e4f660e974967dd60bb6",
+        "sizeBytes": 58327272
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27/resolve/main/encoder_model.ort",
+        "filename": "encoder_model.ort",
+        "sha256": "86ece73812604b9b5f1274b4d1e6eec0d783b96088ff46d49e30a53f881cad73",
+        "sizeBytes": 13238184
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049",
+        "sizeBytes": 549350
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder_model.ort",
+      "decoder": "decoder_model_merged.ort",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "moonshine-v2",
+    "versionLabel": "Tiny Ja Quantized",
+    "labels": [
+      "lite"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27",
+    "name": "Moonshine",
+    "description": "settings.descriptions.moonshine",
+    "type": "moonshine",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "ko"
+    ],
+    "languageMode": "fixed",
+    "size": "~69 MB",
+    "ratings": {
+      "accuracy": 2,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27/resolve/main/decoder_model_merged.ort",
+        "filename": "decoder_model_merged.ort",
+        "sha256": "95aa9f2e764b80625d2889d6ec9f05c965808e540ac50c16abd10c7ea33fe44b",
+        "sizeBytes": 58327336
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27/resolve/main/encoder_model.ort",
+        "filename": "encoder_model.ort",
+        "sha256": "947260d46252f48eada86a34986b3f70c01d68a343959949a77375b94debd055",
+        "sizeBytes": 13238176
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049",
+        "sizeBytes": 549350
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder_model.ort",
+      "decoder": "decoder_model_merged.ort",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "moonshine-v2",
+    "versionLabel": "Tiny Ko Quantized",
+    "labels": [
+      "lite"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-moonshine-base-es-quantized-2026-02-27",
+    "name": "Moonshine",
+    "description": "settings.descriptions.moonshine",
+    "type": "moonshine",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "es"
+    ],
+    "languageMode": "fixed",
+    "size": "~62 MB",
+    "ratings": {
+      "accuracy": 2,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-es-quantized-2026-02-27/resolve/main/decoder_model_merged.ort",
+        "filename": "decoder_model_merged.ort",
+        "sha256": "8e6513ad66a3a71ca86824746a09051eeb60468940eaf8201ce758e8919e2b5d",
+        "sizeBytes": 43612200
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-es-quantized-2026-02-27/resolve/main/encoder_model.ort",
+        "filename": "encoder_model.ort",
+        "sha256": "331aafa2fc7f7e55ba28376eef08eaf919ae105bb719cd64ba6875505dca72b3",
+        "sizeBytes": 20964320
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-es-quantized-2026-02-27/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "c6e35883ba038f70ceea8b4a21cf79742adbda7e6730cbff27460857e0667a02",
+        "sizeBytes": 532090
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder_model.ort",
+      "decoder": "decoder_model_merged.ort",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "moonshine-v2",
+    "versionLabel": "Base Es Quantized",
+    "labels": [
+      "lite"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-moonshine-base-ar-quantized-2026-02-27",
+    "name": "Moonshine",
+    "description": "settings.descriptions.moonshine",
+    "type": "moonshine",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "ar"
+    ],
+    "languageMode": "fixed",
+    "size": "~135 MB",
+    "ratings": {
+      "accuracy": 2,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ar-quantized-2026-02-27/resolve/main/decoder_model_merged.ort",
+        "filename": "decoder_model_merged.ort",
+        "sha256": "8f272cb50818e28ad86bbffc21e1450a4d57155e95f099ca6a236f38f4d9eafb",
+        "sizeBytes": 109424552
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ar-quantized-2026-02-27/resolve/main/encoder_model.ort",
+        "filename": "encoder_model.ort",
+        "sha256": "68e50ebe0317ce909f098044a5dda2a76e6b86dc882829a317771fbafc5826ae",
+        "sizeBytes": 31326824
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-ar-quantized-2026-02-27/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049",
+        "sizeBytes": 549350
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder_model.ort",
+      "decoder": "decoder_model_merged.ort",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "moonshine-v2",
+    "versionLabel": "Base Ar Quantized",
+    "labels": [
+      "lite"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-moonshine-base-vi-quantized-2026-02-27",
+    "name": "Moonshine",
+    "description": "settings.descriptions.moonshine",
+    "type": "moonshine",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "vi"
+    ],
+    "languageMode": "fixed",
+    "size": "~135 MB",
+    "ratings": {
+      "accuracy": 2,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-vi-quantized-2026-02-27/resolve/main/decoder_model_merged.ort",
+        "filename": "decoder_model_merged.ort",
+        "sha256": "0a4f007e9d585348d94124d8de47f7aefbc3e2d3fa44152646af7b94c639770d",
+        "sizeBytes": 109424520
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-vi-quantized-2026-02-27/resolve/main/encoder_model.ort",
+        "filename": "encoder_model.ort",
+        "sha256": "5a63cf0e248ef463776fbad50784813b4185eb73136f1fb062c5722e667130dc",
+        "sizeBytes": 31326816
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-vi-quantized-2026-02-27/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049",
+        "sizeBytes": 549350
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder_model.ort",
+      "decoder": "decoder_model_merged.ort",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "moonshine-v2",
+    "versionLabel": "Base Vi Quantized",
+    "labels": [
+      "lite"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-moonshine-base-uk-quantized-2026-02-27",
+    "name": "Moonshine",
+    "description": "settings.descriptions.moonshine",
+    "type": "moonshine",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "uk"
+    ],
+    "languageMode": "fixed",
+    "size": "~135 MB",
+    "ratings": {
+      "accuracy": 2,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 200
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-uk-quantized-2026-02-27/resolve/main/decoder_model_merged.ort",
+        "filename": "decoder_model_merged.ort",
+        "sha256": "2c0c1ebc20ba75a21ff5315fd039e53d2fc9ba77a9ca9ad3bc4c7c1c1de93cbc",
+        "sizeBytes": 109424424
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-uk-quantized-2026-02-27/resolve/main/encoder_model.ort",
+        "filename": "encoder_model.ort",
+        "sha256": "ea37ff7a2c308b566def1fd6e6860e23db4968590f192d5cc0fbc494666e30f9",
+        "sizeBytes": 31326816
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-uk-quantized-2026-02-27/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049",
+        "sizeBytes": 549350
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder_model.ort",
+      "decoder": "decoder_model_merged.ort",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "moonshine-v2",
+    "versionLabel": "Base Uk Quantized",
+    "labels": [
+      "lite"
+    ]
+  },
+  {
     "id": "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8",
-    "name": "Canary 180M Flash",
-    "description": "settings.descriptions.canary_180m",
+    "name": "Canary",
+    "description": "settings.descriptions.canary",
     "type": "canary",
     "modes": [
+      "streaming",
       "batch"
     ],
     "languages": [
@@ -2573,7 +4034,9 @@
     "engine": "sherpa-onnx",
     "rules": {
       "requiresVad": true,
-      "requiresPunctuation": false
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 400
     },
     "artifacts": [
       {
@@ -2600,15 +4063,19 @@
       "decoder": "decoder.int8.onnx",
       "tokens": "tokens.txt"
     },
-    "groupId": "canary-180m-flash",
-    "versionLabel": "180M Flash Int8"
+    "groupId": "canary",
+    "versionLabel": "180M Flash Int8",
+    "labels": [
+      "accurate"
+    ]
   },
   {
     "id": "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr",
-    "name": "Canary 180M Flash",
-    "description": "settings.descriptions.canary_180m",
+    "name": "Canary",
+    "description": "settings.descriptions.canary",
     "type": "canary",
     "modes": [
+      "streaming",
       "batch"
     ],
     "languages": [
@@ -2626,7 +4093,9 @@
     "engine": "sherpa-onnx",
     "rules": {
       "requiresVad": true,
-      "requiresPunctuation": false
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 400
     },
     "artifacts": [
       {
@@ -2653,15 +4122,19 @@
       "decoder": "decoder.onnx",
       "tokens": "tokens.txt"
     },
-    "groupId": "canary-180m-flash",
-    "versionLabel": "180M Flash Fp32"
+    "groupId": "canary",
+    "versionLabel": "180M Flash Fp32",
+    "labels": [
+      "accurate"
+    ]
   },
   {
     "id": "sherpa-onnx-nemo-canary-1b-en-es-de-fr-int8",
-    "name": "Canary 1B",
-    "description": "settings.descriptions.canary_1b",
+    "name": "Canary",
+    "description": "settings.descriptions.canary",
     "type": "canary",
     "modes": [
+      "streaming",
       "batch"
     ],
     "languages": [
@@ -2679,7 +4152,9 @@
     "engine": "sherpa-onnx",
     "rules": {
       "requiresVad": true,
-      "requiresPunctuation": false
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 600
     },
     "artifacts": [
       {
@@ -2706,15 +4181,19 @@
       "decoder": "decoder.int8.onnx",
       "tokens": "tokens.txt"
     },
-    "groupId": "canary-1b",
-    "versionLabel": "1B Int8"
+    "groupId": "canary",
+    "versionLabel": "1B Int8",
+    "labels": [
+      "accurate"
+    ]
   },
   {
     "id": "sherpa-onnx-nemo-canary-1b-en-es-de-fr",
-    "name": "Canary 1B",
-    "description": "settings.descriptions.canary_1b",
+    "name": "Canary",
+    "description": "settings.descriptions.canary",
     "type": "canary",
     "modes": [
+      "streaming",
       "batch"
     ],
     "languages": [
@@ -2732,7 +4211,9 @@
     "engine": "sherpa-onnx",
     "rules": {
       "requiresVad": true,
-      "requiresPunctuation": false
+      "requiresPunctuation": false,
+      "timestampSupportHint": "segment",
+      "initialRefreshRateMs": 800
     },
     "artifacts": [
       {
@@ -2759,8 +4240,74 @@
       "decoder": "decoder.fp16.onnx",
       "tokens": "tokens.txt"
     },
-    "groupId": "canary-1b",
-    "versionLabel": "1B Fp16"
+    "groupId": "canary",
+    "versionLabel": "1B Fp16",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "sherpa-onnx-nemo-haas-ja-v1.0-int8",
+    "name": "Haas-ja",
+    "description": "settings.descriptions.haas_ja",
+    "type": "parakeet-tdt",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "ja"
+    ],
+    "languageMode": "fixed",
+    "size": "~629 MB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "token",
+      "initialRefreshRateMs": 250
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/main/decoder.int8.onnx",
+        "filename": "decoder.int8.onnx",
+        "sha256": "908f927904f173b887df5c8b856a0111b813371f92971084ec8bc1eaff996dfa",
+        "sizeBytes": 3999407
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/main/encoder.int8.onnx",
+        "filename": "encoder.int8.onnx",
+        "sha256": "3c9223f05eb8fb24901709c8b56cfe56459fa01f6702c824085ca16fd979e16f",
+        "sizeBytes": 652283116
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/main/joiner.int8.onnx",
+        "filename": "joiner.int8.onnx",
+        "sha256": "bbd7583a0cad71cc5314d2076057cf7a36de62f9298f708211d9584a6dbbf196",
+        "sizeBytes": 3057993
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/main/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "ec78b13c5d9f156cf0d5fdbd6b5aec5785680f319c92630c11d5d11b14b83a84",
+        "sizeBytes": 28704
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.int8.onnx",
+      "decoder": "decoder.int8.onnx",
+      "joiner": "joiner.int8.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "haas-ja",
+    "versionLabel": "v1.0 Int8",
+    "labels": [
+      "accurate"
+    ]
   },
   {
     "id": "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",

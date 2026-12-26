@@ -190,6 +190,85 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
         "sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26",
     ),
     ("firered-fp32", "sherpa-onnx-fire-red-asr2-zh_en-2026-02-26"),
+    (
+        "firered-ctc",
+        "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
+    ),
+    (
+        "firered-ctc-int8",
+        "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
+    ),
+    (
+        "firered-ctc-fp32",
+        "sherpa-onnx-fire-red-asr2-ctc-zh_en-2026-02-25",
+    ),
+    ("rumble", "sherpa-onnx-rumble-2-flash-int8-2026-12-04"),
+    (
+        "rumble-2-flash",
+        "sherpa-onnx-rumble-2-flash-int8-2026-12-04",
+    ),
+    (
+        "rumble-2-flash-int8",
+        "sherpa-onnx-rumble-2-flash-int8-2026-12-04",
+    ),
+    (
+        "rumble-2-flash-fp32",
+        "sherpa-onnx-rumble-2-flash-2026-12-04",
+    ),
+    (
+        "parakeet-ultra",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+    ),
+    (
+        "parakeet-ultra-int8",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+    ),
+    (
+        "parakeet-ultra-fp32",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra",
+    ),
+    (
+        "parakeet-redux",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
+    ),
+    (
+        "parakeet-redux-int8",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
+    ),
+    (
+        "parakeet-redux-fp32",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux",
+    ),
+    (
+        "parakeet-unified",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
+    ),
+    (
+        "parakeet-unified-240ms",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
+    ),
+    (
+        "parakeet-unified-240ms-int8",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
+    ),
+    (
+        "parakeet-unified-240ms-fp32",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms",
+    ),
+    (
+        "parakeet-unified-1120ms",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms",
+    ),
+    (
+        "parakeet-unified-1120ms-int8",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms",
+    ),
+    (
+        "parakeet-unified-1120ms-fp32",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms",
+    ),
+    ("haas-ja", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
+    ("haas-ja-int8", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
     ("funasr-nano", "sherpa-onnx-funasr-nano-int8-2025-12-30"),
     (
         "funasr-nano-int8",
@@ -215,6 +294,34 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
     (
         "moonshine-base-zh",
         "sherpa-onnx-moonshine-base-zh-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-ja",
+        "sherpa-onnx-moonshine-base-ja-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-tiny-ja",
+        "sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-tiny-ko",
+        "sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-es",
+        "sherpa-onnx-moonshine-base-es-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-ar",
+        "sherpa-onnx-moonshine-base-ar-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-vi",
+        "sherpa-onnx-moonshine-base-vi-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-uk",
+        "sherpa-onnx-moonshine-base-uk-quantized-2026-02-27",
     ),
     (
         "canary",
@@ -419,9 +526,11 @@ pub enum ModelCatalogModelType {
     Whisper,
     FunasrNano,
     FireRedAsr,
+    FireRedAsrCtc,
     Dolphin,
     Qwen3Asr,
     ParakeetTdt,
+    ParakeetUnified,
     Moonshine,
     SpeakerSegmentation,
     SpeakerEmbedding,
@@ -443,9 +552,11 @@ impl ModelCatalogModelType {
             Self::Whisper => "whisper",
             Self::FunasrNano => "funasr-nano",
             Self::FireRedAsr => "fire-red-asr",
+            Self::FireRedAsrCtc => "fire-red-asr-ctc",
             Self::Dolphin => "dolphin",
             Self::Qwen3Asr => "qwen3-asr",
             Self::ParakeetTdt => "parakeet-tdt",
+            Self::ParakeetUnified => "parakeet-unified",
             Self::Moonshine => "moonshine",
             Self::SpeakerSegmentation => "speaker-segmentation",
             Self::SpeakerEmbedding => "speaker-embedding",
@@ -477,9 +588,11 @@ impl std::str::FromStr for ModelCatalogModelType {
             "whisper" => Ok(Self::Whisper),
             "funasr-nano" => Ok(Self::FunasrNano),
             "fire-red-asr" => Ok(Self::FireRedAsr),
+            "fire-red-asr-ctc" => Ok(Self::FireRedAsrCtc),
             "dolphin" => Ok(Self::Dolphin),
             "qwen3-asr" => Ok(Self::Qwen3Asr),
             "parakeet-tdt" => Ok(Self::ParakeetTdt),
+            "parakeet-unified" => Ok(Self::ParakeetUnified),
             "moonshine" => Ok(Self::Moonshine),
             "speaker-segmentation" => Ok(Self::SpeakerSegmentation),
             "speaker-embedding" => Ok(Self::SpeakerEmbedding),

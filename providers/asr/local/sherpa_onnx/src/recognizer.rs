@@ -50,6 +50,10 @@ pub enum ModelType {
         decoder: PathBuf,
         tokens: PathBuf,
     },
+    OfflineFireRedAsrCtc {
+        model: PathBuf,
+        tokens: PathBuf,
+    },
     OfflineDolphin {
         model: PathBuf,
         tokens: PathBuf,
@@ -98,6 +102,7 @@ impl ModelType {
             ModelType::OfflineWhisper { .. } => "whisper",
             ModelType::OfflineFunASRNano { .. } => "funasr-nano",
             ModelType::OfflineFireRedAsr { .. } => "fire-red-asr",
+            ModelType::OfflineFireRedAsrCtc { .. } => "fire-red-asr-ctc",
             ModelType::OfflineDolphin { .. } => "dolphin",
             ModelType::OfflineQwen3Asr { .. } => "qwen3-asr",
             ModelType::OfflineParakeetTdt { .. } => "parakeet-tdt",
@@ -114,6 +119,7 @@ impl ModelType {
                 | ModelType::OfflineWhisper { .. }
                 | ModelType::OfflineFunASRNano { .. }
                 | ModelType::OfflineFireRedAsr { .. }
+                | ModelType::OfflineFireRedAsrCtc { .. }
                 | ModelType::OfflineDolphin { .. }
                 | ModelType::OfflineQwen3Asr { .. }
                 | ModelType::OfflineParakeetTdt { .. }
@@ -131,6 +137,7 @@ fn is_offline_model_type(model_type: &str) -> bool {
             | "whisper"
             | "funasr-nano"
             | "fire-red-asr"
+            | "fire-red-asr-ctc"
             | "dolphin"
             | "qwen3-asr"
             | "parakeet-tdt"
@@ -168,7 +175,7 @@ pub fn build_model_config(
     };
 
     match model_type {
-        "zipformer" | "x-asr" => {
+        "zipformer" | "x-asr" | "parakeet-unified" => {
             let encoder = get_path(&fc.encoder)?;
             let decoder = get_path(&fc.decoder)?;
             let joiner = get_path(&fc.joiner)?;
@@ -260,6 +267,11 @@ pub fn build_model_config(
                 decoder,
                 tokens,
             })
+        }
+        "fire-red-asr-ctc" => {
+            let model = get_path(&fc.model)?;
+            let tokens = get_path(&fc.tokens)?;
+            Ok(ModelType::OfflineFireRedAsrCtc { model, tokens })
         }
         "dolphin" => {
             let model = get_path(&fc.model)?;
@@ -706,6 +718,23 @@ impl Recognizer {
                     )
                 })?;
                 debug!("Successfully created OfflineRecognizer (OfflineFireRedAsr)");
+                RecognizerInner::Offline(make_safe_offline(recognizer))
+            }
+            ModelType::OfflineFireRedAsrCtc { model, tokens } => {
+                info!("[Recognizer::new] branch=OfflineFireRedAsrCtc");
+                let mut config =
+                    get_base_offline_config(num_threads, Some(&tokens), provider.clone());
+                config.model_config.fire_red_asr_ctc.model =
+                    Some(model.to_string_lossy().to_string());
+
+                debug!("Calling OfflineRecognizer::create from sherpa_onnx (OfflineFireRedAsrCtc)");
+                let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
+                    AsrPortError::new(
+                        AsrPortErrorKind::Model,
+                        "Failed to create OfflineRecognizer",
+                    )
+                })?;
+                debug!("Successfully created OfflineRecognizer (OfflineFireRedAsrCtc)");
                 RecognizerInner::Offline(make_safe_offline(recognizer))
             }
             ModelType::OfflineDolphin { model, tokens } => {

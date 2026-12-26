@@ -1083,6 +1083,20 @@
     <string name="local_model_desc_funasr_nano">Alibaba FunASR によって開発されました。大規模で高精度のローカル モデル。複数の方言と複雑な文字起こしタスクをサポートします。</string>
     <string name="local_model_desc_x_asr">上海交通大学などが共同開発。Zipformer-Transducer アーキテクチャに基づく中国語・英語のバイリンガルストリーミング音声認識モデル。句読点予測が組み込まれており、低遅延で動作します。</string>
     <string name="local_model_desc_omnilingual_asr">Meta AI (FAIR) が開発。Wav2Vec 2.0 と CTC アーキテクチャに基づき、1,600 以上の言語をカバーする大規模な多言語音声認識モデルで、超高速なオフライン文字起こしが可能です。</string>
+    <string name="local_model_desc_canary">NVIDIA が開発した FastConformer 多言語音声認識モデル。英語・スペイン語・ドイツ語・フランス語に対応し、句読点復元を内蔵しています。</string>
+    <string name="local_model_desc_firered_asr">Xiaohongshu（FireRed チーム）が開発した中国語・英語向け高速音声認識モデル。軽量な CTC 版は単語タイムスタンプにネイティブ対応しています。</string>
+    <string name="local_model_desc_rumble_2_flash">Reson8 が開発した 0.5B 軽量多言語音声認識モデル。45 言語に対応し、雑音環境や通話音声でも高い認識精度を発揮します。</string>
+    <string name="local_model_desc_parakeet_unified">NVIDIA が開発した英語ネイティブの低遅延ストリーミング音声認識モデル。240ms と 1120ms のチャンク遅延を選択できます。</string>
+    <string name="local_model_desc_haas_ja">Third Intelligence が開発した高精度 0.6B 日本語 FastConformer-TDT モデル。Kimi Delta Attention 予測ネットワークを搭載しています。</string>
+    <string name="local_model_desc_whisper_turbo">OpenAI が開発した Whisper の高速軽量版。99 言語のローカル文字起こしに対応します。</string>
+    <string name="local_model_desc_whisper_medium_aishell">OpenAI Whisper medium を AISHELL データセットでファインチューニングし、中国語認識精度を高めたモデルです。</string>
+    <string name="local_model_family_collapse">折りたたむ</string>
+    <plurals name="local_model_family_expand_all">
+        <item quantity="other">全 %1$d バージョンを表示</item>
+    </plurals>
+    <plurals name="local_model_family_installed_count">
+        <item quantity="other">%1$d 件インストール済み</item>
+    </plurals>
     <string name="local_model_rating_accuracy">精度</string>
     <string name="local_model_rating_speed">速度</string>
     <string name="local_model_rating_a11y">%1$s 5 段階中 %2$d</string>

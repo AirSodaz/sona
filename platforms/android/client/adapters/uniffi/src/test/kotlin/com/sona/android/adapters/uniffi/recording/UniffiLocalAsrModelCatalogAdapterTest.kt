@@ -121,6 +121,27 @@ class UniffiLocalAsrModelCatalogAdapterTest {
         assertEquals("omnilingual", omnilingual?.modelType)
         assertEquals(setOf("streaming", "batch"), omnilingual?.modes?.toSet())
         assertEquals("~247 MB", omnilingual?.size)
+
+        val canary180m = models["sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8"]
+        assertEquals("canary", canary180m?.modelType)
+        assertEquals(setOf("streaming", "batch"), canary180m?.modes?.toSet())
+
+        val fireredCtc = models["sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25"]
+        assertEquals("fire-red-asr-ctc", fireredCtc?.modelType)
+
+        val rumble = models["sherpa-onnx-rumble-2-flash-int8-2026-12-04"]
+        assertEquals("qwen3-asr", rumble?.modelType)
+
+        val haas = models["sherpa-onnx-nemo-haas-ja-v1.0-int8"]
+        assertEquals("parakeet-tdt", haas?.modelType)
+        assertEquals(listOf("ja"), haas?.languages)
+
+        val parakeetUnified = models["sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms"]
+        assertEquals("parakeet-unified", parakeetUnified?.modelType)
+        assertEquals(setOf("streaming"), parakeetUnified?.modes?.toSet())
+
+        assertTrue("Expected Whisper Large Turbo on Android", models.containsKey("sherpa-onnx-whisper-turbo"))
+        assertTrue("Expected Moonshine Base JA on Android", models.containsKey("sherpa-onnx-moonshine-base-ja-quantized-2026-02-27"))
     }
 
     @Test
