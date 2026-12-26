@@ -28,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +80,7 @@ fun SonaSheetOptionCard(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
     val unselectedContainer = raisedSonaSurfaceColor()
 
     val targetContainer = if (selected) colorScheme.primary else unselectedContainer
@@ -120,6 +123,10 @@ fun SonaSheetOptionCard(
         LocalSonaSurfaceLevel.current
     }
 
+    val handleClick: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onClick()
+    }
     val interactionModifier = if (selectableRole) {
         Modifier.selectable(
             selected = selected,
@@ -127,7 +134,7 @@ fun SonaSheetOptionCard(
             role = Role.RadioButton,
             interactionSource = interactionSource,
             indication = null,
-            onClick = onClick,
+            onClick = handleClick,
         )
     } else {
         Modifier.clickable(
@@ -135,7 +142,7 @@ fun SonaSheetOptionCard(
             role = Role.Button,
             interactionSource = interactionSource,
             indication = null,
-            onClick = onClick,
+            onClick = handleClick,
         )
     }
 

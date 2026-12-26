@@ -236,4 +236,41 @@ class SonaPrismDockEngineTest {
         assertEquals(dark.surfaceContainerHigh, SonaPrismDockPalette.containerColor(dark, isDark = true))
         assertEquals(dark.surfaceContainerHighest, SonaPrismDockPalette.lensRestColor(dark, isDark = true))
     }
+
+    @Test
+    fun `re-tapping active tab invokes onReselectIndex while tab switch and drag do not`() {
+        val noOpHaptic = object : androidx.compose.ui.hapticfeedback.HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: androidx.compose.ui.hapticfeedback.HapticFeedbackType) = Unit
+        }
+        val state = SonaPrismDockState(initialIndex = 0, isHorizontal = true, haptic = noOpHaptic)
+        state.slotBounds[0] = Rect(left = 0f, top = 0f, right = 100f, bottom = 52f)
+        state.slotBounds[1] = Rect(left = 104f, top = 0f, right = 204f, bottom = 52f)
+        state.containerSize = androidx.compose.ui.unit.IntSize(204, 52)
+
+        val selected = mutableListOf<Int>()
+        val reselected = mutableListOf<Int>()
+        val callbacks = SonaPrismDockCallbacks(
+            onSelectIndex = { selected.add(it) },
+            onReselectIndex = { reselected.add(it) },
+        )
+
+        // Tap active slot 0 -> triggers reselect
+        state.onPointerDown(pointerAxisPx = 50f, selectedIndex = 0, count = 2)
+        state.onPointerEnd(committed = true, velocityAxisPxPerSec = 0f, count = 2, isRtl = false, callbacks = callbacks)
+        assertEquals(emptyList<Int>(), selected)
+        assertEquals(listOf(0), reselected)
+
+        // Tap inactive slot 1 -> triggers select, not reselect
+        state.onPointerDown(pointerAxisPx = 150f, selectedIndex = 0, count = 2)
+        state.onPointerEnd(committed = true, velocityAxisPxPerSec = 0f, count = 2, isRtl = false, callbacks = callbacks)
+        assertEquals(listOf(1), selected)
+        assertEquals(listOf(0), reselected)
+
+        // Drag and return to slot 0 -> does not trigger reselect
+        state.onPointerDown(pointerAxisPx = 50f, selectedIndex = 0, count = 2)
+        state.onPointerMove(pointerAxisPx = 90f, touchSlopPx = 12f, count = 2, canScrubHost = false, callbacks = callbacks)
+        state.onPointerMove(pointerAxisPx = 50f, touchSlopPx = 12f, count = 2, canScrubHost = false, callbacks = callbacks)
+        state.onPointerEnd(committed = true, velocityAxisPxPerSec = 0f, count = 2, isRtl = false, callbacks = callbacks)
+        assertEquals(listOf(0), reselected)
+    }
 }

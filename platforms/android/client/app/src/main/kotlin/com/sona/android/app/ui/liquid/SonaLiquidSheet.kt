@@ -883,14 +883,11 @@ private fun SonaSnapSheetViewport(
                                     ),
                             )
 
-                            // Slot 3: Optional sticky footer with overhang lift
+                            // Slot 3: Optional sticky footer moving rigidly with the sheet
                             if (footer != null) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .graphicsLayer {
-                                            translationY = -placement.overhangLiftPx
-                                        }
                                         .background(sheetSurfaceColor),
                                 ) {
                                     HorizontalDivider(
@@ -920,9 +917,6 @@ private fun SonaSnapSheetViewport(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .graphicsLayer {
-                                            translationY = -placement.overhangLiftPx
-                                        }
                                         .background(
                                             Brush.verticalGradient(
                                                 colors = listOf(
@@ -962,11 +956,14 @@ private fun SonaSnapSheetViewport(
                         val maxTallestPx = min(tallestDetentPx, peakMaxPx)
                         val maxShortestPx = min(shortestDetentPx, peakMaxPx)
 
-                        // Determine layout ceiling for body so short sheets can grow dynamically
-                        // while long sheets track the live dragged/settled viewport cleanly.
+                        // Continuously track activeHeightPx during drag and spring settle so body
+                        // and sticky footer stay seamlessly aligned without bottom-edge crushing.
                         val roomForBodyPx = when {
                             !isExpandable -> maxShortestPx
-                            isDragging -> max(activeHeightPx, maxShortestPx)
+                            isDragging || isSettling -> activeHeightPx.coerceIn(
+                                minimumValue = min(maxShortestPx, maxTallestPx),
+                                maximumValue = max(maxShortestPx, maxTallestPx),
+                            )
                             currentStopIndex > 0 -> maxTallestPx
                             else -> maxShortestPx
                         }
@@ -984,15 +981,16 @@ private fun SonaSnapSheetViewport(
 
                         val measuredBodyHeight = max(bodyPlaceable.height, floatingFooterPlaceable.height)
                         val measuredTotal = (chromeHeight + measuredBodyHeight).toFloat()
-                        val fillsRoom = bodyMaxH > 0 && bodyPlaceable.height >= bodyMaxH
-                        val nextNatural = when {
-                            !fitsContent -> Float.POSITIVE_INFINITY
-                            !fillsRoom -> measuredTotal
-                            roomForBodyPx >= maxTallestPx - 1f -> Float.POSITIVE_INFINITY
-                            else -> Float.POSITIVE_INFINITY
-                        }
-                        if (nextNatural != naturalTotalHeightPx) {
-                            naturalTotalHeightPx = nextNatural
+                        if (!isDragging && !isSettling) {
+                            val fillsRoom = bodyMaxH > 0 && bodyPlaceable.height >= bodyMaxH
+                            val nextNatural = when {
+                                !fitsContent -> Float.POSITIVE_INFINITY
+                                !fillsRoom -> measuredTotal
+                                else -> Float.POSITIVE_INFINITY
+                            }
+                            if (nextNatural != naturalTotalHeightPx) {
+                                naturalTotalHeightPx = nextNatural
+                            }
                         }
 
                         val visualTargetHeight = if (initialized) {

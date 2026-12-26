@@ -200,7 +200,7 @@ class SonaSheetPhysicsTest {
         assertEquals(0f, withIme.horizontalInsetDp, 0.001f)
         assertEquals(0f, withIme.bottomCornerDp, 0.001f)
 
-        // Dragging below shortest stop computes positive overhang lift and faded scrim
+        // Dragging below shortest stop keeps footer rigidly attached (zero overhang lift) and fades scrim
         val dismissing = SonaSheetPhysics.computeSheetPlacement(
             shownHeightPx = 500f,
             stops = stops,
@@ -209,7 +209,7 @@ class SonaSheetPhysicsTest {
             keyboardUnfloatPx = 240f,
             availableHeightPx = 1000f,
         )
-        assertEquals(250f, dismissing.overhangLiftPx, 0.5f)
+        assertEquals(0f, dismissing.overhangLiftPx, 0.001f)
         assertEquals(SonaSheetSpec.SCRIM_MAX_ALPHA * 0.5f, dismissing.scrimAlpha, 0.001f)
     }
 
@@ -236,8 +236,8 @@ class SonaSheetPhysicsTest {
         val hardTug = SonaSheetPhysics.computeCompactUpwardFeedback(1000f, 42f)
         assertTrue(tug.translationYPx < 0f && tug.translationYPx > -42f)
         assertTrue(hardTug.translationYPx < tug.translationYPx && hardTug.translationYPx > -42f)
-        assertTrue(tug.scaleY > 1f && tug.scaleY < 1f + SonaSheetSpec.COMPACT_BOUNCE_MAX_SCALE_Y)
-        assertTrue(hardTug.scaleY <= 1f + SonaSheetSpec.COMPACT_BOUNCE_MAX_SCALE_Y)
+        assertEquals(1f, tug.scaleY, 0.001f)
+        assertEquals(1f, hardTug.scaleY, 0.001f)
     }
 
     @Test

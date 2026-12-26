@@ -113,7 +113,7 @@ export function ReleaseNotesModal(): JSX.Element | null {
         <div className="release-notes-modal-header">
           {isWhatsNew ? (
             <span className="release-notes-modal-hero-icon" aria-hidden="true">
-              <Sparkles size={16} />
+              <Sparkles size={15} strokeWidth={1.75} />
             </span>
           ) : null}
           <div className="release-notes-modal-title-group">

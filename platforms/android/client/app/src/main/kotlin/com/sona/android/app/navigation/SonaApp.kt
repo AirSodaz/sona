@@ -151,6 +151,8 @@ internal fun SonaApp(
     var cloudCredentialFocusRequested by remember { mutableStateOf(false) }
     var requestedSettingsSection by remember { mutableStateOf<SettingsSection?>(null) }
     var settingsSectionRequestToken by remember { mutableIntStateOf(0) }
+    var libraryScrollToTopToken by remember { mutableIntStateOf(0) }
+    var settingsScrollToTopToken by remember { mutableIntStateOf(0) }
     var settingsSinglePaneDetailActive by remember { mutableStateOf(false) }
     var settingsSinglePaneListActive by remember { mutableStateOf(false) }
     var dockTabTransitionActive by remember { mutableStateOf(false) }
@@ -514,6 +516,25 @@ internal fun SonaApp(
                     }
                 }
             }
+            val onDestinationReselected: (SonaDestination) -> Unit = { destination ->
+                when (destination) {
+                    SonaDestination.LIBRARY -> {
+                        if (isAtRootShell && activeRootTab == SonaDestination.LIBRARY) {
+                            libraryScrollToTopToken += 1
+                        } else {
+                            onDestinationSelected(destination)
+                        }
+                    }
+
+                    SonaDestination.SETTINGS -> {
+                        if (isAtRootShell && activeRootTab == SonaDestination.SETTINGS) {
+                            settingsScrollToTopToken += 1
+                        } else {
+                            onDestinationSelected(destination)
+                        }
+                    }
+                }
+            }
             val showFloatingDock = !recordingSheetExpanded &&
                 chromeMode == SonaNavigationChromeMode.FLOATING_DOCK
             val showNavigationRail = chromeMode == SonaNavigationChromeMode.NAVIGATION_RAIL
@@ -653,6 +674,7 @@ internal fun SonaApp(
                         SonaNavigationRail(
                             currentRoute = effectiveCurrentRoute,
                             onDestinationSelected = onDestinationSelected,
+                            onDestinationReselected = onDestinationReselected,
                             onCreateClick = onCreateClick,
                             recordingChrome = recordingChrome,
                             elapsedMillisFlow = viewModels.recordingElapsedMillisFlow,
@@ -723,6 +745,7 @@ internal fun SonaApp(
                                     },
                                     onCloseToLibrary = closeToLibraryCallback,
                                     isTabActive = tabActive,
+                                    scrollToTopToken = if (ownerId == "root_tab") settingsScrollToTopToken else 0,
                                     bottomOverlayPadding = bottomOverlayPadding,
                                 )
                             }
@@ -860,6 +883,7 @@ internal fun SonaApp(
                                                         navigateToSettingsSection(SettingsSection.SYNC, false)
                                                     },
                                                     isTabActive = isAtRootShell && activeRootTab == SonaDestination.LIBRARY,
+                                                    scrollToTopToken = libraryScrollToTopToken,
                                                     extraBottomPadding = bottomOverlayPadding,
                                                 )
                                             }
@@ -1060,6 +1084,7 @@ internal fun SonaApp(
                                     },
                                     visible = showFloatingDock,
                                     onDestinationSelected = onDestinationSelected,
+                                    onDestinationReselected = onDestinationReselected,
                                     onCreateClick = onCreateClick,
                                     canDragTabs = canDragDockTabs,
                                     onTabScrubStart = {
@@ -1426,6 +1451,7 @@ private fun LibraryTabRoute(
     onOpenAppUpdate: () -> Unit,
     onOpenSyncSettings: () -> Unit,
     isTabActive: Boolean,
+    scrollToTopToken: Int,
     extraBottomPadding: Dp,
 ) {
     val initialLibraryState = remember(viewModels) {
@@ -1550,6 +1576,7 @@ private fun LibraryTabRoute(
         onRunSync = viewModels.syncSettingsViewModel::runNow,
         onOpenSyncSettings = onOpenSyncSettings,
         isTabActive = isTabActive,
+        scrollToTopToken = scrollToTopToken,
         extraBottomPadding = extraBottomPadding,
     )
 }

@@ -488,7 +488,10 @@ private fun AudioCleanupPreviewSheet(
         },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {

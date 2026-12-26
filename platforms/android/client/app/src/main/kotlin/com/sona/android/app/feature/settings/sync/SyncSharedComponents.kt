@@ -262,7 +262,7 @@ internal fun SyncMetricTile(
             }
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.SemiBold,
                 color = valueColor,
                 maxLines = 1,

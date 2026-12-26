@@ -20,6 +20,13 @@ private val HEADING_REGEX = Regex("""^#{1,6}\s+(.+)$""")
 private val BULLET_REGEX = Regex("""^[-*+]\s+(.+)$""")
 private val HR_REGEX = Regex("""^---+$""")
 private val PR_LINK_PREFIX_REGEX = Regex("""^\(#(\d+)\)""")
+private val LEADING_SCOPE_REGEX =
+    Regex("""^\*\*([a-zA-Z0-9][a-zA-Z0-9._/,-]{0,31})(?::\*\*|\*\*:)\s+(.+)$""")
+private val CANONICAL_BREAKING_REGEX = Regex("""^breaking(?:\s+changes?)?$""")
+private val CANONICAL_FEATURES_REGEX = Regex("""^features?$""")
+private val CANONICAL_FIXES_REGEX = Regex("""^(?:bug\s+)?fix(?:es|ed)?$""")
+private val CANONICAL_PERFORMANCE_REGEX = Regex("""^perf(?:ormance)?(?:\s+improvements?)?$""")
+private val CANONICAL_OTHER_REGEX = Regex("""^other(?:\s+changes)?$""")
 private val MULTI_NEWLINE_REGEX = Regex("""\n{3,}""")
 private val NIGHTLY_FALLBACK_PLACEHOLDER_REGEX =
     Regex("""^nightly build \d+\.\d+(?:\.\d+)?(?:-[0-9a-z.-]+)?$""")
@@ -457,6 +464,23 @@ object ReleaseNotesParser {
 
         flushPlain()
         return tokens
+    }
+
+    fun splitLeadingScope(item: String): Pair<String?, String> {
+        val match = LEADING_SCOPE_REGEX.matchEntire(item.trim()) ?: return null to item
+        return match.groupValues[1].trim() to match.groupValues[2]
+    }
+
+    fun isCanonicalSectionHeading(heading: String, kind: ReleaseNotesSectionKind): Boolean {
+        val lower = heading.trim().lowercase()
+        return when (kind) {
+            ReleaseNotesSectionKind.BREAKING -> CANONICAL_BREAKING_REGEX.matches(lower)
+            ReleaseNotesSectionKind.FEATURES -> CANONICAL_FEATURES_REGEX.matches(lower)
+            ReleaseNotesSectionKind.FIXES -> CANONICAL_FIXES_REGEX.matches(lower)
+            ReleaseNotesSectionKind.PERFORMANCE -> CANONICAL_PERFORMANCE_REGEX.matches(lower)
+            ReleaseNotesSectionKind.OTHER -> CANONICAL_OTHER_REGEX.matches(lower)
+            ReleaseNotesSectionKind.DEFAULT -> false
+        }
     }
 
     fun classifyHeading(heading: String): ReleaseNotesSectionKind {

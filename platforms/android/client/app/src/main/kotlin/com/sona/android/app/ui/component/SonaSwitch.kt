@@ -30,7 +30,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.LayoutDirection
@@ -73,6 +75,7 @@ fun SonaSwitch(
     val colorScheme = MaterialTheme.colorScheme
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -120,6 +123,7 @@ fun SonaSwitch(
                 isDragging = false
                 val shouldCheck = progress.value >= 0.5f
                 if (shouldCheck != currentChecked) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     currentOnCheckedChange?.invoke(shouldCheck)
                 }
                 scope.launch {
@@ -144,7 +148,10 @@ fun SonaSwitch(
             role = Role.Switch,
             interactionSource = interactionSource,
             indication = null,
-            onValueChange = { next -> currentOnCheckedChange?.invoke(next) },
+            onValueChange = { next ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                currentOnCheckedChange?.invoke(next)
+            },
         )
     } else {
         Modifier

@@ -1,7 +1,7 @@
 package com.sona.android.app.feature.settings.sync
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,9 +32,12 @@ import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.SyncSettingsUiState
 import com.sona.android.app.ui.liquid.SonaSnapSheet
+import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.sync.SyncLifecycleState
+import com.composables.icons.lucide.ArrowUp
 import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CirclePause
+import com.composables.icons.lucide.Clock
 import com.composables.icons.lucide.Cloud
 import com.composables.icons.lucide.CloudOff
 import com.composables.icons.lucide.Lock
@@ -187,6 +190,7 @@ internal fun SyncTopBarPill(
                 )
             },
             footer = { dismissWithAnimation ->
+                val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -199,19 +203,31 @@ internal fun SyncTopBarPill(
                             },
                             enabled = !syncState.busy && !isSyncing,
                             shape = RoundedCornerShape(16.dp),
+                            contentPadding = buttonPadding,
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(Lucide.RefreshCw, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.sync_now))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.sync_now),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     } else {
                         OutlinedButton(
                             onClick = dismissWithAnimation,
                             shape = RoundedCornerShape(16.dp),
+                            contentPadding = buttonPadding,
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text(stringResource(R.string.action_close))
+                            Text(
+                                text = stringResource(R.string.action_close),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     Button(
@@ -220,29 +236,73 @@ internal fun SyncTopBarPill(
                             dismissWithAnimation()
                         },
                         shape = RoundedCornerShape(16.dp),
+                        contentPadding = buttonPadding,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Lucide.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.sync_open_settings_action))
+                        Text(
+                            text = stringResource(R.string.sync_open_settings_action),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             },
         ) {
-            Text(
-                text = stringResource(
-                    R.string.sync_quick_status_summary,
-                    formatFriendlySyncTime(status.lastSuccessAtEpochMillis, R.string.sync_never),
-                    status.pendingOperationCount.toInt(),
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            if (hasConflicts) {
-                Text(
-                    text = stringResource(R.string.sync_quick_conflicts_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary,
+            val tileColor = raisedSonaSurfaceColor()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SyncMetricTile(
+                    icon = Lucide.Clock,
+                    label = stringResource(R.string.sync_metric_last_sync),
+                    value = formatFriendlySyncTime(status.lastSuccessAtEpochMillis, R.string.sync_never),
+                    containerColor = tileColor,
+                    modifier = Modifier.weight(1f),
                 )
+                SyncMetricTile(
+                    icon = Lucide.ArrowUp,
+                    label = stringResource(R.string.sync_metric_pending),
+                    value = status.pendingOperationCount.toString(),
+                    valueColor = if (status.pendingOperationCount > 0) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    containerColor = tileColor,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (hasConflicts) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Lucide.TriangleAlert,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.sync_quick_conflicts_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
             if (lastErr != null) {
                 Surface(
@@ -250,18 +310,32 @@ internal fun SyncTopBarPill(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = if (isAuthErr) {
-                            stringResource(R.string.sync_auth_error_repair_hint)
-                        } else if (lastErr.code.equals("rate_limited", ignoreCase = true)) {
-                            stringResource(R.string.sync_rate_limit_hint)
-                        } else {
-                            lastErr.message
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    Row(
                         modifier = Modifier.padding(12.dp),
-                    )
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Lucide.CircleAlert,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(16.dp),
+                        )
+                        Text(
+                            text = if (isAuthErr) {
+                                stringResource(R.string.sync_auth_error_repair_hint)
+                            } else if (lastErr.code.equals("rate_limited", ignoreCase = true)) {
+                                stringResource(R.string.sync_rate_limit_hint)
+                            } else {
+                                lastErr.message
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }

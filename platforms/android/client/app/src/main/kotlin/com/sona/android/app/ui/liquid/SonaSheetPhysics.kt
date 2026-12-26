@@ -295,10 +295,9 @@ internal object SonaSheetPhysics {
             limit = bounceExtentPx,
             resistance = SonaSheetSpec.COMPACT_BOUNCE_RESISTANCE,
         )
-        val fraction = (pullPx / bounceExtentPx).coerceIn(0f, 1f)
         return CompactUpwardFeedback(
             translationYPx = -pullPx,
-            scaleY = 1f + SonaSheetSpec.COMPACT_BOUNCE_MAX_SCALE_Y * fraction,
+            scaleY = 1f,
         )
     }
 
@@ -342,11 +341,7 @@ internal object SonaSheetPhysics {
         val rawFloat = (1f - reach) * (1f - keyboardProgress)
         val floatFactor = if (hasRisen) rawFloat else rawFloat * safePresentation
 
-        val overhangLiftPx = if (safePresentation < 1f) {
-            (1f - safePresentation) * (shortest + keyboardHeightPx.coerceAtLeast(0f))
-        } else {
-            0f
-        }
+        val overhangLiftPx = 0f
 
         return SheetPlacement(
             reach = reach,

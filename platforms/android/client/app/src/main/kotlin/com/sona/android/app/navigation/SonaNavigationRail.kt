@@ -67,6 +67,7 @@ fun SonaNavigationRail(
     onDestinationSelected: (SonaDestination) -> Unit,
     onCreateClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onDestinationReselected: (SonaDestination) -> Unit = {},
     recordingChrome: RecordingChromeState = RecordingChromeState(),
     elapsedMillisFlow: Flow<Long> = emptyFlow(),
     showCreateAction: Boolean = true,
@@ -126,10 +127,13 @@ fun SonaNavigationRail(
                 selectedIndex = selectedIndex,
                 isHorizontal = false,
             )
-            val railCallbacks = remember(destinations, onDestinationSelected) {
+            val railCallbacks = remember(destinations, onDestinationSelected, onDestinationReselected) {
                 SonaPrismDockCallbacks(
                     onSelectIndex = { idx ->
                         destinations.getOrNull(idx)?.let(onDestinationSelected)
+                    },
+                    onReselectIndex = { idx ->
+                        destinations.getOrNull(idx)?.let(onDestinationReselected)
                     },
                 )
             }
@@ -194,7 +198,13 @@ fun SonaNavigationRail(
                                     } else {
                                         null
                                     },
-                                    onClick = { onDestinationSelected(destination) },
+                                    onClick = {
+                                        if (destination.matches(currentRoute)) {
+                                            onDestinationReselected(destination)
+                                        } else {
+                                            onDestinationSelected(destination)
+                                        }
+                                    },
                                 )
                             }
                         }

@@ -4,7 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,11 +45,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +78,7 @@ import com.sona.android.app.ui.component.SonaIcons
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
 import com.sona.android.app.ui.liquid.SonaOptionSheet
+import com.sona.android.app.ui.theme.LocalSonaDarkTheme
 import com.sona.android.app.ui.theme.LocalSonaSemanticColors
 import com.sona.android.app.ui.theme.SonaColorEngine
 import com.sona.android.app.ui.theme.SonaSemanticColors
@@ -141,19 +146,7 @@ internal fun AboutSettingsPane(
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Surface(
-                        shape = SonaCardDefaults.SubGroupShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(64.dp),
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_launcher_foreground),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(4.dp),
-                        )
-                    }
+                    SonaBrandAppIcon(modifier = Modifier.size(64.dp))
                     Spacer(Modifier.width(16.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -167,7 +160,7 @@ internal fun AboutSettingsPane(
                         )
                         Text(
                             text = stringResource(R.string.about_build_code, state.build.versionCode),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -448,7 +441,7 @@ private fun UpdateStatusCardContent(
                 if (!subtitleText.isNullOrBlank()) {
                     Text(
                         text = subtitleText,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -664,6 +657,83 @@ private fun UpdateStatusCardContent(
                     is AboutUpdateStatus.Verifying -> Unit
                 }
             }
+        }
+    }
+}
+
+internal data class BrandIconPalette(
+    val background: Color,
+    val foreground: Color,
+)
+
+internal fun resolveBrandIconPalette(isDark: Boolean): BrandIconPalette = if (isDark) {
+    BrandIconPalette(
+        background = Color(0xFF202020),
+        foreground = Color(0xFFD9C2B2),
+    )
+} else {
+    BrandIconPalette(
+        background = Color(0xFFF9F5F0),
+        foreground = Color(0xFF5C4D43),
+    )
+}
+
+/**
+ * Brand app icon matching desktop `sona.svg` and launcher adaptive icon proportions without
+ * adaptive safe-zone double-shrinking or Material You container color clashes.
+ */
+@Composable
+private fun SonaBrandAppIcon(
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalSonaDarkTheme.current
+    val palette = resolveBrandIconPalette(isDark)
+    Surface(
+        shape = SonaCardDefaults.SubGroupShape,
+        color = palette.background,
+        border = BorderStroke(
+            width = 0.75.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.35f else 0.45f),
+        ),
+        modifier = modifier,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val scale = size.minDimension / 512f
+            val offsetX = (size.width - 512f * scale) * 0.5f
+            val offsetY = (size.height - 512f * scale) * 0.5f
+            fun px(x: Float) = offsetX + x * scale
+            fun py(y: Float) = offsetY + y * scale
+
+            val wavePath = Path().apply {
+                moveTo(px(320f), py(112f))
+                cubicTo(px(272f), py(112f), px(192f), py(112f), px(192f), py(192f))
+                cubicTo(px(192f), py(272f), px(320f), py(240f), px(320f), py(320f))
+                cubicTo(px(320f), py(400f), px(240f), py(400f), px(192f), py(400f))
+            }
+            drawPath(
+                path = wavePath,
+                color = palette.foreground,
+                style = Stroke(
+                    width = 48f * scale,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                ),
+            )
+            val accentColor = palette.foreground.copy(alpha = 0.6f)
+            drawLine(
+                color = accentColor,
+                start = Offset(px(128f), py(224f)),
+                end = Offset(px(128f), py(288f)),
+                strokeWidth = 32f * scale,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = accentColor,
+                start = Offset(px(384f), py(224f)),
+                end = Offset(px(384f), py(288f)),
+                strokeWidth = 32f * scale,
+                cap = StrokeCap.Round,
+            )
         }
     }
 }

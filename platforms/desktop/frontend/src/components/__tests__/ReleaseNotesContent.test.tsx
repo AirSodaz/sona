@@ -45,7 +45,8 @@ describe('ReleaseNotesContent', () => {
 
     expect(screen.getByRole('heading', { level: 4, name: 'Features' })).toBeDefined();
     expect(screen.getByRole('heading', { level: 4, name: 'Fixes' })).toBeDefined();
-    expect(screen.getByText('desktop:').tagName).toBe('STRONG');
+    const scopeBadge = screen.getByText('desktop');
+    expect(scopeBadge.className).toContain('release-notes-scope-badge');
     expect(screen.getByText('ReleaseNotesModal').tagName).toBe('CODE');
 
     // Unsafe link renders plain label text, never a clickable button/anchor.
@@ -169,5 +170,18 @@ describe('ReleaseNotesContent', () => {
     const pre = container.querySelector('pre.release-notes-code-block');
     expect(pre).not.toBeNull();
     expect(pre?.textContent).toBe('# Not a heading\n- not a bullet\nsona --version');
+  });
+
+  it('keeps non-prefix bold text as strong while extracting leading scope prefixes', () => {
+    const markdown = [
+      '### Performance',
+      '',
+      '- **onnx-nmt:** cut latency with **KV-cache** reuse',
+    ].join('\n');
+
+    render(<ReleaseNotesContent body={markdown} />);
+
+    expect(screen.getByText('onnx-nmt').className).toContain('release-notes-scope-badge');
+    expect(screen.getByText('KV-cache').tagName).toBe('STRONG');
   });
 });

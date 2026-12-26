@@ -228,6 +228,61 @@ interface MarkdownSection {
   blocks: ContentBlock[];
 }
 
+function isCanonicalHeading(heading: string, kind: SectionKind): boolean {
+  const lower = heading.trim().toLowerCase();
+  switch (kind) {
+    case 'breaking':
+      return /^breaking(?:\s+changes?)?$/.test(lower);
+    case 'features':
+      return /^features?$/.test(lower);
+    case 'fixes':
+      return /^(?:bug\s+)?fix(?:es|ed)?$/.test(lower);
+    case 'performance':
+      return /^perf(?:ormance)?(?:\s+improvements?)?$/.test(lower);
+    case 'other':
+      return /^other(?:\s+changes)?$/.test(lower);
+    default:
+      return false;
+  }
+}
+
+const LEADING_SCOPE_REGEX = /^\*\*([a-zA-Z0-9][a-zA-Z0-9._/,-]{0,31})(?::\*\*|\*\*:)\s+(.+)$/;
+
+export function splitLeadingScope(item: string): { scope: string | null; text: string } {
+  const match = LEADING_SCOPE_REGEX.exec(item.trim());
+  if (!match) {
+    return { scope: null, text: item };
+  }
+  return {
+    scope: match[1].trim(),
+    text: match[2],
+  };
+}
+
+function resolveCanonicalHeadingLabel(
+  heading: string,
+  kind: SectionKind,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string | null {
+  if (!isCanonicalHeading(heading, kind)) {
+    return null;
+  }
+  switch (kind) {
+    case 'breaking':
+      return t('settings.update_section_breaking', { defaultValue: heading });
+    case 'features':
+      return t('settings.update_section_features', { defaultValue: heading });
+    case 'fixes':
+      return t('settings.update_section_fixes', { defaultValue: heading });
+    case 'performance':
+      return t('settings.update_section_performance', { defaultValue: heading });
+    case 'other':
+      return t('settings.update_section_other', { defaultValue: heading });
+    default:
+      return null;
+  }
+}
+
 function classifyHeading(heading: string): SectionKind {
   const lower = heading.trim().toLowerCase();
   if (/\bbreaking\b/.test(lower)) return 'breaking';
@@ -241,15 +296,15 @@ function classifyHeading(heading: string): SectionKind {
 function renderSectionIcon(kind: SectionKind): JSX.Element | null {
   switch (kind) {
     case 'breaking':
-      return <AlertTriangle size={13} aria-hidden="true" />;
+      return <AlertTriangle size={15} strokeWidth={1.75} aria-hidden="true" />;
     case 'features':
-      return <Sparkles size={13} aria-hidden="true" />;
+      return <Sparkles size={15} strokeWidth={1.75} aria-hidden="true" />;
     case 'fixes':
-      return <Wrench size={13} aria-hidden="true" />;
+      return <Wrench size={15} strokeWidth={1.75} aria-hidden="true" />;
     case 'performance':
-      return <Zap size={13} aria-hidden="true" />;
+      return <Zap size={15} strokeWidth={1.75} aria-hidden="true" />;
     case 'other':
-      return <GitCommitHorizontal size={13} aria-hidden="true" />;
+      return <GitCommitHorizontal size={15} strokeWidth={1.75} aria-hidden="true" />;
     default:
       return null;
   }
@@ -428,9 +483,19 @@ export function ReleaseNotesContent({
                   <ul key={blockKey} className="release-notes-list">
                     {block.items.map((item, itemIndex) => {
                       const itemKey = `${blockKey}-item-${itemIndex}`;
+                      const { scope, text } = splitLeadingScope(item);
                       return (
                         <li key={itemKey} className="release-notes-list-item">
-                          {renderInlineMarkdown(item, itemKey)}
+                          <span
+                            className={`release-notes-bullet is-${section.kind}`}
+                            aria-hidden="true"
+                          />
+                          <span className="release-notes-list-item-content">
+                            {scope ? (
+                              <span className="release-notes-scope-badge">{scope}</span>
+                            ) : null}
+                            {renderInlineMarkdown(text, itemKey)}
+                          </span>
                         </li>
                       );
                     })}
@@ -452,10 +517,16 @@ export function ReleaseNotesContent({
             })
           : null;
 
+        const canonicalLabel = section.heading
+          ? resolveCanonicalHeadingLabel(section.heading, section.kind, t)
+          : null;
+
         return (
           <section
             key={sectionKey}
-            className={`release-notes-section release-notes-section-${section.kind}`}
+            className={`release-notes-section release-notes-section-${section.kind}${
+              isCollapsibleOther && !isExpanded ? ' is-collapsed' : ''
+            }`}
           >
             {section.heading ? (
               isCollapsibleOther ? (
@@ -478,7 +549,7 @@ export function ReleaseNotesContent({
                               count: section.itemCount,
                               defaultValue: `${section.heading} (${section.itemCount})`,
                             })
-                          : `${section.heading} (${section.itemCount})`}
+                          : `${canonicalLabel ?? section.heading} (${section.itemCount})`}
                       </span>
                     </span>
                     <ChevronDown
@@ -489,13 +560,23 @@ export function ReleaseNotesContent({
                   </button>
                 </h4>
               ) : (
-                <div className="release-notes-heading-row">
-                  {icon ? (
-                    <span className={`release-notes-section-icon is-${section.kind}`}>{icon}</span>
+                <div className="release-notes-heading-bar">
+                  <div className="release-notes-heading-row">
+                    {icon ? (
+                      <span className={`release-notes-section-icon is-${section.kind}`}>
+                        {icon}
+                      </span>
+                    ) : null}
+                    <h4 className="release-notes-heading">
+                      {canonicalLabel ??
+                        renderInlineMarkdown(section.heading, `${sectionKey}-heading`)}
+                    </h4>
+                  </div>
+                  {section.itemCount > 0 ? (
+                    <span className="release-notes-section-count" aria-hidden="true">
+                      {section.itemCount}
+                    </span>
                   ) : null}
-                  <h4 className="release-notes-heading">
-                    {renderInlineMarkdown(section.heading, `${sectionKey}-heading`)}
-                  </h4>
                 </div>
               )
             ) : null}

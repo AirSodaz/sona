@@ -691,7 +691,13 @@ private fun AiOptionsSheet(
             }
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             if (llm.summaryEnabled) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SettingsCategoryHeader(title = stringResource(R.string.llm_summary_template_label))

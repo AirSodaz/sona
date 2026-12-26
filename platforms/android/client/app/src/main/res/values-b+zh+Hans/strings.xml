@@ -598,9 +598,8 @@
     <plurals name="sync_pill_conflicts_short">
         <item quantity="other">%1$d 处冲突</item>
     </plurals>
-    <string name="sync_quick_status_summary">上次同步：%1$s · 待上传：%2$d</string>
     <string name="sync_quick_conflicts_hint">检测到并发修改冲突，请前往冲突中心处理。</string>
-    <string name="sync_open_settings_action">前往云同步设置</string>
+    <string name="sync_open_settings_action">前往设置</string>
     <string name="action_show_password">显示密码</string>
     <string name="action_hide_password">隐藏密码</string>
     <string name="action_dismiss">忽略</string>
@@ -644,6 +643,11 @@
     <string name="about_update_view_release">在 GitHub 查看</string>
     <string name="about_update_compare_on_github">在 GitHub 对比</string>
     <string name="about_update_other_changes_toggle">其他变更（%1$d）</string>
+    <string name="about_update_section_breaking">破坏性变更</string>
+    <string name="about_update_section_features">新功能</string>
+    <string name="about_update_section_fixes">问题修复</string>
+    <string name="about_update_section_performance">性能优化</string>
+    <string name="about_update_section_other">其他变更</string>
     <string name="about_update_nightly_since_previous">自上一 Nightly 构建以来的变更</string>
     <string name="about_update_nightly_skipped_hint">你可能跳过了多个 Nightly 构建。下方日志仅包含自上一 Nightly 以来的变更。</string>
     <string name="about_update_nightly_compare_full">查看完整对比</string>

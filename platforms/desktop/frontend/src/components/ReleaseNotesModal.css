@@ -1,6 +1,6 @@
 .release-notes-modal {
-  width: min(560px, 92vw);
-  max-height: min(78vh, 660px);
+  width: min(580px, 92vw);
+  max-height: min(80vh, 680px);
 }
 
 .release-notes-modal .shared-modal-header {
@@ -17,7 +17,7 @@
 .release-notes-modal-header {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -30,24 +30,26 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--color-info) 12%, transparent);
-  color: var(--color-info);
+  background: var(--color-brand-light);
+  border: 1px solid color-mix(in srgb, var(--color-brand) 16%, transparent);
+  color: var(--color-brand);
 }
 
 .release-notes-modal-title-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 
 .release-notes-modal-title {
   font-size: var(--font-size-lg);
-  font-weight: 600;
+  font-weight: 650;
   color: var(--color-text-primary);
   line-height: 1.3;
   letter-spacing: -0.015em;
   overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 .release-notes-modal-meta {
@@ -58,6 +60,7 @@
   font-size: var(--font-size-xs);
   font-weight: 400;
   color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .release-notes-modal-meta-item {
@@ -75,8 +78,8 @@
   align-items: flex-start;
   gap: 8px;
   padding: 10px 12px;
-  margin-bottom: var(--spacing-md);
-  border-radius: var(--radius-sm);
+  margin-bottom: var(--spacing-sm);
+  border-radius: var(--radius-md);
   border: 1px solid color-mix(in srgb, var(--color-info) 24%, var(--color-border));
   background: color-mix(in srgb, var(--color-info) 8%, var(--color-bg-subtle));
   color: var(--color-text-secondary);
@@ -118,59 +121,69 @@
 .release-notes-content {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: 10px;
   color: var(--color-text-primary);
   font-size: var(--font-size-sm);
   line-height: 1.62;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .release-notes-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border-subtle);
 }
 
-.release-notes-section + .release-notes-section {
-  padding-top: var(--spacing-md);
-  border-top: 1px solid var(--color-border-subtle);
+.release-notes-section-breaking {
+  background: color-mix(in srgb, var(--color-warning) 5%, var(--color-bg-subtle));
+  border-color: color-mix(in srgb, var(--color-warning) 28%, var(--color-border-subtle));
+}
+
+.release-notes-section-other.is-collapsed {
+  padding: 6px 8px;
+}
+
+.release-notes-heading-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .release-notes-heading-row {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .release-notes-section-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--color-bg-secondary);
-  color: var(--color-text-secondary);
+  color: var(--color-text-muted);
 }
 
 .release-notes-section-icon.is-breaking {
-  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
   color: var(--color-warning);
 }
 
 .release-notes-section-icon.is-features {
-  background: color-mix(in srgb, var(--color-info) 12%, transparent);
-  color: var(--color-info);
+  color: var(--color-brand);
 }
 
 .release-notes-section-icon.is-fixes {
-  background: color-mix(in srgb, var(--color-success) 12%, transparent);
   color: var(--color-success);
 }
 
 .release-notes-section-icon.is-performance {
-  background: color-mix(in srgb, var(--color-accent-purple) 12%, transparent);
-  color: var(--color-accent-purple);
+  color: var(--color-text-secondary);
 }
 
 .release-notes-heading {
@@ -181,6 +194,22 @@
   letter-spacing: -0.01em;
 }
 
+.release-notes-section-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
 .release-notes-heading-wrapper {
   margin: 0;
 }
@@ -189,9 +218,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 8px;
-  margin: -6px -8px;
-  width: calc(100% + 16px);
+  padding: 4px 6px;
+  width: 100%;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -223,18 +251,56 @@
 
 .release-notes-list {
   margin: 0;
-  padding-left: 20px;
+  padding: 0;
+  list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 .release-notes-list-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
   color: var(--color-text-secondary);
 }
 
-.release-notes-list-item::marker {
-  color: var(--color-text-muted);
+.release-notes-bullet {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  margin-top: 9px;
+  flex-shrink: 0;
+  background: var(--color-text-muted);
+  opacity: 0.55;
+}
+
+.release-notes-bullet.is-breaking {
+  background: var(--color-warning);
+  opacity: 0.85;
+}
+
+.release-notes-list-item-content {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.release-notes-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-right: 6px;
+  border-radius: 5px;
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.74em;
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: 1px;
+  letter-spacing: -0.01em;
 }
 
 .release-notes-paragraph {
@@ -295,7 +361,13 @@
 
 .release-notes-pr-link {
   color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
   text-decoration-color: transparent;
+  transition:
+    color var(--transition-fast),
+    text-decoration-color var(--transition-fast);
 }
 
 .release-notes-pr-link:hover {

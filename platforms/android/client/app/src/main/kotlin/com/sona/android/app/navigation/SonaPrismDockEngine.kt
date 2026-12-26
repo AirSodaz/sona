@@ -452,6 +452,7 @@ internal object SonaPrismDockGeometry {
 @Immutable
 internal data class SonaPrismDockCallbacks(
     val onSelectIndex: (Int) -> Unit,
+    val onReselectIndex: (Int) -> Unit = {},
     val onScrubStart: () -> Unit = {},
     val onScrubProgress: (Float) -> Unit = {},
     val onScrubEnd: (targetIndex: Int, velocityAxisPxPerSec: Float, startIndex: Int) -> Unit = { _, _, _ -> },
@@ -669,6 +670,8 @@ internal class SonaPrismDockState(
             )
         } else if (committed && targetIndex != startSelectedIndex) {
             callbacks.onSelectIndex(targetIndex)
+        } else if (committed && !wasDragging && targetIndex == startSelectedIndex) {
+            callbacks.onReselectIndex(targetIndex)
         }
     }
 

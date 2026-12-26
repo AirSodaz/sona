@@ -132,6 +132,7 @@ fun SonaFloatingDock(
     onDestinationSelected: (SonaDestination) -> Unit,
     onCreateClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onDestinationReselected: (SonaDestination) -> Unit = {},
     recordingChrome: RecordingChromeState = RecordingChromeState(),
     elapsedMillisFlow: Flow<Long> = emptyFlow(),
     showCreateAction: Boolean = true,
@@ -197,6 +198,7 @@ fun SonaFloatingDock(
             val dockCallbacks = remember(
                 destinations,
                 onDestinationSelected,
+                onDestinationReselected,
                 onTabScrubStart,
                 onTabScrubProgress,
                 onTabScrubEnd,
@@ -204,6 +206,9 @@ fun SonaFloatingDock(
                 SonaPrismDockCallbacks(
                     onSelectIndex = { idx ->
                         destinations.getOrNull(idx)?.let(onDestinationSelected)
+                    },
+                    onReselectIndex = { idx ->
+                        destinations.getOrNull(idx)?.let(onDestinationReselected)
                     },
                     onScrubStart = onTabScrubStart,
                     onScrubProgress = onTabScrubProgress,
@@ -269,7 +274,13 @@ fun SonaFloatingDock(
                                     } else {
                                         null
                                     },
-                                    onClick = { onDestinationSelected(destination) },
+                                    onClick = {
+                                        if (destination.matches(currentRoute)) {
+                                            onDestinationReselected(destination)
+                                        } else {
+                                            onDestinationSelected(destination)
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxHeight(),
                                 )
                             }

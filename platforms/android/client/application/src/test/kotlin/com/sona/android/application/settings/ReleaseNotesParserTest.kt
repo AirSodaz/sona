@@ -212,4 +212,28 @@ class ReleaseNotesParserTest {
             tokens,
         )
     }
+
+    @Test
+    fun `splits leading conventional commit scopes and detects canonical headings`() {
+        assertEquals(
+            "desktop" to "add in-app release notes (#622)",
+            ReleaseNotesParser.splitLeadingScope("**desktop:** add in-app release notes (#622)"),
+        )
+        assertEquals(
+            "sqlite,history" to "skip out-of-scope sync",
+            ReleaseNotesParser.splitLeadingScope("**sqlite,history**: skip out-of-scope sync"),
+        )
+        assertEquals(
+            null to "Keep **inline bold** intact",
+            ReleaseNotesParser.splitLeadingScope("Keep **inline bold** intact"),
+        )
+
+        assertTrue(ReleaseNotesParser.isCanonicalSectionHeading("Breaking Changes", ReleaseNotesSectionKind.BREAKING))
+        assertTrue(ReleaseNotesParser.isCanonicalSectionHeading("Features", ReleaseNotesSectionKind.FEATURES))
+        assertTrue(ReleaseNotesParser.isCanonicalSectionHeading("Bug Fixes", ReleaseNotesSectionKind.FIXES))
+        assertTrue(ReleaseNotesParser.isCanonicalSectionHeading("Performance", ReleaseNotesSectionKind.PERFORMANCE))
+        assertTrue(ReleaseNotesParser.isCanonicalSectionHeading("Other Changes", ReleaseNotesSectionKind.OTHER))
+        assertFalse(ReleaseNotesParser.isCanonicalSectionHeading("Other Platforms Support", ReleaseNotesSectionKind.OTHER))
+        assertFalse(ReleaseNotesParser.isCanonicalSectionHeading("Custom Section", ReleaseNotesSectionKind.DEFAULT))
+    }
 }

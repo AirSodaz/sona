@@ -610,9 +610,8 @@
         <item quantity="one">%1$d conflict</item>
         <item quantity="other">%1$d conflicts</item>
     </plurals>
-    <string name="sync_quick_status_summary">Last sync: %1$s · Pending upload: %2$d</string>
     <string name="sync_quick_conflicts_hint">Concurrent edits need your decision in Conflict Center.</string>
-    <string name="sync_open_settings_action">Cloud Sync Settings</string>
+    <string name="sync_open_settings_action">Settings</string>
     <string name="action_show_password">Show password</string>
     <string name="action_hide_password">Hide password</string>
     <string name="action_dismiss">Dismiss</string>
@@ -656,6 +655,11 @@
     <string name="about_update_view_release">View on GitHub</string>
     <string name="about_update_compare_on_github">Compare on GitHub</string>
     <string name="about_update_other_changes_toggle">Other Changes (%1$d)</string>
+    <string name="about_update_section_breaking">Breaking Changes</string>
+    <string name="about_update_section_features">Features</string>
+    <string name="about_update_section_fixes">Fixes</string>
+    <string name="about_update_section_performance">Performance</string>
+    <string name="about_update_section_other">Other Changes</string>
     <string name="about_update_nightly_since_previous">Changes since the previous nightly</string>
     <string name="about_update_nightly_skipped_hint">You may have skipped multiple nightly builds. Notes below only cover changes since the previous nightly.</string>
     <string name="about_update_nightly_compare_full">View full comparison</string>

@@ -66,4 +66,17 @@ class AboutSettingsPresentationTest {
         assertEquals(R.string.about_channel_ci, AppUpdateChannel.CI.labelRes)
         assertEquals(R.string.about_channel_dev, AppUpdateChannel.DEV.labelRes)
     }
+
+    @Test
+    fun `brand icon palette maintains high contrast in both light and dark themes`() {
+        val lightPalette = resolveBrandIconPalette(isDark = false)
+        val darkPalette = resolveBrandIconPalette(isDark = true)
+
+        assertTrue(
+            SonaColorEngine.contrastRatio(lightPalette.foreground, lightPalette.background) >= 4.5,
+        )
+        assertTrue(
+            SonaColorEngine.contrastRatio(darkPalette.foreground, darkPalette.background) >= 4.5,
+        )
+    }
 }
