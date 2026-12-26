@@ -403,11 +403,27 @@
     <string name="action_search">検索</string>
     <string name="action_clear_search">検索を消去</string>
     <string name="action_more_options">その他のオプション</string>
-    <string name="snapshot_reason_polish">AI 推敲</string>
-    <string name="snapshot_reason_translate">AI 翻訳</string>
+    <string name="snapshot_reason_initial">元の文字起こし</string>
+    <string name="snapshot_reason_polish">推敲済み</string>
+    <string name="snapshot_reason_translate">翻訳済み</string>
     <string name="snapshot_reason_retranscribe">再文字起こし</string>
-    <string name="snapshot_reason_restore">復元</string>
-    <string name="snapshot_reason_manual_edit">手動編集</string>
+    <string name="snapshot_reason_restore">復元前</string>
+    <string name="snapshot_reason_manual_edit">手動編集前</string>
+    <string name="snapshot_reason_speaker_edit">話者編集前</string>
+    <string name="snapshot_reason_manual_checkpoint">手動スナップショット</string>
+    <string name="history_snapshot_current">現在</string>
+    <string name="history_snapshot_create">スナップショットを保存</string>
+    <string name="history_snapshot_save">保存</string>
+    <string name="history_snapshot_label_placeholder">メモや名前（任意）…</string>
+    <string name="history_snapshot_pin">ピン留め</string>
+    <string name="history_snapshot_unpin">ピン留め解除</string>
+    <string name="history_snapshot_pinned">ピン留め済み</string>
+    <string name="history_snapshot_rename">名前を変更</string>
+    <string name="history_snapshot_delete">スナップショットを削除</string>
+    <string name="history_snapshot_delete_confirm">このスナップショットを完全に削除しますか？</string>
+    <plurals name="history_snapshot_segment_count">
+        <item quantity="other">%1$d セグメント</item>
+    </plurals>
     <string name="audio_import_error_invalid_source">音声ファイルが見つからないか開けませんでした。</string>
     <string name="audio_import_error_unsupported_audio">対応していない音声形式です。</string>
     <string name="audio_import_error_duration_limit">音声の長さが上限を超えています。</string>
@@ -934,7 +950,8 @@
     <string name="history_snapshot_changes">変更点（%1$d）</string>
     <string name="history_restore_rows">選択した項目を復元（%1$d）</string>
     <string name="history_restore_all">スナップショット全体を復元</string>
-    <string name="history_snapshot_confirm">復元前に現在の文字起こしをスナップショットとして保存します。</string>
+    <string name="history_snapshot_confirm">選択したスナップショットの内容で現在の文字起こしを置き換えますか？</string>
+    <string name="history_replace_confirm">選択した辞書の置換を現在の文字起こしに適用しますか？</string>
     <string name="history_transcript_conflict">文字起こしが変更されたため、新しいバージョンを上書きしませんでした。</string>
     <string name="history_select_all">すべて選択</string>
     <string name="history_diff_current">現在</string>
@@ -945,7 +962,6 @@
     <string name="library_import_not_queued">キューに追加できなかったファイル：%1$d 件。%2$s</string>
     <string name="project_move_earlier">前へ移動</string>
     <string name="project_move_later">後ろへ移動</string>
-    <string name="llm_summary_stale">文字起こしが変更されました。要約を再生成して更新できます。</string>
     <string name="llm_summary_delete">要約を削除</string>
     <string name="llm_summary_delete_hint">この要約を削除しますか？文字起こしと音声は残ります。</string>
     <string name="history_export_selected">文字起こしを一括出力（ZIP）</string>
@@ -1016,7 +1032,7 @@
     <string name="retranscribe_advanced_options">詳細オプション</string>
     <string name="retranscribe_itn_label">逆テキスト正規化（ITN）</string>
     <string name="retranscribe_diarization_label">話者分離</string>
-    <string name="retranscribe_scope_note">今回の実行にのみ適用され、グローバル設定は変更されません。元の文字起こしはスナップショットとして自動保存され、既存の AI 要約は古い情報としてマークされます。</string>
+    <string name="retranscribe_scope_note">今回の実行にのみ適用され、グローバル設定は変更されません。新しい文字起こし結果はバージョン履歴に保存されます。手動編集を残したい場合は先に手動スナップショットを保存してください。</string>
     <plurals name="retranscribe_target_summary">
         <item quantity="other">%1$d 件をキューに追加します（音声なし・対象外 %2$d 件をスキップ）。</item>
     </plurals>

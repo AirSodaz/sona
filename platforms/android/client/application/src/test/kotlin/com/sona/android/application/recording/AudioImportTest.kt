@@ -508,6 +508,7 @@ class AudioImportTest {
             reason: TranscriptSnapshotReason,
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
+            snapshotLabel: String?,
         ): CommitTranscriptEditResult {
             assertEquals(TranscriptSnapshotReason.RETRANSCRIBE, reason)
             assertEquals(baseline, baseSegments)

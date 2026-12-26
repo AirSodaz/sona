@@ -148,10 +148,12 @@ async function drainQueue(): Promise<void> {
         if (batchAccumulator) {
           if (result.status === 'committed') {
             batchAccumulator.completed += 1;
-            batchAccumulator.lastCommitted = {
-              historyId: result.historyId,
-              snapshotId: result.snapshot.id,
-            };
+            if (result.snapshot?.id) {
+              batchAccumulator.lastCommitted = {
+                historyId: result.historyId,
+                snapshotId: result.snapshot.id,
+              };
+            }
           } else {
             batchAccumulator.unchanged += 1;
           }
@@ -159,7 +161,7 @@ async function drainQueue(): Promise<void> {
         recordOutcome(
           result.historyId,
           result.status === 'committed' ? 'committed' : 'unchanged',
-          result.status === 'committed' ? result.snapshot.id : undefined
+          result.status === 'committed' ? result.snapshot?.id : undefined
         );
       } catch (error) {
         if (error instanceof RetranscribeCancelledError) {

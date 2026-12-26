@@ -119,9 +119,12 @@ test('Android reuses Core transcript transformations, summary identity and retai
   }
   assert.doesNotMatch(llm, /MessageDigest|segment\.copy\(/u);
   const history = adapter('recording', 'UniffiRecordingHistoryAdapter.kt');
-  assert.match(history, /isSummaryStaleV1\(/u);
   assert.match(history, /summarySourceFingerprintFromTranscriptV1\(/u);
   assert.match(history, /resolveHistoryAudioSourceV1\(/u);
+  const bindings = adapter('recording', 'UniffiRecordingBindings.kt');
+  assert.match(bindings, /createHistoryTranscriptSnapshotV1\(/u);
+  assert.match(bindings, /updateHistoryTranscriptSnapshotMetaV1\(/u);
+  assert.match(bindings, /deleteHistoryTranscriptSnapshotV1\(/u);
   const storage = adapter('settings', 'UniffiStorageUsageAdapter.kt');
   assert.match(storage, /previewHistoryAudioCleanupV1\(/u);
   assert.match(storage, /cleanupHistoryAudioV1\(/u);

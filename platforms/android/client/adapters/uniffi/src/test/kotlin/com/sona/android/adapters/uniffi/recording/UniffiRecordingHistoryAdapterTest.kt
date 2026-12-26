@@ -361,6 +361,7 @@ class UniffiRecordingHistoryAdapterTest {
             reason: FfiTranscriptSnapshotReasonV1,
             baseSegments: List<FfiTranscriptSegment>,
             segments: List<FfiTranscriptSegment>,
+            snapshotLabel: String?,
         ): FfiHistoryCommitTranscriptEditResultV1 = error("Unexpected transcript change")
 
         var createAppDataDir: String? = null

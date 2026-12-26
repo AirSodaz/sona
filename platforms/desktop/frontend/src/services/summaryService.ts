@@ -56,58 +56,6 @@ function parseSummaryTargetOptions(target?: SummaryTargetOptions): {
   return target ?? {};
 }
 
-function normalizeSummaryFingerprint(fingerprint: string): string {
-  if (!fingerprint) return '';
-  return fingerprint
-    .split('|')
-    .map((seg) => {
-      let colonCount = 0;
-      for (let i = 0; i < seg.length; i++) {
-        if (seg[i] === ':') colonCount++;
-      }
-      if (colonCount >= 8) {
-        const lastColon = seg.lastIndexOf(':');
-        const candidateScore = seg.slice(lastColon + 1);
-        if (candidateScore === '' || Number.isFinite(Number(candidateScore))) {
-          return seg.slice(0, lastColon);
-        }
-      }
-      return seg;
-    })
-    .join('|');
-}
-
-export function isSummaryRecordStale(
-  record: TranscriptSummaryRecord | undefined,
-  segments: TranscriptSegment[]
-): boolean {
-  if (!record) {
-    return false;
-  }
-
-  const currentFingerprint = computeSummarySourceFingerprint(segments);
-  if (record.sourceFingerprint === currentFingerprint) {
-    return false;
-  }
-
-  // Handle legacy fingerprints that included speaker score (9 fields)
-  const normalizedRecordFingerprint = normalizeSummaryFingerprint(record.sourceFingerprint);
-  if (normalizedRecordFingerprint === currentFingerprint) {
-    return false;
-  }
-
-  // Handle legacy fingerprints that lacked speaker fields entirely (5 fields)
-  const normalizedLegacyNoSpeaker = record.sourceFingerprint
-    .split('|')
-    .map((seg) => (seg.split(':').length === 5 ? `${seg}:::` : seg))
-    .join('|');
-  if (normalizedLegacyNoSpeaker === currentFingerprint) {
-    return false;
-  }
-
-  return true;
-}
-
 export interface SummaryServicePorts {
   getEffectiveConfigSnapshot: typeof getEffectiveConfigSnapshot;
   getTranscriptSessionStore: typeof useTranscriptSessionStore.getState;

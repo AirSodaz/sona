@@ -78,6 +78,7 @@ interface TranscriptLlmJobRequestBase {
   jobHistoryId?: string | null;
   config: LlmConfig;
   segments: TranscriptSegment[];
+  snapshotLabel?: string;
 }
 
 export interface TranslateTranscriptLlmJobRequest extends TranscriptLlmJobRequestBase {

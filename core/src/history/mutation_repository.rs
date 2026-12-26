@@ -41,6 +41,10 @@ pub struct HistoryCompleteLiveDraftRequest {
     pub segments: Vec<TranscriptSegment>,
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub duration: f64,
+    /// Optional pure first-transcription baseline for the pinned `initial` snapshot
+    /// when `segments` already includes streaming post-processing (polish/translation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_segments: Option<Vec<TranscriptSegment>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -120,6 +124,8 @@ pub struct HistoryCommitTranscriptEditRequest {
     pub edited_segments: Vec<TranscriptSegment>,
     #[serde(default)]
     pub reason: Option<TranscriptSnapshotReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_label: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -129,7 +135,8 @@ pub enum HistoryCommitTranscriptEditResult {
     Unchanged,
     Committed {
         item: Box<HistoryItemRecord>,
-        snapshot: TranscriptSnapshotMetadata,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<TranscriptSnapshotMetadata>,
     },
     Conflict {
         current_segments: Vec<TranscriptSegment>,

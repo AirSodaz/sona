@@ -68,6 +68,7 @@ fn managed_import_routes_through_service_without_original_media() {
                 token: job.token.clone(),
             }),
             draft: false,
+            initial_segments: None,
         })
         .unwrap();
     assert_eq!(
@@ -136,6 +137,7 @@ fn missing_import_copy_source_is_rejected_before_database_open() {
             duration: 1.0,
             project_id: None,
             converted_source_path: None,
+            initial_segments: None,
         })
         .unwrap_err();
 

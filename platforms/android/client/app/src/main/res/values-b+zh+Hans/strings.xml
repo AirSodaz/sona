@@ -403,11 +403,27 @@
     <string name="action_search">搜索</string>
     <string name="action_clear_search">清除搜索</string>
     <string name="action_more_options">更多选项</string>
-    <string name="snapshot_reason_polish">AI 润色</string>
-    <string name="snapshot_reason_translate">AI 翻译</string>
-    <string name="snapshot_reason_retranscribe">重新转写</string>
-    <string name="snapshot_reason_restore">版本恢复</string>
-    <string name="snapshot_reason_manual_edit">手动编辑</string>
+    <string name="snapshot_reason_initial">原始转录</string>
+    <string name="snapshot_reason_polish">润色</string>
+    <string name="snapshot_reason_translate">翻译</string>
+    <string name="snapshot_reason_retranscribe">重新转录</string>
+    <string name="snapshot_reason_restore">恢复前</string>
+    <string name="snapshot_reason_manual_edit">手动编辑前</string>
+    <string name="snapshot_reason_speaker_edit">说话人修改前</string>
+    <string name="snapshot_reason_manual_checkpoint">手动快照</string>
+    <string name="history_snapshot_current">当前</string>
+    <string name="history_snapshot_create">保存当前快照</string>
+    <string name="history_snapshot_save">保存</string>
+    <string name="history_snapshot_label_placeholder">可选备注名称…</string>
+    <string name="history_snapshot_pin">固定快照</string>
+    <string name="history_snapshot_unpin">取消固定</string>
+    <string name="history_snapshot_pinned">已固定</string>
+    <string name="history_snapshot_rename">重命名快照</string>
+    <string name="history_snapshot_delete">删除快照</string>
+    <string name="history_snapshot_delete_confirm">确定永久删除此快照吗？</string>
+    <plurals name="history_snapshot_segment_count">
+        <item quantity="other">%1$d 个片段</item>
+    </plurals>
     <string name="audio_import_error_invalid_source">无法找到或打开音频源文件。</string>
     <string name="audio_import_error_unsupported_audio">不支持此音频格式。</string>
     <string name="audio_import_error_duration_limit">音频时长超出最大限制。</string>
@@ -934,7 +950,8 @@
     <string name="history_snapshot_changes">查看差异（%1$d）</string>
     <string name="history_restore_rows">恢复所选（%1$d）</string>
     <string name="history_restore_all">恢复整个快照</string>
-    <string name="history_snapshot_confirm">恢复前会自动保存当前文稿的快照，之后可以从版本列表还原。</string>
+    <string name="history_snapshot_confirm">将用所选快照内容替换当前文稿，确定继续吗？</string>
+    <string name="history_replace_confirm">确定将所选词典替换应用到当前文稿吗？</string>
     <string name="history_transcript_conflict">文稿已变更，本次操作未覆盖较新的版本。</string>
     <string name="history_select_all">全选</string>
     <string name="history_diff_current">当前</string>
@@ -945,7 +962,6 @@
     <string name="library_import_not_queued">%1$d 个文件未加入队列。%2$s</string>
     <string name="project_move_earlier">向前移动</string>
     <string name="project_move_later">向后移动</string>
-    <string name="llm_summary_stale">文稿已修改，当前摘要可能过期。可重新生成摘要。</string>
     <string name="llm_summary_delete">删除摘要</string>
     <string name="llm_summary_delete_hint">确定删除这份摘要？文稿和音频将保留。</string>
     <string name="history_export_selected">批量导出文稿（ZIP）</string>
@@ -1016,7 +1032,7 @@
     <string name="retranscribe_advanced_options">高级选项</string>
     <string name="retranscribe_itn_label">逆文本正则化（ITN）</string>
     <string name="retranscribe_diarization_label">说话人分离</string>
-    <string name="retranscribe_scope_note">仅对本次重新转录生效，不会修改全局默认设置；完成后将自动保存原稿快照，现有 AI 摘要将标记为已过期。</string>
+    <string name="retranscribe_scope_note">仅对本次重新转录生效，不会修改全局默认设置；新的转录结果将保存为版本快照，如需保留当前手动修改请先手动保存快照。</string>
     <plurals name="retranscribe_target_summary">
         <item quantity="other">将 %1$d 条录音加入队列（跳过 %2$d 条无音频或不可用记录）。</item>
     </plurals>

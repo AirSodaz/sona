@@ -36,6 +36,8 @@ export interface ExecutePipelineOptions {
   exportMode?: ExportMode;
   onProgress?: (stage: PipelineStage, progress: number) => void;
   onSegmentsUpdated?: (segments: TranscriptSegment[]) => void | Promise<void>;
+  /** Invoked at the end of Steps 0-2 while the document lock is still held, before Summary/Export. */
+  onTranscriptPostProcessSettled?: (segments: TranscriptSegment[]) => void | Promise<void>;
   onExportComplete?: (exportPath: string) => void;
   isCancelRequested?: () => boolean;
 }
@@ -88,6 +90,7 @@ export class PipelineExecutionEngine {
       baseFileName,
       onProgress,
       onSegmentsUpdated,
+      onTranscriptPostProcessSettled,
       onExportComplete,
       isCancelRequested,
       exportMode,
@@ -245,6 +248,8 @@ export class PipelineExecutionEngine {
             }
           }
         }
+
+        await onTranscriptPostProcessSettled?.(currentSegments);
       }
     );
 

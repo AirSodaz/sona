@@ -52,6 +52,7 @@ async fn run_segment_rewrite_job(
         LlmTaskType::Summary => unreachable!("summary jobs do not rewrite segments"),
     };
     let before_segments = request.segments.clone();
+    let snapshot_label = request.snapshot_label.clone();
     let mut result = TranscriptLlmJobResult {
         task_id: request.task_id.clone(),
         task_type: request.task_type,
@@ -127,6 +128,7 @@ async fn run_segment_rewrite_job(
                 reason,
                 before_segments,
                 segments,
+                snapshot_label,
             )
         })
         .await?;

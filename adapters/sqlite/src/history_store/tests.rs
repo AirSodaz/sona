@@ -649,6 +649,7 @@ fn save_imported_file_rolls_back_db_and_cleans_staging_when_promote_fails() {
         segments: vec![segment_value("seg-promote", "Promote failure", 0.0, 1.0)],
         duration: 1.0,
         project_id: None,
+        initial_segments: None,
     });
 
     assert!(
@@ -978,7 +979,14 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
     let before_unchanged = outbox_count();
 
     let unchanged = store
-        .commit_transcript_edit(&recording.id, "session-1", base.clone(), base.clone(), None)
+        .commit_transcript_edit(
+            &recording.id,
+            "session-1",
+            base.clone(),
+            base.clone(),
+            None,
+            None,
+        )
         .unwrap();
     assert!(matches!(
         unchanged,
@@ -991,6 +999,7 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
         initial_snapshots[0].reason,
         TranscriptSnapshotReason::Initial
     );
+    assert!(initial_snapshots[0].matches_current);
 
     let external = vec![segment_value("seg-1", "External", 0.0, 1.0)];
     store
@@ -1003,6 +1012,7 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
             "session-1",
             base,
             vec![segment_value("seg-1", "Draft", 0.0, 1.0)],
+            None,
             None,
         )
         .unwrap();
@@ -1018,6 +1028,7 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
             "session-1",
             stale_base,
             external.clone(),
+            None,
             None,
         )
         .unwrap();
@@ -1045,50 +1056,141 @@ fn commit_transcript_edit_is_atomic_and_detects_stale_baselines() {
             current_after_external.clone(),
             edited.clone(),
             None,
+            None,
         )
         .unwrap();
     let snapshot = match committed {
         HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => snapshot,
         other => panic!("expected committed edit, got {other:?}"),
     };
-    assert_eq!(snapshot.reason, TranscriptSnapshotReason::ManualEdit);
+    assert!(snapshot.is_none());
     assert_eq!(
         store.load_transcript(&recording.id).unwrap().unwrap()[0].text,
         "Manual edit"
     );
     assert_eq!(
         store
-            .load_transcript_snapshot(&recording.id, &snapshot.id)
+            .list_transcript_snapshots(&recording.id)
+            .unwrap()
+            .len(),
+        1
+    );
+    // Manual edit compacts onto existing transcript outbox rows without creating a snapshot row.
+    assert_eq!(outbox_count(), before_conflict);
+
+    // Speaker edits and Restore do not create automatic snapshots while preserving conflict checks.
+    let speaker_edited = vec![segment_value("seg-1", "Speaker edit", 0.0, 1.0)];
+    let committed_speaker = store
+        .commit_transcript_edit(
+            &recording.id,
+            "session-speaker",
+            edited,
+            speaker_edited.clone(),
+            Some(TranscriptSnapshotReason::SpeakerEdit),
+            None,
+        )
+        .unwrap();
+    assert!(matches!(
+        committed_speaker,
+        HistoryCommitTranscriptEditResult::Committed { snapshot: None, .. }
+    ));
+    assert_eq!(
+        store
+            .list_transcript_snapshots(&recording.id)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Special actions (Polish / Translate / Retranscribe) create a post-action milestone snapshot.
+    let polished = vec![segment_value("seg-1", "Polished text", 0.0, 1.0)];
+    let committed_polish = store
+        .commit_transcript_edit(
+            &recording.id,
+            "session-polish",
+            speaker_edited,
+            polished.clone(),
+            Some(TranscriptSnapshotReason::Polish),
+            Some("Clean Spoken".to_string()),
+        )
+        .unwrap();
+    let polish_snapshot = match committed_polish {
+        HistoryCommitTranscriptEditResult::Committed {
+            snapshot: Some(snapshot),
+            ..
+        } => snapshot,
+        other => panic!("expected committed polish with snapshot, got {other:?}"),
+    };
+    assert_eq!(polish_snapshot.reason, TranscriptSnapshotReason::Polish);
+    assert_eq!(polish_snapshot.label.as_deref(), Some("Clean Spoken"));
+    assert!(polish_snapshot.matches_current);
+    let list_after_polish = store.list_transcript_snapshots(&recording.id).unwrap();
+    assert_eq!(list_after_polish.len(), 2);
+    // Newest post-action milestone comes first; Initial stays anchored at the bottom.
+    assert_eq!(list_after_polish[0].id, polish_snapshot.id);
+    assert!(list_after_polish[0].matches_current);
+    assert_eq!(
+        list_after_polish[1].reason,
+        TranscriptSnapshotReason::Initial
+    );
+    assert!(!list_after_polish[1].matches_current);
+    assert_eq!(
+        store
+            .load_transcript_snapshot(&recording.id, &polish_snapshot.id)
             .unwrap()
             .unwrap()
             .segments,
-        current_after_external
+        normalize_transcript_segments(polished.clone())
     );
     assert!(outbox_count() > before_conflict);
 
-    let edited_again = vec![segment_value("seg-1", "Manual edit again", 0.0, 1.0)];
+    // Restoring to an older snapshot updates current transcript without creating a new snapshot.
+    let restored_to_initial = store
+        .commit_transcript_edit(
+            &recording.id,
+            "session-restore",
+            polished.clone(),
+            vec![segment_value("seg-1", "Original", 0.0, 1.0)],
+            Some(TranscriptSnapshotReason::Restore),
+            None,
+        )
+        .unwrap();
+    assert!(matches!(
+        restored_to_initial,
+        HistoryCommitTranscriptEditResult::Committed { snapshot: None, .. }
+    ));
+    let list_after_restore = store.list_transcript_snapshots(&recording.id).unwrap();
+    assert_eq!(list_after_restore.len(), 2);
+    assert!(!list_after_restore[0].matches_current);
+    assert!(list_after_restore[1].matches_current);
+
+    // Reusing the same edit_session_id reuses the snapshot without creating duplicates.
+    let polished_again = vec![segment_value("seg-1", "Polished again", 0.0, 1.0)];
     let committed_again = store
-        .commit_transcript_edit(&recording.id, "session-1", edited, edited_again, None)
+        .commit_transcript_edit(
+            &recording.id,
+            "session-polish",
+            vec![segment_value("seg-1", "Original", 0.0, 1.0)],
+            polished_again,
+            Some(TranscriptSnapshotReason::Polish),
+            None,
+        )
         .unwrap();
     let repeated_snapshot = match committed_again {
-        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => snapshot,
+        HistoryCommitTranscriptEditResult::Committed {
+            snapshot: Some(snapshot),
+            ..
+        } => snapshot,
         other => panic!("expected committed edit, got {other:?}"),
     };
-    assert_eq!(repeated_snapshot.id, snapshot.id);
+    assert_eq!(repeated_snapshot.id, polish_snapshot.id);
+    assert!(!repeated_snapshot.matches_current);
     assert_eq!(
         store
             .list_transcript_snapshots(&recording.id)
             .unwrap()
             .len(),
         2
-    );
-    assert_eq!(
-        store
-            .load_transcript_snapshot(&recording.id, &snapshot.id)
-            .unwrap()
-            .unwrap()
-            .segments,
-        current_after_external
     );
 }
 
@@ -1104,6 +1206,7 @@ fn complete_live_draft_missing_history_returns_not_found() {
             "missing-history",
             vec![segment_value("seg-1", "Missing", 0.0, 1.0)],
             1.0,
+            None,
         ),
         "missing-history",
     );
@@ -1167,6 +1270,7 @@ fn save_imported_file_duplicate_id_does_not_overwrite_existing_audio() {
             duration: 1.0,
             project_id: None,
             converted_source_path: None,
+            initial_segments: None,
         })
         .unwrap();
     let audio_path = root.path().join("history").join(&item.audio_path);
@@ -1181,6 +1285,7 @@ fn save_imported_file_duplicate_id_does_not_overwrite_existing_audio() {
         duration: 1.0,
         project_id: None,
         converted_source_path: None,
+        initial_segments: None,
     });
 
     assert!(duplicate.is_err());
@@ -1205,6 +1310,7 @@ fn test_save_imported_stream_url_without_audio_file() {
             duration: 5.0,
             project_id: None,
             converted_source_path: None,
+            initial_segments: None,
         })
         .unwrap();
     assert_eq!(item.id, "stream-1");
@@ -1232,6 +1338,13 @@ fn test_save_imported_stream_url_without_audio_file() {
     assert_eq!(segments.len(), 1);
     assert_eq!(segments[0].text, "Stream transcript text");
     assert_eq!(store.resolve_audio_path("stream-1").unwrap(), None);
+    let stream_snapshots = store.list_transcript_snapshots("stream-1").unwrap();
+    assert_eq!(stream_snapshots.len(), 1);
+    assert_eq!(
+        stream_snapshots[0].reason,
+        TranscriptSnapshotReason::Initial
+    );
+    assert!(stream_snapshots[0].pinned);
 }
 
 #[test]
@@ -1255,6 +1368,7 @@ fn test_save_imported_stream_url_with_retained_audio_file() {
             duration: 5.0,
             project_id: None,
             converted_source_path: Some(temp_wav_path.to_string_lossy().to_string()),
+            initial_segments: None,
         })
         .unwrap();
 
@@ -1527,6 +1641,7 @@ fn test_sqlite_store_workspace_query() {
             duration: 20.0,
             project_id: Some("project-1".to_string()),
             converted_source_path: None,
+            initial_segments: None,
         })
         .unwrap();
 
@@ -1869,7 +1984,34 @@ fn test_workspace_query_with_reconciliation() {
         })
         .unwrap();
 
-    // 4. Query workspace again, which should trigger reconciliation
+    // 4. Query workspace while the live draft is still active in this process:
+    //    reconcile_live_drafts MUST skip it so an in-progress recording never gets
+    //    prematurely finalized with a truncated initial snapshot.
+    let active_result = store
+        .query_workspace(HistoryWorkspaceQueryRequest {
+            scope: HistoryWorkspaceScope::All,
+            query: "reconciled".to_string(),
+            filter_type: HistoryWorkspaceFilterType::All,
+            date_filter: HistoryWorkspaceDateFilter::All,
+            sort_order: HistoryWorkspaceSortOrder::Newest,
+            limit: 100,
+            offset: 0,
+        })
+        .unwrap();
+    assert!(active_result.filtered_items.is_empty());
+    assert!(
+        store
+            .list_transcript_snapshots(&draft_res.item.id)
+            .unwrap()
+            .is_empty()
+    );
+
+    // 5. Simulate an app restart after crash (active live drafts map is empty)
+    //    and verify reconcile_live_drafts recovers the orphaned draft.
+    store
+        .get_db()
+        .unwrap()
+        .unregister_active_live_draft(&draft_res.item.id);
     let result = store
         .query_workspace(HistoryWorkspaceQueryRequest {
             scope: HistoryWorkspaceScope::All,
@@ -1887,6 +2029,12 @@ fn test_workspace_query_with_reconciliation() {
     assert_eq!(
         result.filtered_items[0].preview_text,
         "Hello world from reconciled draft..."
+    );
+    let recovered_snapshots = store.list_transcript_snapshots(&draft_res.item.id).unwrap();
+    assert_eq!(recovered_snapshots.len(), 1);
+    assert_eq!(
+        recovered_snapshots[0].reason,
+        TranscriptSnapshotReason::Initial
     );
 }
 
@@ -2118,6 +2266,7 @@ fn processed_import_request(
         project_id: None,
         audio: Some(audio),
         draft: false,
+        initial_segments: None,
     }
 }
 
@@ -2603,12 +2752,26 @@ fn snapshot_deduplication_pin_baseline_protection_and_management() {
     })
     .unwrap();
 
+    // Even unpinned ManualCheckpoint snapshots are protected from automatic retention eviction.
+    let unpinned_manual = HistoryMutationRepository::create_transcript_snapshot(
+        &store,
+        HistoryCreateTranscriptSnapshotRequest {
+            history_id: "record".to_string(),
+            reason: TranscriptSnapshotReason::ManualCheckpoint,
+            segments: vec![segment_value("s1", "manual unpinned", 0., 1.)],
+            label: Some("Keep me".to_string()),
+            pinned: false,
+            allow_duplicate: true,
+        },
+    )
+    .unwrap();
+
     for idx in 1..=(TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 5) {
         HistoryMutationRepository::create_transcript_snapshot(
             &store,
             HistoryCreateTranscriptSnapshotRequest {
                 history_id: "record".to_string(),
-                reason: TranscriptSnapshotReason::ManualEdit,
+                reason: TranscriptSnapshotReason::Polish,
                 segments: vec![segment_value("s1", &format!("edit-{idx}"), 0., 1.)],
                 label: None,
                 pinned: false,
@@ -2619,10 +2782,12 @@ fn snapshot_deduplication_pin_baseline_protection_and_management() {
     }
 
     let list = store.list_transcript_snapshots("record").unwrap();
-    // 1 pinned + TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT newest unpinned.
-    assert_eq!(list.len(), TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 1);
-    assert_eq!(list[0].id, checkpoint.id);
-    assert!(list[0].pinned);
+    // 1 pinned checkpoint + 1 unpinned manual checkpoint + TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT newest unpinned auto snapshots.
+    assert_eq!(list.len(), TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 2);
+    assert!(list.iter().any(|s| s.id == checkpoint.id && s.pinned));
+    assert!(list.iter().any(|s| s.id == unpinned_manual.id && !s.pinned));
+    // Chronological order (newest first), not scrambled by pinned flag.
+    assert!(list[0].created_at >= list[1].created_at);
 
     // Update label, then clear label & unpin without immediately evicting the unpinned snapshot.
     let updated = HistoryMutationRepository::update_transcript_snapshot_meta(
@@ -2707,8 +2872,15 @@ fn first_completed_transcription_creates_protected_initial_snapshot() {
     store
         .complete_live_draft(
             &draft.item.id,
-            vec![segment_value("s1", "First live transcription", 0.0, 2.0)],
-            2.0,
+            vec![
+                segment_value("s1", "First live transcription (polished)", 0.0, 2.0),
+                segment_value("s2", "Second live transcription (polished)", 2.0, 4.0),
+            ],
+            4.0,
+            Some(vec![
+                segment_value("s1", "First live transcription", 0.0, 2.0),
+                segment_value("s2", "Second live transcription", 2.0, 4.0),
+            ]),
         )
         .unwrap();
     let live_snapshots = store.list_transcript_snapshots(&draft.item.id).unwrap();
@@ -2719,7 +2891,11 @@ fn first_completed_transcription_creates_protected_initial_snapshot() {
         .load_transcript_snapshot(&draft.item.id, &live_snapshots[0].id)
         .unwrap()
         .unwrap();
+    assert_eq!(loaded.segments.len(), 2);
     assert_eq!(loaded.segments[0].text, "First live transcription");
+    assert_eq!(loaded.segments[1].text, "Second live transcription");
+    let current_live = store.load_transcript(&draft.item.id).unwrap().unwrap();
+    assert_eq!(current_live[0].text, "First live transcription (polished)");
 
     // 2) Direct recording save creates a pinned Initial snapshot immediately.
     let rec = store
@@ -2737,20 +2913,47 @@ fn first_completed_transcription_creates_protected_initial_snapshot() {
     assert_eq!(rec_snapshots[0].reason, TranscriptSnapshotReason::Initial);
     assert!(rec_snapshots[0].pinned);
 
-    // 3) Even after >20 edits, the pinned Initial snapshot remains protected from eviction.
+    // 3) Initial snapshot cannot be unpinned or deleted, and stays anchored at the bottom even after >50 auto snapshots.
+    let initial_id = rec_snapshots[0].id.clone();
+    assert!(matches!(
+        HistoryMutationRepository::update_transcript_snapshot_meta(
+            &store,
+            sona_core::history::mutation_repository::HistoryUpdateTranscriptSnapshotMetaRequest {
+                history_id: rec.id.clone(),
+                snapshot_id: initial_id.clone(),
+                label: None,
+                pinned: Some(false),
+            },
+        ),
+        Err(HistoryMutationError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        HistoryMutationRepository::delete_transcript_snapshot(
+            &store,
+            sona_core::history::mutation_repository::HistoryDeleteTranscriptSnapshotRequest {
+                history_id: rec.id.clone(),
+                snapshot_id: initial_id,
+            },
+        ),
+        Err(HistoryMutationError::InvalidRequest(_))
+    ));
+
     for idx in 1..=(TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 3) {
         store
             .create_transcript_snapshot(
                 &rec.id,
-                TranscriptSnapshotReason::ManualEdit,
+                TranscriptSnapshotReason::Polish,
                 vec![segment_value("r1", &format!("edit-{idx}"), 0.0, 1.5)],
             )
             .unwrap();
     }
     let after_edits = store.list_transcript_snapshots(&rec.id).unwrap();
     assert_eq!(after_edits.len(), TRANSCRIPT_SNAPSHOT_RETENTION_LIMIT + 1);
-    assert_eq!(after_edits[0].reason, TranscriptSnapshotReason::Initial);
-    assert!(after_edits[0].pinned);
+    assert_eq!(
+        after_edits.last().unwrap().reason,
+        TranscriptSnapshotReason::Initial
+    );
+    assert!(after_edits.last().unwrap().pinned);
 }
 
 #[test]

@@ -2117,6 +2117,7 @@ export type HistoryCommitTranscriptEditRequest_Deserialize = {
 	baseSegments: TranscriptSegment_Deserialize[],
 	editedSegments: TranscriptSegment_Deserialize[],
 	reason?: TranscriptSnapshotReason | null,
+	snapshotLabel?: string | null,
 };
 
 export type HistoryCommitTranscriptEditRequest_Serialize = {
@@ -2125,13 +2126,14 @@ export type HistoryCommitTranscriptEditRequest_Serialize = {
 	baseSegments: TranscriptSegment_Serialize[],
 	editedSegments: TranscriptSegment_Serialize[],
 	reason: TranscriptSnapshotReason | null,
+	snapshotLabel?: string,
 };
 
 export type HistoryCommitTranscriptEditResult = HistoryCommitTranscriptEditResult_Serialize | HistoryCommitTranscriptEditResult_Deserialize;
 
-export type HistoryCommitTranscriptEditResult_Deserialize = { status: "unchanged" } | { status: "committed"; item: HistoryItemRecord_Deserialize; snapshot: TranscriptSnapshotMetadata_Deserialize } | { status: "conflict"; current_segments: TranscriptSegment_Deserialize[] };
+export type HistoryCommitTranscriptEditResult_Deserialize = { status: "unchanged" } | { status: "committed"; item: HistoryItemRecord_Deserialize; snapshot?: TranscriptSnapshotMetadata_Deserialize | null } | { status: "conflict"; current_segments: TranscriptSegment_Deserialize[] };
 
-export type HistoryCommitTranscriptEditResult_Serialize = { status: "unchanged" } | { status: "committed"; item: HistoryItemRecord_Serialize; snapshot: TranscriptSnapshotMetadata_Serialize } | { status: "conflict"; current_segments: TranscriptSegment_Serialize[] };
+export type HistoryCommitTranscriptEditResult_Serialize = { status: "unchanged" } | { status: "committed"; item: HistoryItemRecord_Serialize; snapshot?: TranscriptSnapshotMetadata_Serialize } | { status: "conflict"; current_segments: TranscriptSegment_Serialize[] };
 
 export type HistoryCompleteLiveDraftRequest = HistoryCompleteLiveDraftRequest_Serialize | HistoryCompleteLiveDraftRequest_Deserialize;
 
@@ -2139,12 +2141,22 @@ export type HistoryCompleteLiveDraftRequest_Deserialize = {
 	historyId: string,
 	segments: TranscriptSegment_Deserialize[],
 	duration: number,
+	/**
+	 *  Optional pure first-transcription baseline for the pinned `initial` snapshot
+	 *  when `segments` already includes streaming post-processing (polish/translation).
+	 */
+	initialSegments?: TranscriptSegment_Deserialize[] | null,
 };
 
 export type HistoryCompleteLiveDraftRequest_Serialize = {
 	historyId: string,
 	segments: TranscriptSegment_Serialize[],
 	duration: number,
+	/**
+	 *  Optional pure first-transcription baseline for the pinned `initial` snapshot
+	 *  when `segments` already includes streaming post-processing (polish/translation).
+	 */
+	initialSegments?: TranscriptSegment_Serialize[],
 };
 
 export type HistoryCreateLiveDraftRequest = HistoryCreateLiveDraftRequest_Serialize | HistoryCreateLiveDraftRequest_Deserialize;
@@ -2282,6 +2294,11 @@ export type HistorySaveImportedFileRequest_Deserialize = {
 	/**  Omitted by legacy Android/UniFFI callers. */
 	audio?: HistoryImportedAudio | null,
 	draft?: boolean,
+	/**
+	 *  Optional pure first-transcription baseline for the pinned `initial` snapshot
+	 *  when `segments` already includes streaming post-processing (polish/translation).
+	 */
+	initialSegments?: TranscriptSegment_Deserialize[] | null,
 };
 
 export type HistorySaveImportedFileRequest_Serialize = {
@@ -2294,6 +2311,11 @@ export type HistorySaveImportedFileRequest_Serialize = {
 	/**  Omitted by legacy Android/UniFFI callers. */
 	audio?: HistoryImportedAudio,
 	draft: boolean,
+	/**
+	 *  Optional pure first-transcription baseline for the pinned `initial` snapshot
+	 *  when `segments` already includes streaming post-processing (polish/translation).
+	 */
+	initialSegments?: TranscriptSegment_Serialize[],
 };
 
 export type HistorySaveRecordingRequest = HistorySaveRecordingRequest_Serialize | HistorySaveRecordingRequest_Deserialize;
@@ -5227,6 +5249,7 @@ export type TranscriptLlmJobRequest_Deserialize = {
 	chunkSize?: number | null,
 	chunkCharBudget?: number | null,
 	postProcessReplacements?: TranscriptTextReplacementRuleSet_Deserialize[] | null,
+	snapshotLabel?: string | null,
 };
 
 export type TranscriptLlmJobRequest_Serialize = {
@@ -5245,6 +5268,7 @@ export type TranscriptLlmJobRequest_Serialize = {
 	chunkSize: number | null,
 	chunkCharBudget: number | null,
 	postProcessReplacements?: TranscriptTextReplacementRuleSet_Serialize[],
+	snapshotLabel?: string,
 };
 
 export type TranscriptNormalizationOptions = {
@@ -5307,6 +5331,7 @@ export type TranscriptSnapshotMetadata_Deserialize = {
 	segmentCount: number,
 	label?: string | null,
 	pinned?: boolean,
+	matchesCurrent?: boolean,
 };
 
 export type TranscriptSnapshotMetadata_Serialize = {
@@ -5317,6 +5342,7 @@ export type TranscriptSnapshotMetadata_Serialize = {
 	segmentCount: number,
 	label?: string,
 	pinned: boolean,
+	matchesCurrent: boolean,
 };
 
 export type TranscriptSnapshotReason = "initial" | "polish" | "translate" | "retranscribe" | "restore" | "manual_edit" | "speaker_edit" | "manual_checkpoint";

@@ -54,7 +54,8 @@ export interface HistoryState {
     editSessionId: string,
     baseSegments: TranscriptSegment[],
     editedSegments: TranscriptSegment[],
-    reason?: TranscriptSnapshotReason
+    reason?: TranscriptSnapshotReason,
+    snapshotLabel?: string | null
   ) => Promise<TranscriptEditCommitResult>;
   setItemAudioStatus: (id: string, audioStatus: HistoryAudioStatus) => void;
   /**
@@ -217,23 +218,39 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
     }
   },
 
-  commitTranscriptEdit: async (id, editSessionId, baseSegments, editedSegments, reason) => {
+  commitTranscriptEdit: async (
+    id,
+    editSessionId,
+    baseSegments,
+    editedSegments,
+    reason,
+    snapshotLabel
+  ) => {
     try {
       const result =
-        reason !== undefined
+        snapshotLabel !== undefined
           ? await historyService.commitTranscriptEdit(
               id,
               editSessionId,
               baseSegments,
               editedSegments,
-              reason
+              reason,
+              snapshotLabel
             )
-          : await historyService.commitTranscriptEdit(
-              id,
-              editSessionId,
-              baseSegments,
-              editedSegments
-            );
+          : reason !== undefined
+            ? await historyService.commitTranscriptEdit(
+                id,
+                editSessionId,
+                baseSegments,
+                editedSegments,
+                reason
+              )
+            : await historyService.commitTranscriptEdit(
+                id,
+                editSessionId,
+                baseSegments,
+                editedSegments
+              );
       if (result?.status === 'committed') {
         set((state) => ({
           items: state.items.map((item) => (item.id === id ? { ...item, ...result.item } : item)),

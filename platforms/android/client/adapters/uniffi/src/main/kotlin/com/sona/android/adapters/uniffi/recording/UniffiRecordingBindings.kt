@@ -5,13 +5,16 @@ import uniffi.sona_uniffi_bind.FfiAsrStreamingSession
 import uniffi.sona_uniffi_bind.FfiHistoryAudioStatusV1
 import uniffi.sona_uniffi_bind.FfiHistoryCompleteLiveDraftRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryCreateLiveDraftRequestV1
+import uniffi.sona_uniffi_bind.FfiHistoryCreateTranscriptSnapshotRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryDeleteItemsRequestV1
+import uniffi.sona_uniffi_bind.FfiHistoryDeleteTranscriptSnapshotRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryDraftSourceV1
 import uniffi.sona_uniffi_bind.FfiHistoryItemKindV1
 import uniffi.sona_uniffi_bind.FfiHistoryItemRecordV1
 import uniffi.sona_uniffi_bind.FfiHistoryItemStatusV1
 import uniffi.sona_uniffi_bind.FfiHistorySaveImportedFileRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryUpdateTranscriptRequestV1
+import uniffi.sona_uniffi_bind.FfiHistoryUpdateTranscriptSnapshotMetaRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceQueryRequestV1
 import uniffi.sona_uniffi_bind.FfiHistoryWorkspaceQueryResultV1
 import uniffi.sona_uniffi_bind.FfiHistoryTrashItemsRequestV1
@@ -27,6 +30,8 @@ import uniffi.sona_uniffi_bind.FfiTranscriptSegment
 import uniffi.sona_uniffi_bind.completeHistoryLiveDraftV1
 import uniffi.sona_uniffi_bind.createAsrStreamingSession
 import uniffi.sona_uniffi_bind.createHistoryLiveDraftV1
+import uniffi.sona_uniffi_bind.createHistoryTranscriptSnapshotV1
+import uniffi.sona_uniffi_bind.deleteHistoryTranscriptSnapshotV1
 import uniffi.sona_uniffi_bind.findOnlineAsrProvider
 import uniffi.sona_uniffi_bind.getHistoryItemV1
 import uniffi.sona_uniffi_bind.loadHistoryTranscriptV1
@@ -44,6 +49,7 @@ import uniffi.sona_uniffi_bind.restoreHistoryItemsV1
 import uniffi.sona_uniffi_bind.trashHistoryItemsV1
 import uniffi.sona_uniffi_bind.updateHistoryItemMetaV1
 import uniffi.sona_uniffi_bind.updateHistoryProjectAssignmentsV1
+import uniffi.sona_uniffi_bind.updateHistoryTranscriptSnapshotMetaV1
 import uniffi.sona_uniffi_bind.updateHistoryTranscriptV1
 import uniffi.sona_uniffi_bind.volcengineDoubaoAsrConfigFromJson
 import uniffi.sona_uniffi_bind.saveMissingHistorySummaryV1
@@ -192,12 +198,27 @@ internal interface UniffiHistoryBindings {
     suspend fun restoreItems(appDataDir: String, request: FfiHistoryDeleteItemsRequestV1) {}
     suspend fun listSnapshots(appDataDir: String, historyId: String): List<FfiTranscriptSnapshotMetadataV1> = emptyList()
     suspend fun loadSnapshot(appDataDir: String, historyId: String, snapshotId: String): FfiTranscriptSnapshotRecordV1? = null
+    suspend fun createSnapshot(
+        appDataDir: String,
+        request: FfiHistoryCreateTranscriptSnapshotRequestV1,
+    ): FfiTranscriptSnapshotMetadataV1 = error("Snapshot creation not available")
+    suspend fun updateSnapshotMeta(
+        appDataDir: String,
+        request: FfiHistoryUpdateTranscriptSnapshotMetaRequestV1,
+    ): FfiTranscriptSnapshotMetadataV1 = error("Snapshot metadata update not available")
+    suspend fun deleteSnapshot(
+        appDataDir: String,
+        request: FfiHistoryDeleteTranscriptSnapshotRequestV1,
+    ) {
+        error("Snapshot deletion not available")
+    }
     suspend fun commitTranscriptChange(
         appDataDir: String,
         historyId: String,
         reason: FfiTranscriptSnapshotReasonV1,
         baseSegments: List<FfiTranscriptSegment>,
         segments: List<FfiTranscriptSegment>,
+        snapshotLabel: String? = null,
     ): FfiHistoryCommitTranscriptEditResultV1
     suspend fun loadSummary(appDataDir: String, historyId: String): FfiHistorySummaryPayloadV1? = null
     suspend fun saveSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) {}
@@ -294,14 +315,30 @@ internal object GeneratedUniffiHistoryBindings : UniffiHistoryBindings {
         snapshotId: String,
     ): FfiTranscriptSnapshotRecordV1? = loadHistoryTranscriptSnapshotV1(appDataDir, historyId, snapshotId)
 
+    override suspend fun createSnapshot(
+        appDataDir: String,
+        request: FfiHistoryCreateTranscriptSnapshotRequestV1,
+    ): FfiTranscriptSnapshotMetadataV1 = createHistoryTranscriptSnapshotV1(appDataDir, request)
+
+    override suspend fun updateSnapshotMeta(
+        appDataDir: String,
+        request: FfiHistoryUpdateTranscriptSnapshotMetaRequestV1,
+    ): FfiTranscriptSnapshotMetadataV1 = updateHistoryTranscriptSnapshotMetaV1(appDataDir, request)
+
+    override suspend fun deleteSnapshot(
+        appDataDir: String,
+        request: FfiHistoryDeleteTranscriptSnapshotRequestV1,
+    ) = deleteHistoryTranscriptSnapshotV1(appDataDir, request)
+
     override suspend fun commitTranscriptChange(
         appDataDir: String,
         historyId: String,
         reason: FfiTranscriptSnapshotReasonV1,
         baseSegments: List<FfiTranscriptSegment>,
         segments: List<FfiTranscriptSegment>,
+        snapshotLabel: String?,
     ): FfiHistoryCommitTranscriptEditResultV1 =
-        commitHistoryTranscriptChangeV1(appDataDir, historyId, reason, baseSegments, segments)
+        commitHistoryTranscriptChangeV1(appDataDir, historyId, reason, baseSegments, segments, snapshotLabel)
 
     override suspend fun loadSummary(appDataDir: String, historyId: String) = loadHistorySummaryV1(appDataDir, historyId)
     override suspend fun saveSummary(appDataDir: String, historyId: String, payload: FfiHistorySummaryPayloadV1) =

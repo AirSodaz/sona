@@ -117,7 +117,7 @@ internal fun TranscriptEditOperation.toFfi(): FfiTranscriptEditOperationV1 = whe
 
 internal fun FfiHistoryCommitTranscriptEditResultV1.toApplication(): CommitTranscriptEditResult = when (this) {
     FfiHistoryCommitTranscriptEditResultV1.Unchanged -> CommitTranscriptEditResult.Unchanged
-    is FfiHistoryCommitTranscriptEditResultV1.Committed -> CommitTranscriptEditResult.Committed(snapshot.toApplication())
+    is FfiHistoryCommitTranscriptEditResultV1.Committed -> CommitTranscriptEditResult.Committed(snapshot?.toApplication())
     is FfiHistoryCommitTranscriptEditResultV1.Conflict -> CommitTranscriptEditResult.Conflict(
         currentSegments.map { it.toApplication() },
     )
@@ -127,14 +127,20 @@ internal fun FfiTranscriptSnapshotMetadataV1.toApplication() = TranscriptSnapsho
     id = id,
     historyId = historyId,
     reason = when (reason) {
+        uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.INITIAL -> TranscriptSnapshotReason.INITIAL
         uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.POLISH -> TranscriptSnapshotReason.POLISH
         uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.TRANSLATE -> TranscriptSnapshotReason.TRANSLATE
         uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.RETRANSCRIBE -> TranscriptSnapshotReason.RETRANSCRIBE
         uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.RESTORE -> TranscriptSnapshotReason.RESTORE
         uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.MANUAL_EDIT -> TranscriptSnapshotReason.MANUAL_EDIT
+        uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.SPEAKER_EDIT -> TranscriptSnapshotReason.SPEAKER_EDIT
+        uniffi.sona_uniffi_bind.FfiTranscriptSnapshotReasonV1.MANUAL_CHECKPOINT -> TranscriptSnapshotReason.MANUAL_CHECKPOINT
     },
     createdAtEpochMillis = createdAt.toLong().also { require(it >= 0) },
     segmentCount = segmentCount.toLong().also { require(it >= 0) },
+    label = label,
+    pinned = pinned,
+    matchesCurrent = matchesCurrent,
 )
 
 private suspend inline fun <T> mapFailure(

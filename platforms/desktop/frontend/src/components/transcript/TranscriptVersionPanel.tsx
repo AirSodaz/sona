@@ -154,7 +154,9 @@ export function TranscriptVersionPanel({
             size="md"
             leftIcon={<RotateCcw size={16} />}
             onClick={() => void handleRestoreAll().then((success) => success && onClose())}
-            disabled={isBusy || isDocumentLocked || !selectedRecord}
+            disabled={
+              isBusy || isDocumentLocked || isDiffLoading || !selectedRecord || changedCount === 0
+            }
           >
             {t('versions.restore_all')}
           </Button>
@@ -262,12 +264,13 @@ export function TranscriptVersionPanel({
             snapshots.map((snapshot) => {
               const isActive = snapshot.id === selectedSnapshotId;
               const isEditingLabel = editingLabelId === snapshot.id;
+              const isInitial = snapshot.reason === 'initial';
               const reasonText = getReasonLabel(snapshot.reason, t);
 
               return (
                 <div
                   key={snapshot.id}
-                  className={`transcript-version-item ${isActive ? 'active' : ''} ${snapshot.pinned ? 'is-pinned' : ''}`}
+                  className={`transcript-version-item ${isActive ? 'active' : ''} ${snapshot.pinned ? 'is-pinned' : ''} ${snapshot.matchesCurrent ? 'is-current' : ''}`}
                 >
                   <button
                     type="button"
@@ -282,6 +285,11 @@ export function TranscriptVersionPanel({
                       <span className="transcript-version-item-title">
                         {snapshot.label?.trim() || reasonText}
                       </span>
+                      {snapshot.matchesCurrent ? (
+                        <span className="transcript-version-badge-pill is-current">
+                          {t('versions.current_badge')}
+                        </span>
+                      ) : null}
                       {snapshot.pinned ? (
                         <Tooltip content={t('versions.pinned_hint')} placement="top">
                           <span
@@ -355,23 +363,25 @@ export function TranscriptVersionPanel({
                     </form>
                   ) : (
                     <div className="transcript-version-item-actions">
-                      <IconButton
-                        tier="ghost"
-                        size="sm"
-                        icon={snapshot.pinned ? <PinOff size={13} /> : <Pin size={13} />}
-                        onClick={() => void handleTogglePin(snapshot)}
-                        disabled={isBusy}
-                        aria-label={
-                          snapshot.pinned
-                            ? t('versions.unpin_snapshot')
-                            : t('versions.pin_snapshot')
-                        }
-                        tooltip={
-                          snapshot.pinned
-                            ? t('versions.unpin_snapshot')
-                            : t('versions.pin_snapshot')
-                        }
-                      />
+                      {!isInitial ? (
+                        <IconButton
+                          tier="ghost"
+                          size="sm"
+                          icon={snapshot.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                          onClick={() => void handleTogglePin(snapshot)}
+                          disabled={isBusy}
+                          aria-label={
+                            snapshot.pinned
+                              ? t('versions.unpin_snapshot')
+                              : t('versions.pin_snapshot')
+                          }
+                          tooltip={
+                            snapshot.pinned
+                              ? t('versions.unpin_snapshot')
+                              : t('versions.pin_snapshot')
+                          }
+                        />
+                      ) : null}
                       <IconButton
                         tier="ghost"
                         size="sm"
@@ -384,16 +394,18 @@ export function TranscriptVersionPanel({
                         aria-label={t('versions.edit_label')}
                         tooltip={t('versions.edit_label')}
                       />
-                      <IconButton
-                        tier="ghost"
-                        tone="danger"
-                        size="sm"
-                        icon={<Trash2 size={13} />}
-                        onClick={() => void handleDeleteSnapshot(snapshot)}
-                        disabled={isBusy}
-                        aria-label={t('versions.delete_snapshot')}
-                        tooltip={t('versions.delete_snapshot')}
-                      />
+                      {!isInitial ? (
+                        <IconButton
+                          tier="ghost"
+                          tone="danger"
+                          size="sm"
+                          icon={<Trash2 size={13} />}
+                          onClick={() => void handleDeleteSnapshot(snapshot)}
+                          disabled={isBusy}
+                          aria-label={t('versions.delete_snapshot')}
+                          tooltip={t('versions.delete_snapshot')}
+                        />
+                      ) : null}
                     </div>
                   )}
                 </div>

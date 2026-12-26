@@ -134,14 +134,50 @@ class SonaMarkdownParserTest {
     }
 
     @Test
-    fun `parseInlineMarkdown ignores unsafe link schemes`() {
+    fun `parseInlineMarkdown ignores unsafe or bare link schemes and caps recursion depth`() {
         val unsafe = parseInlineMarkdown(
-            text = "[click](javascript:alert(1))",
+            text = "[click](javascript:alert(1)) [bare](https://) [empty](mailto:)",
             codeBg = Color.LightGray,
             linkColor = Color.Blue,
         )
 
-        assertEquals("[click](javascript:alert(1))", unsafe.text)
+        assertEquals("[click](javascript:alert(1)) [bare](https://) [empty](mailto:)", unsafe.text)
         assertTrue(unsafe.getLinkAnnotations(0, unsafe.length).isEmpty())
+
+        val deeplyNested = "${"*".repeat(30)}deep${"*".repeat(30)}"
+        val parsedDeep = parseInlineMarkdown(
+            text = deeplyNested,
+            codeBg = Color.LightGray,
+            linkColor = Color.Blue,
+        )
+        assertTrue(parsedDeep.text.contains("deep"))
+    }
+
+    @Test
+    fun `parseMarkdownBlocks parses GFM tables with compact separators and stops at following blocks`() {
+        val md = """
+            | Owner | Task | Priority |
+            | -- | :-: | -: |
+            | Alice | Ship **v1** | High |
+            | Bob | a \| b | Low |
+            ## Next | Section
+        """.trimIndent()
+
+        val blocks = parseMarkdownBlocks(md)
+
+        assertEquals(
+            listOf(
+                MarkdownBlock.Table(
+                    headers = listOf("Owner", "Task", "Priority"),
+                    alignments = listOf(null, MarkdownTableAlign.CENTER, MarkdownTableAlign.RIGHT),
+                    rows = listOf(
+                        listOf("Alice", "Ship **v1**", "High"),
+                        listOf("Bob", "a | b", "Low"),
+                    ),
+                ),
+                MarkdownBlock.Heading(level = 2, text = "Next | Section"),
+            ),
+            blocks,
+        )
     }
 }

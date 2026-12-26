@@ -403,11 +403,27 @@
     <string name="action_search">검색</string>
     <string name="action_clear_search">검색 지우기</string>
     <string name="action_more_options">추가 옵션</string>
-    <string name="snapshot_reason_polish">AI 다듬기</string>
-    <string name="snapshot_reason_translate">AI 번역</string>
+    <string name="snapshot_reason_initial">원본 전사</string>
+    <string name="snapshot_reason_polish">다듬기</string>
+    <string name="snapshot_reason_translate">번역</string>
     <string name="snapshot_reason_retranscribe">다시 받아쓰기</string>
-    <string name="snapshot_reason_restore">버전 복구</string>
-    <string name="snapshot_reason_manual_edit">수동 편집</string>
+    <string name="snapshot_reason_restore">복구 전</string>
+    <string name="snapshot_reason_manual_edit">수동 편집 전</string>
+    <string name="snapshot_reason_speaker_edit">화자 수정 전</string>
+    <string name="snapshot_reason_manual_checkpoint">수동 스냅샷</string>
+    <string name="history_snapshot_current">현재</string>
+    <string name="history_snapshot_create">스냅샷 저장</string>
+    <string name="history_snapshot_save">저장</string>
+    <string name="history_snapshot_label_placeholder">선택 메모 또는 이름…</string>
+    <string name="history_snapshot_pin">스냅샷 고정</string>
+    <string name="history_snapshot_unpin">고정 해제</string>
+    <string name="history_snapshot_pinned">고정됨</string>
+    <string name="history_snapshot_rename">이름 변경</string>
+    <string name="history_snapshot_delete">스냅샷 삭제</string>
+    <string name="history_snapshot_delete_confirm">이 스냅샷을 영구적으로 삭제하시겠습니까?</string>
+    <plurals name="history_snapshot_segment_count">
+        <item quantity="other">%1$d개 세그먼트</item>
+    </plurals>
     <string name="audio_import_error_invalid_source">오디오 소스 파일을 찾거나 열 수 없습니다.</string>
     <string name="audio_import_error_unsupported_audio">지원되지 않는 오디오 형식입니다.</string>
     <string name="audio_import_error_duration_limit">오디오 재생 시간이 최대 지원 한도를 초과합니다.</string>
@@ -934,7 +950,8 @@
     <string name="history_snapshot_changes">변경 사항 (%1$d)</string>
     <string name="history_restore_rows">선택 항목 복원 (%1$d)</string>
     <string name="history_restore_all">전체 스냅샷 복원</string>
-    <string name="history_snapshot_confirm">복원하기 전에 현재 전사 내용을 스냅샷으로 저장합니다.</string>
+    <string name="history_snapshot_confirm">선택한 스냅샷 내용으로 현재 전사를 대체할까요?</string>
+    <string name="history_replace_confirm">선택한 사전 치환을 현재 전사에 적용할까요?</string>
     <string name="history_transcript_conflict">전사 내용이 변경되어 최신 버전을 덮어쓰지 않았습니다.</string>
     <string name="history_select_all">모두 선택</string>
     <string name="history_diff_current">현재</string>
@@ -945,7 +962,6 @@
     <string name="library_import_not_queued">대기열에 추가하지 못한 파일: %1$d개. %2$s</string>
     <string name="project_move_earlier">앞으로 이동</string>
     <string name="project_move_later">뒤로 이동</string>
-    <string name="llm_summary_stale">전사 내용이 변경되었습니다. 요약을 다시 생성해 업데이트하세요.</string>
     <string name="llm_summary_delete">요약 삭제</string>
     <string name="llm_summary_delete_hint">요약을 삭제할까요? 전사 내용과 오디오는 유지됩니다.</string>
     <string name="history_export_selected">전사 일괄 내보내기(ZIP)</string>
@@ -1016,7 +1032,7 @@
     <string name="retranscribe_advanced_options">고급 옵션</string>
     <string name="retranscribe_itn_label">역텍스트 정규화(ITN)</string>
     <string name="retranscribe_diarization_label">화자 분리</string>
-    <string name="retranscribe_scope_note">이번 실행에만 적용되며 전역 설정은 변경되지 않습니다. 기존 전사는 스냅샷으로 자동 저장되며 기존 AI 요약은 만료됨으로 표시됩니다.</string>
+    <string name="retranscribe_scope_note">이번 실행에만 적용되며 전역 설정은 변경되지 않습니다. 새 전사 결과는 버전 스냅샷으로 저장되며, 수동 편집 내용을 보관하려면 먼저 수동 스냅샷을 저장하세요.</string>
     <plurals name="retranscribe_target_summary">
         <item quantity="other">녹음 %1$d개를 대기열에 추가합니다(오디오 없음 또는 대상 외 %2$d개 건너뜀).</item>
     </plurals>

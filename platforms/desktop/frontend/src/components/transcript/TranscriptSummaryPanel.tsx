@@ -1,11 +1,12 @@
+import { Check, Pencil } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBoundSessionId } from '../../contexts/TranscriptSessionContext';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useModalBackdropOwner } from '../../hooks/useModalBackdropOwner';
 import { isSummaryLlmConfigComplete } from '../../services/llm/configUtils';
-import { isSummaryRecordStale, summaryService } from '../../services/summaryService';
+import { summaryService } from '../../services/summaryService';
 import { useConfigStore } from '../../stores/configStore';
 import { useDialogStore } from '../../stores/dialogStore';
 import { useEffectiveConfigStore } from '../../stores/effectiveConfigStore';
@@ -19,6 +20,7 @@ import { ProcessingIcon, SummaryIcon, XIcon } from '../Icons';
 import { ModalPortal } from '../ModalPortal';
 import { ModalDragStrip } from '../titlebar/ModalDragStrip';
 import { Button, IconButton } from '../ui/Button';
+import { SummaryMarkdownContent } from './SummaryMarkdownContent';
 
 interface TranscriptSummaryPanelProps {
   isOpen: boolean;
@@ -43,7 +45,6 @@ export function TranscriptSummaryPanel({
   useModalBackdropOwner(overlayRef, isOpen);
 
   const boundSessionId = useBoundSessionId();
-  const segments = useTranscriptSessionStore((state) => state.segments);
   const sourceHistoryId = useTranscriptSessionStore((state) => state.sourceHistoryId);
   const sidecarKey = resolveSidecarKey(boundSessionId, sourceHistoryId);
   const config = useEffectiveConfigStore((state) => state.config);
@@ -52,7 +53,7 @@ export function TranscriptSummaryPanel({
   const showError = useDialogStore((state) => state.showError);
 
   const [copied, setCopied] = useState(false);
-  const [editContent, setEditContent] = useState('');
+  const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isManualHintDismissed, setIsManualHintDismissed] = useState<boolean>(() => {
     try {
@@ -64,7 +65,8 @@ export function TranscriptSummaryPanel({
   const copyResetTimerRef = useRef<number | null>(null);
   const editContentRef = useRef('');
   const lastSavedContentRef = useRef('');
-  const saveInFlightRef = useRef<Promise<void> | null>(null);
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+  const wasEditingRef = useRef(false);
 
   const handleDismissManualHint = useCallback(() => {
     setIsManualHintDismissed(true);
@@ -95,9 +97,12 @@ export function TranscriptSummaryPanel({
   const isGenerating = summaryState?.isGenerating || false;
   const activeThought = isGenerating ? streamingThought : record?.thought || '';
   const generationProgress = summaryState?.generationProgress || 0;
-  const isStale = useMemo(() => isSummaryRecordStale(record, segments), [record, segments]);
   const displayContent = isGenerating ? streamingContent : record?.content || streamingContent;
-  const persistDraftIfNeeded = useCallback(async () => {
+  const [editContent, setEditContent] = useState(displayContent);
+  const deferredDisplayContent = useDeferredValue(displayContent);
+  const previewMarkdown = isGenerating ? deferredDisplayContent : displayContent;
+  const activeCopyContent = isEditing ? editContent : displayContent;
+  const persistDraftIfNeeded = useCallback(async (): Promise<boolean> => {
     if (saveInFlightRef.current) {
       return saveInFlightRef.current;
     }
@@ -106,7 +111,7 @@ export function TranscriptSummaryPanel({
     const hasStoredRecord = !!useTranscriptSidecarStore.getState().getSummaryState(sidecarKey)
       .record;
     if (nextContent === lastSavedContentRef.current || (!hasStoredRecord && !nextContent.trim())) {
-      return;
+      return true;
     }
 
     setIsSaving(true);
@@ -117,6 +122,15 @@ export function TranscriptSummaryPanel({
       })
       .then(() => {
         lastSavedContentRef.current = nextContent;
+        return true;
+      })
+      .catch(async (error) => {
+        await showError({
+          code: 'summary.save_failed',
+          messageKey: 'errors.summary.failed',
+          cause: error,
+        });
+        return false;
       })
       .finally(() => {
         setIsSaving(false);
@@ -125,18 +139,29 @@ export function TranscriptSummaryPanel({
 
     saveInFlightRef.current = savePromise;
     return savePromise;
-  }, [boundSessionId, sidecarKey, sourceHistoryId]);
+  }, [boundSessionId, showError, sidecarKey, sourceHistoryId]);
 
   const handleCloseRequest = useCallback(async () => {
     await persistDraftIfNeeded();
+    setIsEditing(false);
     onClose();
   }, [onClose, persistDraftIfNeeded]);
 
   useEffect(() => {
+    if (!isOpen) {
+      setIsEditing(false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isGenerating && isEditing) {
+      setIsEditing(false);
+    }
+  }, [isEditing, isGenerating]);
+
+  useEffect(() => {
     editContentRef.current = displayContent;
-    queueMicrotask(() => {
-      setEditContent(displayContent);
-    });
+    setEditContent(displayContent);
   }, [displayContent]);
 
   useEffect(() => {
@@ -154,12 +179,26 @@ export function TranscriptSummaryPanel({
   }, [isOpen, sourceHistoryId]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
+      wasEditingRef.current = false;
+      return;
+    }
+    if (isEditing) {
+      wasEditingRef.current = true;
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
       });
+    } else if (wasEditingRef.current) {
+      wasEditingRef.current = false;
+      requestAnimationFrame(() => {
+        closeButtonRef.current?.focus();
+      });
+    } else {
+      requestAnimationFrame(() => {
+        closeButtonRef.current?.focus();
+      });
     }
-  }, [isOpen]);
+  }, [isEditing, isOpen]);
 
   useEscapeKey(
     (e) => {
@@ -231,6 +270,7 @@ export function TranscriptSummaryPanel({
 
   const handleGenerate = async () => {
     await persistDraftIfNeeded();
+    setIsEditing(false);
     if (!summaryConfigComplete) {
       await showError({
         code: 'config.summary_model_missing',
@@ -255,11 +295,11 @@ export function TranscriptSummaryPanel({
   };
 
   const handleCopy = async () => {
-    if (!editContent.trim() || !navigator.clipboard?.writeText) {
+    if (!activeCopyContent.trim() || !navigator.clipboard?.writeText) {
       return;
     }
 
-    await navigator.clipboard.writeText(editContent);
+    await navigator.clipboard.writeText(activeCopyContent);
     setCopied(true);
 
     if (copyResetTimerRef.current !== null) {
@@ -270,6 +310,22 @@ export function TranscriptSummaryPanel({
       setCopied(false);
       copyResetTimerRef.current = null;
     }, 1600);
+  };
+
+  const handleToggleEditing = async () => {
+    if (isGenerating) {
+      return;
+    }
+    if (isEditing) {
+      const saved = await persistDraftIfNeeded();
+      if (saved) {
+        setIsEditing(false);
+      }
+    } else {
+      setEditContent(displayContent);
+      editContentRef.current = displayContent;
+      setIsEditing(true);
+    }
   };
 
   const handleContentChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -288,9 +344,7 @@ export function TranscriptSummaryPanel({
         : t('summary.generating_short')
     : isSaving
       ? t('summary.saving')
-      : record && isStale
-        ? t('summary.stale')
-        : null;
+      : null;
 
   return (
     <ModalPortal>
@@ -442,10 +496,26 @@ export function TranscriptSummaryPanel({
               <Button
                 tier="secondary"
                 size="sm"
+                className="transcript-summary-edit-button"
+                leftIcon={isEditing ? <Check size={14} /> : <Pencil size={14} />}
+                onClick={() => {
+                  void handleToggleEditing();
+                }}
+                disabled={isGenerating}
+                aria-pressed={isEditing}
+              >
+                {isEditing
+                  ? t('summary.done', { defaultValue: 'Done' })
+                  : t('summary.edit', { defaultValue: 'Edit' })}
+              </Button>
+
+              <Button
+                tier="secondary"
+                size="sm"
                 feedback={copied ? 'success' : 'idle'}
                 className="transcript-summary-copy-button"
                 onClick={handleCopy}
-                disabled={!editContent.trim()}
+                disabled={!activeCopyContent.trim()}
               >
                 {copied ? t('summary.copied') : t('summary.copy')}
               </Button>
@@ -553,28 +623,62 @@ export function TranscriptSummaryPanel({
                 </div>
               </details>
             )}
-            <textarea
-              ref={textareaRef}
-              className="transcript-summary-content-text"
-              value={editContent}
-              onChange={handleContentChange}
-              onBlur={() => {
-                void handleBlur();
-              }}
-              placeholder={t('summary.placeholder')}
-              style={{
-                flex: 1,
-                width: '100%',
-                border: 'none',
-                outline: 'none',
-                resize: 'none',
-                background: 'transparent',
-                padding: 0,
-                margin: 0,
-                display: 'block',
-                minHeight: '400px',
-              }}
-            />
+            {isEditing ? (
+              <textarea
+                ref={textareaRef}
+                className="transcript-summary-content-text"
+                aria-label={t('summary.title')}
+                value={editContent}
+                onChange={handleContentChange}
+                onBlur={() => {
+                  void handleBlur();
+                }}
+                placeholder={t('summary.placeholder')}
+                style={{
+                  flex: 1,
+                  width: '100%',
+                  border: 'none',
+                  outline: 'none',
+                  resize: 'none',
+                  background: 'transparent',
+                  padding: 0,
+                  margin: 0,
+                  display: 'block',
+                  minHeight: '400px',
+                }}
+              />
+            ) : displayContent.trim() ? (
+              <div
+                className="transcript-summary-markdown-view"
+                style={{ flex: 1, minHeight: '400px' }}
+              >
+                <SummaryMarkdownContent
+                  markdown={previewMarkdown}
+                  tableRegionLabel={t('summary.table_region', { defaultValue: 'Summary table' })}
+                />
+              </div>
+            ) : (
+              <div
+                className="transcript-summary-empty-state"
+                style={{ flex: 1, minHeight: '400px' }}
+              >
+                <p>
+                  {isGenerating
+                    ? t('summary.generating_short')
+                    : t('summary.empty_state', { template: activeTemplate.name })}
+                </p>
+                {!isGenerating && (
+                  <Button
+                    tier="secondary"
+                    size="sm"
+                    leftIcon={<Pencil size={14} />}
+                    onClick={() => setIsEditing(true)}
+                  >
+                    {t('summary.start_writing')}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

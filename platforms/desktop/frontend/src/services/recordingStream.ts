@@ -211,6 +211,27 @@ export class RecordingStream {
     });
   }
 
+  /** Returns the pure first-ASR baseline (dictionary-cleaned, without streaming polish/translation). */
+  buildInitialSegments(segments: TranscriptSegment[]): TranscriptSegment[] {
+    return segments.map((segment) => {
+      const source = this.sources.get(segment.id);
+      const base = source?.isFinal ? source : this.clean(segment);
+      if (
+        base.text === segment.text &&
+        segment.translation === undefined &&
+        segment.draftTranslation === undefined
+      ) {
+        return segment;
+      }
+      return {
+        ...segment,
+        text: base.text,
+        translation: undefined,
+        draftTranslation: undefined,
+      };
+    });
+  }
+
   cancel() {
     if (this.cancelled) return;
     this.cancelled = true;

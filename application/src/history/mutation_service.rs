@@ -46,6 +46,10 @@ impl HistoryMutationService {
         validate_history_id("history ID", &request.history_id)?;
         validate_duration(request.duration)?;
         request.segments = canonical_transcript(request.segments)?;
+        request.initial_segments = request
+            .initial_segments
+            .map(canonical_transcript)
+            .transpose()?;
         self.repository.complete_live_draft(request)
     }
 
@@ -106,6 +110,10 @@ impl HistoryMutationService {
         }
         validate_duration(request.duration)?;
         request.segments = canonical_transcript(request.segments)?;
+        request.initial_segments = request
+            .initial_segments
+            .map(canonical_transcript)
+            .transpose()?;
         self.repository.save_imported_file(request)
     }
 
@@ -205,6 +213,7 @@ impl HistoryMutationService {
         )?;
         request.base_segments = canonical_transcript(request.base_segments)?;
         request.edited_segments = canonical_transcript(request.edited_segments)?;
+        request.snapshot_label = normalize_snapshot_label(request.snapshot_label)?;
         self.repository.commit_transcript_edit(request)
     }
 

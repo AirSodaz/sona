@@ -4,11 +4,13 @@ use crate::{
     FfiHistoryCommitTranscriptEditRequestV1, FfiHistoryCommitTranscriptEditResultV1,
     FfiHistoryCompleteLiveDraftRequestV1, FfiHistoryCreateLiveDraftRequestV1,
     FfiHistoryCreateTranscriptSnapshotRequestV1, FfiHistoryDeleteItemsRequestV1,
-    FfiHistoryItemRecordV1, FfiHistorySaveImportedFileRequestV1, FfiHistorySaveRecordingRequestV1,
+    FfiHistoryDeleteTranscriptSnapshotRequestV1, FfiHistoryItemRecordV1,
+    FfiHistorySaveImportedFileRequestV1, FfiHistorySaveRecordingRequestV1,
     FfiHistorySummaryPayloadV1, FfiHistoryTrashItemsRequestV1, FfiHistoryUpdateItemMetaRequestV1,
     FfiHistoryUpdateProjectAssignmentsRequestV1, FfiHistoryUpdateTranscriptRequestV1,
-    FfiLiveRecordingDraftResultV1, FfiTranscriptEditOperationV1, FfiTranscriptSegment,
-    FfiTranscriptSnapshotMetadataV1, SonaCoreBindingError, SonaCoreBindingResult,
+    FfiHistoryUpdateTranscriptSnapshotMetaRequestV1, FfiLiveRecordingDraftResultV1,
+    FfiTranscriptEditOperationV1, FfiTranscriptSegment, FfiTranscriptSnapshotMetadataV1,
+    SonaCoreBindingError, SonaCoreBindingResult,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -115,6 +117,7 @@ pub(crate) async fn complete_history_live_draft_json(
         history_id: request.history_id,
         segments: parse_legacy_segments(request.segments)?,
         duration: request.duration,
+        initial_segments: None,
     };
     run_mutation(context, move |service| service.complete_live_draft(request)).await
 }
@@ -171,6 +174,7 @@ pub(crate) async fn save_history_imported_file_json(
         duration: request.duration,
         project_id: request.project_id,
         converted_source_path: request.converted_source_path,
+        initial_segments: None,
     };
     run_mutation(context, move |service| service.save_imported_file(request)).await
 }
@@ -406,6 +410,27 @@ pub(crate) async fn create_history_transcript_snapshot_v1(
     .map(Into::into)
 }
 
+pub(crate) async fn update_history_transcript_snapshot_meta_v1(
+    context: impl Into<ContextSource>,
+    request: FfiHistoryUpdateTranscriptSnapshotMetaRequestV1,
+) -> SonaCoreBindingResult<FfiTranscriptSnapshotMetadataV1> {
+    run_typed_mutation(context, move |service| {
+        service.update_transcript_snapshot_meta(request.into())
+    })
+    .await
+    .map(Into::into)
+}
+
+pub(crate) async fn delete_history_transcript_snapshot_v1(
+    context: impl Into<ContextSource>,
+    request: FfiHistoryDeleteTranscriptSnapshotRequestV1,
+) -> SonaCoreBindingResult<()> {
+    run_typed_mutation(context, move |service| {
+        service.delete_transcript_snapshot(request.into())
+    })
+    .await
+}
+
 fn transcript_diff(
     snapshot: Vec<FfiTranscriptSegment>,
     current: Vec<FfiTranscriptSegment>,
@@ -448,6 +473,7 @@ pub(crate) async fn commit_history_transcript_change_v1(
     reason: crate::FfiTranscriptSnapshotReasonV1,
     base_segments: Vec<FfiTranscriptSegment>,
     edited_segments: Vec<FfiTranscriptSegment>,
+    snapshot_label: Option<String>,
 ) -> SonaCoreBindingResult<FfiHistoryCommitTranscriptEditResultV1> {
     use sona_core::history::HistoryIdGenerator;
     let request = HistoryCommitTranscriptEditRequest {
@@ -458,6 +484,7 @@ pub(crate) async fn commit_history_transcript_change_v1(
             .map_err(history_input_error)?,
         edited_segments: history_transcript_segments_from_ffi(edited_segments)
             .map_err(history_input_error)?,
+        snapshot_label,
     };
     run_typed_mutation(context, move |service| {
         service.commit_transcript_edit(request)
@@ -877,15 +904,40 @@ mod tests {
         let mut translated = original.clone();
         translated[0].translation = Some("一".into());
         translated[1].translation = Some("二".into());
-        let commit = |reason, base, next| {
-            super::commit_history_transcript_change_v1(app.clone(), id.clone(), reason, base, next)
+        let commit = |reason, base, next, label| {
+            super::commit_history_transcript_change_v1(
+                app.clone(),
+                id.clone(),
+                reason,
+                base,
+                next,
+                label,
+            )
         };
-        assert!(matches!(
-            commit(Reason::Translate, original.clone(), translated.clone())
+        let Commit::Committed {
+            snapshot: Some(translate_snapshot),
+            ..
+        } = commit(
+            Reason::Translate,
+            original.clone(),
+            translated.clone(),
+            Some("Chinese".to_string()),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("translate commit failed")
+        };
+        assert_eq!(translate_snapshot.reason, Reason::Translate);
+        assert_eq!(translate_snapshot.label.as_deref(), Some("Chinese"));
+        assert!(translate_snapshot.matches_current);
+        let saved_translation =
+            load_history_transcript_snapshot_v1(app.clone(), id.clone(), translate_snapshot.id)
                 .await
-                .unwrap(),
-            Commit::Committed { .. }
-        ));
+                .unwrap()
+                .unwrap();
+        assert_eq!(saved_translation.segments, translated);
+
         let rows = super::build_transcript_diff_v1(original.clone(), translated.clone()).unwrap();
         assert_eq!(rows[0].status, Status::Modified);
         assert_eq!(
@@ -899,25 +951,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(restored, vec![original[0].clone(), translated[1].clone()]);
-        let Commit::Committed { snapshot, .. } =
-            commit(Reason::Restore, translated.clone(), restored.clone())
-                .await
-                .unwrap()
-        else {
-            panic!("restore failed")
-        };
-        assert_eq!(snapshot.reason, Reason::Restore);
-        let undo = load_history_transcript_snapshot_v1(app.clone(), id.clone(), snapshot.id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(undo.segments, translated);
         assert!(matches!(
-            commit(Reason::Restore, translated, original).await.unwrap(),
+            commit(Reason::Restore, translated.clone(), restored.clone(), None)
+                .await
+                .unwrap(),
+            Commit::Committed { snapshot: None, .. }
+        ));
+        assert!(matches!(
+            commit(Reason::Restore, translated, original, None)
+                .await
+                .unwrap(),
             Commit::Conflict { .. }
         ));
         assert!(matches!(
-            commit(Reason::Restore, restored.clone(), restored.clone())
+            commit(Reason::Restore, restored.clone(), restored.clone(), None)
                 .await
                 .unwrap(),
             Commit::Unchanged

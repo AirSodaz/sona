@@ -25,8 +25,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,6 +44,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.labelRes
@@ -64,11 +67,13 @@ import com.sona.android.application.library.HistoryItemStatus
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.library.TranscriptDiffStatus
 import com.sona.android.application.library.TranscriptSnapshot
+import com.sona.android.application.library.TranscriptSnapshotReason
 import com.sona.android.application.recording.TranscriptSegment
 import com.sona.android.application.settings.ReadingLineSpacing
 import com.sona.android.application.settings.ReadingPreferences
 import com.sona.android.application.settings.ReadingTextSize
 import com.sona.android.application.settings.TranscriptDisplayMode
+import com.composables.icons.lucide.BookmarkPlus
 import com.composables.icons.lucide.Clock
 import com.composables.icons.lucide.Copy
 import com.composables.icons.lucide.Download
@@ -76,8 +81,11 @@ import com.composables.icons.lucide.FolderOpen
 import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pencil
+import com.composables.icons.lucide.Pin
+import com.composables.icons.lucide.PinOff
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Replace
+import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.RotateCcw
 import com.composables.icons.lucide.Share2
 import com.composables.icons.lucide.Users
@@ -319,55 +327,291 @@ internal fun DetailProjectPickerSheet(
 @Composable
 internal fun DetailSnapshotsSheet(
     snapshots: List<TranscriptSnapshot>,
+    canCreateSnapshot: Boolean = false,
+    canManageSnapshots: Boolean = true,
+    busy: Boolean = false,
+    failed: Boolean = false,
     onSelectSnapshot: (String) -> Unit,
+    onCreateSnapshot: (String?) -> Unit = {},
+    onTogglePin: (TranscriptSnapshot) -> Unit = {},
+    onUpdateLabel: (String, String?) -> Unit = { _, _ -> },
+    onDeleteSnapshot: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
+    var createDialogOpen by remember { mutableStateOf(false) }
+    var createLabelInput by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<TranscriptSnapshot?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<TranscriptSnapshot?>(null) }
+
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.history_snapshots),
         bodyHorizontalPadding = 0.dp,
     ) { dismissWithAnimation ->
-        if (snapshots.isEmpty()) {
-            Text(
-                text = stringResource(R.string.history_snapshot_empty),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(
                     horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
-                    vertical = 8.dp,
+                    vertical = 4.dp,
                 ),
-            )
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(
-                        horizontal = SonaLiquidSheetDefaults.ContentHorizontalPadding,
-                        vertical = 4.dp,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
-            ) {
+            verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
+        ) {
+            if (failed) {
+                Text(
+                    text = stringResource(R.string.history_operation_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            if (canCreateSnapshot) {
+                FilledTonalButton(
+                    onClick = {
+                        createLabelInput = ""
+                        createDialogOpen = true
+                    },
+                    enabled = !busy,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Lucide.BookmarkPlus,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.history_snapshot_create))
+                }
+            }
+
+            if (snapshots.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.history_snapshot_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
                 snapshots.forEach { snapshot ->
-                    SonaSheetOptionCard(
-                        title = stringResource(snapshot.reason.labelRes()),
-                        selected = false,
-                        selectableRole = false,
-                        trailingContent = {
-                            Text(
-                                text = formatLibraryTimestamp(snapshot.createdAtEpochMillis),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
+                    val isInitial = snapshot.reason == TranscriptSnapshotReason.INITIAL
+                    val reasonText = stringResource(snapshot.reason.labelRes())
+                    val customLabel = snapshot.label?.trim()?.takeIf(String::isNotEmpty)
+                    val title = customLabel ?: reasonText
+                    val subtitleParts = buildList {
+                        if (customLabel != null) add(reasonText)
+                        add(formatLibraryTimestamp(snapshot.createdAtEpochMillis))
+                        add(
+                            pluralStringResource(
+                                R.plurals.history_snapshot_segment_count,
+                                snapshot.segmentCount.toInt(),
+                                snapshot.segmentCount.toInt(),
+                            ),
+                        )
+                    }
+                    Surface(
                         onClick = {
                             dismissWithAnimation()
                             onSelectSnapshot(snapshot.id)
                         },
-                    )
+                        enabled = !busy,
+                        shape = RoundedCornerShape(18.dp),
+                        color = raisedSonaSurfaceColor(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (snapshot.matchesCurrent) {
+                                        SonaTonalTag(
+                                            text = stringResource(R.string.history_snapshot_current),
+                                            tone = SonaTagTone.Primary,
+                                        )
+                                    }
+                                    if (snapshot.pinned) {
+                                        Icon(
+                                            imageVector = Lucide.Pin,
+                                            contentDescription = stringResource(R.string.history_snapshot_pinned),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = subtitleParts.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (canManageSnapshots) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!isInitial) {
+                                        IconButton(
+                                            onClick = { onTogglePin(snapshot) },
+                                            enabled = !busy,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (snapshot.pinned) Lucide.PinOff else Lucide.Pin,
+                                                contentDescription = stringResource(
+                                                    if (snapshot.pinned) R.string.history_snapshot_unpin
+                                                    else R.string.history_snapshot_pin,
+                                                ),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            renameInput = snapshot.label.orEmpty()
+                                            renameTarget = snapshot
+                                        },
+                                        enabled = !busy,
+                                    ) {
+                                        Icon(
+                                            imageVector = Lucide.Pencil,
+                                            contentDescription = stringResource(R.string.history_snapshot_rename),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    if (!isInitial) {
+                                        IconButton(
+                                            onClick = { deleteTarget = snapshot },
+                                            enabled = !busy,
+                                        ) {
+                                            Icon(
+                                                imageVector = Lucide.Trash2,
+                                                contentDescription = stringResource(R.string.history_snapshot_delete),
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (createDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { createDialogOpen = false },
+            title = { Text(stringResource(R.string.history_snapshot_create)) },
+            text = {
+                OutlinedTextField(
+                    value = createLabelInput,
+                    onValueChange = { if (it.length <= 120) createLabelInput = it },
+                    placeholder = { Text(stringResource(R.string.history_snapshot_label_placeholder)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        createDialogOpen = false
+                        onCreateSnapshot(createLabelInput.trim().takeIf(String::isNotEmpty))
+                    },
+                ) {
+                    Text(stringResource(R.string.history_snapshot_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { createDialogOpen = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text(stringResource(R.string.history_snapshot_rename)) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { if (it.length <= 120) renameInput = it },
+                    placeholder = { Text(stringResource(R.string.history_snapshot_label_placeholder)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        val id = target.id
+                        val nextLabel = renameInput.trim().takeIf(String::isNotEmpty)
+                        renameTarget = null
+                        onUpdateLabel(id, nextLabel)
+                    },
+                ) {
+                    Text(stringResource(R.string.history_snapshot_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text(stringResource(R.string.history_snapshot_delete)) },
+            text = { Text(stringResource(R.string.history_snapshot_delete_confirm)) },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        val id = target.id
+                        deleteTarget = null
+                        onDeleteSnapshot(id)
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
     }
 }
 
@@ -392,12 +636,14 @@ internal fun DetailSnapshotPreviewSheet(
         compare -> stringResource(R.string.history_restore_rows, selected.size)
         else -> stringResource(R.string.history_restore_all)
     }
-    val canSubmit = canRestore && !busy && (!compare || selected.isNotEmpty()) && (!replacing || preview.changes.isNotEmpty())
+    val canSubmit = canRestore && !busy && (!compare || selected.isNotEmpty()) && preview.changes.isNotEmpty()
+    val snapshotDisplayName = snapshot?.label?.trim()?.takeIf(String::isNotEmpty)
+        ?: snapshot?.reason?.let { stringResource(it.labelRes()) }
     SonaSnapSheet(
         onDismissRequest = onDismiss,
         dismissible = !busy,
-        title = if (snapshot == null) stringResource(R.string.history_apply_dictionary)
-            else stringResource(R.string.history_snapshot_title, stringResource(snapshot.reason.labelRes())),
+        title = if (snapshotDisplayName == null) stringResource(R.string.history_apply_dictionary)
+            else stringResource(R.string.history_snapshot_title, snapshotDisplayName),
         footer = {
             if (failed) Text(stringResource(R.string.history_operation_failed), color = MaterialTheme.colorScheme.error)
             Button(
@@ -463,7 +709,14 @@ internal fun DetailSnapshotPreviewSheet(
         AlertDialog(
             onDismissRequest = { confirming = false },
             title = { Text(restoreLabel) },
-            text = { Text(stringResource(R.string.history_snapshot_confirm)) },
+            text = {
+                Text(
+                    stringResource(
+                        if (replacing) R.string.history_replace_confirm
+                        else R.string.history_snapshot_confirm,
+                    ),
+                )
+            },
             confirmButton = {
                 TextButton(enabled = canSubmit, onClick = {
                     confirming = false

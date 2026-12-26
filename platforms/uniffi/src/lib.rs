@@ -62,12 +62,13 @@ pub use mapper::{
     FfiHistoryCommitTranscriptEditRequestV1, FfiHistoryCommitTranscriptEditResultV1,
     FfiHistoryCompleteLiveDraftRequestV1, FfiHistoryCreateLiveDraftRequestV1,
     FfiHistoryCreateTranscriptSnapshotRequestV1, FfiHistoryDeleteItemsRequestV1,
-    FfiHistoryDraftSourcePatchV1, FfiHistoryDraftSourceV1, FfiHistoryItemKindV1,
-    FfiHistoryItemMetaPatchV1, FfiHistoryItemRecordV1, FfiHistoryItemStatusV1,
-    FfiHistoryProjectCountEntryV1, FfiHistorySaveImportedFileRequestV1,
-    FfiHistorySaveRecordingRequestV1, FfiHistorySearchMatchEntryV1, FfiHistorySummaryPayloadV1,
-    FfiHistoryTrashItemsRequestV1, FfiHistoryUpdateItemMetaRequestV1,
-    FfiHistoryUpdateProjectAssignmentsRequestV1, FfiHistoryUpdateTranscriptRequestV1,
+    FfiHistoryDeleteTranscriptSnapshotRequestV1, FfiHistoryDraftSourcePatchV1,
+    FfiHistoryDraftSourceV1, FfiHistoryItemKindV1, FfiHistoryItemMetaPatchV1,
+    FfiHistoryItemRecordV1, FfiHistoryItemStatusV1, FfiHistoryProjectCountEntryV1,
+    FfiHistorySaveImportedFileRequestV1, FfiHistorySaveRecordingRequestV1,
+    FfiHistorySearchMatchEntryV1, FfiHistorySummaryPayloadV1, FfiHistoryTrashItemsRequestV1,
+    FfiHistoryUpdateItemMetaRequestV1, FfiHistoryUpdateProjectAssignmentsRequestV1,
+    FfiHistoryUpdateTranscriptRequestV1, FfiHistoryUpdateTranscriptSnapshotMetaRequestV1,
     FfiHistoryWorkspaceDateFilterV1, FfiHistoryWorkspaceFilterTypeV1,
     FfiHistoryWorkspaceItemCountsV1, FfiHistoryWorkspaceItemSearchMatchV1,
     FfiHistoryWorkspaceQueryRequestV1, FfiHistoryWorkspaceQueryResultV1,
@@ -1348,6 +1349,22 @@ pub async fn create_history_transcript_snapshot_v1(
     history_mutation_bridge::create_history_transcript_snapshot_v1(app_data_dir, request).await
 }
 
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn update_history_transcript_snapshot_meta_v1(
+    app_data_dir: String,
+    request: FfiHistoryUpdateTranscriptSnapshotMetaRequestV1,
+) -> SonaCoreBindingResult<FfiTranscriptSnapshotMetadataV1> {
+    history_mutation_bridge::update_history_transcript_snapshot_meta_v1(app_data_dir, request).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn delete_history_transcript_snapshot_v1(
+    app_data_dir: String,
+    request: FfiHistoryDeleteTranscriptSnapshotRequestV1,
+) -> SonaCoreBindingResult<()> {
+    history_mutation_bridge::delete_history_transcript_snapshot_v1(app_data_dir, request).await
+}
+
 #[uniffi::export]
 pub fn build_transcript_diff_v1(
     snapshot_segments: Vec<FfiTranscriptSegment>,
@@ -1376,6 +1393,7 @@ pub async fn commit_history_transcript_change_v1(
     reason: FfiTranscriptSnapshotReasonV1,
     base_segments: Vec<FfiTranscriptSegment>,
     edited_segments: Vec<FfiTranscriptSegment>,
+    snapshot_label: Option<String>,
 ) -> SonaCoreBindingResult<FfiHistoryCommitTranscriptEditResultV1> {
     history_mutation_bridge::commit_history_transcript_change_v1(
         app_data_dir,
@@ -1383,6 +1401,7 @@ pub async fn commit_history_transcript_change_v1(
         reason,
         base_segments,
         edited_segments,
+        snapshot_label,
     )
     .await
 }
@@ -2336,14 +2355,6 @@ pub fn merge_polished_items_into_transcript_v1(
     items: Vec<FfiPolishedSegment>,
 ) -> SonaCoreBindingResult<Vec<FfiTranscriptSegment>> {
     llm_bridge::merge_polished_items_into_transcript_v1(segments, items)
-}
-
-#[uniffi::export]
-pub fn is_summary_stale_v1(
-    source_fingerprint: String,
-    segments: Vec<FfiTranscriptSegment>,
-) -> SonaCoreBindingResult<bool> {
-    llm_bridge::is_summary_stale_v1(source_fingerprint, segments)
 }
 
 #[uniffi::export]

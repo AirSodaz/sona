@@ -167,8 +167,23 @@ class TranscribeRecordingWithCloud(
                     ),
                 )
             } else {
+                val rawLabel = listOfNotNull(
+                    active.providerId.takeIf(String::isNotBlank),
+                    batchSelection?.modelId?.takeIf(String::isNotBlank),
+                ).joinToString(" · ").takeIf(String::isNotBlank)
+                val snapshotLabel = rawLabel?.trim()?.let { trimmed ->
+                    if (trimmed.length <= 120) trimmed
+                    else {
+                        val end = if (trimmed[119].isHighSurrogate()) 119 else 120
+                        trimmed.substring(0, end).trimEnd().takeIf(String::isNotEmpty)
+                    }
+                }
                 val commit = history.commitTranscriptChange(
-                    request.historyId, TranscriptSnapshotReason.RETRANSCRIBE, checkNotNull(baseline), processedSegments,
+                    request.historyId,
+                    TranscriptSnapshotReason.RETRANSCRIBE,
+                    checkNotNull(baseline),
+                    processedSegments,
+                    snapshotLabel = snapshotLabel,
                 )
                 if (commit is CommitTranscriptEditResult.Conflict) {
                     return request.failed(CloudTranscriptionFailure.TRANSCRIPT_CONFLICT)

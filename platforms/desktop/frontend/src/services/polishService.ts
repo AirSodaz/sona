@@ -20,6 +20,7 @@ import type {
   TranscriptLlmJobResult,
 } from './llmTaskTypes';
 import { resolveItemPipeline } from './projectPipeline';
+import { formatPolishSnapshotLabel } from './snapshotMilestoneHelper';
 import { resolveTaskProjectContext } from './task/taskProjectContext';
 import {
   createTaskTarget,
@@ -31,6 +32,7 @@ import {
   type TaskTarget,
 } from './task/taskTarget';
 import { transcriptAutoSaveRuntime } from './transcriptAutoSaveRuntime';
+import { transcriptSnapshotService } from './transcriptSnapshotService';
 
 interface RetryPolishTranscriptJobOptions {
   segments: TranscriptSegment[];
@@ -76,6 +78,7 @@ export interface PolishServicePorts {
   setSegmentsForSession?: typeof setSegmentsForSession;
   setSegmentsForHistory: typeof setSegmentsForHistory;
   commitSystemTranscriptUpdate?: (id: string, segments: TranscriptSegment[]) => Promise<unknown>;
+  createTranscriptSnapshot?: typeof transcriptSnapshotService.createSnapshot;
   rekeySessionSidecar?: (sessionId: string, nextHistoryId: string) => void;
   runConfiguredSegmentTask: typeof runConfiguredSegmentTask;
   runTranscriptSegmentTaskJob: typeof runTranscriptSegmentTaskJob;
@@ -185,6 +188,10 @@ export class PolishService {
           const resolvedPresetId =
             polishPresetId || pipeline.polishPresetId || config.polishPresetId;
           const preset = resolvePolishPreset(resolvedPresetId, config.polishCustomPresets);
+          const snapshotLabel = formatPolishSnapshotLabel(
+            resolvedPresetId,
+            config.polishCustomPresets
+          );
           const unlistenJobUpdates = await this.ports.listenToTranscriptLlmJobUpdates(
             taskId,
             'polish',
@@ -207,6 +214,7 @@ export class PolishService {
                 segments: latestSegments,
                 context: preset.context || undefined,
                 mode,
+                ...(snapshotLabel ? { snapshotLabel } : {}),
               },
               {
                 priority: priority ?? 'normal',
@@ -233,6 +241,21 @@ export class PolishService {
                 this.ports.commitSystemTranscriptUpdate ??
                 useHistoryStore.getState().commitSystemTranscriptUpdate;
               await commitUpdate(completedHistoryId, merged);
+              const didChange = merged.some((seg, index) => seg.text !== latestBase[index]?.text);
+              if (didChange) {
+                const createSnapshot =
+                  this.ports.createTranscriptSnapshot ?? transcriptSnapshotService.createSnapshot;
+                try {
+                  await createSnapshot(
+                    completedHistoryId,
+                    'polish',
+                    merged,
+                    snapshotLabel ? { label: snapshotLabel } : undefined
+                  );
+                } catch {
+                  // Non-fatal: transcript update already persisted.
+                }
+              }
               return;
             }
 

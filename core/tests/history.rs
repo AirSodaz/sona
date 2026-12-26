@@ -38,6 +38,7 @@ fn transcript_snapshot_record_uses_core_transcript_segments() {
             segment_count: 1,
             label: None,
             pinned: false,
+            matches_current: false,
         }
     );
     assert_eq!(record.segments[0].text, "hello");

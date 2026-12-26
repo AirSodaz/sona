@@ -363,7 +363,7 @@ class LibraryViewModelTest {
         val record = item("h").copy(projectId = "p")
         loadedItems["h"] = record
         transcripts["h"] = listOf(segment("a"), segment("b"))
-        expectedReason = TranscriptSnapshotReason.MANUAL_EDIT
+        expectedReason = TranscriptSnapshotReason.SPEAKER_EDIT
         pages += page(listOf(record), false)
     }
 
@@ -1262,7 +1262,6 @@ class LibraryViewModelTest {
         }
         val llmHistoryPort = object : LlmHistorySummaryPort {
             override suspend fun summarySourceFingerprint(segments: List<TranscriptSegment>) = error("Unexpected summary edit")
-            override suspend fun isSummaryStale(fingerprint: String, segments: List<TranscriptSegment>) = false
             override suspend fun loadSummary(historyId: String): LlmSummary? = null
             override suspend fun saveMissingSummary(historyId: String, summary: LlmSummary): Boolean = error("Unexpected batch")
             override suspend fun saveSummary(historyId: String, summary: LlmSummary) = Unit
@@ -1365,6 +1364,7 @@ class LibraryViewModelTest {
         val transcripts = mutableMapOf<String, List<TranscriptSegment>>()
         val loadedItems = mutableMapOf<String, HistoryItem>()
         var snapshot: TranscriptSnapshotDetail? = null
+        val snapshots = mutableListOf<TranscriptSnapshot>()
         var expectedReason = TranscriptSnapshotReason.RESTORE
         var changes = 0
         var conflict = false
@@ -1373,13 +1373,16 @@ class LibraryViewModelTest {
             reason: TranscriptSnapshotReason,
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
+            snapshotLabel: String?,
         ): CommitTranscriptEditResult {
             assertEquals(expectedReason, reason)
             assertEquals(transcripts[historyId], baseSegments)
             if (conflict) return CommitTranscriptEditResult.Conflict(baseSegments)
             changes++
             transcripts[historyId] = segments
-            return CommitTranscriptEditResult.Committed(TranscriptSnapshot("undo", historyId, reason, 2, baseSegments.size.toLong()))
+            val created = TranscriptSnapshot("undo", historyId, reason, 2, baseSegments.size.toLong())
+            snapshots.add(0, created)
+            return CommitTranscriptEditResult.Committed(created)
         }
         val pendingTranscripts = mutableMapOf<String, PendingResult<List<TranscriptSegment>>>()
         val transcriptRequests = mutableListOf<String>()
@@ -1412,7 +1415,7 @@ class LibraryViewModelTest {
         override suspend fun trash(ids: List<String>, deletedAtEpochMillis: Long) { trashed += ids }
         override suspend fun restore(ids: List<String>) = Unit
         override suspend fun purge(ids: List<String>) = Unit
-        override suspend fun listSnapshots(historyId: String) = emptyList<TranscriptSnapshot>()
+        override suspend fun listSnapshots(historyId: String) = snapshots.filter { it.historyId == historyId }
         override suspend fun loadSnapshot(historyId: String, snapshotId: String) = snapshot
     }
 
@@ -1493,6 +1496,7 @@ class LibraryViewModelTest {
             reason: TranscriptSnapshotReason,
             baseSegments: List<TranscriptSegment>,
             segments: List<TranscriptSegment>,
+            snapshotLabel: String?,
         ): CommitTranscriptEditResult {
             assertEquals(TranscriptSnapshotReason.RETRANSCRIBE, reason)
             if (conflict) return CommitTranscriptEditResult.Conflict(baseSegments)

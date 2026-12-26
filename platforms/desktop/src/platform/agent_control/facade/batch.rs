@@ -47,6 +47,7 @@ pub async fn transcribe_file(
         duration: 0.0,
         project_id: req.project_id.clone(),
         converted_source_path: None,
+        initial_segments: None,
     };
     let _ = services
         .history
@@ -131,6 +132,7 @@ pub async fn transcribe_file(
                         },
                     )),
                     draft: false,
+                    initial_segments: None,
                 };
                 let text_fallback = sona_core::history::HistorySaveImportedFileRequest {
                     audio: Some(sona_core::history::HistoryImportedAudio::Missing),

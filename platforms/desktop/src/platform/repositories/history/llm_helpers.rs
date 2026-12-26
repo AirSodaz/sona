@@ -90,6 +90,7 @@ pub(crate) fn commit_llm_transcript_rewrite_record(
     reason: TranscriptSnapshotReason,
     before_segments: Vec<TranscriptSegment>,
     after_segments: Vec<TranscriptSegment>,
+    snapshot_label: Option<String>,
 ) -> Result<Option<HistoryItemRecord>, HistoryMutationError> {
     if history_id.trim().is_empty() || history_id == "current" {
         return Ok(None);
@@ -118,6 +119,7 @@ pub(crate) fn commit_llm_transcript_rewrite_record(
         base_segments: before_segments,
         edited_segments: after_segments.clone(),
         reason: Some(reason),
+        snapshot_label: snapshot_label.clone(),
     })? {
         HistoryCommitTranscriptEditResult::Committed { item, .. } => Ok(Some(*item)),
         HistoryCommitTranscriptEditResult::Unchanged => Ok(Some(item)),
@@ -136,6 +138,7 @@ pub(crate) fn commit_llm_transcript_rewrite_record(
                 base_segments: current_segments,
                 edited_segments: after_segments.clone(),
                 reason: Some(reason),
+                snapshot_label,
             })? {
                 HistoryCommitTranscriptEditResult::Committed { item, .. } => Ok(Some(*item)),
                 HistoryCommitTranscriptEditResult::Unchanged => Ok(Some(item)),
@@ -313,6 +316,7 @@ mod tests {
             TranscriptSnapshotReason::Polish,
             vec![segment("seg-1", "before")],
             vec![segment("seg-1", "before")],
+            Some("Clean Spoken".to_string()),
         )
         .unwrap()
         .unwrap();
@@ -325,7 +329,7 @@ mod tests {
             1
         );
 
-        // First rewrite deduplicates against the identical initial snapshot while updating transcript.
+        // First rewrite creates a post-action Polish milestone snapshot with the new text and label.
         let updated = commit_llm_transcript_rewrite_record(
             repository.as_ref(),
             &mutation_service,
@@ -333,21 +337,31 @@ mod tests {
             TranscriptSnapshotReason::Polish,
             vec![segment("seg-1", "before")],
             vec![segment("seg-1", "after polished")],
+            Some("Clean Spoken".to_string()),
         )
         .unwrap()
         .unwrap();
         assert_eq!(updated.preview_text, "after polished...");
+        let snapshots_after_first = repository.list_transcript_snapshots(&item.id).unwrap();
+        assert_eq!(snapshots_after_first.len(), 2);
         assert_eq!(
-            repository
-                .list_transcript_snapshots(&item.id)
-                .unwrap()
-                .len(),
-            1
+            snapshots_after_first[0].reason,
+            TranscriptSnapshotReason::Polish
         );
+        assert_eq!(
+            snapshots_after_first[0].label.as_deref(),
+            Some("Clean Spoken")
+        );
+        assert!(snapshots_after_first[0].matches_current);
+        assert_eq!(
+            snapshots_after_first[1].reason,
+            TranscriptSnapshotReason::Initial
+        );
+        assert!(!snapshots_after_first[1].matches_current);
         let stored = repository.load_transcript(&item.id).unwrap().unwrap();
         assert_eq!(stored[0].text, "after polished");
 
-        // Second rewrite from the modified transcript creates a new pre-polish snapshot.
+        // Second rewrite creates another post-action Polish milestone snapshot.
         let updated_again = commit_llm_transcript_rewrite_record(
             repository.as_ref(),
             &mutation_service,
@@ -355,22 +369,17 @@ mod tests {
             TranscriptSnapshotReason::Polish,
             vec![segment("seg-1", "after polished")],
             vec![segment("seg-1", "final polished")],
+            Some("Formal Written".to_string()),
         )
         .unwrap()
         .unwrap();
         assert_eq!(updated_again.preview_text, "final polished...");
         let snapshots = repository.list_transcript_snapshots(&item.id).unwrap();
-        assert_eq!(snapshots.len(), 2);
-        assert!(
-            snapshots
-                .iter()
-                .any(|s| s.reason == TranscriptSnapshotReason::Polish)
-        );
-        assert!(
-            snapshots
-                .iter()
-                .any(|s| s.reason == TranscriptSnapshotReason::Initial)
-        );
+        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots[0].reason, TranscriptSnapshotReason::Polish);
+        assert_eq!(snapshots[0].label.as_deref(), Some("Formal Written"));
+        assert!(snapshots[0].matches_current);
+        assert_eq!(snapshots[2].reason, TranscriptSnapshotReason::Initial);
     }
 
     #[test]

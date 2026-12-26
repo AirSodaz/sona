@@ -150,13 +150,6 @@ internal fun AiWorkspacePane(
                 onRetryLlm = onRetryLlm,
             )
 
-            if (llm.summaryStale) {
-                Text(
-                    text = stringResource(R.string.llm_summary_stale),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
             SummaryReadingCard(
                 summary = summary,
                 readingPreferences = readingPreferences,
@@ -333,7 +326,7 @@ internal fun AiWorkspacePane(
                         optionsActions.onEditSummaryContent(draftContent)
                     },
                     enabled = draftContent.isNotBlank() && canEditSummary && !savingDraft && !changedElsewhere &&
-                        (draftContent.trim() != summary || llm.summaryStale),
+                        draftContent.trim() != summary,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {

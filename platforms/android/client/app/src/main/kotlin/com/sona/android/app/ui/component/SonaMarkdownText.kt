@@ -1,5 +1,6 @@
 package com.sona.android.app.ui.component
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -35,11 +37,15 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.sona.android.application.settings.ReadingPreferences
+import java.net.URI
+
+internal enum class MarkdownTableAlign { LEFT, CENTER, RIGHT }
 
 internal sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
@@ -47,13 +53,108 @@ internal sealed interface MarkdownBlock {
     data class OrderedItem(val marker: String, val text: String, val indentLevel: Int = 0) : MarkdownBlock
     data class Blockquote(val text: String) : MarkdownBlock
     data class CodeBlock(val code: String, val language: String? = null) : MarkdownBlock
+    data class Table(
+        val headers: List<String>,
+        val alignments: List<MarkdownTableAlign?>,
+        val rows: List<List<String>>,
+    ) : MarkdownBlock
     data object HorizontalRule : MarkdownBlock
     data class Paragraph(val text: String) : MarkdownBlock
 }
 
 private val ORDERED_LIST_REGEX = Regex("^(\\d{1,3}[.)])\\s+(.*)$")
-private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.+?)(?:\\s+#+)?\\s*$")
+private val ATX_HEADING_PREFIX_REGEX = Regex("^(#{1,6})(?:[ \\t]+(.*))?$")
+private val TRAILING_HASH_REGEX = Regex("[ \\t]+#+$")
 private val HR_REGEX = Regex("^\\s*([-*_])(?:\\s*\\1){2,}\\s*$")
+private val TABLE_SEPARATOR_CELL_REGEX = Regex("^:?-{1,}:?$")
+private const val MAX_INLINE_DEPTH = 8
+
+private fun parseAtxHeading(trimmedStart: String): Pair<Int, String>? {
+    val match = ATX_HEADING_PREFIX_REGEX.matchEntire(trimmedStart) ?: return null
+    val rawRest = match.groupValues[2].trim()
+    if (rawRest.isEmpty()) return null
+    val text = rawRest.replace(TRAILING_HASH_REGEX, "").trim()
+    if (text.isEmpty()) return null
+    return match.groupValues[1].length.coerceIn(1, 3) to text
+}
+
+private fun splitTableCells(line: String): List<String>? {
+    val trimmed = line.trim()
+    if (!trimmed.contains('|')) return null
+    val cells = mutableListOf<String>()
+    val current = StringBuilder()
+    var inCode = false
+    var i = 0
+    while (i < trimmed.length) {
+        val ch = trimmed[i]
+        if (ch == '\\' && !inCode && i + 1 < trimmed.length) {
+            if (trimmed[i + 1] == '|') {
+                current.append('|')
+                i += 2
+                continue
+            }
+            if (trimmed[i + 1] == '`') {
+                current.append("\\`")
+                i += 2
+                continue
+            }
+        }
+        if (ch == '`') {
+            inCode = !inCode
+            current.append(ch)
+            i += 1
+            continue
+        }
+        if (ch == '|' && !inCode) {
+            cells += current.toString().trim()
+            current.clear()
+            i += 1
+            continue
+        }
+        current.append(ch)
+        i += 1
+    }
+    cells += current.toString().trim()
+    if (trimmed.startsWith('|') && cells.isNotEmpty() && cells.first().isEmpty()) {
+        cells.removeAt(0)
+    }
+    if (trimmed.endsWith('|') && !trimmed.endsWith("\\|") && cells.isNotEmpty() && cells.last().isEmpty()) {
+        cells.removeAt(cells.lastIndex)
+    }
+    return cells.takeIf { it.size >= 2 }
+}
+
+private fun parseTableAlignments(line: String, expectedCols: Int): List<MarkdownTableAlign?>? {
+    val cells = splitTableCells(line) ?: return null
+    if (cells.size != expectedCols) return null
+    return cells.map { cell ->
+        if (!TABLE_SEPARATOR_CELL_REGEX.matches(cell)) return null
+        val startsColon = cell.startsWith(':')
+        val endsColon = cell.endsWith(':')
+        when {
+            startsColon && endsColon -> MarkdownTableAlign.CENTER
+            endsColon -> MarkdownTableAlign.RIGHT
+            startsColon -> MarkdownTableAlign.LEFT
+            else -> null
+        }
+    }
+}
+
+private fun isTableInterruptingLine(rawLine: String): Boolean {
+    val trimmedStart = rawLine.trimStart()
+    if (trimmedStart.takeWhile { it == '`' }.length >= 3) return true
+    if (trimmedStart.startsWith(">")) return true
+    if (HR_REGEX.matches(rawLine)) return true
+    if (parseAtxHeading(trimmedStart) != null) return true
+    if (
+        trimmedStart.startsWith("- ") ||
+        trimmedStart.startsWith("* ") ||
+        trimmedStart.startsWith("+ ") ||
+        trimmedStart.startsWith("• ") ||
+        ORDERED_LIST_REGEX.matches(trimmedStart)
+    ) return true
+    return false
+}
 
 internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
     if (markdown.isBlank()) return emptyList()
@@ -80,7 +181,9 @@ internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         }
     }
 
-    for (rawLine in lines) {
+    var idx = 0
+    while (idx < lines.size) {
+        val rawLine = lines[idx]
         val trimmedStart = rawLine.trimStart()
         val backtickCount = trimmedStart.takeWhile { it == '`' }.length
         if (inCodeBlock) {
@@ -98,6 +201,7 @@ internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
             } else {
                 codeLines += rawLine
             }
+            idx += 1
             continue
         }
 
@@ -107,12 +211,14 @@ internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
             inCodeBlock = true
             openingFenceLen = backtickCount
             codeLang = trimmedStart.drop(backtickCount).trim().takeIf(String::isNotEmpty)
+            idx += 1
             continue
         }
 
         if (rawLine.isBlank()) {
             flushParagraph()
             flushQuote()
+            idx += 1
             continue
         }
 
@@ -120,6 +226,7 @@ internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
             flushParagraph()
             val quoteText = trimmedStart.removePrefix(">").removePrefix(" ")
             quoteLines += quoteText
+            idx += 1
             continue
         } else {
             flushQuote()
@@ -128,14 +235,37 @@ internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         if (HR_REGEX.matches(rawLine)) {
             flushParagraph()
             blocks += MarkdownBlock.HorizontalRule
+            idx += 1
             continue
         }
 
-        HEADING_REGEX.matchEntire(trimmedStart)?.let { match ->
+        parseAtxHeading(trimmedStart)?.let { (level, text) ->
             flushParagraph()
-            val level = match.groupValues[1].length.coerceIn(1, 3)
-            blocks += MarkdownBlock.Heading(level = level, text = match.groupValues[2].trim())
+            blocks += MarkdownBlock.Heading(level = level, text = text)
+            idx += 1
             continue
+        }
+
+        if (idx + 1 < lines.size) {
+            val headerCells = splitTableCells(rawLine)
+            if (headerCells != null) {
+                val alignments = parseTableAlignments(lines[idx + 1], headerCells.size)
+                if (alignments != null) {
+                    flushParagraph()
+                    val rows = mutableListOf<List<String>>()
+                    idx += 2
+                    while (idx < lines.size && lines[idx].isNotBlank()) {
+                        if (isTableInterruptingLine(lines[idx])) {
+                            break
+                        }
+                        val rowCells = splitTableCells(lines[idx]) ?: break
+                        rows += headerCells.indices.map { colIdx -> rowCells.getOrElse(colIdx) { "" } }
+                        idx += 1
+                    }
+                    blocks += MarkdownBlock.Table(headers = headerCells, alignments = alignments, rows = rows)
+                    continue
+                }
+            }
         }
 
         val indentWidth = computeLeadingIndentColumns(rawLine, trimmedStart.length)
@@ -151,6 +281,7 @@ internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         if (bulletBody != null) {
             flushParagraph()
             blocks += MarkdownBlock.BulletItem(text = bulletBody.trimStart(), indentLevel = indentLevel)
+            idx += 1
             continue
         }
 
@@ -161,10 +292,12 @@ internal fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
                 text = match.groupValues[2].trimStart(),
                 indentLevel = indentLevel,
             )
+            idx += 1
             continue
         }
 
         paragraphLines += rawLine.trimEnd()
+        idx += 1
     }
 
     if (inCodeBlock && (codeLines.isNotEmpty() || codeLang != null)) {
@@ -192,7 +325,13 @@ internal fun parseInlineMarkdown(
     codeBg: Color,
     linkColor: Color,
     linkInteractionListener: LinkInteractionListener? = null,
+    depth: Int = 0,
 ): AnnotatedString = buildAnnotatedString {
+    if (depth > MAX_INLINE_DEPTH) {
+        append(text)
+        return@buildAnnotatedString
+    }
+    val missedDelimiters = HashSet<String>()
     var i = 0
     while (i < text.length) {
         val ch = text[i]
@@ -234,13 +373,14 @@ internal fun parseInlineMarkdown(
             val canOpen = !isUnderscore || i == 0 || !text[i - 1].isLetterOrDigit()
             if (canOpen && i + runLen < text.length && !text[i + runLen].isWhitespace()) {
                 val tryLengths = when {
-                    runLen >= 3 -> intArrayOf(3, 1, 2)
+                    runLen >= 3 -> intArrayOf(3, 2, 1)
                     runLen == 2 -> intArrayOf(2)
                     else -> intArrayOf(1)
                 }
                 var matched = false
                 for (len in tryLengths) {
                     val delim = ch.toString().repeat(len)
+                    if (delim in missedDelimiters) continue
                     val closeIdx = findClosingDelimiter(
                         text = text,
                         delimiter = delim,
@@ -255,6 +395,7 @@ internal fun parseInlineMarkdown(
                                 codeBg = codeBg,
                                 linkColor = linkColor,
                                 linkInteractionListener = linkInteractionListener,
+                                depth = depth + 1,
                             ),
                         )
                         val style = when (len) {
@@ -270,6 +411,7 @@ internal fun parseInlineMarkdown(
                         matched = true
                         break
                     }
+                    missedDelimiters.add(delim)
                 }
                 if (matched) continue
             }
@@ -279,7 +421,12 @@ internal fun parseInlineMarkdown(
         }
 
         // Strikethrough: ~~text~~
-        if (text.startsWith("~~", i) && i + 2 < text.length && !text[i + 2].isWhitespace()) {
+        if (
+            text.startsWith("~~", i) &&
+            "~~" !in missedDelimiters &&
+            i + 2 < text.length &&
+            !text[i + 2].isWhitespace()
+        ) {
             val closeIdx = findClosingDelimiter(
                 text = text,
                 delimiter = "~~",
@@ -294,12 +441,14 @@ internal fun parseInlineMarkdown(
                         codeBg = codeBg,
                         linkColor = linkColor,
                         linkInteractionListener = linkInteractionListener,
+                        depth = depth + 1,
                     ),
                 )
                 addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), startOffset, length)
                 i = closeIdx + 2
                 continue
             }
+            missedDelimiters.add("~~")
         }
 
         // Link: [label](url)
@@ -323,6 +472,7 @@ internal fun parseInlineMarkdown(
                         codeBg = codeBg,
                         linkColor = linkColor,
                         linkInteractionListener = linkInteractionListener,
+                        depth = depth + 1,
                     ),
                 )
                 addLink(linkAnnotation, startOffset, length)
@@ -401,10 +551,16 @@ private fun tryParseLink(text: String, startIndex: Int): ParsedLink? {
 }
 
 private fun isAllowedLinkScheme(url: String): Boolean {
-    val lower = url.trim().lowercase()
-    return lower.startsWith("https://") ||
-        lower.startsWith("http://") ||
-        lower.startsWith("mailto:")
+    val trimmed = url.trim()
+    if (trimmed.isEmpty() || trimmed.any { it.code <= 0x1F || it.code == 0x7F }) return false
+    val lower = trimmed.lowercase()
+    if (lower.startsWith("mailto:")) {
+        val recipient = trimmed.substring("mailto:".length).trim()
+        return recipient.isNotEmpty() && recipient.none { it.isWhitespace() || it == '<' || it == '>' }
+    }
+    val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    val scheme = parsed.scheme?.lowercase() ?: return false
+    return (scheme == "https" || scheme == "http") && !parsed.host.isNullOrBlank()
 }
 
 private fun findClosingDelimiter(
@@ -467,7 +623,7 @@ private fun findClosingDelimiter(
 }
 
 private fun isEscapableMarkdownChar(ch: Char): Boolean = when (ch) {
-    '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '~' -> true
+    '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '~', '|' -> true
     else -> false
 }
 
@@ -507,7 +663,7 @@ internal fun SonaMarkdownText(
                 is MarkdownBlock.BulletItem -> parseInlineMarkdown(block.text, codeBg, linkColor, linkInteractionListener)
                 is MarkdownBlock.OrderedItem -> parseInlineMarkdown(block.text, codeBg, linkColor, linkInteractionListener)
                 is MarkdownBlock.Blockquote -> parseInlineMarkdown(block.text, codeBg, linkColor, linkInteractionListener)
-                is MarkdownBlock.CodeBlock, MarkdownBlock.HorizontalRule -> null
+                is MarkdownBlock.CodeBlock, is MarkdownBlock.Table, MarkdownBlock.HorizontalRule -> null
             }
         }
     }
@@ -639,6 +795,77 @@ internal fun SonaMarkdownText(
                                         .horizontalScroll(rememberScrollState())
                                         .padding(12.dp),
                                 )
+                            }
+                        }
+                    }
+
+                    is MarkdownBlock.Table -> {
+                        key(index) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .horizontalScroll(rememberScrollState()),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f))
+                                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    ) {
+                                        block.headers.forEachIndexed { colIdx, header ->
+                                            val align = when (block.alignments.getOrNull(colIdx)) {
+                                                MarkdownTableAlign.CENTER -> TextAlign.Center
+                                                MarkdownTableAlign.RIGHT -> TextAlign.End
+                                                else -> TextAlign.Start
+                                            }
+                                            Text(
+                                                text = parseInlineMarkdown(header, codeBg, linkColor, linkInteractionListener),
+                                                style = bodyStyle.copy(
+                                                    fontSize = 14.sp * scale,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    textAlign = align,
+                                                ),
+                                                modifier = Modifier
+                                                    .widthIn(min = 96.dp, max = 220.dp)
+                                                    .padding(horizontal = 10.dp),
+                                            )
+                                        }
+                                    }
+                                    block.rows.forEach { row ->
+                                        HorizontalDivider(
+                                            thickness = 0.6.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        )
+                                        Row(
+                                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                        ) {
+                                            row.forEachIndexed { colIdx, cell ->
+                                                val align = when (block.alignments.getOrNull(colIdx)) {
+                                                    MarkdownTableAlign.CENTER -> TextAlign.Center
+                                                    MarkdownTableAlign.RIGHT -> TextAlign.End
+                                                    else -> TextAlign.Start
+                                                }
+                                                Text(
+                                                    text = parseInlineMarkdown(cell, codeBg, linkColor, linkInteractionListener),
+                                                    style = bodyStyle.copy(
+                                                        fontSize = 14.sp * scale,
+                                                        textAlign = align,
+                                                    ),
+                                                    modifier = Modifier
+                                                        .widthIn(min = 96.dp, max = 220.dp)
+                                                        .padding(horizontal = 10.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

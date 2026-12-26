@@ -3,10 +3,11 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 use sona_application::history::HistoryMutationService;
 use sona_core::history::mutation_repository::{
-    HistoryCompleteLiveDraftRequest, HistoryCreateTranscriptSnapshotRequest,
-    HistoryDeleteItemsRequest, HistoryItemMetaPatch, HistoryMutationError,
-    HistoryMutationRepository, HistoryTrashItemsRequest, HistoryUpdateItemMetaRequest,
-    HistoryUpdateProjectAssignmentsRequest, HistoryUpdateTranscriptRequest,
+    HistoryCommitTranscriptEditRequest, HistoryCompleteLiveDraftRequest,
+    HistoryCreateTranscriptSnapshotRequest, HistoryDeleteItemsRequest, HistoryItemMetaPatch,
+    HistoryMutationError, HistoryMutationRepository, HistoryTrashItemsRequest,
+    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest,
 };
 use sona_core::history::{
     HistoryAudioStatus, HistoryCreateLiveDraftRequest, HistoryItemKind, HistoryItemRecord,
@@ -161,6 +162,7 @@ impl HistoryMutationRepository for RecordingHistoryMutationRepository {
             segment_count: 1,
             label: request.label,
             pinned: request.pinned,
+            matches_current: false,
         })
     }
 
@@ -249,6 +251,7 @@ fn imported_file_request() -> HistorySaveImportedFileRequest {
         duration: 1.0,
         project_id: Some("project-1".to_string()),
         converted_source_path: None,
+        initial_segments: None,
     }
 }
 
@@ -270,6 +273,7 @@ fn service_routes_every_history_mutation_through_the_focused_port() {
             history_id: "draft-1".to_string(),
             segments: segments(),
             duration: 1.0,
+            initial_segments: None,
         })
         .unwrap();
     service.save_recording(recording_request()).unwrap();
@@ -516,6 +520,8 @@ fn service_rejects_invalid_durations_transcripts_and_recording_sources() {
     oversized_import_file_name.source_path = "input.abcdefghijklmnopq".to_string();
     let mut invalid_transcript_numbers = segments();
     invalid_transcript_numbers[0].start = f64::NAN;
+    let mut invalid_import_initial_segments = imported_file_request();
+    invalid_import_initial_segments.initial_segments = Some(invalid_transcript_numbers.clone());
 
     let errors = [
         service.save_recording(negative_duration).unwrap_err(),
@@ -535,16 +541,38 @@ fn service_rejects_invalid_durations_transcripts_and_recording_sources() {
             .save_imported_file(oversized_import_file_name)
             .unwrap_err(),
         service
+            .save_imported_file(invalid_import_initial_segments)
+            .unwrap_err(),
+        service
             .complete_live_draft(HistoryCompleteLiveDraftRequest {
                 history_id: "history-1".to_string(),
                 segments: segments(),
                 duration: f64::NAN,
+                initial_segments: None,
+            })
+            .unwrap_err(),
+        service
+            .complete_live_draft(HistoryCompleteLiveDraftRequest {
+                history_id: "history-1".to_string(),
+                segments: segments(),
+                duration: 1.0,
+                initial_segments: Some(invalid_transcript_numbers.clone()),
             })
             .unwrap_err(),
         service
             .update_transcript(HistoryUpdateTranscriptRequest {
                 history_id: "history-1".to_string(),
                 segments: invalid_transcript_numbers,
+            })
+            .unwrap_err(),
+        service
+            .commit_transcript_edit(HistoryCommitTranscriptEditRequest {
+                history_id: "history-1".to_string(),
+                edit_session_id: "session-1".to_string(),
+                base_segments: segments(),
+                edited_segments: segments(),
+                reason: Some(TranscriptSnapshotReason::Polish),
+                snapshot_label: Some("x".repeat(121)),
             })
             .unwrap_err(),
     ];

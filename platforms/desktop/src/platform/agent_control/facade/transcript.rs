@@ -220,6 +220,7 @@ pub async fn edit_transcript(
         base_segments,
         edited_segments,
         reason: snapshot_reason,
+        snapshot_label: None,
     };
 
     let result = services
@@ -229,7 +230,9 @@ pub async fn edit_transcript(
         .map_err(|e| e.to_string())?;
 
     let snapshot_id = match result {
-        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => snapshot.id,
+        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => {
+            snapshot.map(|s| s.id).unwrap_or_default()
+        }
         HistoryCommitTranscriptEditResult::Unchanged => {
             format!("unchanged-{}", req.history_id)
         }
@@ -360,6 +363,7 @@ pub async fn patch_segments(
         base_segments,
         edited_segments: filtered_segments,
         reason: snapshot_reason,
+        snapshot_label: None,
     };
 
     let result = services
@@ -369,7 +373,9 @@ pub async fn patch_segments(
         .map_err(|e| e.to_string())?;
 
     let snapshot_id = match result {
-        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => snapshot.id,
+        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => {
+            snapshot.map(|s| s.id).unwrap_or_default()
+        }
         HistoryCommitTranscriptEditResult::Unchanged => {
             format!("unchanged-{}", req.history_id)
         }
@@ -443,6 +449,7 @@ pub async fn update_translations(
         base_segments,
         edited_segments,
         reason: Some(TranscriptSnapshotReason::Translate),
+        snapshot_label: None,
     };
 
     let result = services
@@ -452,7 +459,9 @@ pub async fn update_translations(
         .map_err(|e| e.to_string())?;
 
     let snapshot_id = match result {
-        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => snapshot.id,
+        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => {
+            snapshot.map(|s| s.id).unwrap_or_default()
+        }
         HistoryCommitTranscriptEditResult::Unchanged => {
             format!("unchanged-{}", req.history_id)
         }
@@ -521,6 +530,7 @@ pub async fn revert_transcript_snapshot(
         base_segments,
         edited_segments,
         reason: Some(TranscriptSnapshotReason::Restore),
+        snapshot_label: None,
     };
 
     let result = services
@@ -530,7 +540,9 @@ pub async fn revert_transcript_snapshot(
         .map_err(|e| e.to_string())?;
 
     let new_snapshot_id = match result {
-        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => snapshot.id,
+        HistoryCommitTranscriptEditResult::Committed { snapshot, .. } => {
+            snapshot.map(|s| s.id).unwrap_or_default()
+        }
         HistoryCommitTranscriptEditResult::Unchanged => {
             format!("unchanged-{}", history_id)
         }

@@ -129,6 +129,7 @@ fn snapshot_record(
         })?,
         label,
         pinned: pinned != 0,
+        matches_current: false,
     };
     Ok(TranscriptSnapshotRecord { metadata, segments })
 }

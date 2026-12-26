@@ -443,6 +443,7 @@ pub async fn stop_recording(
                             history_id: hid,
                             segments,
                             duration: duration_seconds,
+                            initial_segments: None,
                         };
                     if let Err(e) = services
                         .history
@@ -495,6 +496,7 @@ pub async fn stop_recording(
                                     history_id: draft.item.id,
                                     segments,
                                     duration: dur,
+                                    initial_segments: None,
                                 },
                             )
                         })
@@ -625,6 +627,7 @@ pub async fn stop_recording(
                 history_id: session_snapshot.history_id.clone(),
                 segments,
                 duration: duration_seconds,
+                initial_segments: None,
             };
 
         services

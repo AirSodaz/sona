@@ -6,6 +6,7 @@ User-facing changes for Sona. Entries are drafted from Conventional Commits via 
 
 ### Features
 
+- **history:** render Markdown summaries (with GFM tables and edit toggle) and redesign version snapshots as post-action milestones across desktop and android (#626)
 - **android:** modernize app updater with background download service, auto-download, offline staged recovery, and in-app release notes (#625)
 - **sync:** add encrypted cross-device voiceprint sample sync across desktop and android (#624)
 - **history:** improve transcript snapshots, manual checkpoints, and inline/split diff view (#623)

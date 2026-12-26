@@ -94,11 +94,13 @@ pub async fn history_complete_live_draft(
     history_id: String,
     segments: Vec<TranscriptSegment>,
     duration: f64,
+    initial_segments: Option<Vec<TranscriptSegment>>,
 ) -> Result<HistoryItemRecord, String> {
     let request = HistoryCompleteLiveDraftRequest {
         history_id,
         segments,
         duration,
+        initial_segments,
     };
     validate_history_input(&request)?;
     services
@@ -179,6 +181,7 @@ pub async fn history_save_imported_file(
     converted_source_path: Option<String>,
     audio: Option<sona_core::history::HistoryImportedAudio>,
     draft: Option<bool>,
+    initial_segments: Option<Vec<TranscriptSegment>>,
 ) -> Result<HistoryItemRecord, String> {
     let request = HistorySaveImportedFileRequest {
         audio,
@@ -189,6 +192,7 @@ pub async fn history_save_imported_file(
         duration,
         project_id,
         converted_source_path,
+        initial_segments,
     };
     validate_history_input(&request)?;
     services
@@ -312,6 +316,7 @@ pub async fn history_save_imported_file_to_project(
     converted_source_path: Option<String>,
     audio: Option<sona_core::history::HistoryImportedAudio>,
     draft: Option<bool>,
+    initial_segments: Option<Vec<TranscriptSegment>>,
 ) -> Result<HistoryItemRecord, String> {
     let request = HistorySaveImportedFileRequest {
         audio,
@@ -322,6 +327,7 @@ pub async fn history_save_imported_file_to_project(
         duration,
         project_id,
         converted_source_path,
+        initial_segments,
     };
     validate_history_input(&request)?;
     services
@@ -335,6 +341,7 @@ pub async fn history_save_imported_file_to_project(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn history_commit_transcript_edit(
     services: State<'_, DesktopServices>,
     history_id: String,
@@ -342,6 +349,7 @@ pub async fn history_commit_transcript_edit(
     base_segments: Vec<TranscriptSegment>,
     edited_segments: Vec<TranscriptSegment>,
     reason: Option<TranscriptSnapshotReason>,
+    snapshot_label: Option<String>,
 ) -> Result<HistoryCommitTranscriptEditResult, String> {
     let request = HistoryCommitTranscriptEditRequest {
         history_id,
@@ -349,6 +357,7 @@ pub async fn history_commit_transcript_edit(
         base_segments,
         edited_segments,
         reason,
+        snapshot_label,
     };
     validate_history_input(&request)?;
     services

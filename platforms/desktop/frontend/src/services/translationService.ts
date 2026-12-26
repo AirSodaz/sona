@@ -27,6 +27,7 @@ import type {
 } from './llmTaskTypes';
 import { resolveItemPipeline } from './projectPipeline';
 import { recordingTranslation } from './recordingTranslationRuntime';
+import { formatTranslationSnapshotLabel } from './snapshotMilestoneHelper';
 import { resolveTaskProjectContext } from './task/taskProjectContext';
 import {
   buildLocalNmtPostProcessReplacements,
@@ -41,6 +42,7 @@ import {
 } from './task/taskTarget';
 import { toggleLiveTranslation } from './tauri/recognizer';
 import { transcriptAutoSaveRuntime } from './transcriptAutoSaveRuntime';
+import { transcriptSnapshotService } from './transcriptSnapshotService';
 
 interface RetryTranslateTranscriptJobOptions {
   segments: TranscriptSegment[];
@@ -90,6 +92,7 @@ export interface TranslationServicePorts {
   patchSegmentTranslationsForSession?: typeof patchSegmentTranslationsForSession;
   patchSegmentTranslationsForHistory: typeof patchSegmentTranslationsForHistory;
   commitSystemTranscriptUpdate?: (id: string, segments: TranscriptSegment[]) => Promise<unknown>;
+  createTranscriptSnapshot?: typeof transcriptSnapshotService.createSnapshot;
   rekeySessionSidecar?: (sessionId: string, nextHistoryId: string) => void;
   runConfiguredSegmentTask: typeof runConfiguredSegmentTask;
   runTranscriptSegmentTaskJob: typeof runTranscriptSegmentTaskJob;
@@ -340,6 +343,7 @@ export class TranslationService {
           );
           try {
             const langOpt = LANGUAGE_OPTIONS.find((l) => l.code === effectiveTargetLanguage);
+            const snapshotLabel = formatTranslationSnapshotLabel(effectiveTargetLanguage);
             const result = await this.ports.runTranscriptLlmJob(
               {
                 taskId,
@@ -352,6 +356,7 @@ export class TranslationService {
                 ...(sourceLanguage ? { sourceLanguage } : {}),
                 keywords,
                 postProcessReplacements,
+                ...(snapshotLabel ? { snapshotLabel } : {}),
               },
               {
                 priority: priority ?? 'normal',
@@ -378,6 +383,23 @@ export class TranslationService {
                 this.ports.commitSystemTranscriptUpdate ??
                 useHistoryStore.getState().commitSystemTranscriptUpdate;
               await commitUpdate(completedHistoryId, merged);
+              const didChange = merged.some(
+                (seg, index) => seg.translation !== latestBase[index]?.translation
+              );
+              if (didChange) {
+                const createSnapshot =
+                  this.ports.createTranscriptSnapshot ?? transcriptSnapshotService.createSnapshot;
+                try {
+                  await createSnapshot(
+                    completedHistoryId,
+                    'translate',
+                    merged,
+                    snapshotLabel ? { label: snapshotLabel } : undefined
+                  );
+                } catch {
+                  // Non-fatal: transcript update already persisted.
+                }
+              }
               this.ports
                 .getTranscriptSidecarStore()
                 .updateLlmState({ isTranslationVisible: true }, completedHistoryId);
