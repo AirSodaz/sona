@@ -102,8 +102,12 @@ class UniffiRecognitionSettingsAdapter(
         }
         val installedCompanions = runCatching { storage.listInstalledCompanionModelIds() }
             .getOrDefault(emptySet())
+        val wasPrimaryInstalled = runCatching {
+            storage.listInstalledModels(capabilities.recommendedThreads).any { it.id == model.id }
+        }.getOrDefault(false)
         val extraCompanionBytes = estimateMissingCompanionBytes(model, installedCompanions)
-        val totalEstimatedBytes = model.estimatedSizeBytes.coerceAtLeast(0L) + extraCompanionBytes
+        val primaryBytes = if (wasPrimaryInstalled) 0L else model.estimatedSizeBytes.coerceAtLeast(0L)
+        val totalEstimatedBytes = primaryBytes + extraCompanionBytes
         if (
             !hasLocalModelDownloadStorage(
                 capabilities.availableStorageBytes,
@@ -116,15 +120,30 @@ class UniffiRecognitionSettingsAdapter(
             )
         }
         val settings = generalSettings?.load() ?: GeneralSettings()
-        val installed = storage.downloadModel(
-            modelId = model.id,
-            numThreads = capabilities.recommendedThreads,
-            mirrorPreferences = settings.mirrorPreferences,
-            cancelHandle = cancelHandle,
-            progress = progress,
-        )
-        unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
-        installed
+        var succeeded = false
+        try {
+            val installed = storage.downloadModel(
+                modelId = model.id,
+                numThreads = capabilities.recommendedThreads,
+                mirrorPreferences = settings.mirrorPreferences,
+                cancelHandle = cancelHandle,
+                progress = progress,
+            )
+            succeeded = true
+            unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
+            installed
+        } finally {
+            if (!succeeded && !wasPrimaryInstalled) {
+                val nowPrimaryInstalled = runCatching {
+                    storage.listInstalledModels(capabilities.recommendedThreads).any { it.id == model.id }
+                }.getOrDefault(false)
+                if (nowPrimaryInstalled) {
+                    runCatching {
+                        unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
+                    }
+                }
+            }
+        }
     }
 
     override suspend fun inspectInterruptedDownloads(

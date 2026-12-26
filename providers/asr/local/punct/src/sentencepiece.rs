@@ -223,18 +223,35 @@ impl SentencePieceModel {
         let valid_spec_id = |id: Option<i64>| -> Option<i64> {
             id.filter(|&v| v >= 0 && (v as usize) < pieces.len())
         };
-        let lookup_special = |token: &str, fallback: i64| {
-            special_piece_to_id
+        let lookup_special = |token: &str, fallback: i64| -> Result<i64, AsrPortError> {
+            let id = special_piece_to_id
                 .get(token)
                 .or_else(|| piece_to_id.get(token))
                 .copied()
-                .unwrap_or(fallback)
+                .unwrap_or(fallback);
+            if id < 0 || (id as usize) >= pieces.len() {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!(
+                        "SentencePiece special token '{token}' ID {id} is out of bounds for vocab size {}",
+                        pieces.len()
+                    ),
+                ));
+            }
+            Ok(id)
         };
-        let unk_id = valid_spec_id(spec_unk_id)
-            .or(unknown_piece_id)
-            .unwrap_or_else(|| lookup_special("<unk>", 0));
-        let bos_id = valid_spec_id(spec_bos_id).unwrap_or_else(|| lookup_special("<s>", 1));
-        let eos_id = valid_spec_id(spec_eos_id).unwrap_or_else(|| lookup_special("</s>", 2));
+        let unk_id = match valid_spec_id(spec_unk_id).or(unknown_piece_id) {
+            Some(id) => id,
+            None => lookup_special("<unk>", 0)?,
+        };
+        let bos_id = match valid_spec_id(spec_bos_id) {
+            Some(id) => id,
+            None => lookup_special("<s>", 1)?,
+        };
+        let eos_id = match valid_spec_id(spec_eos_id) {
+            Some(id) => id,
+            None => lookup_special("</s>", 2)?,
+        };
 
         Ok(Self {
             pieces,

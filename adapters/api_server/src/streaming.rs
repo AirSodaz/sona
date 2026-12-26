@@ -472,6 +472,7 @@ fn resolve_companion_with_installed_fallback(
     models_dir: &Path,
     explicit: Option<&str>,
     default_id: Option<String>,
+    implicit_default_id: &str,
     compatible_ids: &[&str],
     resolver: fn(&Path, &str) -> PathBuf,
 ) -> Option<PathBuf> {
@@ -480,7 +481,7 @@ fn resolve_companion_with_installed_fallback(
     }
     let candidate_id = default_id?;
     let primary_path = resolver(models_dir, &candidate_id);
-    if primary_path.exists() {
+    if primary_path.exists() || candidate_id != implicit_default_id {
         return Some(primary_path);
     }
     for fallback_id in compatible_ids {
@@ -513,6 +514,7 @@ fn resolve_streaming_companions(
         models_dir,
         requested_vad,
         effective_default_vad,
+        DEFAULT_VAD_MODEL_ID,
         COMPATIBLE_VAD_MODEL_IDS,
         resolve_vad_model_path,
     );
@@ -520,6 +522,7 @@ fn resolve_streaming_companions(
         models_dir,
         requested_punct,
         effective_default_punct,
+        DEFAULT_PUNCTUATION_MODEL_ID,
         COMPATIBLE_PUNCTUATION_MODEL_IDS,
         resolve_punctuation_model_path,
     );
@@ -686,6 +689,26 @@ mod tests {
         let (vad_explicit, _) =
             resolve_streaming_companions(models_dir, sensevoice, &explicit_defaults, None, None);
         assert_eq!(vad_explicit.as_deref(), Some(legacy_vad_path.as_path()));
+
+        // Explicit non-default server VAD that is NOT installed must NOT silently substitute
+        // a different installed companion model.
+        let missing_explicit_defaults = crate::ApiServerTranscriptionDefaults {
+            gpu_acceleration: None,
+            vad_model_id: Some("silero-v6-vad".to_string()),
+            punctuation_model_id: None,
+            ffmpeg_path: None,
+        };
+        let (vad_missing_explicit, _) = resolve_streaming_companions(
+            models_dir,
+            sensevoice,
+            &missing_explicit_defaults,
+            None,
+            None,
+        );
+        assert_eq!(
+            vad_missing_explicit,
+            Some(resolve_vad_model_path(models_dir, "silero-v6-vad"))
+        );
 
         // Paraformer requires punctuation and resolves punctuation companion.
         let paraformer =

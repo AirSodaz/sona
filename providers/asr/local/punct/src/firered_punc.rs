@@ -57,6 +57,13 @@ fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)
             return None;
         }
         model_path.to_path_buf()
+    } else if model_path != dir && model_path.is_dir() {
+        let preferred = model_path.join("punc.q8w.onnx");
+        if preferred.is_file() {
+            preferred
+        } else {
+            crate::shared::resolve_model_onnx_path(model_path).ok()?
+        }
     } else {
         let preferred = dir.join("punc.q8w.onnx");
         if preferred.is_file() {
@@ -279,6 +286,15 @@ impl FireRedPuncModel {
                 ),
             )
         })?;
+        if num_classes != self.labels.len() {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Runtime,
+                format!(
+                    "FireRedPunc logits class count {num_classes} does not match out_dict label count {}",
+                    self.labels.len()
+                ),
+            ));
+        }
         let required_elems = out_steps.checked_mul(num_classes).ok_or_else(|| {
             AsrPortError::new(
                 AsrPortErrorKind::Runtime,
@@ -540,6 +556,11 @@ fn compute_opening_quote_flags(tokens: &[WordPieceToken]) -> Vec<bool> {
                 if prev_attached_word && next_attached_word {
                     continue;
                 }
+                // Trailing possessive / clipped apostrophe (e.g. "boys'", "doin'") when no
+                // single quote is currently open must not open a quote.
+                if prev_attached_word && !next_attached_word && !single_quote_open {
+                    continue;
+                }
                 let is_open = if tok.preceded_by_space {
                     true
                 } else {
@@ -691,57 +712,43 @@ fn is_predicted_sentence_break(
         .is_some_and(|label| label != "<space>" && is_sentence_ending_punct(label))
 }
 
-fn is_clause_end_token(
+fn compute_clause_cjk_flags(
     tokens: &[WordPieceToken],
     opening_quotes: &[bool],
     preds: &[usize],
     labels: &[String],
-    index: usize,
-) -> bool {
-    let tok = &tokens[index];
-    if tok.is_punct && is_sentence_ending_punct(&tok.original) && !is_decimal_dot(tokens, index) {
-        return true;
-    }
-    is_predicted_sentence_break(tokens, opening_quotes, preds, labels, index)
-}
-
-fn is_local_cjk_context(
-    tokens: &[WordPieceToken],
-    opening_quotes: &[bool],
-    preds: &[usize],
-    labels: &[String],
-    index: usize,
-) -> bool {
-    if tokens[index].is_cjk {
-        return true;
-    }
-    // Walk to clause boundaries (bounded by either existing or model-predicted sentence-ending
-    // punctuation) so mixed clauses like "你好，Hello world" stay consistent in width, while an
-    // English sentence following a CJK sentence uses ASCII punctuation.
-    let mut clause_start = index;
-    while clause_start > 0 {
-        if is_clause_end_token(tokens, opening_quotes, preds, labels, clause_start - 1) {
-            break;
-        }
-        clause_start -= 1;
-    }
-    let mut clause_end = index + 1;
-    if !is_clause_end_token(tokens, opening_quotes, preds, labels, index) {
+) -> Vec<bool> {
+    let mut flags = vec![false; tokens.len()];
+    let mut clause_start = 0usize;
+    while clause_start < tokens.len() {
+        let mut clause_end = clause_start;
+        let mut has_cjk = false;
         while clause_end < tokens.len() {
             let curr = &tokens[clause_end];
             if curr.is_punct
                 && is_sentence_ending_punct(&curr.original)
                 && !is_decimal_dot(tokens, clause_end)
             {
+                if clause_end == clause_start {
+                    has_cjk = curr.is_cjk;
+                    clause_end += 1;
+                }
                 break;
+            }
+            if curr.is_cjk {
+                has_cjk = true;
             }
             clause_end += 1;
             if is_predicted_sentence_break(tokens, opening_quotes, preds, labels, clause_end - 1) {
                 break;
             }
         }
+        for flag in &mut flags[clause_start..clause_end] {
+            *flag = has_cjk;
+        }
+        clause_start = clause_end;
     }
-    tokens[clause_start..clause_end].iter().any(|t| t.is_cjk)
+    flags
 }
 
 fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String]) -> String {
@@ -749,6 +756,7 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
     let mut emitted_ascii_punct = false;
     let blank_idx = labels.iter().position(|l| l == "<space>").unwrap_or(0);
     let opening_quotes = compute_opening_quote_flags(tokens);
+    let clause_has_cjk = compute_clause_cjk_flags(tokens, &opening_quotes, preds, labels);
 
     for (i, tok) in tokens.iter().enumerate() {
         let next_is_continuation = tokens.get(i + 1).is_some_and(|n| n.is_continuation);
@@ -784,7 +792,7 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
                 && label != "<space>"
                 && !label.is_empty()
             {
-                let use_ascii = !is_local_cjk_context(tokens, &opening_quotes, preds, labels, i);
+                let use_ascii = !clause_has_cjk[i];
                 let rendered = map_punct_for_context(label, use_ascii);
                 out.push_str(rendered);
                 emitted_ascii_punct = rendered.chars().all(|c| c.is_ascii_punctuation());
@@ -1079,5 +1087,25 @@ mod tests {
             reconstruct_text(&zh_straight_quote, &[0, 1, 1, 0, 1, 0, 2], &labels),
             "他说，\"好\"，然后。"
         );
+
+        // Trailing possessive apostrophe must not be misclassified as an opening single quote.
+        let possessive = vec![
+            tok("The", false, false, false, false),
+            tok("boys", false, false, false, true),
+            tok("'", false, false, true, false),
+            tok("hats", false, false, false, true),
+        ];
+        assert_eq!(
+            reconstruct_text(&possessive, &[0, 1, 1, 2], &labels),
+            "The boys', hats."
+        );
+
+        let possessive_before_period = vec![
+            tok("The", false, false, false, false),
+            tok("boys", false, false, false, true),
+            tok("'", false, false, true, false),
+            tok(".", false, false, true, false),
+        ];
+        assert!(!compute_opening_quote_flags(&possessive_before_period)[2]);
     }
 }

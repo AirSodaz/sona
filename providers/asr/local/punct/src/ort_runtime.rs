@@ -12,16 +12,21 @@ pub(crate) fn ensure_ort_initialized() -> Result<(), AsrPortError> {
     }
     let dylib_path =
         ORT_DYLIB_PATH.get_or_init(sona_core::runtime::paths::resolve_bundled_onnxruntime_dylib);
-    if let Some(path) = dylib_path {
-        let _ = ort::init_from(path)
+    let committed = if let Some(path) = dylib_path {
+        ort::init_from(path)
             .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))?
-            .commit();
+            .commit()
     } else {
-        let _ = ort::init().commit();
-    }
+        ort::init().commit()
+    };
     ort::environment::Environment::current()
         .map(|_| ())
-        .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))
+        .map_err(|e| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!("ONNX Runtime init commit={committed}: {e}"),
+            )
+        })
 }
 
 pub(crate) fn create_session(path: &Path, num_threads: i32) -> Result<Session, AsrPortError> {

@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,6 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,6 +44,7 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pause
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.TriangleAlert
+import com.composables.icons.lucide.X
 import com.sona.android.app.R
 import com.sona.android.app.feature.settings.localmodels.LanguageIsoBadges
 import com.sona.android.app.feature.settings.localmodels.ModelDownloadManagerState
@@ -48,6 +52,7 @@ import com.sona.android.app.feature.settings.localmodels.ModelRatingMeters
 import com.sona.android.app.feature.settings.localmodels.engineDisplayLabel
 import com.sona.android.app.feature.settings.localmodels.formatLocalModelBytes
 import com.sona.android.app.feature.settings.localmodels.resolveDownloadErrorText
+import com.sona.android.app.feature.settings.localmodels.resolveDownloadStageText
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
@@ -82,6 +87,8 @@ internal fun LocalCompanionSettingsSection(
     validatingModelIds: Set<String> = emptySet(),
     deletingModelIds: Set<String> = emptySet(),
     onValidateCompanionModel: (String) -> Unit = {},
+    onDiscardPausedDownload: (String) -> Unit = {},
+    onCancelQueuedDownload: (String) -> Unit = {},
     liveModelRequiresVad: Boolean = false,
     liveModelRequiresPunctuation: Boolean = false,
     batchModelRequiresVad: Boolean = false,
@@ -254,6 +261,8 @@ internal fun LocalCompanionSettingsSection(
             },
             onDownloadModel = onDownloadCompanionModel,
             onPauseDownload = onPauseDownload,
+            onDiscardPausedDownload = onDiscardPausedDownload,
+            onCancelQueuedDownload = onCancelQueuedDownload,
             onRequestDeleteModel = { pendingDeleteId = it },
             onDismiss = { pickerKind = null },
             validationByModelId = validationByModelId,
@@ -292,6 +301,8 @@ internal fun CompanionModelPickerSheet(
     onPauseDownload: (String) -> Unit,
     onRequestDeleteModel: (String) -> Unit,
     onDismiss: () -> Unit,
+    onDiscardPausedDownload: (String) -> Unit = {},
+    onCancelQueuedDownload: (String) -> Unit = {},
     validationByModelId: Map<String, Boolean> = emptyMap(),
     validatingModelIds: Set<String> = emptySet(),
     deletingModelIds: Set<String> = emptySet(),
@@ -308,219 +319,269 @@ internal fun CompanionModelPickerSheet(
             verticalArrangement = Arrangement.spacedBy(SonaSheetOptionDefaults.ItemSpacing),
         ) {
             options.forEach { item ->
-                val installed = installedById[item.id]
-                val activeTask = downloadManager.activeTask?.takeIf { it.modelId == item.id }
-                val isQueued = downloadManager.isQueued(item.id)
-                val paused = downloadManager.pausedByModelId[item.id]
-                val failed = downloadManager.failedByModelId[item.id]
-                val isSelected = selectedModelId == item.id
+                key(item.id) {
+                    val installed = installedById[item.id]
+                    val activeTask = downloadManager.activeTask?.takeIf { it.modelId == item.id }
+                    val isQueued = downloadManager.isQueued(item.id)
+                    val paused = downloadManager.pausedByModelId[item.id]
+                    val failed = downloadManager.failedByModelId[item.id]
+                    val isSelected = selectedModelId == item.id
 
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                Column(
+                                    modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Text(
-                                        text = item.displayLabel,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                    if (item.isRecommended) {
-                                        SonaTonalTag(
-                                            text = stringResource(R.string.local_model_recommended),
-                                            tone = SonaTagTone.Primary,
-                                            compact = true,
-                                        )
-                                    }
-                                    if (installed != null) {
-                                        SonaTonalTag(
-                                            text = stringResource(R.string.speaker_model_installed),
-                                            tone = SonaTagTone.Secondary,
-                                            compact = true,
-                                        )
-                                        validationByModelId[item.id]?.let { valid ->
-                                            Icon(
-                                                imageVector = if (valid) Lucide.CircleCheck else Lucide.TriangleAlert,
-                                                contentDescription = stringResource(
-                                                    if (valid) R.string.local_model_valid else R.string.local_model_invalid,
-                                                ),
-                                                tint = if (valid) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.error
-                                                },
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                val sizeText = if (installed != null && installed.sizeBytes > 0L) {
-                                    formatLocalModelBytes(installed.sizeBytes)
-                                } else {
-                                    item.sizeLabel
-                                }
-                                Text(
-                                    text = "${engineDisplayLabel(item.engine)} · $sizeText",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (item.languages.isNotEmpty() || item.accuracy != null || item.speed != null) {
                                     FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        if (item.languages.isNotEmpty()) {
-                                            LanguageIsoBadges(languages = item.languages, maxVisible = 3)
-                                        }
-                                        if (item.accuracy != null || item.speed != null) {
-                                            ModelRatingMeters(
-                                                ratings = LocalAsrModelRatings(
-                                                    accuracy = item.accuracy,
-                                                    speed = item.speed,
-                                                ),
+                                        Text(
+                                            text = item.displayLabel,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        if (item.isRecommended) {
+                                            SonaTonalTag(
+                                                text = stringResource(R.string.local_model_recommended),
+                                                tone = SonaTagTone.Primary,
                                                 compact = true,
                                             )
                                         }
-                                    }
-                                }
-                            }
-
-                            when {
-                                activeTask != null -> {
-                                    IconButton(onClick = { onPauseDownload(item.id) }) {
-                                        Icon(Lucide.Pause, contentDescription = stringResource(R.string.action_pause))
-                                    }
-                                }
-                                isQueued -> {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                }
-                                installed != null -> {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        val isValidating = item.id in validatingModelIds
-                                        val isDeleting = item.id in deletingModelIds
-                                        if (isSelected) {
-                                            Icon(
-                                                Lucide.CircleCheck,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(20.dp),
+                                        if (installed != null) {
+                                            SonaTonalTag(
+                                                text = stringResource(R.string.speaker_model_installed),
+                                                tone = SonaTagTone.Secondary,
+                                                compact = true,
                                             )
-                                        } else {
-                                            FilledTonalButton(
-                                                enabled = !isDeleting,
-                                                onClick = {
-                                                    onSelectModel(item.id)
-                                                    dismissWithAnimation()
-                                                },
-                                            ) {
-                                                Text(stringResource(R.string.speaker_model_use))
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = { onValidateModel(item.id) },
-                                            enabled = !isValidating && !isDeleting,
-                                        ) {
-                                            if (isValidating) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(18.dp),
-                                                    strokeWidth = 2.dp,
-                                                )
-                                            } else {
+                                            validationByModelId[item.id]?.let { valid ->
                                                 Icon(
-                                                    imageVector = SonaIcons.FactCheck,
-                                                    contentDescription = stringResource(R.string.action_validate_model),
+                                                    imageVector = if (valid) Lucide.CircleCheck else Lucide.TriangleAlert,
+                                                    contentDescription = stringResource(
+                                                        if (valid) R.string.local_model_valid else R.string.local_model_invalid,
+                                                    ),
+                                                    tint = if (valid) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.error
+                                                    },
+                                                    modifier = Modifier.size(16.dp),
                                                 )
                                             }
                                         }
-                                        IconButton(
-                                            onClick = { onRequestDeleteModel(item.id) },
-                                            enabled = !isDeleting && !isValidating,
+                                    }
+                                    val sizeText = if (installed != null && installed.sizeBytes > 0L) {
+                                        formatLocalModelBytes(installed.sizeBytes)
+                                    } else {
+                                        item.sizeLabel
+                                    }
+                                    Text(
+                                        text = "${engineDisplayLabel(item.engine)} · $sizeText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    if (item.languages.isNotEmpty() || item.accuracy != null || item.speed != null) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            if (isDeleting) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(18.dp),
-                                                    strokeWidth = 2.dp,
-                                                )
-                                            } else {
-                                                Icon(
-                                                    Lucide.Trash2,
-                                                    contentDescription = stringResource(R.string.action_delete),
-                                                    tint = MaterialTheme.colorScheme.error,
+                                            if (item.languages.isNotEmpty()) {
+                                                LanguageIsoBadges(languages = item.languages, maxVisible = 3)
+                                            }
+                                            if (item.accuracy != null || item.speed != null) {
+                                                ModelRatingMeters(
+                                                    ratings = LocalAsrModelRatings(
+                                                        accuracy = item.accuracy,
+                                                        speed = item.speed,
+                                                    ),
+                                                    compact = true,
                                                 )
                                             }
                                         }
                                     }
                                 }
-                                else -> {
-                                    OutlinedButton(
-                                        onClick = { onDownloadModel(item.id) },
-                                        enabled = failed == null || failed.canRetry,
-                                    ) {
-                                        Icon(Lucide.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            stringResource(
-                                                when {
-                                                    failed != null && failed.canRetry -> R.string.action_retry
-                                                    paused != null -> R.string.action_resume
-                                                    else -> R.string.action_download
-                                                },
-                                            ),
-                                        )
-                                    }
-                                }
-                            }
-                        }
 
-                        if (activeTask != null) {
-                            val prog = activeTask.progress
-                            if (prog != null && prog.totalBytes > 0L) {
-                                LinearProgressIndicator(
-                                    progress = { (prog.downloadedBytes.toFloat() / prog.totalBytes.toFloat()).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                when {
+                                    activeTask != null -> {
+                                        IconButton(onClick = { onPauseDownload(item.id) }) {
+                                            Icon(Lucide.Pause, contentDescription = stringResource(R.string.action_pause))
+                                        }
+                                    }
+                                    isQueued -> {
+                                        val queuedLabel = stringResource(R.string.local_model_status_queued)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .semantics { contentDescription = queuedLabel },
+                                                strokeWidth = 2.dp,
+                                            )
+                                            IconButton(onClick = { onCancelQueuedDownload(item.id) }) {
+                                                Icon(
+                                                    Lucide.X,
+                                                    contentDescription = stringResource(R.string.action_cancel),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    installed != null -> {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            val isValidating = item.id in validatingModelIds
+                                            val isDeleting = item.id in deletingModelIds
+                                            if (isSelected) {
+                                                Icon(
+                                                    Lucide.CircleCheck,
+                                                    contentDescription = stringResource(R.string.speaker_model_installed),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            } else {
+                                                FilledTonalButton(
+                                                    enabled = !isDeleting,
+                                                    onClick = {
+                                                        onSelectModel(item.id)
+                                                        dismissWithAnimation()
+                                                    },
+                                                ) {
+                                                    Text(stringResource(R.string.speaker_model_use))
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { onValidateModel(item.id) },
+                                                enabled = !isValidating && !isDeleting,
+                                            ) {
+                                                if (isValidating) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = SonaIcons.FactCheck,
+                                                        contentDescription = stringResource(R.string.action_validate_model),
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { onRequestDeleteModel(item.id) },
+                                                enabled = !isDeleting && !isValidating,
+                                            ) {
+                                                if (isDeleting) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        Lucide.Trash2,
+                                                        contentDescription = stringResource(R.string.action_delete),
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            if (paused != null) {
+                                                IconButton(onClick = { onDiscardPausedDownload(item.id) }) {
+                                                    Icon(
+                                                        Lucide.Trash2,
+                                                        contentDescription = stringResource(R.string.local_model_action_discard),
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onDownloadModel(item.id) },
+                                                enabled = failed == null || failed.canRetry,
+                                            ) {
+                                                Icon(Lucide.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    stringResource(
+                                                        when {
+                                                            failed != null && !failed.canRetry -> R.string.local_model_status_failed
+                                                            failed != null && failed.canRetry -> R.string.action_retry
+                                                            paused != null -> R.string.action_resume
+                                                            else -> R.string.action_download
+                                                        },
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        } else if (failed != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Lucide.TriangleAlert,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = resolveDownloadErrorText(failed),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
+
+                            if (activeTask != null) {
+                                val prog = activeTask.progress
+                                val stageText = resolveDownloadStageText(activeTask.componentKind, prog?.stage)
+                                val detailText = if (prog != null && prog.totalBytes > 0L) {
+                                    val pct = ((prog.downloadedBytes * 100) / prog.totalBytes).toInt().coerceIn(0, 100)
+                                    "$stageText · $pct% (${formatLocalModelBytes(prog.downloadedBytes)} / ${formatLocalModelBytes(prog.totalBytes)})"
+                                } else if (prog != null && prog.downloadedBytes > 0L) {
+                                    "$stageText · ${formatLocalModelBytes(prog.downloadedBytes)}"
+                                } else {
+                                    stageText
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (prog != null && prog.totalBytes > 0L) {
+                                        LinearProgressIndicator(
+                                            progress = { (prog.downloadedBytes.toFloat() / prog.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    Text(
+                                        text = detailText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else if (failed != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Lucide.TriangleAlert,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = resolveDownloadErrorText(failed),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             }
                         }
                     }

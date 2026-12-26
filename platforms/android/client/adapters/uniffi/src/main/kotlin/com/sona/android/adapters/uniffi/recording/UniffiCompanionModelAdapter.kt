@@ -21,7 +21,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import uniffi.sona_uniffi_bind.FfiDownloadCancelHandle
@@ -47,9 +50,13 @@ class UniffiCompanionModelCatalogAdapter(
         presetModelsProvider()
             .mapNotNull { preset ->
                 val kind = CompanionModelKind.fromModelType(preset.modelType) ?: return@mapNotNull null
-                val exactBytes = preset.artifacts.mapNotNull { artifact ->
-                    artifact.sizeBytes?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong()
-                }.takeIf { it.isNotEmpty() }?.sum()
+                val exactBytes = if (preset.artifacts.isNotEmpty() && preset.artifacts.all { it.sizeBytes != null }) {
+                    preset.artifacts.sumOf { artifact ->
+                        artifact.sizeBytes!!.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+                    }
+                } else {
+                    null
+                }
                 val recommended = preset.isRecommended ||
                     preset.id == DEFAULT_VAD_MODEL_ID ||
                     preset.id == DEFAULT_PUNCTUATION_MODEL_ID
@@ -147,6 +154,10 @@ class UniffiCompanionModelStorageAdapter internal constructor(
         bindings = GeneratedUniffiCompanionModelStorageBindings,
     )
 
+    private val modelMutexById = ConcurrentHashMap<String, Mutex>()
+
+    private fun mutexFor(modelId: String): Mutex = modelMutexById.getOrPut(modelId) { Mutex() }
+
     init {
         require(modelsDir.isNotBlank()) { "Models directory must not be blank." }
     }
@@ -172,30 +183,32 @@ class UniffiCompanionModelStorageAdapter internal constructor(
         mirrorPreferences: MirrorPreferences,
         cancelHandle: LocalAsrDownloadCancelHandle?,
         progress: LocalAsrDownloadProgressListener,
-    ): InstalledCompanionModel = withContext(ioDispatcher) {
-        try {
-            val installed = bindings.download(
-                modelId = modelId,
-                modelsDir = modelsDir,
-                mirrorPreferences = mirrorPreferences,
-                cancelHandle = cancelHandle,
-                observer = object : FfiModelDownloadObserver {
-                    override fun onProgress(event: FfiModelDownloadProgress) {
-                        progress.onProgress(event.toApplication())
-                    }
-                },
-            )
-            val kind = CompanionModelKind.fromModelType(installed.modelType)
-                ?: throw IllegalStateException("Unexpected companion model type: ${installed.modelType}")
-            InstalledCompanionModel(
-                id = installed.id,
-                name = installed.name,
-                kind = kind,
-                installPath = installed.installPath,
-                sizeBytes = installed.sizeBytes.coerceAtMost(Long.MAX_VALUE.toULong()).toLong(),
-            )
-        } catch (error: SonaCoreBindingException.ModelDownload) {
-            throw error.toDownloadException()
+    ): InstalledCompanionModel = mutexFor(modelId).withLock {
+        withContext(ioDispatcher) {
+            try {
+                val installed = bindings.download(
+                    modelId = modelId,
+                    modelsDir = modelsDir,
+                    mirrorPreferences = mirrorPreferences,
+                    cancelHandle = cancelHandle,
+                    observer = object : FfiModelDownloadObserver {
+                        override fun onProgress(event: FfiModelDownloadProgress) {
+                            progress.onProgress(event.toApplication())
+                        }
+                    },
+                )
+                val kind = CompanionModelKind.fromModelType(installed.modelType)
+                    ?: throw IllegalStateException("Unexpected companion model type: ${installed.modelType}")
+                InstalledCompanionModel(
+                    id = installed.id,
+                    name = installed.name,
+                    kind = kind,
+                    installPath = installed.installPath,
+                    sizeBytes = installed.sizeBytes.coerceAtMost(Long.MAX_VALUE.toULong()).toLong(),
+                )
+            } catch (error: SonaCoreBindingException.ModelDownload) {
+                throw error.toDownloadException()
+            }
         }
     }
 
@@ -208,17 +221,23 @@ class UniffiCompanionModelStorageAdapter internal constructor(
     }
 
     override suspend fun discardInterruptedDownload(modelId: String): Boolean =
-        withContext(ioDispatcher) {
-            bindings.discardInterrupted(modelId, modelsDir)
+        mutexFor(modelId).withLock {
+            withContext(ioDispatcher) {
+                bindings.discardInterrupted(modelId, modelsDir)
+            }
         }
 
-    override suspend fun validateModel(modelId: String): Boolean = withContext(ioDispatcher) {
-        bindings.validate(modelId, modelsDir)
+    override suspend fun validateModel(modelId: String): Boolean = mutexFor(modelId).withLock {
+        withContext(ioDispatcher) {
+            bindings.validate(modelId, modelsDir)
+        }
     }
 
     override suspend fun deleteModel(modelId: String) {
-        withContext(ioDispatcher) {
-            bindings.delete(modelId, modelsDir)
+        mutexFor(modelId).withLock {
+            withContext(ioDispatcher) {
+                bindings.delete(modelId, modelsDir)
+            }
         }
     }
 }

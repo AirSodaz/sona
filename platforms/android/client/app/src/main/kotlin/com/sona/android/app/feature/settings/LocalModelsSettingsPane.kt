@@ -210,8 +210,8 @@ internal fun LocalModelsSettingsPane(
     )
 
     val context = LocalContext.current
-    var hasRequestedNotificationPermission by remember { mutableStateOf(false) }
-    var pendingDownloadModelId by remember { mutableStateOf<String?>(null) }
+    var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    var pendingDownloadModelId by rememberSaveable { mutableStateOf<String?>(null) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
@@ -554,6 +554,8 @@ internal fun LocalModelsSettingsPane(
                     validatingModelIds = state.validatingModelIds,
                     deletingModelIds = state.deletingModelIds,
                     onValidateCompanionModel = onValidateCompanionModel,
+                    onDiscardPausedDownload = onDiscardPausedDownload,
+                    onCancelQueuedDownload = onCancelQueuedDownload,
                     liveModelRequiresVad = liveLocalRules?.requiresVad == true,
                     liveModelRequiresPunctuation = liveLocalRules?.requiresPunctuation == true,
                     batchModelRequiresVad = batchLocalRules?.requiresVad == true,

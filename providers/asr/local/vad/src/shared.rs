@@ -108,17 +108,7 @@ pub(crate) fn resolve_model_onnx_path_for_kind(
 }
 
 pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
-    let kind = if path.is_dir()
-        && (path.join("model_meta.json").is_file()
-            || path.join("cmvn.json").is_file()
-            || path.join("firered_vad.onnx").is_file())
-    {
-        VadEngineKind::FireRedVadOnnx
-    } else if path.is_dir() && (path.join("am.mvn").is_file() || path.join("vad.mvn").is_file()) {
-        VadEngineKind::FsmnVadOnnx
-    } else {
-        VadEngineKind::SileroOnnx
-    };
+    let kind = crate::engine::infer_engine_kind_for_path(path);
     resolve_model_onnx_path_for_kind(path, kind)
 }
 

@@ -133,7 +133,7 @@ fn cached_session_count_for_kind(kind: VadEngineKind) -> usize {
         .count()
 }
 
-fn infer_engine_kind_for_path(path: &Path) -> VadEngineKind {
+pub(crate) fn infer_engine_kind_for_path(path: &Path) -> VadEngineKind {
     if is_firered_vad_model_path(path) {
         VadEngineKind::FireRedVadOnnx
     } else if is_fsmn_vad_model_path(path) {
@@ -156,6 +156,17 @@ pub(crate) fn get_or_create_session_for_kind(
     {
         let cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = cache.get(&canonical) {
+            if entry.engine_kind != engine_kind {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!(
+                        "VAD session cache kind mismatch for {}: cached {:?}, requested {:?}",
+                        canonical.display(),
+                        entry.engine_kind,
+                        engine_kind
+                    ),
+                ));
+            }
             ModelMemoryRegistry::global().touch_model(&model_id);
             return Ok(entry.session.clone());
         }
@@ -597,9 +608,12 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
     let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
     let parent_has_firered_bundle =
         !parent.as_os_str().is_empty() && dir_has_firered_markers(parent);
+    if is_onnx && parent_has_firered_bundle {
+        return false;
+    }
     let sibling_mvn =
         is_onnx && (parent.join("am.mvn").is_file() || parent.join("vad.mvn").is_file());
-    if sibling_mvn && !parent_has_firered_bundle {
+    if sibling_mvn {
         return true;
     }
     if !parent.as_os_str().is_empty()
@@ -889,6 +903,31 @@ mod tests {
         assert_eq!(
             resolve_model_onnx_path_for_kind(&mixed_dir, VadEngineKind::SileroOnnx).unwrap(),
             mixed_dir.join("silero_vad.onnx")
+        );
+
+        // 8. FireRed bundle file inside an *fsmn* parent must NOT be claimed by FSMN
+        let firered_in_fsmn = base.join("fsmn_parent_dir");
+        std::fs::create_dir_all(&firered_in_fsmn).unwrap();
+        let fr_onnx = firered_in_fsmn.join("model.onnx");
+        std::fs::write(&fr_onnx, b"stub").unwrap();
+        std::fs::write(firered_in_fsmn.join("cmvn.json"), b"{}").unwrap();
+        assert!(is_firered_vad_model_path(&fr_onnx));
+        assert!(!is_fsmn_vad_model_path(&fr_onnx));
+
+        // 9. cmvn.json + am.mvn (without model_meta.json/firered_vad.onnx) resolves via shared routing
+        let cmvn_and_mvn = base.join("cmvn_and_mvn");
+        std::fs::create_dir_all(&cmvn_and_mvn).unwrap();
+        std::fs::write(cmvn_and_mvn.join("model.onnx"), b"stub").unwrap();
+        std::fs::write(cmvn_and_mvn.join("fsmn_vad.onnx"), b"stub").unwrap();
+        std::fs::write(cmvn_and_mvn.join("cmvn.json"), b"{}").unwrap();
+        std::fs::write(cmvn_and_mvn.join("am.mvn"), b"stub").unwrap();
+        assert_eq!(
+            infer_engine_kind_for_path(&cmvn_and_mvn),
+            VadEngineKind::FsmnVadOnnx
+        );
+        assert_eq!(
+            crate::shared::resolve_model_onnx_path(&cmvn_and_mvn).unwrap(),
+            cmvn_and_mvn.join("fsmn_vad.onnx")
         );
 
         let _ = std::fs::remove_dir_all(&base);

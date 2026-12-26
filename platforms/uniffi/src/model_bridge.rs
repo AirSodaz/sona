@@ -325,23 +325,11 @@ pub(crate) fn inspect_interrupted_local_asr_downloads(
         let Ok(resolved) = core_resolve_model_download(&model_id, dir) else {
             continue;
         };
-        if model_bundle_is_complete(&resolved) {
+        if model_install_is_complete(&resolved) {
             continue;
         }
         if let Some(info) = inspect_interrupted_download(dir, &model_id) {
             results.push(mapper::interrupted_download_info_to_ffi(info));
-            continue;
-        }
-        // Only attribute an interrupted companion download to this ASR model if the primary
-        // model itself is already installed (downloads always complete primary before companions).
-        if model_install_is_complete(&resolved) {
-            for companion_id in companion_model_ids(&resolved) {
-                if let Some(mut info) = inspect_interrupted_download(dir, &companion_id) {
-                    info.model_id = model_id.clone();
-                    results.push(mapper::interrupted_download_info_to_ffi(info));
-                    break;
-                }
-            }
         }
     }
     Ok(results)
@@ -357,18 +345,8 @@ pub(crate) fn discard_interrupted_local_asr_download(
     let dir = Path::new(&models_dir);
     let resolved = resolve_download(&model_id, dir)?;
     require_recognition_model(&resolved)?;
-    let mut removed = clean_interrupted_download(dir, &model_id)
-        .map_err(|error| map_download_error(DownloadError::Io(error)))?;
-    if model_install_is_complete(&resolved) {
-        for companion_id in companion_model_ids(&resolved) {
-            if clean_interrupted_download(dir, &companion_id)
-                .map_err(|error| map_download_error(DownloadError::Io(error)))?
-            {
-                removed = true;
-            }
-        }
-    }
-    Ok(removed)
+    clean_interrupted_download(dir, &model_id)
+        .map_err(|error| map_download_error(DownloadError::Io(error)))
 }
 
 pub(crate) fn list_installed_companion_model_ids(
@@ -769,24 +747,25 @@ fn resolve_installed_companion(
     primary_companion_id: &str,
     models_dir: &Path,
 ) -> Option<sona_core::models::downloads::ResolvedModelDownload> {
-    companion_candidates(primary_companion_id)
+    if let Some(resolved) = companion_candidates(primary_companion_id)
         .into_iter()
         .find_map(|candidate_id| {
             core_resolve_model_download(candidate_id, models_dir)
                 .ok()
                 .filter(model_install_is_complete)
         })
-}
-
-fn model_bundle_is_complete(
-    resolved: &sona_core::models::downloads::ResolvedModelDownload,
-) -> bool {
-    model_install_is_complete(resolved)
-        && companion_model_ids(resolved)
-            .into_iter()
-            .all(|companion_id| {
-                resolve_installed_companion(&companion_id, &resolved.models_dir).is_some()
-            })
+    {
+        return Some(resolved);
+    }
+    let expected_type = find_preset_model(primary_companion_id).map(|m| m.model_type.as_str())?;
+    core_preset_models()
+        .iter()
+        .filter(|m| m.model_type == expected_type)
+        .find_map(|m| {
+            core_resolve_model_download(&m.id, models_dir)
+                .ok()
+                .filter(model_install_is_complete)
+        })
 }
 
 fn model_install_is_complete(
@@ -1184,7 +1163,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_companion_only_attaches_to_installed_primary_and_can_be_discarded() {
+    fn interrupted_companion_is_reported_and_discarded_independently_of_asr_models() {
         let temp = tempfile::tempdir().unwrap();
         let models_dir = temp.path().join("models");
         let vad = core_resolve_model_download(DEFAULT_VAD_MODEL_ID, &models_dir).unwrap();
@@ -1193,35 +1172,12 @@ mod tests {
         let partial = vad_staging.join("firered_vad.onnx.download");
         std::fs::write(&partial, vec![0u8; 2048]).unwrap();
 
-        // Uninstalled primary model must NOT inherit an interrupted companion download.
-        let none_when_uninstalled = inspect_interrupted_local_asr_downloads(
-            models_dir.to_string_lossy().into_owned(),
-            vec![SENSEVOICE_ID.to_string()],
-        )
-        .unwrap();
-        assert!(none_when_uninstalled.is_empty());
-
-        // Once primary is installed, the interrupted companion attaches and can be discarded.
         let primary = core_resolve_model_download(SENSEVOICE_ID, &models_dir).unwrap();
         std::fs::create_dir_all(&primary.install_path).unwrap();
         std::fs::write(primary.install_path.join("model.int8.onnx"), b"model").unwrap();
         std::fs::write(primary.install_path.join("tokens.txt"), b"tokens").unwrap();
 
-        let paused = inspect_interrupted_local_asr_downloads(
-            models_dir.to_string_lossy().into_owned(),
-            vec![SENSEVOICE_ID.to_string()],
-        )
-        .unwrap();
-        assert_eq!(paused.len(), 1);
-        assert_eq!(paused[0].model_id, SENSEVOICE_ID);
-
-        let discarded = discard_interrupted_local_asr_download(
-            SENSEVOICE_ID.to_string(),
-            models_dir.to_string_lossy().into_owned(),
-        )
-        .unwrap();
-        assert!(discarded);
-        assert!(!partial.exists());
+        // Companion interrupted downloads are NOT attributed to ASR models.
         assert!(
             inspect_interrupted_local_asr_downloads(
                 models_dir.to_string_lossy().into_owned(),
@@ -1230,6 +1186,32 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+        // Discarding the ASR model does NOT delete companion staging files.
+        assert!(
+            !discard_interrupted_local_asr_download(
+                SENSEVOICE_ID.to_string(),
+                models_dir.to_string_lossy().into_owned(),
+            )
+            .unwrap()
+        );
+        assert!(partial.exists());
+
+        // Companion API reports and discards the companion's own staging files.
+        let paused = inspect_interrupted_companion_downloads(
+            models_dir.to_string_lossy().into_owned(),
+            vec![DEFAULT_VAD_MODEL_ID.to_string()],
+        )
+        .unwrap();
+        assert_eq!(paused.len(), 1);
+        assert_eq!(paused[0].model_id, DEFAULT_VAD_MODEL_ID);
+
+        let discarded = discard_interrupted_companion_download(
+            DEFAULT_VAD_MODEL_ID.to_string(),
+            models_dir.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(discarded);
+        assert!(!partial.exists());
     }
 
     #[test]

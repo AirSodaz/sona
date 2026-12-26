@@ -22,6 +22,7 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class DownloadComponentKind {
     MAIN,
@@ -122,13 +124,15 @@ class ModelDownloadCoordinator(
 
     private var activeJob: Job? = null
     private var activeModel: LocalAsrCatalogModel? = null
+    @Volatile
     private var activeCancelHandle: LocalAsrDownloadCancelHandle? = null
     private var pausingModelId: String? = null
 
     fun enqueue(model: LocalAsrCatalogModel) {
         scope.launch {
             lock.withLock {
-                if (activeModel?.id == model.id || pendingQueue.any { it.id == model.id }) {
+                val isActiveAndNotPausing = activeModel?.id == model.id && pausingModelId != model.id
+                if (isActiveAndNotPausing || pendingQueue.any { it.id == model.id }) {
                     return@withLock
                 }
                 pendingQueue.addLast(model)
@@ -168,9 +172,16 @@ class ModelDownloadCoordinator(
         }
     }
 
+    fun cancelActiveImmediately() {
+        activeCancelHandle?.cancel()
+    }
+
     fun pauseAll() {
+        val immediateHandle = activeCancelHandle
+        immediateHandle?.cancel()
         scope.launch {
             val handleToCancel: LocalAsrDownloadCancelHandle?
+            val jobToCancel: Job?
             lock.withLock {
                 pendingQueue.clear()
                 mutableState.update { it.copy(queuedModels = emptyList()) }
@@ -178,11 +189,16 @@ class ModelDownloadCoordinator(
                 if (activeId != null) {
                     pausingModelId = activeId
                     handleToCancel = activeCancelHandle
+                    jobToCancel = activeJob
                 } else {
                     handleToCancel = null
+                    jobToCancel = null
                 }
             }
             handleToCancel?.cancel()
+            if (handleToCancel == null) {
+                jobToCancel?.cancel()
+            }
         }
     }
 
@@ -472,65 +488,67 @@ class ModelDownloadCoordinator(
                 notificationPort?.update(model, null, ModelDownloadNotificationStage.FAILED)
             }
         } finally {
-            val interruptedInfo = if (outcomePaused || failure != null) {
-                runCatching {
-                    when {
-                        isSpeakerModel && speakerModelStorage != null ->
-                            speakerModelStorage.inspectInterruptedDownloads(listOf(model.id))[model.id]
-                        isCompanionModel && companionModelStorage != null ->
-                            companionModelStorage.inspectInterruptedDownloads(listOf(model.id))[model.id]
-                        else ->
-                            settingsPort.inspectInterruptedDownloads(listOf(model.id))[model.id]
-                    }
-                }
-                    .getOrNull()
-                    ?: if (outcomePaused) {
-                        val lastProgress = mutableState.value.activeTask
-                            ?.takeIf { it.modelId == model.id }
-                            ?.progress
-                        lastProgress?.takeIf { it.downloadedBytes > 0L }?.let { prog ->
-                            val pct = if (prog.totalBytes > 0L) {
-                                ((prog.downloadedBytes * 100) / prog.totalBytes).toInt().coerceIn(0, 99)
-                            } else {
-                                null
-                            }
-                            InterruptedLocalAsrDownload(
-                                modelId = model.id,
-                                downloadedBytes = prog.downloadedBytes,
-                                totalBytes = prog.totalBytes.takeIf { it > 0L },
-                                percentage = pct,
-                            )
+            withContext(NonCancellable) {
+                val interruptedInfo = if (outcomePaused || failure != null) {
+                    runCatching {
+                        when {
+                            isSpeakerModel && speakerModelStorage != null ->
+                                speakerModelStorage.inspectInterruptedDownloads(listOf(model.id))[model.id]
+                            isCompanionModel && companionModelStorage != null ->
+                                companionModelStorage.inspectInterruptedDownloads(listOf(model.id))[model.id]
+                            else ->
+                                settingsPort.inspectInterruptedDownloads(listOf(model.id))[model.id]
                         }
-                    } else {
-                        null
                     }
-            } else {
-                null
-            }
+                        .getOrNull()
+                        ?: if (outcomePaused) {
+                            val lastProgress = mutableState.value.activeTask
+                                ?.takeIf { it.modelId == model.id }
+                                ?.progress
+                            lastProgress?.takeIf { it.downloadedBytes > 0L }?.let { prog ->
+                                val pct = if (prog.totalBytes > 0L) {
+                                    ((prog.downloadedBytes * 100) / prog.totalBytes).toInt().coerceIn(0, 99)
+                                } else {
+                                    null
+                                }
+                                InterruptedLocalAsrDownload(
+                                    modelId = model.id,
+                                    downloadedBytes = prog.downloadedBytes,
+                                    totalBytes = prog.totalBytes.takeIf { it > 0L },
+                                    percentage = pct,
+                                )
+                            }
+                        } else {
+                            null
+                        }
+                } else {
+                    null
+                }
 
-            lock.withLock {
-                activeJob = null
-                activeModel = null
-                activeCancelHandle = null
-                if (pausingModelId == model.id) {
-                    pausingModelId = null
-                }
-                mutableState.update { current ->
-                    val nextPaused = when {
-                        interruptedInfo != null -> current.pausedByModelId + (model.id to interruptedInfo)
-                        else -> current.pausedByModelId - model.id
+                lock.withLock {
+                    activeJob = null
+                    activeModel = null
+                    activeCancelHandle = null
+                    if (pausingModelId == model.id) {
+                        pausingModelId = null
                     }
-                    val nextFailed = when {
-                        failure != null -> current.failedByModelId + (model.id to failure)
-                        else -> current.failedByModelId - model.id
+                    mutableState.update { current ->
+                        val nextPaused = when {
+                            interruptedInfo != null -> current.pausedByModelId + (model.id to interruptedInfo)
+                            else -> current.pausedByModelId - model.id
+                        }
+                        val nextFailed = when {
+                            failure != null -> current.failedByModelId + (model.id to failure)
+                            else -> current.failedByModelId - model.id
+                        }
+                        current.copy(
+                            activeTask = null,
+                            pausedByModelId = nextPaused,
+                            failedByModelId = nextFailed,
+                        )
                     }
-                    current.copy(
-                        activeTask = null,
-                        pausedByModelId = nextPaused,
-                        failedByModelId = nextFailed,
-                    )
+                    startNextIfIdleLocked()
                 }
-                startNextIfIdleLocked()
             }
         }
     }

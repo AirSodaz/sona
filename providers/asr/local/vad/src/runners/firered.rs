@@ -311,8 +311,8 @@ impl FireRedVadRunner {
                         ));
                     }
                     if let Some(shape) = input.dtype().tensor_shape()
-                        && shape.len() == 3
-                        && ((shape[0] > 0 && shape[0] != 1)
+                        && (shape.len() != 3
+                            || (shape[0] > 0 && shape[0] != 1)
                             || (shape[1] > 0 && shape[1] != meta.proj_dim as i64)
                             || (shape[2] > 0 && shape[2] != meta.cache_len as i64))
                     {
@@ -589,7 +589,7 @@ impl VadModelRunner for FireRedVadRunner {
 
         let raw_window = &self.sample_buffer[..FRAME_LENGTH_SAMPLES];
         let has_non_finite = raw_window.iter().any(|s| !s.is_finite());
-        let is_silence = has_non_finite || is_digital_silence(raw_window);
+        let mut is_silence = has_non_finite || is_digital_silence(raw_window);
         let zero_window = [0.0f32; FRAME_LENGTH_SAMPLES];
         let mut frame = self.fbank.extract_frame(if has_non_finite {
             &zero_window
@@ -597,6 +597,12 @@ impl VadModelRunner for FireRedVadRunner {
             raw_window
         });
         self.cmvn.apply(&mut frame);
+        if frame.iter().any(|v| !v.is_finite()) {
+            // Extreme finite PCM (e.g. |s| >= 1e34) can overflow to INF - INF = NaN in fbank.
+            frame = self.fbank.extract_frame(&zero_window);
+            self.cmvn.apply(&mut frame);
+            is_silence = true;
+        }
         // Drain before inference (matching FsmnVadRunner) so transient errors keep
         // audio cursor aligned with NativeStreamingVad and prevent unbounded growth.
         self.sample_buffer.drain(..FRAME_SHIFT_SAMPLES);
@@ -641,11 +647,17 @@ impl VadModelRunner for FireRedVadRunner {
                     &window_buf
                 };
                 let has_non_finite = window.iter().any(|s| !s.is_finite());
-                chunk_silence.push(has_non_finite || is_digital_silence(window));
+                let mut is_silence = has_non_finite || is_digital_silence(window);
                 let mut frame =
                     self.fbank
                         .extract_frame(if has_non_finite { &zero_window } else { window });
                 self.cmvn.apply(&mut frame);
+                if frame.iter().any(|v| !v.is_finite()) {
+                    frame = self.fbank.extract_frame(&zero_window);
+                    self.cmvn.apply(&mut frame);
+                    is_silence = true;
+                }
+                chunk_silence.push(is_silence);
                 chunk_feats.extend_from_slice(&frame);
             }
 

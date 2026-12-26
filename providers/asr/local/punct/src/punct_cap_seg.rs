@@ -70,7 +70,11 @@ fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "model"))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("model"))
+        })
         .collect();
     sp_models.sort();
     let sp_model = sp_models.into_iter().next()?;
@@ -83,6 +87,8 @@ fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)
             return None;
         }
         model_path.to_path_buf()
+    } else if model_path != dir && model_path.is_dir() {
+        resolve_model_onnx_path(model_path).ok()?
     } else {
         resolve_model_onnx_path(&dir).ok()?
     };
@@ -280,12 +286,18 @@ impl PunctCapSegModel {
             )
         })?;
 
-        let pre_indices =
-            extract_index_sequence(pre_tensor, seq_len, "pre_preds", self.config.pre_null_idx)?;
+        let pre_indices = extract_index_sequence(
+            pre_tensor,
+            seq_len,
+            "pre_preds",
+            self.config.pre_labels.len(),
+            self.config.pre_null_idx,
+        )?;
         let post_indices = extract_index_sequence(
             post_tensor,
             seq_len,
             "post_preds",
+            self.config.post_labels.len(),
             self.config.post_null_idx,
         )?;
         let (cap_dim, cap_flat) = extract_cap_masks(cap_tensor, seq_len)?;
@@ -319,6 +331,7 @@ fn extract_index_sequence(
     value: &ort::value::Value,
     seq_len: usize,
     name: &str,
+    expected_classes: usize,
     default_idx: usize,
 ) -> Result<Vec<usize>, AsrPortError> {
     if let Ok((shape, data)) = value.try_extract_tensor::<i64>() {
@@ -336,13 +349,25 @@ fn extract_index_sequence(
                     format!("PunctCapSeg '{name}' shape {dims:?} does not cover seq_len {seq_len}"),
                 ));
             }
-            return Ok(data
-                .iter()
-                .take(seq_len)
-                .map(|&v| {
-                    usize::try_from(v).unwrap_or(if v < 0 { default_idx } else { usize::MAX })
-                })
-                .collect());
+            let mut out = Vec::with_capacity(seq_len);
+            for &v in data.iter().take(seq_len) {
+                let idx = usize::try_from(v).map_err(|_| {
+                    AsrPortError::new(
+                        AsrPortErrorKind::Runtime,
+                        format!("PunctCapSeg '{name}' prediction index {v} is negative"),
+                    )
+                })?;
+                if idx >= expected_classes {
+                    return Err(AsrPortError::new(
+                        AsrPortErrorKind::Runtime,
+                        format!(
+                            "PunctCapSeg '{name}' prediction index {idx} out of bounds for {expected_classes} labels"
+                        ),
+                    ));
+                }
+                out.push(idx);
+            }
+            return Ok(out);
         }
         return Err(AsrPortError::new(
             AsrPortErrorKind::Runtime,
@@ -364,13 +389,25 @@ fn extract_index_sequence(
                     format!("PunctCapSeg '{name}' shape {dims:?} does not cover seq_len {seq_len}"),
                 ));
             }
-            return Ok(data
-                .iter()
-                .take(seq_len)
-                .map(|&v| {
-                    usize::try_from(v).unwrap_or(if v < 0 { default_idx } else { usize::MAX })
-                })
-                .collect());
+            let mut out = Vec::with_capacity(seq_len);
+            for &v in data.iter().take(seq_len) {
+                let idx = usize::try_from(v).map_err(|_| {
+                    AsrPortError::new(
+                        AsrPortErrorKind::Runtime,
+                        format!("PunctCapSeg '{name}' prediction index {v} is negative"),
+                    )
+                })?;
+                if idx >= expected_classes {
+                    return Err(AsrPortError::new(
+                        AsrPortErrorKind::Runtime,
+                        format!(
+                            "PunctCapSeg '{name}' prediction index {idx} out of bounds for {expected_classes} labels"
+                        ),
+                    ));
+                }
+                out.push(idx);
+            }
+            return Ok(out);
         }
         return Err(AsrPortError::new(
             AsrPortErrorKind::Runtime,
@@ -392,6 +429,14 @@ fn extract_index_sequence(
                     format!("PunctCapSeg '{name}' class count overflows usize"),
                 )
             })?;
+            if classes != expected_classes {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!(
+                        "PunctCapSeg '{name}' class count {classes} does not match config label count {expected_classes}"
+                    ),
+                ));
+            }
             let required = steps_total.checked_mul(classes).ok_or_else(|| {
                 AsrPortError::new(
                     AsrPortErrorKind::Runtime,
@@ -642,6 +687,13 @@ fn is_all_uppercase_text(text: &str) -> bool {
     has_upper
 }
 
+fn is_closing_delimiter_char(ch: char) -> bool {
+    matches!(
+        ch,
+        ')' | ']' | '}' | '）' | '］' | '｝' | '》' | '」' | '』' | '】' | '"' | '\'' | '”' | '’'
+    )
+}
+
 fn is_sentence_post_punct_char(ch: char) -> bool {
     matches!(
         ch,
@@ -787,7 +839,7 @@ fn reconstruct_punct_cap_seg_with_context(
 
         let next_starts_with_punct = next_non_empty_text
             .and_then(|t| t.chars().next())
-            .is_some_and(is_sentence_post_punct_char);
+            .is_some_and(|c| is_sentence_post_punct_char(c) || is_closing_delimiter_char(c));
         let trailing_is_space_or_punct = out
             .chars()
             .next_back()
@@ -1316,5 +1368,57 @@ post_labels: ["<NULL>"]
         pieces.insert("\u{2581}OpenAI".into(), 1000);
         pieces.insert("\u{2581}Rust".into(), 1001);
         assert!(!detect_lowercase_vocab(Path::new("sp.model"), &pieces));
+    }
+
+    #[test]
+    fn closing_delimiter_blocks_inserted_post_punct_inside_brackets() {
+        let cfg = PunctCapSegConfig {
+            max_length: 128,
+            pre_labels: vec!["<NULL>".into()],
+            post_labels: vec!["<NULL>".into(), ",".into(), ".".into()],
+            pre_null_idx: 0,
+            post_null_idx: 0,
+        };
+        let pieces = vec![
+            EncodedPiece {
+                id: 1,
+                text: "(".into(),
+                starts_with_space: true,
+                raw_has_metaspace: true,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 2,
+                text: "hello".into(),
+                starts_with_space: false,
+                raw_has_metaspace: false,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 3,
+                text: ")".into(),
+                starts_with_space: false,
+                raw_has_metaspace: false,
+                is_byte_continuation: false,
+            },
+        ];
+        let preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![false],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 1,
+                cap_mask: vec![false; 5],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 2,
+                cap_mask: vec![false],
+            },
+        ];
+        assert_eq!(reconstruct_punct_cap_seg(&pieces, &preds, &cfg), "(hello).");
     }
 }

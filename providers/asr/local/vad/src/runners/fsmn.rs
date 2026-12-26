@@ -422,7 +422,7 @@ impl VadModelRunner for FsmnVadRunner {
 
         let raw_window = &self.sample_buffer[..FRAME_LENGTH_SAMPLES];
         let has_non_finite = raw_window.iter().any(|s| !s.is_finite());
-        let is_silence = has_non_finite || is_digital_silence(raw_window);
+        let mut is_silence = has_non_finite || is_digital_silence(raw_window);
         let zero_window = [0.0f32; FRAME_LENGTH_SAMPLES];
         // 1. Extract 80-dim log-mel fbank for current 400-sample window
         let mut frame_80 = self.fbank.extract_frame(if has_non_finite {
@@ -431,6 +431,12 @@ impl VadModelRunner for FsmnVadRunner {
             raw_window
         });
         self.cmvn.apply(&mut frame_80);
+        if frame_80.iter().any(|v| !v.is_finite()) {
+            // Extreme finite PCM (e.g. |s| >= 1e34) can overflow to INF - INF = NaN in fbank.
+            frame_80 = self.fbank.extract_frame(&zero_window);
+            self.cmvn.apply(&mut frame_80);
+            is_silence = true;
+        }
         // Shift buffer by 160 samples (10ms)
         self.sample_buffer.drain(..FRAME_SHIFT_SAMPLES);
 
@@ -752,9 +758,14 @@ fn extract_fsmn_batch_frame(
         window_buf
     };
     let has_non_finite = window.iter().any(|s| !s.is_finite());
-    let is_silence = has_non_finite || is_digital_silence(window);
+    let mut is_silence = has_non_finite || is_digital_silence(window);
     let mut feat = fbank.extract_frame(if has_non_finite { &ZERO_WINDOW } else { window });
     cmvn.apply(&mut feat);
+    if feat.iter().any(|v| !v.is_finite()) {
+        feat = fbank.extract_frame(&ZERO_WINDOW);
+        cmvn.apply(&mut feat);
+        is_silence = true;
+    }
     (feat, is_silence)
 }
 

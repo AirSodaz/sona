@@ -256,25 +256,34 @@ class ScheduleAudioImport(
         ScheduleAudioImportOutcome.Failed
     }
 
+    internal suspend fun isLocalBatchModelReady(
+        modelId: String,
+        settings: RecognitionSettings? = null,
+    ): Boolean {
+        val resolvedSettings = settings ?: recognitionSettings.load()
+        val model = resolvedSettings.installedModels.firstOrNull {
+            it.id == modelId && it.supports(AsrMode.BATCH)
+        } ?: return false
+        if (companionSettings != null && companionModels != null) {
+            val resolved = resolveLocalAsrCompanions(
+                model = model,
+                scenario = CompanionScenario.BATCH,
+                config = companionSettings.load(),
+                installedCompanions = companionModels.listInstalledModels(),
+            )
+            if (resolved is ResolvedLocalAsrCompanions.Missing) {
+                return false
+            }
+        }
+        return true
+    }
+
     internal suspend fun resolveEngine(): AudioImportEngine? {
         val settings = recognitionSettings.load()
         return when (val selection = settings.batchSelection) {
             is AsrModelSelection.Local -> {
-                val model = settings.installedModels.firstOrNull {
-                    it.id == selection.modelId && it.supports(AsrMode.BATCH)
-                } ?: return null
-                if (companionSettings != null && companionModels != null) {
-                    val resolved = resolveLocalAsrCompanions(
-                        model = model,
-                        scenario = CompanionScenario.BATCH,
-                        config = companionSettings.load(),
-                        installedCompanions = companionModels.listInstalledModels(),
-                    )
-                    if (resolved is ResolvedLocalAsrCompanions.Missing) {
-                        return null
-                    }
-                }
-                AudioImportEngine.Local(model.id)
+                if (!isLocalBatchModelReady(selection.modelId, settings)) return null
+                AudioImportEngine.Local(selection.modelId)
             }
             is AsrModelSelection.Online -> {
                 val configuration = batchCredentials.configuration.first()

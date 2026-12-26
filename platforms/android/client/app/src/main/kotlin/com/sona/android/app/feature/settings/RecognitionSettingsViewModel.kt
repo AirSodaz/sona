@@ -149,14 +149,14 @@ class RecognitionSettingsViewModel(
                 if (previousActiveId != null &&
                     previousActiveId != currentActiveId &&
                     speakerModelStorage != null &&
-                    (mutableUiState.value.speakerCatalogModels.isEmpty() ||
-                        mutableUiState.value.speakerCatalogModels.any { it.id == previousActiveId })
+                    mutableUiState.value.speakerCatalogModels.any { it.id == previousActiveId }
                 ) {
                     refreshInstalledSpeakerModels()
                 }
                 if (previousActiveId != null &&
                     previousActiveId != currentActiveId &&
-                    companionModelStorage != null
+                    companionModelStorage != null &&
+                    mutableUiState.value.companionCatalogModels.any { it.id == previousActiveId }
                 ) {
                     refreshInstalledCompanionModels()
                 }
@@ -539,7 +539,11 @@ class RecognitionSettingsViewModel(
 
     fun deleteCompanionModel(modelId: String) {
         val storage = companionModelStorage ?: return
-        if (modelId in mutableUiState.value.deletingModelIds || modelId in mutableUiState.value.validatingModelIds) {
+        if (
+            modelId in mutableUiState.value.deletingModelIds ||
+            modelId in mutableUiState.value.validatingModelIds ||
+            coordinator.state.value.isDownloadingOrQueued(modelId)
+        ) {
             return
         }
         val deletingModel = mutableUiState.value.installedCompanionModels.firstOrNull { it.id == modelId }
@@ -668,6 +672,7 @@ class RecognitionSettingsViewModel(
 
     override fun onCleared() {
         if (ownsCoordinator) {
+            coordinator.cancelActiveImmediately()
             coordinator.pauseAll()
         }
     }

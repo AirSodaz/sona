@@ -169,6 +169,17 @@ impl WordPieceTokenizer {
                 format!("Missing 'model' object in {}", source.display()),
             )
         })?;
+        if let Some(model_type) = model.get("type").and_then(|v| v.as_str())
+            && model_type != "WordPiece"
+        {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Unsupported tokenizer model.type '{model_type}' in {} (expected 'WordPiece')",
+                    source.display()
+                ),
+            ));
+        }
         let vocab_obj = model
             .get("vocab")
             .and_then(|v| v.as_object())
@@ -283,10 +294,17 @@ impl WordPieceTokenizer {
                 continue;
             }
 
-            let norm_slices: Vec<String> = orig_chars
-                .iter()
-                .map(|&c| normalize_char_for_lookup(c, self.lowercase, self.strip_accents))
-                .collect();
+            let mut norm_word = String::with_capacity(piece.text.len());
+            let mut norm_offsets = Vec::with_capacity(orig_chars.len() + 1);
+            norm_offsets.push(0);
+            for &c in &orig_chars {
+                norm_word.push_str(&normalize_char_for_lookup(
+                    c,
+                    self.lowercase,
+                    self.strip_accents,
+                ));
+                norm_offsets.push(norm_word.len());
+            }
 
             let mut subwords = Vec::new();
             let mut start = 0;
@@ -295,14 +313,16 @@ impl WordPieceTokenizer {
                 let mut end = orig_chars.len();
                 let mut found: Option<(i64, usize)> = None;
                 while start < end {
-                    candidate.clear();
-                    if start > 0 {
+                    let substr = &norm_word[norm_offsets[start]..norm_offsets[end]];
+                    let lookup = if start == 0 {
+                        substr
+                    } else {
+                        candidate.clear();
                         candidate.push_str(&self.continuing_prefix);
-                    }
-                    for s in &norm_slices[start..end] {
-                        candidate.push_str(s);
-                    }
-                    if let Some(&id) = self.vocab.get(&candidate) {
+                        candidate.push_str(substr);
+                        candidate.as_str()
+                    };
+                    if let Some(&id) = self.vocab.get(lookup) {
                         found = Some((id, end));
                         break;
                     }
@@ -665,5 +685,29 @@ mod tests {
         let unit_toks = default_bert.tokenize("10µs");
         assert_eq!(unit_toks.len(), 1);
         assert!(!unit_toks[0].is_punct);
+
+        // Non-WordPiece model.type must be rejected
+        let bpe_json = serde_json::json!({
+            "model": {
+                "type": "BPE",
+                "vocab": { "[UNK]": 0, "[CLS]": 1 }
+            }
+        })
+        .to_string();
+        assert!(WordPieceTokenizer::from_json_str(&bpe_json, Path::new("bpe.json")).is_err());
+
+        // Long near-max OOV word returns single [UNK] without quadratic/cubic blowup
+        let long_word = format!("{}Ω", "a".repeat(99));
+        let single_tok = serde_json::json!({
+            "model": {
+                "type": "WordPiece",
+                "vocab": { "[UNK]": 0, "[CLS]": 1, "a": 2, "##a": 3 }
+            }
+        })
+        .to_string();
+        let tok = WordPieceTokenizer::from_json_str(&single_tok, Path::new("wp.json")).unwrap();
+        let out = tok.tokenize(&long_word);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, 0);
     }
 }

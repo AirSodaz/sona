@@ -206,6 +206,7 @@ pub async fn resolve_punctuation(
             let engines = punct_engines.clone();
             let path_for_load = canonical_p.clone();
             let loaded_res = tokio::task::spawn_blocking(move || {
+                crate::ensure_windows_runtime_dlls();
                 load_configured_punctuation(&engines, Some(path_for_load.as_path()))
             })
             .await;
