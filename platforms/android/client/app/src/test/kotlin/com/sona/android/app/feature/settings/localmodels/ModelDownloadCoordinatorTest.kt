@@ -353,6 +353,87 @@ class ModelDownloadCoordinatorTest {
             coordinatorScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
 
+    @Test
+    fun `isDownloadingOrQueued includes active companion component and deduplicates resuming active task`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val finishFirst = CompletableDeferred<Unit>()
+            val port = QueueFakeRecognitionPort(
+                onDownload = { model, _, progress ->
+                    progress.onProgress(
+                        LocalAsrDownloadProgress(
+                            modelId = model.id,
+                            stage = LocalAsrDownloadStage.DOWNLOADING,
+                            downloadedBytes = 100,
+                            totalBytes = 1_000,
+                            componentModelId = "firered-vad",
+                        ),
+                    )
+                    finishFirst.await()
+                    installed(model.id)
+                },
+            )
+            val coordinator = ModelDownloadCoordinator(
+                settingsPort = port,
+                scope = backgroundScope,
+            )
+            val model = catalog("sensevoice")
+            coordinator.enqueue(model)
+            runCurrent()
+
+            assertTrue(coordinator.state.value.isActive("sensevoice"))
+            assertTrue(coordinator.state.value.isActiveComponent("firered-vad"))
+            assertTrue(coordinator.state.value.isDownloadingOrQueued("firered-vad"))
+
+            // Pause while active teardown is still pending, then immediately resume.
+            coordinator.pause("sensevoice")
+            runCurrent()
+            coordinator.enqueue(model)
+            runCurrent()
+
+            // Active task must not be double-counted in queuedModels while still tearing down.
+            assertEquals(1, coordinator.state.value.totalTaskCount)
+            assertTrue(coordinator.state.value.queuedModels.none { it.modelId == "sensevoice" })
+
+            finishFirst.complete(Unit)
+            advanceUntilIdle()
+        }
+
+    @Test
+    fun `discardPaused keeps entry and invokes onError when discard fails`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val port = QueueFakeRecognitionPort(onDownload = { _, _, _ -> error("unused") })
+            port.interruptedById["m1"] = InterruptedLocalAsrDownload("m1", 100, 500)
+            val companionPort = object : com.sona.android.application.recording.CompanionModelStoragePort {
+                override suspend fun listInstalledModels() = emptyList<com.sona.android.application.recording.InstalledCompanionModel>()
+                override suspend fun downloadModel(
+                    modelId: String,
+                    mirrorPreferences: MirrorPreferences,
+                    cancelHandle: LocalAsrDownloadCancelHandle?,
+                    progress: LocalAsrDownloadProgressListener,
+                ) = error("unused")
+                override suspend fun discardInterruptedDownload(modelId: String): Boolean {
+                    throw java.io.IOException("disk error")
+                }
+                override suspend fun validateModel(modelId: String): Boolean = false
+                override suspend fun deleteModel(modelId: String) = Unit
+            }
+            var errorReported = false
+            val coordinator = ModelDownloadCoordinator(
+                settingsPort = port,
+                scope = backgroundScope,
+                companionModelStorage = companionPort,
+            )
+            coordinator.refreshInterruptedDownloads(listOf("m1"))
+            runCurrent()
+            // Simulate companion interrupted entry whose discard throws
+            port.interruptedById.remove("m1")
+            coordinator.discardPaused("m1", onError = { errorReported = true })
+            runCurrent()
+
+            assertTrue(errorReported)
+            assertTrue("m1" in coordinator.state.value.pausedByModelId)
+        }
+
     private fun catalog(id: String) = LocalAsrCatalogModel(
         id = id,
         displayName = id.uppercase(),

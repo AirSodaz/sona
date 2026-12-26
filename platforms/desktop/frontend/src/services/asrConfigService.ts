@@ -94,8 +94,10 @@ function extractPathBasename(rawPath: string): string {
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
 
+const RUMBLE_TOKEN_PATTERN = /(?:^|[^a-z0-9])rumble(?:[^a-z0-9]|$)/i;
+
 function isRumbleModelIdentifier(id?: string | null, path?: string | null): boolean {
-  if (id && /rumble/i.test(id)) {
+  if (id && RUMBLE_TOKEN_PATTERN.test(id)) {
     return true;
   }
   if (!path) {
@@ -103,14 +105,14 @@ function isRumbleModelIdentifier(id?: string | null, path?: string | null): bool
   }
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
   const base = extractPathBasename(normalized);
-  if (/rumble/i.test(base)) {
+  if (RUMBLE_TOKEN_PATTERN.test(base)) {
     return true;
   }
   if (FILE_LIKE_EXT_PATTERN.test(base)) {
     const slashIdx = normalized.lastIndexOf('/');
     if (slashIdx > 0) {
       const parent = extractPathBasename(normalized.slice(0, slashIdx));
-      if (/rumble/i.test(parent)) {
+      if (RUMBLE_TOKEN_PATTERN.test(parent)) {
         return true;
       }
     }

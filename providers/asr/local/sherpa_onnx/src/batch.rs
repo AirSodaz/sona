@@ -1252,9 +1252,11 @@ pub(crate) fn finalize_transcript_text(
 
 fn is_rumble_model_path(model_path: &Path) -> bool {
     let matches_component = |p: &Path| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|s| s.to_ascii_lowercase().contains("rumble"))
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|s| {
+            s.to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|token| token == "rumble")
+        })
     };
     if matches_component(model_path) {
         return true;
@@ -1695,6 +1697,10 @@ mod tests {
         assert!(is_batch_vad_forced_model(
             "qwen3-asr",
             Path::new("C:/models/sherpa-onnx-rumble-2-flash-int8-2026-12-04")
+        ));
+        assert!(!is_batch_vad_forced_model(
+            "qwen3-asr",
+            Path::new("C:/models/grumble-qwen3-asr-0.6B-int8")
         ));
         assert!(is_batch_vad_forced_model(
             "sensevoice",

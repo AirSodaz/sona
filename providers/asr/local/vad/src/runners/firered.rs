@@ -354,8 +354,15 @@ impl FireRedVadRunner {
     }
 
     pub fn from_file(path: &Path) -> Result<Self, AsrPortError> {
-        let onnx_path = crate::shared::resolve_model_onnx_path(path)?;
-        let session = crate::engine::get_or_create_session(&onnx_path)?;
+        let onnx_path = crate::shared::resolve_model_onnx_path_for_kind(
+            path,
+            sona_core::ports::vad::VadEngineKind::FireRedVadOnnx,
+        )?;
+        Self::validate_bundle_files(&onnx_path)?;
+        let session = crate::engine::get_or_create_session_for_kind(
+            &onnx_path,
+            sona_core::ports::vad::VadEngineKind::FireRedVadOnnx,
+        )?;
         Self::from_session(session, Some(&onnx_path))
     }
 

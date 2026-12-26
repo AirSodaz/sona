@@ -68,6 +68,7 @@ import com.sona.android.application.recording.CompanionModelCatalogItem
 import com.sona.android.application.recording.CompanionModelKind
 import com.sona.android.application.recording.CompanionScenario
 import com.sona.android.application.recording.InstalledCompanionModel
+import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.recording.LocalAsrModelRatings
 import com.sona.android.application.recording.LocalCompanionConfig
 import com.sona.android.application.recording.effectiveCompanionModel
@@ -453,7 +454,7 @@ internal fun CompanionModelPickerSheet(
                                             if (isSelected) {
                                                 Icon(
                                                     Lucide.CircleCheck,
-                                                    contentDescription = stringResource(R.string.speaker_model_installed),
+                                                    contentDescription = stringResource(R.string.companion_model_active),
                                                     tint = MaterialTheme.colorScheme.primary,
                                                     modifier = Modifier.size(20.dp),
                                                 )
@@ -551,7 +552,10 @@ internal fun CompanionModelPickerSheet(
                                     stageText
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (prog != null && prog.totalBytes > 0L) {
+                                    if (prog != null &&
+                                        prog.stage == LocalAsrDownloadStage.DOWNLOADING &&
+                                        prog.totalBytes > 0L
+                                    ) {
                                         LinearProgressIndicator(
                                             progress = { (prog.downloadedBytes.toFloat() / prog.totalBytes.toFloat()).coerceIn(0f, 1f) },
                                             modifier = Modifier.fillMaxWidth(),

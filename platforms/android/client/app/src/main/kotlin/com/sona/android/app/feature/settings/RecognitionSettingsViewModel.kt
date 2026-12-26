@@ -155,8 +155,7 @@ class RecognitionSettingsViewModel(
                 }
                 if (previousActiveId != null &&
                     previousActiveId != currentActiveId &&
-                    companionModelStorage != null &&
-                    mutableUiState.value.companionCatalogModels.any { it.id == previousActiveId }
+                    companionModelStorage != null
                 ) {
                     refreshInstalledCompanionModels()
                 }
@@ -269,7 +268,10 @@ class RecognitionSettingsViewModel(
     }
 
     fun discardPausedDownload(modelId: String) {
-        coordinator.discardPaused(modelId)
+        coordinator.discardPaused(
+            modelId = modelId,
+            onError = { mutableUiState.update { it.copy(operationError = true) } },
+        )
     }
 
     fun retryDownload(modelId: String) {
@@ -512,7 +514,11 @@ class RecognitionSettingsViewModel(
 
     fun validateCompanionModel(modelId: String) {
         val storage = companionModelStorage ?: return
-        if (modelId in mutableUiState.value.validatingModelIds || modelId in mutableUiState.value.deletingModelIds) {
+        if (
+            modelId in mutableUiState.value.validatingModelIds ||
+            modelId in mutableUiState.value.deletingModelIds ||
+            coordinator.state.value.isDownloadingOrQueued(modelId)
+        ) {
             return
         }
         mutableUiState.update {
@@ -578,7 +584,10 @@ class RecognitionSettingsViewModel(
                     fun matchesDeleted(ref: String): Boolean {
                         if (ref.isBlank()) return false
                         if (deletingModel != null) return deletingModel.matchesRef(ref)
-                        return ref.trim() == modelId
+                        val trimmed = ref.trim()
+                        val normalized = trimmed.replace('\\', '/').substringAfterLast('/')
+                        val legacyBasenames = LEGACY_COMPANION_BASENAMES[modelId].orEmpty()
+                        return trimmed == modelId || normalized == modelId || normalized in legacyBasenames
                     }
                     var next = current
                     if (matchesDeleted(next.liveVadModelPath)) next = next.copy(liveVadModelPath = "")
@@ -672,12 +681,17 @@ class RecognitionSettingsViewModel(
 
     override fun onCleared() {
         if (ownsCoordinator) {
-            coordinator.cancelActiveImmediately()
-            coordinator.pauseAll()
+            coordinator.pauseAllImmediately()
         }
     }
 
     companion object {
+        private val LEGACY_COMPANION_BASENAMES: Map<String, Set<String>> = mapOf(
+            "silero-vad" to setOf("silero_vad.onnx"),
+            "silero-v5-vad" to setOf("silero_vad_v5.onnx"),
+            "silero-v6-vad" to setOf("silero_vad_v6.onnx"),
+            "fsmn-vad" to setOf("fsmn_vad.onnx"),
+        )
         fun factory(
             settingsPort: RecognitionSettingsPort,
             catalogPort: LocalAsrModelCatalogPort,

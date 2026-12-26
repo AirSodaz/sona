@@ -28,12 +28,13 @@ pub const COMPATIBLE_VAD_MODEL_IDS: &[&str] = &[
 ];
 
 /// Compatible punctuation preset IDs in default fallback priority order.
+/// Excludes language-specific models (such as `sherpa-onnx-online-punct-en-2024-08-06`)
+/// so automatic fallback never binds an English-only punctuator to non-English ASR models.
 pub const COMPATIBLE_PUNCTUATION_MODEL_IDS: &[&str] = &[
     DEFAULT_PUNCTUATION_MODEL_ID,
     "punct-pcs-47lang-int8",
     "punct-xlm-roberta-47lang-int8",
     "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
-    "sherpa-onnx-online-punct-en-2024-08-06",
 ];
 
 /// Default model rules used when a preset omits explicit requirements.
@@ -1237,10 +1238,14 @@ fn resolve_installed_companion_model<'a>(
             return Some(*model);
         }
     }
+    if model_type == ModelCatalogModelType::Punctuation {
+        return None;
+    }
     models_by_id
         .values()
         .copied()
-        .find(|model| model.model_type == model_type && model.is_installed)
+        .filter(|model| model.model_type == model_type && model.is_installed)
+        .min_by(|a, b| a.id.cmp(&b.id))
 }
 
 fn build_dependency_requests_by_model_id(

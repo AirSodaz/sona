@@ -69,7 +69,9 @@ impl FsmnVadRunner {
                 ));
             }
             if let Some(shape) = speech_input.dtype().tensor_shape()
-                && (shape.len() != 3 || (shape[2] > 0 && shape[2] != 400))
+                && (shape.len() != 3
+                    || (shape[0] > 0 && shape[0] != 1)
+                    || (shape[2] > 0 && shape[2] != 400))
             {
                 return Err(AsrPortError::new(
                     AsrPortErrorKind::Model,
@@ -96,6 +98,7 @@ impl FsmnVadRunner {
                 }
                 if let Some(shape) = cache_input.dtype().tensor_shape()
                     && (shape.len() != 4
+                        || (shape[0] > 0 && shape[0] != 1)
                         || (shape[1] > 0 && shape[1] != 128)
                         || (shape[2] > 0 && shape[2] != 19)
                         || (shape[3] > 0 && shape[3] != 1))
@@ -289,11 +292,17 @@ impl FsmnVadRunner {
                         format!("Failed to extract {name}: {e}"),
                     )
                 })?;
-                if data.len() != CACHE_LEN || data.iter().any(|v| !v.is_finite()) {
+                if data.len() != CACHE_LEN {
                     let len = data.len();
                     return Err(AsrPortError::new(
                         AsrPortErrorKind::Runtime,
                         format!("Invalid FSMN batch {name} length {len} (expected {CACHE_LEN})"),
+                    ));
+                }
+                if data.iter().any(|v| !v.is_finite()) {
+                    return Err(AsrPortError::new(
+                        AsrPortErrorKind::Runtime,
+                        format!("FSMN batch {name} contains non-finite values"),
                     ));
                 }
                 match i {
@@ -312,8 +321,14 @@ impl FsmnVadRunner {
     }
 
     pub fn from_file(path: &Path) -> Result<Self, AsrPortError> {
-        let onnx_path = crate::shared::resolve_model_onnx_path(path)?;
-        let session = crate::engine::get_or_create_session(&onnx_path)?;
+        let onnx_path = crate::shared::resolve_model_onnx_path_for_kind(
+            path,
+            sona_core::ports::vad::VadEngineKind::FsmnVadOnnx,
+        )?;
+        let session = crate::engine::get_or_create_session_for_kind(
+            &onnx_path,
+            sona_core::ports::vad::VadEngineKind::FsmnVadOnnx,
+        )?;
         Self::from_session(session, Some(&onnx_path))
     }
 

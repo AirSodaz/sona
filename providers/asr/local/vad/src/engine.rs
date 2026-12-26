@@ -204,6 +204,18 @@ pub(crate) fn get_or_create_session_for_kind(
                 gpu_offload_ratio: Some(0.0),
             },
         );
+        if existing.engine_kind != engine_kind {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "VAD session cache kind mismatch for {}: cached {:?}, requested {:?}",
+                    canonical.display(),
+                    existing.engine_kind,
+                    engine_kind
+                ),
+            ));
+        }
+        registry.touch_model(&model_id);
         return Ok(existing.session.clone());
     }
 
@@ -510,7 +522,15 @@ pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
         lower.contains("silero") || lower.contains("fsmn")
     };
     if model_path.is_dir() {
-        if dir_has_firered_markers(model_path) {
+        let name_is_other_vad = model_path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .is_some_and(is_other_vad);
+        let has_strong_firered_markers = dir_has_firered_onnx(model_path)
+            || (model_path.join("cmvn.json").is_file()
+                && model_path.join("model_meta.json").is_file());
+        if has_strong_firered_markers || (!name_is_other_vad && dir_has_firered_markers(model_path))
+        {
             return true;
         }
         if model_path.join("am.mvn").is_file() || model_path.join("vad.mvn").is_file() {
@@ -537,7 +557,8 @@ pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
     if is_onnx && parent_has_firered_bundle {
         return true;
     }
-    if !parent.as_os_str().is_empty()
+    if is_onnx
+        && !parent.as_os_str().is_empty()
         && !parent_has_fsmn_bundle
         && parent
             .file_name()
@@ -928,6 +949,28 @@ mod tests {
         assert_eq!(
             crate::shared::resolve_model_onnx_path(&cmvn_and_mvn).unwrap(),
             cmvn_and_mvn.join("fsmn_vad.onnx")
+        );
+
+        // 10. Non-existent non-ONNX file under a firered-named parent must NOT be claimed
+        assert!(!is_firered_vad_model_path(Path::new(
+            "models/firered-vad/config.json"
+        )));
+
+        // 11. Directory named fsmn_* with only an unrelated cmvn.json (no model_meta/firered_vad.onnx)
+        // must NOT be hijacked by FireRedVAD
+        let fsmn_with_cmvn = base.join("fsmn_unrelated_cmvn");
+        std::fs::create_dir_all(&fsmn_with_cmvn).unwrap();
+        std::fs::write(fsmn_with_cmvn.join("cmvn.json"), b"{}").unwrap();
+        assert!(!is_firered_vad_model_path(&fsmn_with_cmvn));
+
+        // 12. FireRed ONNX filename preference picks *firered*.onnx before generic model.onnx
+        let fr_mixed = base.join("firered_mixed_onnx");
+        std::fs::create_dir_all(&fr_mixed).unwrap();
+        std::fs::write(fr_mixed.join("model.onnx"), b"stub").unwrap();
+        std::fs::write(fr_mixed.join("firered_vad_int8.onnx"), b"stub").unwrap();
+        assert_eq!(
+            resolve_model_onnx_path_for_kind(&fr_mixed, VadEngineKind::FireRedVadOnnx).unwrap(),
+            fr_mixed.join("firered_vad_int8.onnx")
         );
 
         let _ = std::fs::remove_dir_all(&base);

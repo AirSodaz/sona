@@ -19,7 +19,6 @@ val COMPATIBLE_PUNCTUATION_MODEL_IDS = listOf(
     "punct-pcs-47lang-int8",
     "punct-xlm-roberta-47lang-int8",
     "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
-    "sherpa-onnx-online-punct-en-2024-08-06",
 )
 
 enum class CompanionModelKind(val modelType: String) {
@@ -136,10 +135,14 @@ fun interface CompanionModelCatalogPort {
     suspend fun loadModels(): List<CompanionModelCatalogItem>
 }
 
+object NoOpLocalAsrDownloadCancelHandle : LocalAsrDownloadCancelHandle {
+    override fun cancel() = Unit
+}
+
 interface CompanionModelStoragePort {
     suspend fun listInstalledModels(): List<InstalledCompanionModel>
 
-    fun createDownloadCancelHandle(): LocalAsrDownloadCancelHandle = LocalAsrDownloadCancelHandle {}
+    fun createDownloadCancelHandle(): LocalAsrDownloadCancelHandle = NoOpLocalAsrDownloadCancelHandle
 
     suspend fun downloadModel(
         modelId: String,

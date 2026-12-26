@@ -686,12 +686,13 @@ impl FbankExtractor {
             for (w_idx, &weight) in filter.weights.iter().enumerate() {
                 energy += weight * power[filter.offset + w_idx];
             }
-            // Log energy with float epsilon floor matching Kaldi; propagate non-finite values cleanly.
+            // Log energy with float epsilon floor matching Kaldi; propagate non-finite values
+            // (+Inf/NaN) so callers' finiteness guards treat overflowed frames as silence.
             out[bin_idx] = if !energy.is_finite() {
                 if energy.is_nan() {
                     f32::NAN
                 } else {
-                    f32::MAX.ln()
+                    f32::INFINITY
                 }
             } else {
                 energy.max(f32::EPSILON).ln()
@@ -1183,5 +1184,15 @@ mod tests {
         samples[10] = f32::NAN;
         let feat = povey.extract_frame(&samples);
         assert!(feat.iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn extract_frame_propagates_inf_on_power_overflow() {
+        let povey = FbankExtractor::new_povey();
+        let samples: Vec<f32> = (0..FRAME_LENGTH_SAMPLES)
+            .map(|i| if i % 2 == 0 { 1e20f32 } else { -1e20f32 })
+            .collect();
+        let feat = povey.extract_frame(&samples);
+        assert!(feat.iter().any(|v| v.is_infinite() && v.is_sign_positive()));
     }
 }

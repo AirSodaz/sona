@@ -25,10 +25,11 @@ import com.sona.android.application.recording.OnlineAsrCatalogPort
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettings
 import com.sona.android.application.recording.RecognitionSettingsPort
+import com.sona.android.adapters.uniffi.recording.ModelFileMutexRegistry
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -46,10 +47,8 @@ class UniffiRecognitionSettingsAdapter(
     private val generalSettings: GeneralSettingsPort? = null,
     private val onlineCatalog: OnlineAsrCatalogPort? = null,
 ) : RecognitionSettingsPort {
-    private val modelMutexById = ConcurrentHashMap<String, Mutex>()
-
     private fun mutexFor(modelId: String): Mutex =
-        modelMutexById.computeIfAbsent(modelId) { Mutex() }
+        ModelFileMutexRegistry.mutexFor(modelId)
 
     override val settings: Flow<RecognitionSettings> = unifiedConfig.deviceFlow
         .map(::toSettings)
@@ -133,13 +132,22 @@ class UniffiRecognitionSettingsAdapter(
             unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
             installed
         } finally {
-            if (!succeeded && !wasPrimaryInstalled) {
-                val nowPrimaryInstalled = runCatching {
-                    storage.listInstalledModels(capabilities.recommendedThreads).any { it.id == model.id }
-                }.getOrDefault(false)
-                if (nowPrimaryInstalled) {
-                    runCatching {
-                        unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
+            if (!succeeded) {
+                withContext(NonCancellable) {
+                    val nowPrimaryInstalled = if (!wasPrimaryInstalled) {
+                        runCatching {
+                            storage.listInstalledModels(capabilities.recommendedThreads).any { it.id == model.id }
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                    val companionsChanged = runCatching {
+                        storage.listInstalledCompanionModelIds() != installedCompanions
+                    }.getOrDefault(false)
+                    if (nowPrimaryInstalled || companionsChanged) {
+                        runCatching {
+                            unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
+                        }
                     }
                 }
             }

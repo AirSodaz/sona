@@ -13,6 +13,7 @@ import com.sona.android.application.recording.LocalAsrDownloadException
 import com.sona.android.application.recording.LocalAsrDownloadProgress
 import com.sona.android.application.recording.LocalAsrDownloadProgressListener
 import com.sona.android.application.recording.LocalAsrDownloadStage
+import com.sona.android.application.recording.NoOpLocalAsrDownloadCancelHandle
 import com.sona.android.application.recording.RecognitionSettingsPort
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
@@ -91,9 +92,13 @@ data class ModelDownloadManagerState(
 
     fun isActive(modelId: String): Boolean = activeTask?.modelId == modelId
 
+    fun isActiveComponent(modelId: String): Boolean =
+        activeTask?.progress?.componentModelId == modelId
+
     fun isQueued(modelId: String): Boolean = queuedModels.any { it.modelId == modelId }
 
-    fun isDownloadingOrQueued(modelId: String): Boolean = isActive(modelId) || isQueued(modelId)
+    fun isDownloadingOrQueued(modelId: String): Boolean =
+        isActive(modelId) || isActiveComponent(modelId) || isQueued(modelId)
 }
 
 interface ModelDownloadServiceController {
@@ -122,11 +127,22 @@ class ModelDownloadCoordinator(
     private val mutableState = MutableStateFlow(ModelDownloadManagerState())
     val state: StateFlow<ModelDownloadManagerState> = mutableState.asStateFlow()
 
+    @Volatile
     private var activeJob: Job? = null
     private var activeModel: LocalAsrCatalogModel? = null
     @Volatile
     private var activeCancelHandle: LocalAsrDownloadCancelHandle? = null
     private var pausingModelId: String? = null
+
+    private fun visibleQueuedModelsLocked(): List<QueuedModelDownload> {
+        val activeId = activeModel?.id
+        return pendingQueue
+            .filter { it.id != activeId }
+            .map { it.toQueued() }
+    }
+
+    private fun requiresJobCancel(handle: LocalAsrDownloadCancelHandle?): Boolean =
+        handle == null || handle === NoOpLocalAsrDownloadCancelHandle
 
     fun enqueue(model: LocalAsrCatalogModel) {
         scope.launch {
@@ -138,7 +154,7 @@ class ModelDownloadCoordinator(
                 pendingQueue.addLast(model)
                 mutableState.update { current ->
                     current.copy(
-                        queuedModels = pendingQueue.map { it.toQueued() },
+                        queuedModels = visibleQueuedModelsLocked(),
                         failedByModelId = current.failedByModelId - model.id,
                     )
                 }
@@ -158,27 +174,39 @@ class ModelDownloadCoordinator(
                     jobToCancel = activeJob
                 } else {
                     pendingQueue.removeAll { it.id == modelId }
-                    mutableState.update { it.copy(queuedModels = pendingQueue.map { q -> q.toQueued() }) }
+                    mutableState.update { it.copy(queuedModels = visibleQueuedModelsLocked()) }
                     handleToCancel = null
                     jobToCancel = null
                 }
             }
             handleToCancel?.cancel()
             // Do not hard-cancel activeJob immediately if cooperative cancel handle is present,
-            // so Rust can flush partial bytes and exit cleanly; fallback if handle is no-op.
-            if (handleToCancel == null) {
+            // so Rust can flush partial bytes and exit cleanly; fallback if handle is absent/no-op.
+            if (requiresJobCancel(handleToCancel)) {
                 jobToCancel?.cancel()
             }
         }
     }
 
     fun cancelActiveImmediately() {
-        activeCancelHandle?.cancel()
+        val handle = activeCancelHandle
+        handle?.cancel()
+        if (requiresJobCancel(handle)) {
+            activeJob?.cancel()
+        }
+    }
+
+    fun pauseAllImmediately() {
+        val handle = activeCancelHandle
+        handle?.cancel()
+        if (requiresJobCancel(handle)) {
+            activeJob?.cancel()
+        }
+        mutableState.update { it.copy(queuedModels = emptyList()) }
     }
 
     fun pauseAll() {
-        val immediateHandle = activeCancelHandle
-        immediateHandle?.cancel()
+        cancelActiveImmediately()
         scope.launch {
             val handleToCancel: LocalAsrDownloadCancelHandle?
             val jobToCancel: Job?
@@ -196,7 +224,7 @@ class ModelDownloadCoordinator(
                 }
             }
             handleToCancel?.cancel()
-            if (handleToCancel == null) {
+            if (requiresJobCancel(handleToCancel)) {
                 jobToCancel?.cancel()
             }
         }
@@ -206,25 +234,47 @@ class ModelDownloadCoordinator(
         scope.launch {
             lock.withLock {
                 pendingQueue.removeAll { it.id == modelId }
-                mutableState.update { it.copy(queuedModels = pendingQueue.map { q -> q.toQueued() }) }
+                mutableState.update { it.copy(queuedModels = visibleQueuedModelsLocked()) }
             }
         }
     }
 
-    fun discardPaused(modelId: String) {
+    fun discardPaused(modelId: String, onError: (() -> Unit)? = null) {
         scope.launch {
             val isBusy = lock.withLock {
                 activeModel?.id == modelId || pendingQueue.any { it.id == modelId }
             }
             if (isBusy) return@launch
-            val discarded = runCatching { settingsPort.discardInterruptedDownload(modelId) }.getOrDefault(false)
+            var hadError = false
+            val discarded = runCatching { settingsPort.discardInterruptedDownload(modelId) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    hadError = true
+                }
+                .getOrDefault(false)
             val discardedSpeaker = if (!discarded && speakerModelStorage != null) {
-                runCatching { speakerModelStorage.discardInterruptedDownload(modelId) }.getOrDefault(false)
+                runCatching { speakerModelStorage.discardInterruptedDownload(modelId) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        hadError = true
+                    }
+                    .getOrDefault(false)
             } else {
                 false
             }
-            if (!discarded && !discardedSpeaker && companionModelStorage != null) {
+            val discardedCompanion = if (!discarded && !discardedSpeaker && companionModelStorage != null) {
                 runCatching { companionModelStorage.discardInterruptedDownload(modelId) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        hadError = true
+                    }
+                    .getOrDefault(false)
+            } else {
+                false
+            }
+            if (!discarded && !discardedSpeaker && !discardedCompanion && hadError) {
+                onError?.invoke()
+                return@launch
             }
             lock.withLock {
                 if (activeModel?.id == modelId || pendingQueue.any { it.id == modelId }) {
@@ -357,7 +407,7 @@ class ModelDownloadCoordinator(
                     displayName = next.displayName,
                     progress = initialProgress,
                 ),
-                queuedModels = pendingQueue.map { it.toQueued() },
+                queuedModels = visibleQueuedModelsLocked(),
                 pausedByModelId = current.pausedByModelId - next.id,
                 failedByModelId = current.failedByModelId - next.id,
             )

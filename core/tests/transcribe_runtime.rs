@@ -580,6 +580,59 @@ fn batch_plan_config_gpu_and_hotwords_are_used_when_cli_omits_them() {
 }
 
 #[test]
+fn batch_plan_falls_back_to_installed_legacy_companions_when_omitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let input_path = dir.path().join("sample.wav");
+    let models_dir = dir.path().join("models");
+    fs::write(&input_path, "").unwrap();
+    fs::create_dir_all(models_dir.join("sherpa-onnx-funasr-nano-int8-2025-12-30")).unwrap();
+    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    let legacy_punct_id = "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12";
+    fs::create_dir_all(models_dir.join(legacy_punct_id)).unwrap();
+
+    let mut cli = temp_transcribe_options();
+    cli.input = input_path;
+    cli.model_id = Some("sherpa-onnx-funasr-nano-int8-2025-12-30".to_string());
+    cli.models_dir = Some(models_dir.clone());
+
+    let resolved =
+        resolve_batch_transcribe_plan_with_install_checker(cli, None, test_model_exists).unwrap();
+    assert_eq!(
+        resolved.vad_model.as_deref(),
+        Some(
+            models_dir
+                .join("silero_vad_v5.onnx")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+    assert_eq!(
+        resolved.punctuation_model.as_deref(),
+        Some(models_dir.join(legacy_punct_id).to_string_lossy().as_ref())
+    );
+}
+
+#[test]
+fn batch_plan_does_not_fall_back_to_english_only_online_punctuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let input_path = dir.path().join("sample.wav");
+    let models_dir = dir.path().join("models");
+    fs::write(&input_path, "").unwrap();
+    fs::create_dir_all(models_dir.join("sherpa-onnx-funasr-nano-int8-2025-12-30")).unwrap();
+    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    fs::create_dir_all(models_dir.join("sherpa-onnx-online-punct-en-2024-08-06")).unwrap();
+
+    let mut cli = temp_transcribe_options();
+    cli.input = input_path;
+    cli.model_id = Some("sherpa-onnx-funasr-nano-int8-2025-12-30".to_string());
+    cli.models_dir = Some(models_dir);
+
+    let err = resolve_batch_transcribe_plan_with_install_checker(cli, None, test_model_exists)
+        .unwrap_err();
+    assert!(err.message.contains(DEFAULT_PUNCTUATION_MODEL_ID));
+}
+
+#[test]
 fn batch_plan_config_ffmpeg_path_used_when_cli_omits_it() {
     let (_dir, input_path, models_dir) = installed_whisper_fixture();
 

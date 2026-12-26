@@ -1230,4 +1230,5 @@
     <plurals name="speaker_profiles_samples_summary">
         <item quantity="other">샘플 %1$d개 · 사용 가능 %2$s</item>
     </plurals>
+    <string name="companion_model_active">사용 중</string>
 </resources>

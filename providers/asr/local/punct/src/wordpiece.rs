@@ -112,6 +112,21 @@ fn is_combining_accent(ch: char) -> bool {
     matches!(
         ch,
         '\u{0300}'..='\u{036F}'
+            | '\u{0483}'..='\u{0489}'
+            | '\u{0591}'..='\u{05BD}'
+            | '\u{05BF}'
+            | '\u{05C1}'..='\u{05C2}'
+            | '\u{05C4}'..='\u{05C5}'
+            | '\u{05C7}'
+            | '\u{0610}'..='\u{061A}'
+            | '\u{064B}'..='\u{065F}'
+            | '\u{0670}'
+            | '\u{0900}'..='\u{0902}'
+            | '\u{093A}'
+            | '\u{093C}'
+            | '\u{0941}'..='\u{0948}'
+            | '\u{094D}'
+            | '\u{0951}'..='\u{0957}'
             | '\u{1AB0}'..='\u{1AFF}'
             | '\u{1DC0}'..='\u{1DFF}'
             | '\u{20D0}'..='\u{20FF}'
@@ -438,13 +453,12 @@ fn pre_tokenize(text: &str) -> Vec<PreToken> {
         };
 
     for ch in text.chars() {
-        if is_ignored_char(ch) {
-            continue;
-        }
         if ch.is_whitespace() || ch == '\u{200B}' {
             flush_buf(&mut buf, &mut buf_preceded_by_space, &mut out);
             pending_space = !out.is_empty();
-        } else if is_cjk_ideograph_or_kana(ch) {
+        } else if is_ignored_char(ch) {
+            continue;
+        } else if is_cjk_ideograph_or_kana(ch) || matches!(ch, '\u{3005}' | '\u{3007}') {
             flush_buf(&mut buf, &mut buf_preceded_by_space, &mut out);
             out.push(PreToken {
                 text: ch.to_string(),
@@ -709,5 +723,22 @@ mod tests {
         let out = tok.tokenize(&long_word);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].id, 0);
+
+        // Control whitespace splits words instead of fusing them.
+        let ctrl_ws = tok.tokenize("a\u{000C}a\u{000B}a");
+        assert_eq!(ctrl_ws.len(), 3);
+        assert!(ctrl_ws[1].preceded_by_space);
+        assert!(ctrl_ws[2].preceded_by_space);
+
+        // CJK zero `〇` and iteration mark `々` split as individual CJK tokens.
+        let cjk_special = pre_tokenize("二零〇〇年");
+        assert_eq!(
+            cjk_special
+                .iter()
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["二", "零", "〇", "〇", "年"]
+        );
+        assert!(cjk_special.iter().all(|t| t.is_cjk));
     }
 }

@@ -256,20 +256,35 @@ class ScheduleAudioImport(
         ScheduleAudioImportOutcome.Failed
     }
 
+    internal data class CompanionReadinessSnapshot(
+        val config: LocalCompanionConfig,
+        val installedCompanions: List<InstalledCompanionModel>,
+    )
+
+    internal suspend fun loadCompanionReadinessSnapshot(): CompanionReadinessSnapshot? {
+        if (companionSettings == null || companionModels == null) return null
+        return CompanionReadinessSnapshot(
+            config = companionSettings.load(),
+            installedCompanions = companionModels.listInstalledModels(),
+        )
+    }
+
     internal suspend fun isLocalBatchModelReady(
         modelId: String,
         settings: RecognitionSettings? = null,
+        companionSnapshot: CompanionReadinessSnapshot? = null,
     ): Boolean {
         val resolvedSettings = settings ?: recognitionSettings.load()
         val model = resolvedSettings.installedModels.firstOrNull {
             it.id == modelId && it.supports(AsrMode.BATCH)
         } ?: return false
         if (companionSettings != null && companionModels != null) {
+            val snapshot = companionSnapshot ?: loadCompanionReadinessSnapshot() ?: return false
             val resolved = resolveLocalAsrCompanions(
                 model = model,
                 scenario = CompanionScenario.BATCH,
-                config = companionSettings.load(),
-                installedCompanions = companionModels.listInstalledModels(),
+                config = snapshot.config,
+                installedCompanions = snapshot.installedCompanions,
             )
             if (resolved is ResolvedLocalAsrCompanions.Missing) {
                 return false

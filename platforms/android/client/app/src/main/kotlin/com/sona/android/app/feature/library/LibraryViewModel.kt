@@ -562,9 +562,7 @@ class LibraryViewModel(
                     }
                     val localSpeakerReady = speakerConfig != null &&
                         isLocalBatchSpeakerReady(speakerConfig, installedSpeakers)
-                    val readyLocalModelIds = settings.installedModels
-                        .filter { it.supports(AsrMode.BATCH) && scheduler.isLocalModelReady(it.id) }
-                        .mapTo(mutableSetOf()) { it.id }
+                    val readyLocalModelIds = scheduler.readyLocalBatchModelIds(settings)
                     buildRetranscriptionModelOptions(
                         settings = settings,
                         credentials = credentials,

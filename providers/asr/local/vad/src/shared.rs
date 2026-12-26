@@ -75,7 +75,21 @@ pub(crate) fn resolve_model_onnx_path_for_kind(
         ],
     };
 
-    // For FSMN, also prefer any `*fsmn*.onnx` file before falling back to unrelated models.
+    // Prefer engine-specific filenames before falling back to generic `model.onnx`.
+    if kind == VadEngineKind::FireRedVadOnnx
+        && let Some(firered_named) = onnx_files.iter().find(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let lower = n.to_ascii_lowercase();
+                (lower.contains("firered")
+                    || lower.contains("fire-red")
+                    || lower.contains("fire_red"))
+                    && !lower.contains("silero")
+                    && !lower.contains("fsmn")
+            })
+        })
+    {
+        return Ok(firered_named.clone());
+    }
     if kind == VadEngineKind::FsmnVadOnnx
         && let Some(fsmn_named) = onnx_files.iter().find(|p| {
             p.file_name()

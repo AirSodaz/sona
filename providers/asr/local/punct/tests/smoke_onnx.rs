@@ -9,11 +9,11 @@ fn smoke_model_dir(name: &str) -> Option<PathBuf> {
 }
 
 #[test]
+#[ignore = "requires SONA_SMOKE_MODELS_DIR"]
 fn firered_punc_real_model_smoke_test() {
-    let Some(dir) = smoke_model_dir("firered-punc-q8w") else {
-        eprintln!("Skipping firered_punc_real_model_smoke_test: SONA_SMOKE_MODELS_DIR not set");
-        return;
-    };
+    let dir = smoke_model_dir("firered-punc-q8w").expect(
+        "SONA_SMOKE_MODELS_DIR/firered-punc-q8w must exist when running ignored smoke tests",
+    );
 
     let engines = built_in_engines();
     let engine = engines.resolve(Some(&dir)).expect("resolves FireRedPunc");
@@ -51,14 +51,16 @@ fn firered_punc_real_model_smoke_test() {
         en.contains(',') || en.contains('.') || en.contains('?') || en.contains('!'),
         "Expected ASCII punctuation in pure English output '{en}'"
     );
+    assert_eq!(model.punctuate("").expect("empty input"), "");
+    assert_eq!(model.punctuate("   ").expect("whitespace input"), "   ");
 }
 
 #[test]
+#[ignore = "requires SONA_SMOKE_MODELS_DIR"]
 fn punct_pcs_47lang_real_model_smoke_test() {
-    let Some(dir) = smoke_model_dir("punct-pcs-47lang-int8") else {
-        eprintln!("Skipping punct_pcs_47lang_real_model_smoke_test: SONA_SMOKE_MODELS_DIR not set");
-        return;
-    };
+    let dir = smoke_model_dir("punct-pcs-47lang-int8").expect(
+        "SONA_SMOKE_MODELS_DIR/punct-pcs-47lang-int8 must exist when running ignored smoke tests",
+    );
 
     let engines = built_in_engines();
     let engine = engines.resolve(Some(&dir)).expect("resolves PunctCapSeg");

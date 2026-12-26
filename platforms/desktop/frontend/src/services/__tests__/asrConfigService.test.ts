@@ -989,4 +989,25 @@ projects:
     });
     expect(words).toBe('ProjectHotword,ReplacementTerm');
   });
+
+  it('uses token boundary when detecting rumble models for batch VAD exemption', () => {
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        id: 'sherpa-onnx-rumble-2-flash-int8-2026-12-04',
+      })
+    ).toBe(false);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        path: 'C:/models/grumble/model.gguf',
+      })
+    ).toBe(true);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        id: 'grumble-qwen3-asr-0.6B-int8',
+      })
+    ).toBe(true);
+  });
 });

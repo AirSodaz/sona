@@ -580,15 +580,19 @@ impl PunctuationModel for PunctCapSegModel {
             return Ok(text.to_string());
         }
 
-        let should_lowercase = self.lowercase_input || is_all_uppercase_text(trimmed);
+        let all_upper = is_all_uppercase_text(trimmed);
+        let should_lowercase = self.lowercase_input || all_upper;
         let input_text = if should_lowercase {
             trimmed.to_lowercase()
         } else {
             trimmed.to_string()
         };
-        let encoded = self.tokenizer.encode_pieces(&input_text);
+        let mut encoded = self.tokenizer.encode_pieces(&input_text);
         if encoded.is_empty() {
             return Ok(text.to_string());
+        }
+        if self.lowercase_input && !all_upper {
+            restore_unk_casing_from_original(&mut encoded, trimmed, self.tokenizer.unk_id);
         }
 
         let token_ids: Vec<i64> = encoded.iter().map(|p| p.id).collect();
@@ -687,6 +691,134 @@ fn is_all_uppercase_text(text: &str) -> bool {
     has_upper
 }
 
+fn restore_unk_casing_from_original(encoded: &mut [EncodedPiece], original: &str, unk_id: i64) {
+    let mut cursor = 0usize;
+    let total = original.len();
+
+    for piece in encoded.iter_mut() {
+        if piece.is_byte_continuation {
+            continue;
+        }
+        while cursor < total {
+            let Some(ch) = original[cursor..].chars().next() else {
+                break;
+            };
+            if ch.is_whitespace() {
+                cursor += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if piece.text.is_empty() {
+            continue;
+        }
+        let start = cursor;
+        let mut matched = true;
+        let mut next_cursor = cursor;
+        for p_ch in piece.text.chars() {
+            let Some(o_ch) = original[next_cursor..].chars().next() else {
+                matched = false;
+                break;
+            };
+            let p_lower: String = p_ch.to_lowercase().collect();
+            let o_lower: String = o_ch.to_lowercase().collect();
+            if p_lower == o_lower {
+                next_cursor += o_ch.len_utf8();
+            } else {
+                matched = false;
+                break;
+            }
+        }
+        if !matched {
+            // Stop restoring if normalization changed character boundaries unexpectedly.
+            break;
+        }
+        if piece.id == unk_id {
+            piece.text = original[start..next_cursor].to_string();
+        }
+        cursor = next_cursor;
+    }
+}
+
+fn compute_opening_quote_flags_for_pieces(encoded: &[EncodedPiece]) -> Vec<bool> {
+    let mut flags = vec![false; encoded.len()];
+    let mut double_open = false;
+    let mut single_open = false;
+
+    for (i, piece) in encoded.iter().enumerate() {
+        if piece.is_byte_continuation || piece.text.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = piece.text.chars().collect();
+        for (idx, &ch) in chars.iter().enumerate() {
+            let prev_char = if idx > 0 {
+                Some(chars[idx - 1])
+            } else if piece.starts_with_space {
+                Some(' ')
+            } else {
+                encoded[..i]
+                    .iter()
+                    .rev()
+                    .find_map(|p| p.text.chars().next_back())
+            };
+            let next_char = if idx + 1 < chars.len() {
+                Some(chars[idx + 1])
+            } else {
+                encoded[i + 1..].iter().find_map(|p| p.text.chars().next())
+            };
+            let preceded_by_space = prev_char.is_none_or(char::is_whitespace);
+
+            match ch {
+                '"' => {
+                    let is_open = if preceded_by_space {
+                        true
+                    } else {
+                        !double_open
+                    };
+                    if idx == 0 {
+                        flags[i] = is_open;
+                    }
+                    double_open = is_open;
+                }
+                '\'' => {
+                    let prev_word = prev_char.is_some_and(char::is_alphanumeric);
+                    let next_word = next_char.is_some_and(char::is_alphanumeric);
+                    // Contraction apostrophe (e.g. "I'm") is neither opening nor closing.
+                    if prev_word && next_word {
+                        continue;
+                    }
+                    // Trailing possessive/clipped apostrophe when no single quote is open.
+                    if prev_word && !next_word && !single_open {
+                        continue;
+                    }
+                    let is_open = if preceded_by_space {
+                        true
+                    } else {
+                        !single_open
+                    };
+                    if idx == 0 {
+                        flags[i] = is_open;
+                    }
+                    single_open = is_open;
+                }
+                _ => {}
+            }
+        }
+    }
+    flags
+}
+
+fn is_ascii_closing_or_sentence_punct(ch: char) -> bool {
+    matches!(ch, '.' | ',' | '?' | '!' | ';' | ':' | ')' | ']' | '}')
+}
+
+fn is_cjk_opening_bracket(ch: char) -> bool {
+    matches!(
+        ch,
+        '（' | '［' | '｛' | '《' | '「' | '『' | '【' | '“' | '‘'
+    )
+}
+
 fn is_closing_delimiter_char(ch: char) -> bool {
     matches!(
         ch,
@@ -733,6 +865,7 @@ fn reconstruct_punct_cap_seg_with_context(
     preserve_cased_partial: bool,
 ) -> String {
     let mut out = String::new();
+    let opening_quotes = compute_opening_quote_flags_for_pieces(encoded);
 
     for (i, piece) in encoded.iter().enumerate() {
         let pred = &preds[i];
@@ -788,7 +921,15 @@ fn reconstruct_punct_cap_seg_with_context(
                 {
                     true
                 }
+                (Some(p), Some(n))
+                    if is_cjk_ideograph_or_kana(p) && is_ascii_closing_or_sentence_punct(n) =>
+                {
+                    true
+                }
                 (Some(p), _) if is_cjk_punctuation(p) => true,
+                (Some(p), Some(n)) if is_cjk_punctuation(n) => {
+                    !(is_cjk_opening_bracket(n) && !is_cjk_ideograph_or_kana(p))
+                }
                 (_, Some(n)) if is_cjk_punctuation(n) => true,
                 _ => false,
             };
@@ -797,10 +938,11 @@ fn reconstruct_punct_cap_seg_with_context(
             }
         }
 
-        let next_non_empty_text = encoded[i + 1..]
+        let next_non_empty = encoded[i + 1..]
             .iter()
-            .find(|n| !n.text.is_empty())
-            .map(|n| n.text.as_str());
+            .enumerate()
+            .find(|(_, n)| !n.text.is_empty());
+        let next_non_empty_text = next_non_empty.map(|(_, n)| n.text.as_str());
 
         if let Some(pre_mark) = pre
             && !out.ends_with(pre_mark)
@@ -818,6 +960,13 @@ fn reconstruct_punct_cap_seg_with_context(
         let bare_char_count = bare.chars().count();
         let allow_lowercase = !is_unk
             && !(preserve_cased_partial && pred.cap_mask.len() < bare_char_count + cap_offset);
+        let last_alnum_idx = bare
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| c.is_alphanumeric())
+            .map(|(idx, _)| idx)
+            .last();
+        let next_starts_with_period = next_non_empty_text.is_some_and(|t| t.starts_with('.'));
         for (char_idx, ch) in bare.chars().enumerate() {
             match pred.cap_mask.get(char_idx + cap_offset).copied() {
                 Some(true) if !is_cjk_ideograph_or_kana(ch) && !is_unk => {
@@ -832,14 +981,23 @@ fn reconstruct_punct_cap_seg_with_context(
                 }
                 _ => out.push(ch),
             }
-            if is_acronym && ch.is_alphanumeric() {
+            if is_acronym
+                && ch.is_alphanumeric()
+                && !(next_starts_with_period && last_alnum_idx == Some(char_idx))
+            {
                 out.push('.');
             }
         }
 
-        let next_starts_with_punct = next_non_empty_text
-            .and_then(|t| t.chars().next())
-            .is_some_and(|c| is_sentence_post_punct_char(c) || is_closing_delimiter_char(c));
+        let next_starts_with_punct = next_non_empty.is_some_and(|(offset, n)| {
+            let next_idx = i + 1 + offset;
+            let is_open_quote = opening_quotes.get(next_idx).copied().unwrap_or(false);
+            !is_open_quote
+                && n.text
+                    .chars()
+                    .next()
+                    .is_some_and(|c| is_sentence_post_punct_char(c) || is_closing_delimiter_char(c))
+        });
         let trailing_is_space_or_punct = out
             .chars()
             .next_back()
@@ -1420,5 +1578,183 @@ post_labels: ["<NULL>"]
             },
         ];
         assert_eq!(reconstruct_punct_cap_seg(&pieces, &preds, &cfg), "(hello).");
+    }
+
+    #[test]
+    fn opening_straight_quotes_do_not_suppress_preceding_punctuation() {
+        let cfg = PunctCapSegConfig {
+            max_length: 128,
+            pre_labels: vec!["<NULL>".into()],
+            post_labels: vec!["<NULL>".into(), ",".into(), ".".into()],
+            pre_null_idx: 0,
+            post_null_idx: 0,
+        };
+        let pieces = vec![
+            EncodedPiece {
+                id: 1,
+                text: "He".into(),
+                starts_with_space: false,
+                raw_has_metaspace: false,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 2,
+                text: "said".into(),
+                starts_with_space: true,
+                raw_has_metaspace: true,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 3,
+                text: "\"hi\"".into(),
+                starts_with_space: true,
+                raw_has_metaspace: true,
+                is_byte_continuation: false,
+            },
+        ];
+        let preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![true, false],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 1,
+                cap_mask: vec![false; 5],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 2,
+                cap_mask: vec![false; 5],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&pieces, &preds, &cfg),
+            "He said, \"hi\"."
+        );
+    }
+
+    #[test]
+    fn restore_unk_casing_and_acronym_and_spacing_edge_cases() {
+        let mut pieces = vec![
+            EncodedPiece {
+                id: 10,
+                text: "hello".into(),
+                starts_with_space: false,
+                raw_has_metaspace: false,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 0,
+                text: "openai".into(),
+                starts_with_space: true,
+                raw_has_metaspace: true,
+                is_byte_continuation: false,
+            },
+        ];
+        restore_unk_casing_from_original(&mut pieces, "hello OpenAI", 0);
+        assert_eq!(pieces[1].text, "OpenAI");
+
+        let cfg = PunctCapSegConfig {
+            max_length: 128,
+            pre_labels: vec!["<NULL>".into()],
+            post_labels: vec!["<NULL>".into(), "<ACRONYM>".into()],
+            pre_null_idx: 0,
+            post_null_idx: 0,
+        };
+        let acr_pieces = vec![
+            EncodedPiece {
+                id: 1,
+                text: "us".into(),
+                starts_with_space: false,
+                raw_has_metaspace: false,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 2,
+                text: ".".into(),
+                starts_with_space: false,
+                raw_has_metaspace: false,
+                is_byte_continuation: false,
+            },
+        ];
+        let acr_preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 1,
+                cap_mask: vec![true, true],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![false],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&acr_pieces, &acr_preds, &cfg),
+            "U.S."
+        );
+
+        let spacing_cfg = PunctCapSegConfig {
+            max_length: 128,
+            pre_labels: vec!["<NULL>".into()],
+            post_labels: vec!["<NULL>".into()],
+            pre_null_idx: 0,
+            post_null_idx: 0,
+        };
+        let ja_q = vec![
+            EncodedPiece {
+                id: 1,
+                text: "今日は".into(),
+                starts_with_space: false,
+                raw_has_metaspace: false,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 2,
+                text: "?".into(),
+                starts_with_space: true,
+                raw_has_metaspace: true,
+                is_byte_continuation: false,
+            },
+        ];
+        let ja_preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&ja_q, &ja_preds, &spacing_cfg),
+            "今日は?"
+        );
+
+        let en_cjk_bracket = vec![
+            EncodedPiece {
+                id: 1,
+                text: "hello".into(),
+                starts_with_space: false,
+                raw_has_metaspace: false,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 2,
+                text: "「world」".into(),
+                starts_with_space: true,
+                raw_has_metaspace: true,
+                is_byte_continuation: false,
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&en_cjk_bracket, &ja_preds, &spacing_cfg),
+            "hello 「world」"
+        );
     }
 }

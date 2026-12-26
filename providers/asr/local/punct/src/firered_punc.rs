@@ -645,6 +645,10 @@ fn is_decimal_dot(tokens: &[WordPieceToken], index: usize) -> bool {
     prev_is_digit && next_is_attached_digit
 }
 
+fn is_closing_delimiter_token(text: &str) -> bool {
+    is_unambiguous_closing_bracket(text) || is_quote_or_apostrophe(text)
+}
+
 fn is_sentence_or_closing_punct(text: &str) -> bool {
     !text.is_empty()
         && text.chars().all(|c| {
@@ -660,6 +664,8 @@ fn is_sentence_or_closing_punct(text: &str) -> bool {
                     | ')'
                     | ']'
                     | '}'
+                    | '…'
+                    | '～'
                     | '。'
                     | '，'
                     | '？'
@@ -680,6 +686,44 @@ fn is_sentence_or_closing_punct(text: &str) -> bool {
         })
 }
 
+fn is_unspaced_joiner(tok: &WordPieceToken) -> bool {
+    !tok.preceded_by_space && matches!(tok.original.as_str(), "-" | "/" | "—" | "–")
+}
+
+fn is_abbreviation_dot(tokens: &[WordPieceToken], index: usize) -> bool {
+    let tok = &tokens[index];
+    if tok.original != "." || tok.preceded_by_space {
+        return false;
+    }
+    let Some(prev) = index.checked_sub(1).and_then(|p| tokens.get(p)) else {
+        return false;
+    };
+    if prev.is_punct || prev.is_cjk {
+        return false;
+    }
+    let lower = prev.original.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "dr" | "mr"
+            | "mrs"
+            | "ms"
+            | "prof"
+            | "sr"
+            | "jr"
+            | "st"
+            | "vs"
+            | "etc"
+            | "eg"
+            | "ie"
+            | "e.g"
+            | "i.e"
+    ) || (lower.len() == 1
+        && lower.chars().all(|c| c.is_ascii_alphabetic())
+        && tokens.get(index + 1).is_some_and(|n| {
+            !n.preceded_by_space && n.original.chars().all(|c| c.is_ascii_alphabetic())
+        }))
+}
+
 fn next_token_blocks_inserted_punct(
     tokens: &[WordPieceToken],
     opening_quotes: &[bool],
@@ -687,8 +731,9 @@ fn next_token_blocks_inserted_punct(
 ) -> bool {
     tokens.get(index + 1).is_some_and(|n| {
         n.is_punct
-            && is_sentence_or_closing_punct(&n.original)
-            && !opening_quotes.get(index + 1).copied().unwrap_or(false)
+            && ((is_sentence_or_closing_punct(&n.original)
+                && !opening_quotes.get(index + 1).copied().unwrap_or(false))
+                || is_unspaced_joiner(n))
     })
 }
 
@@ -728,6 +773,7 @@ fn compute_clause_cjk_flags(
             if curr.is_punct
                 && is_sentence_ending_punct(&curr.original)
                 && !is_decimal_dot(tokens, clause_end)
+                && !is_abbreviation_dot(tokens, clause_end)
             {
                 if clause_end == clause_start {
                     has_cjk = curr.is_cjk;
@@ -794,8 +840,17 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
             {
                 let use_ascii = !clause_has_cjk[i];
                 let rendered = map_punct_for_context(label, use_ascii);
-                out.push_str(rendered);
-                emitted_ascii_punct = rendered.chars().all(|c| c.is_ascii_punctuation());
+                let prev_is_sentence_end = i
+                    .checked_sub(1)
+                    .and_then(|p| tokens.get(p))
+                    .is_some_and(|prev| is_sentence_ending_punct(&prev.original));
+                let suppress_duplicate_terminal = is_closing_delimiter_token(&tok.original)
+                    && prev_is_sentence_end
+                    && is_sentence_ending_punct(rendered);
+                if !suppress_duplicate_terminal {
+                    out.push_str(rendered);
+                    emitted_ascii_punct = rendered.chars().all(|c| c.is_ascii_punctuation());
+                }
             }
         }
     }
@@ -1107,5 +1162,69 @@ mod tests {
             tok(".", false, false, true, false),
         ];
         assert!(!compute_opening_quote_flags(&possessive_before_period)[2]);
+
+        // Closing quote/bracket wrapping an already-terminated sentence must not duplicate terminal punct.
+        let quoted_sentence = vec![
+            tok("他", false, true, false, false),
+            tok("说", false, true, false, false),
+            tok("“", false, false, true, false),
+            tok("你", false, true, false, false),
+            tok("好", false, true, false, false),
+            tok("。", false, true, true, false),
+            tok("”", false, false, true, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&quoted_sentence, &[0, 0, 0, 0, 0, 0, 2], &labels),
+            "他说“你好。”"
+        );
+
+        let paren_sentence = vec![
+            tok("He", false, false, false, false),
+            tok("said", false, false, false, true),
+            tok("(", false, false, true, true),
+            tok("Hello", false, false, false, false),
+            tok(".", false, false, true, false),
+            tok(")", false, false, true, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&paren_sentence, &[0, 0, 0, 0, 0, 2], &labels),
+            "He said (Hello.)"
+        );
+
+        // Unspaced joiners and ellipsis block inserted punctuation on the preceding token.
+        let hyphenated = vec![
+            tok("well", false, false, false, false),
+            tok("-", false, false, true, false),
+            tok("known", false, false, false, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&hyphenated, &[1, 0, 2], &labels),
+            "well-known."
+        );
+
+        let ellipsis = vec![
+            tok("你", false, true, false, false),
+            tok("好", false, true, false, false),
+            tok("…", false, false, true, false),
+            tok("…", false, false, true, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&ellipsis, &[0, 1, 0, 0], &labels),
+            "你好……"
+        );
+
+        // Common English title abbreviation must not cut a CJK clause before a predicted period.
+        let zh_dr = vec![
+            tok("我", false, true, false, false),
+            tok("见", false, true, false, false),
+            tok("了", false, true, false, false),
+            tok("Dr", false, false, false, true),
+            tok(".", false, false, true, false),
+            tok("Smith", false, false, false, true),
+        ];
+        assert_eq!(
+            reconstruct_text(&zh_dr, &[0, 0, 0, 0, 0, 2], &labels),
+            "我见了 Dr. Smith。"
+        );
     }
 }

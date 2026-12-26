@@ -1,7 +1,8 @@
 use crate::export::ExportFormat;
 use crate::models::paths::ModelsDirStatus;
 use crate::models::preset_models::{
-    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID, PresetModel, find_preset_model,
+    COMPATIBLE_PUNCTUATION_MODEL_IDS, COMPATIBLE_VAD_MODEL_IDS, DEFAULT_PUNCTUATION_MODEL_ID,
+    DEFAULT_VAD_MODEL_ID, PresetModel, find_preset_model,
 };
 use crate::runtime::config::{TranscribeConfigSection, TranscribeLiveConfigSection};
 use crate::runtime::error::RuntimeValidationError;
@@ -613,9 +614,13 @@ fn resolve_local_transcribe_settings(
     let rules = model.resolved_rules();
     let model_path = require_installed_model(model, &models_dir, is_installed)?;
     let vad_model = if rules.requires_vad {
-        let companion_id = settings
-            .vad_model_id
-            .unwrap_or_else(|| DEFAULT_VAD_MODEL_ID.to_string());
+        let companion_id = resolve_default_companion_id(
+            settings.vad_model_id,
+            DEFAULT_VAD_MODEL_ID,
+            COMPATIBLE_VAD_MODEL_IDS,
+            &models_dir,
+            is_installed,
+        );
         Some(require_installed_companion(
             &companion_id,
             &models_dir,
@@ -631,9 +636,13 @@ fn resolve_local_transcribe_settings(
         )?
     };
     let punctuation_model = if rules.requires_punctuation {
-        let companion_id = settings
-            .punctuation_model_id
-            .unwrap_or_else(|| DEFAULT_PUNCTUATION_MODEL_ID.to_string());
+        let companion_id = resolve_default_companion_id(
+            settings.punctuation_model_id,
+            DEFAULT_PUNCTUATION_MODEL_ID,
+            COMPATIBLE_PUNCTUATION_MODEL_IDS,
+            &models_dir,
+            is_installed,
+        );
         Some(require_installed_companion(
             &companion_id,
             &models_dir,
@@ -704,6 +713,26 @@ fn require_installed_model(
         ));
     }
     Ok(path.to_string_lossy().to_string())
+}
+
+fn resolve_default_companion_id(
+    explicit_id: Option<String>,
+    default_id: &str,
+    compatible_ids: &[&str],
+    models_dir: &Path,
+    is_installed: fn(&PresetModel, &Path) -> bool,
+) -> String {
+    if let Some(id) = explicit_id {
+        return id;
+    }
+    for candidate_id in compatible_ids {
+        if let Some(model) = find_preset_model(candidate_id)
+            && is_installed(model, models_dir)
+        {
+            return (*candidate_id).to_string();
+        }
+    }
+    default_id.to_string()
 }
 
 fn require_installed_companion(

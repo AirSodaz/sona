@@ -1244,6 +1244,7 @@
     <string name="companion_vad_model_label">VAD model</string>
     <string name="companion_punctuation_model_label">Punctuation model</string>
     <string name="companion_model_not_installed">Not installed</string>
+    <string name="companion_model_active">In use</string>
     <string name="companion_model_missing_required">Missing (required)</string>
     <string name="companion_missing_required_hint">The selected local recognition model requires a companion model before recording or batch transcription can start.</string>
     <string name="companion_model_delete_title">Delete companion model</string>

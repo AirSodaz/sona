@@ -758,6 +758,11 @@ fn resolve_installed_companion(
         return Some(resolved);
     }
     let expected_type = find_preset_model(primary_companion_id).map(|m| m.model_type.as_str())?;
+    // Do not fall back blindly across punctuation presets so language-specific models
+    // (e.g. English-only online punctuation) are never attached to non-English ASR models.
+    if expected_type == "punctuation" {
+        return None;
+    }
     core_preset_models()
         .iter()
         .filter(|m| m.model_type == expected_type)
@@ -1113,6 +1118,34 @@ mod tests {
         let companions =
             list_installed_companion_model_ids(models_dir.to_string_lossy().into_owned()).unwrap();
         assert_eq!(companions, vec!["silero-v5-vad".to_string()]);
+    }
+
+    #[test]
+    fn english_only_online_punct_is_not_used_as_automatic_companion_fallback() {
+        const PARAFORMER_ID: &str = "sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en";
+        const EN_PUNCT_ID: &str = "sherpa-onnx-online-punct-en-2024-08-06";
+
+        let temp = tempfile::tempdir().unwrap();
+        let models_dir = temp.path().join("models");
+        let primary = core_resolve_model_download(PARAFORMER_ID, &models_dir).unwrap();
+        std::fs::create_dir_all(&primary.install_path).unwrap();
+        for artifact in &primary.artifacts {
+            let p = primary.install_path.join(&artifact.filename);
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(p, b"data").unwrap();
+        }
+        let en_punct = core_resolve_model_download(EN_PUNCT_ID, &models_dir).unwrap();
+        std::fs::create_dir_all(&en_punct.install_path).unwrap();
+        for artifact in &en_punct.artifacts {
+            std::fs::write(en_punct.install_path.join(&artifact.filename), b"en").unwrap();
+        }
+
+        let companions =
+            list_installed_companion_model_ids(models_dir.to_string_lossy().into_owned()).unwrap();
+        assert!(companions.is_empty());
+        assert!(resolve_installed_companion(DEFAULT_PUNCTUATION_MODEL_ID, &models_dir).is_none());
     }
 
     #[test]

@@ -1666,3 +1666,32 @@ fn opus_mt_presets_are_verified_bundles() {
         }
     }
 }
+
+#[test]
+fn compatible_punctuation_fallback_excludes_english_only_online_punct() {
+    use sona_core::models::preset_models::{
+        COMPATIBLE_PUNCTUATION_MODEL_IDS, DEFAULT_PUNCTUATION_MODEL_ID, ModelDependencyConfigKey,
+        build_model_catalog_snapshot_with_installed_ids,
+    };
+    use std::collections::HashSet;
+
+    assert!(
+        !COMPATIBLE_PUNCTUATION_MODEL_IDS.contains(&"sherpa-onnx-online-punct-en-2024-08-06"),
+        "English-only online punctuator must not be part of generic fallback"
+    );
+
+    let mut installed = HashSet::new();
+    installed.insert("sherpa-onnx-online-punct-en-2024-08-06".to_string());
+    let snapshot =
+        build_model_catalog_snapshot_with_installed_ids(std::path::Path::new("models"), &installed);
+    let requests = snapshot
+        .dependency_requests_by_model_id
+        .get("sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en")
+        .expect("paraformer should request punctuation");
+    let punct_request = requests
+        .iter()
+        .find(|r| r.config_key == ModelDependencyConfigKey::PunctuationModelPath)
+        .expect("punctuation dependency request should exist");
+    assert_eq!(punct_request.model_id, DEFAULT_PUNCTUATION_MODEL_ID);
+    assert!(!punct_request.is_installed);
+}

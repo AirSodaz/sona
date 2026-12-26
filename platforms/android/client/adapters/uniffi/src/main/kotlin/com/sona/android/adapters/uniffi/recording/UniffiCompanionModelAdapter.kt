@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import uniffi.sona_uniffi_bind.FfiDownloadCancelHandle
@@ -154,9 +153,7 @@ class UniffiCompanionModelStorageAdapter internal constructor(
         bindings = GeneratedUniffiCompanionModelStorageBindings,
     )
 
-    private val modelMutexById = ConcurrentHashMap<String, Mutex>()
-
-    private fun mutexFor(modelId: String): Mutex = modelMutexById.getOrPut(modelId) { Mutex() }
+    private fun mutexFor(modelId: String): Mutex = ModelFileMutexRegistry.mutexFor(modelId)
 
     init {
         require(modelsDir.isNotBlank()) { "Models directory must not be blank." }
