@@ -1,6 +1,6 @@
 use crate::models::paths::ModelsDirStatus;
 use crate::models::preset_models::{
-    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID, find_preset_model,
+    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID, find_preset_model,
 };
 use crate::runtime::config::ServeConfigSection;
 use crate::runtime::error::RuntimeValidationError;
@@ -52,7 +52,7 @@ impl ServeTranscriptionDefaults {
         let vad_model_id = match self.vad_model_id.as_deref() {
             Some(id)
                 if rules.map(|rules| rules.requires_vad).unwrap_or(true)
-                    || id != DEFAULT_SILERO_VAD_MODEL_ID =>
+                    || id != DEFAULT_VAD_MODEL_ID =>
             {
                 Some(id.to_string())
             }
@@ -152,7 +152,7 @@ pub fn resolve_serve_runtime_options(
             vad_model_id: args
                 .vad_model_id
                 .or(config.vad_model_id)
-                .or_else(|| Some(DEFAULT_SILERO_VAD_MODEL_ID.to_string())),
+                .or_else(|| Some(DEFAULT_VAD_MODEL_ID.to_string())),
             punctuation_model_id: args
                 .punctuation_model_id
                 .or(config.punctuation_model_id)

@@ -294,6 +294,23 @@ impl CmvnParams {
                 ),
             )
         })?;
+        if let Some(dim) = value.get("dim") {
+            let dim_val = dim.as_u64().ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Invalid 'dim' field in {}", source.display()),
+                )
+            })?;
+            if dim_val != NUM_MEL_BINS as u64 {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!(
+                        "Invalid FireRed CMVN dim {dim_val} in {} (expected {NUM_MEL_BINS})",
+                        source.display()
+                    ),
+                ));
+            }
+        }
         let means = value
             .get("means")
             .and_then(|v| v.as_array())
@@ -338,10 +355,10 @@ impl CmvnParams {
                     format!("Non-numeric inv_stddevs[{i}] in {}", source.display()),
                 )
             })? as f32;
-            if !m.is_finite() || !s.is_finite() {
+            if !m.is_finite() || !s.is_finite() || s < 0.0 {
                 return Err(AsrPortError::new(
                     AsrPortErrorKind::Model,
-                    format!("Non-finite CMVN value at index {i} in {}", source.display()),
+                    format!("Invalid CMVN value at index {i} in {}", source.display()),
                 ));
             }
             shifts[i] = -m;
@@ -639,7 +656,7 @@ impl FbankExtractor {
         // Follows Kaldi spec: (*waveform)(0) -= preemph_coeff * (*waveform)(0) (feat/feature-window.cc)
         buf[0] -= PREEMPHASIS * buf[0];
 
-        // 3. Apply Hamming window
+        // 3. Apply window function (Hamming for FSMN, Povey for FireRedVAD)
         for (i, slot) in buf[..FRAME_LENGTH_SAMPLES].iter_mut().enumerate() {
             *slot *= self.tables.window[i];
         }
@@ -1093,5 +1110,57 @@ mod tests {
         assert_eq!(loaded.rescales.len(), 80);
         assert!((loaded.shifts[0] - (-3.5)).abs() < 1e-5);
         assert!((loaded.rescales[0] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn povey_window_properties_and_frame_extraction() {
+        let povey = FbankExtractor::new_povey();
+        let hamming = FbankExtractor::new();
+        assert_eq!(povey.tables.window[0], 0.0);
+        assert_eq!(povey.tables.window[FRAME_LENGTH_SAMPLES - 1], 0.0);
+        let mid = FRAME_LENGTH_SAMPLES / 2;
+        assert!((povey.tables.window[mid] - 1.0).abs() < 1e-3);
+        assert!(
+            (povey.tables.window[1] - povey.tables.window[FRAME_LENGTH_SAMPLES - 2]).abs() < 1e-6
+        );
+        assert!((povey.tables.window[0] - hamming.tables.window[0]).abs() > 0.05);
+
+        let sine: Vec<f32> = (0..FRAME_LENGTH_SAMPLES)
+            .map(|i| 0.2 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let feat = povey.extract_frame(&sine);
+        assert_eq!(feat.len(), NUM_MEL_BINS);
+        assert!(feat.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn firered_cmvn_json_validates_schema_and_values() {
+        let means = vec![1.0; NUM_MEL_BINS];
+        let inv_stddevs = vec![0.5; NUM_MEL_BINS];
+        let valid = serde_json::json!({
+            "dim": NUM_MEL_BINS,
+            "means": means,
+            "inv_stddevs": inv_stddevs,
+        })
+        .to_string();
+        let cmvn = CmvnParams::from_firered_json_str(&valid, Path::new("cmvn.json")).unwrap();
+        assert!((cmvn.shifts[0] - (-1.0)).abs() < 1e-6);
+        assert!((cmvn.rescales[0] - 0.5).abs() < 1e-6);
+
+        let mut bad_inv = vec![0.5; NUM_MEL_BINS];
+        bad_inv[3] = -0.1;
+        for bad in [
+            "not-json".to_string(),
+            serde_json::json!({ "dim": 40, "means": means, "inv_stddevs": inv_stddevs })
+                .to_string(),
+            serde_json::json!({ "means": [1.0], "inv_stddevs": inv_stddevs }).to_string(),
+            serde_json::json!({ "means": means, "inv_stddevs": bad_inv }).to_string(),
+            serde_json::json!({ "means": means }).to_string(),
+        ] {
+            assert!(
+                CmvnParams::from_firered_json_str(&bad, Path::new("cmvn.json")).is_err(),
+                "expected error for {bad}"
+            );
+        }
     }
 }

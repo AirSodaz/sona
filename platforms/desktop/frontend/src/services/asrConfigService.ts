@@ -91,10 +91,14 @@ export function isBatchVadExemptModel(model: {
   id?: string | null;
   path?: string | null;
 }): boolean {
+  const identifier = `${model.id ?? ''} ${model.path ?? ''}`;
+  // Rumble-2-Flash reuses the qwen3-asr runtime type, but its catalog rules require VAD.
+  if (/rumble/i.test(identifier)) {
+    return false;
+  }
   if (model.type && BATCH_VAD_EXEMPT_TYPES[model.type.toLowerCase()]) {
     return true;
   }
-  const identifier = `${model.id ?? ''} ${model.path ?? ''}`;
   return BATCH_VAD_EXEMPT_PATTERNS.some((pattern) => pattern.test(identifier));
 }
 

@@ -11,7 +11,7 @@ use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use sona_core::ports::punctuation::{
     PunctuationEngineKind, PunctuationEnginePort, PunctuationModel,
 };
-use sona_core::text::cjk::{is_cjk_char, is_cjk_punctuation};
+use sona_core::text::cjk::{is_cjk_ideograph_or_kana, is_cjk_punctuation};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -29,31 +29,51 @@ struct PunctCapSegConfig {
     post_labels: Vec<String>,
 }
 
-fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+fn resolve_bundle_dir(model_path: &Path) -> Option<PathBuf> {
     let dir = if model_path.is_dir() {
         model_path
     } else {
         model_path.parent()?
     };
-    let config_path = dir.join("config.yaml");
-    if !config_path.is_file() {
-        return None;
+    let has_bundle = |d: &Path| {
+        let config_path = d.join("config.yaml");
+        if !config_path.is_file() {
+            return false;
+        }
+        std::fs::read_to_string(&config_path)
+            .ok()
+            .is_some_and(|t| t.contains("pre_labels:") && t.contains("post_labels:"))
+    };
+    if has_bundle(dir) {
+        return Some(dir.to_path_buf());
     }
-    let config_text = std::fs::read_to_string(&config_path).ok()?;
-    if !config_text.contains("pre_labels:") || !config_text.contains("post_labels:") {
-        return None;
+    if model_path.is_file()
+        && dir.file_name().and_then(|n| n.to_str()) == Some("onnx")
+        && let Some(parent) = dir.parent()
+        && has_bundle(parent)
+    {
+        return Some(parent.to_path_buf());
     }
+    None
+}
 
-    let sp_model = std::fs::read_dir(dir)
+fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let dir = resolve_bundle_dir(model_path)?;
+    let config_path = dir.join("config.yaml");
+
+    let mut sp_models: Vec<PathBuf> = std::fs::read_dir(&dir)
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .find(|p| p.is_file() && p.extension().is_some_and(|e| e == "model"))?;
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "model"))
+        .collect();
+    sp_models.sort();
+    let sp_model = sp_models.into_iter().next()?;
 
     let onnx_path = if model_path.is_file() && model_path.extension().is_some_and(|e| e == "onnx") {
         model_path.to_path_buf()
     } else {
-        resolve_model_onnx_path(dir).ok()?
+        resolve_model_onnx_path(&dir).ok()?
     };
 
     Some((onnx_path, sp_model, config_path))
@@ -156,7 +176,9 @@ impl PunctCapSegModel {
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.to_ascii_lowercase().contains("lowercase"))
-            || !tokenizer.piece_to_id.contains_key("▁The");
+            || ["\u{2581}The", "\u{2581}In", "\u{2581}A", "\u{2581}I"]
+                .iter()
+                .all(|tok| !tokenizer.piece_to_id.contains_key(*tok));
 
         Ok(Self {
             session: Mutex::new(session),
@@ -259,31 +281,98 @@ fn extract_index_sequence(
     seq_len: usize,
     name: &str,
 ) -> Result<Vec<usize>, AsrPortError> {
-    if let Ok((_, data)) = value.try_extract_tensor::<i64>() {
-        return Ok(data
-            .iter()
-            .take(seq_len)
-            .map(|&v| v.max(0) as usize)
-            .collect());
+    if let Ok((shape, data)) = value.try_extract_tensor::<i64>() {
+        let dims: &[i64] = shape;
+        if (dims.len() == 2 && dims[0] == 1 && dims[1] >= 0) || (dims.len() == 1 && dims[0] >= 0) {
+            let steps = usize::try_from(*dims.last().unwrap()).map_err(|_| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("PunctCapSeg '{name}' step count overflows usize"),
+                )
+            })?;
+            if data.len() < steps || steps < seq_len {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("PunctCapSeg '{name}' shape {dims:?} does not cover seq_len {seq_len}"),
+                ));
+            }
+            return Ok(data
+                .iter()
+                .take(seq_len)
+                .map(|&v| v.max(0) as usize)
+                .collect());
+        }
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Runtime,
+            format!("Unexpected PunctCapSeg '{name}' i64 shape: {dims:?}"),
+        ));
     }
-    if let Ok((_, data)) = value.try_extract_tensor::<i32>() {
-        return Ok(data
-            .iter()
-            .take(seq_len)
-            .map(|&v| v.max(0) as usize)
-            .collect());
+    if let Ok((shape, data)) = value.try_extract_tensor::<i32>() {
+        let dims: &[i64] = shape;
+        if (dims.len() == 2 && dims[0] == 1 && dims[1] >= 0) || (dims.len() == 1 && dims[0] >= 0) {
+            let steps = usize::try_from(*dims.last().unwrap()).map_err(|_| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("PunctCapSeg '{name}' step count overflows usize"),
+                )
+            })?;
+            if data.len() < steps || steps < seq_len {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("PunctCapSeg '{name}' shape {dims:?} does not cover seq_len {seq_len}"),
+                ));
+            }
+            return Ok(data
+                .iter()
+                .take(seq_len)
+                .map(|&v| v.max(0) as usize)
+                .collect());
+        }
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Runtime,
+            format!("Unexpected PunctCapSeg '{name}' i32 shape: {dims:?}"),
+        ));
     }
     if let Ok((shape, data)) = value.try_extract_tensor::<f32>() {
         let dims: &[i64] = shape;
-        if dims.len() == 3 && dims[2] > 0 {
-            let classes = dims[2] as usize;
-            let steps = (dims[1] as usize).min(seq_len);
-            let mut out = Vec::with_capacity(steps);
-            for t in 0..steps {
-                let row = &data[t * classes..(t + 1) * classes];
+        if dims.len() == 3 && dims[0] == 1 && dims[1] >= 0 && dims[2] > 0 {
+            let steps_total = usize::try_from(dims[1]).map_err(|_| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("PunctCapSeg '{name}' step count overflows usize"),
+                )
+            })?;
+            let classes = usize::try_from(dims[2]).map_err(|_| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("PunctCapSeg '{name}' class count overflows usize"),
+                )
+            })?;
+            let required = steps_total.checked_mul(classes).ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("PunctCapSeg '{name}' element count overflows usize"),
+                )
+            })?;
+            if data.len() < required || steps_total < seq_len {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!(
+                        "PunctCapSeg '{name}' buffer len {} / shape {dims:?} insufficient for seq_len {seq_len}",
+                        data.len()
+                    ),
+                ));
+            }
+            let mut out = Vec::with_capacity(seq_len);
+            for t in 0..seq_len {
+                let row_start = t.checked_mul(classes).ok_or_else(|| {
+                    AsrPortError::new(AsrPortErrorKind::Runtime, "Index overflow")
+                })?;
+                let row = &data[row_start..row_start + classes];
                 let best = row
                     .iter()
                     .enumerate()
+                    .filter(|(_, v)| v.is_finite())
                     .max_by(|a, b| a.1.total_cmp(b.1))
                     .map(|(idx, _)| idx)
                     .unwrap_or(0);
@@ -291,6 +380,10 @@ fn extract_index_sequence(
             }
             return Ok(out);
         }
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Runtime,
+            format!("Unexpected PunctCapSeg '{name}' f32 shape: {dims:?}"),
+        ));
     }
     Err(AsrPortError::new(
         AsrPortErrorKind::Runtime,
@@ -298,29 +391,97 @@ fn extract_index_sequence(
     ))
 }
 
+fn validate_cap_shape(
+    dims: &[i64],
+    data_len: usize,
+    seq_len: usize,
+) -> Result<usize, AsrPortError> {
+    if dims.len() != 3 || dims[0] != 1 || dims[1] < 0 || dims[2] <= 0 {
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Runtime,
+            format!("Unexpected PunctCapSeg cap_preds shape: {dims:?}"),
+        ));
+    }
+    let steps = usize::try_from(dims[1]).map_err(|_| {
+        AsrPortError::new(
+            AsrPortErrorKind::Runtime,
+            "PunctCapSeg cap_preds step count overflows usize",
+        )
+    })?;
+    let width = usize::try_from(dims[2]).map_err(|_| {
+        AsrPortError::new(
+            AsrPortErrorKind::Runtime,
+            "PunctCapSeg cap_preds width overflows usize",
+        )
+    })?;
+    let required = steps.checked_mul(width).ok_or_else(|| {
+        AsrPortError::new(
+            AsrPortErrorKind::Runtime,
+            "PunctCapSeg cap_preds element count overflows usize",
+        )
+    })?;
+    if steps < seq_len || data_len < required {
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Runtime,
+            format!(
+                "PunctCapSeg cap_preds buffer len {data_len} / shape {dims:?} insufficient for seq_len {seq_len}"
+            ),
+        ));
+    }
+    Ok(width)
+}
+
 fn extract_cap_masks(
     value: &ort::value::Value,
     seq_len: usize,
 ) -> Result<(usize, Vec<bool>), AsrPortError> {
     if let Ok((shape, data)) = value.try_extract_tensor::<bool>() {
-        let dims: &[i64] = shape;
-        if dims.len() == 3 && dims[1] as usize >= seq_len && dims[2] > 0 {
-            return Ok((dims[2] as usize, data.to_vec()));
-        }
+        let width = validate_cap_shape(shape, data.len(), seq_len)?;
+        return Ok((width, data.to_vec()));
     }
     if let Ok((shape, data)) = value.try_extract_tensor::<i64>() {
-        let dims: &[i64] = shape;
-        if dims.len() == 3 && dims[1] as usize >= seq_len && dims[2] > 0 {
-            return Ok((dims[2] as usize, data.iter().map(|&v| v != 0).collect()));
-        }
+        let width = validate_cap_shape(shape, data.len(), seq_len)?;
+        return Ok((width, data.iter().map(|&v| v != 0).collect()));
+    }
+    if let Ok((shape, data)) = value.try_extract_tensor::<i32>() {
+        let width = validate_cap_shape(shape, data.len(), seq_len)?;
+        return Ok((width, data.iter().map(|&v| v != 0).collect()));
+    }
+    if let Ok((shape, data)) = value.try_extract_tensor::<u8>() {
+        let width = validate_cap_shape(shape, data.len(), seq_len)?;
+        return Ok((width, data.iter().map(|&v| v != 0).collect()));
     }
     if let Ok((shape, data)) = value.try_extract_tensor::<f32>() {
-        let dims: &[i64] = shape;
-        if dims.len() == 3 && dims[1] as usize >= seq_len && dims[2] > 0 {
-            return Ok((dims[2] as usize, data.iter().map(|&v| v > 0.5).collect()));
-        }
+        let width = validate_cap_shape(shape, data.len(), seq_len)?;
+        return Ok((
+            width,
+            data.iter().map(|&v| v.is_finite() && v > 0.5).collect(),
+        ));
     }
-    Ok((0, Vec::new()))
+    Err(AsrPortError::new(
+        AsrPortErrorKind::Runtime,
+        "Unsupported tensor type for PunctCapSeg output 'cap_preds'",
+    ))
+}
+
+fn window_commit_bounds(
+    start: usize,
+    end: usize,
+    total_len: usize,
+    pred_len: usize,
+    max_window: usize,
+    stride: usize,
+) -> (usize, usize) {
+    let overlap = max_window.saturating_sub(stride);
+    let left_overlap = overlap / 2;
+    let right_overlap = overlap - left_overlap;
+    let commit_start = if start == 0 { 0 } else { left_overlap };
+    let commit_end = if end == total_len {
+        pred_len
+    } else {
+        pred_len.saturating_sub(right_overlap)
+    };
+    (commit_start, commit_end)
 }
 
 impl PunctuationModel for PunctCapSegModel {
@@ -341,9 +502,8 @@ impl PunctuationModel for PunctCapSegModel {
         }
 
         let token_ids: Vec<i64> = encoded.iter().map(|(id, _)| *id).collect();
-        let max_window = self.config.max_length.saturating_sub(2).max(16);
-        let stride = (max_window * 3 / 4).max(8);
-        let overlap_half = (max_window - stride) / 2;
+        let max_window = self.config.max_length.saturating_sub(2).max(2);
+        let stride = (max_window * 3 / 4).max(1);
 
         let mut merged = vec![
             TokenPrediction {
@@ -361,12 +521,14 @@ impl PunctuationModel for PunctCapSegModel {
             while start < token_ids.len() {
                 let end = (start + max_window).min(token_ids.len());
                 let preds = self.predict_window(&token_ids[start..end])?;
-                let commit_start = if start == 0 { 0 } else { overlap_half };
-                let commit_end = if end == token_ids.len() {
-                    preds.len()
-                } else {
-                    preds.len().saturating_sub(overlap_half)
-                };
+                let (commit_start, commit_end) = window_commit_bounds(
+                    start,
+                    end,
+                    token_ids.len(),
+                    preds.len(),
+                    max_window,
+                    stride,
+                );
                 merged[(start + commit_start)..(start + commit_end)]
                     .clone_from_slice(&preds[commit_start..commit_end]);
                 if end == token_ids.len() {
@@ -405,15 +567,19 @@ fn reconstruct_punct_cap_seg(
         let is_acronym = post_raw == Some("<ACRONYM>");
         let post = post_raw.filter(|&l| l != "<ACRONYM>");
 
-        // Apply SentencePiece word-boundary space with CJK awareness
+        // Apply SentencePiece word-boundary space; preserve spaces for Hangul/Korean.
         if starts_with_space && !out.is_empty() {
-            let prev_char = out.chars().last();
+            let prev_char = out.chars().next_back();
             let next_char = pre
                 .and_then(|s| s.chars().next())
                 .or_else(|| bare.chars().next());
             let skip_space = match (prev_char, next_char) {
                 (Some(p), _) if p.is_whitespace() => true,
-                (Some(p), Some(n)) if is_cjk_char(p) && is_cjk_char(n) => true,
+                (Some(p), Some(n))
+                    if is_cjk_ideograph_or_kana(p) && is_cjk_ideograph_or_kana(n) =>
+                {
+                    true
+                }
                 (Some(p), _) if is_cjk_punctuation(p) => true,
                 (_, Some(n)) if is_cjk_punctuation(n) => true,
                 _ => false,
@@ -427,23 +593,25 @@ fn reconstruct_punct_cap_seg(
             out.push_str(pre_mark);
         }
 
-        // Apply per-character truecasing (or full uppercase for <ACRONYM>).
-        // `cap_preds` aligns with the raw SentencePiece piece characters,
-        // including the leading `▁` word-boundary marker when present.
+        // Apply per-character truecasing. For `<ACRONYM>` (`1-800-BAD-CODE/punctuators`),
+        // insert periods after each alphanumeric character while respecting `cap_mask`.
+        // `cap_preds` aligns with raw SentencePiece piece chars including leading `▁`.
         let cap_offset = usize::from(starts_with_space);
         for (char_idx, ch) in bare.chars().enumerate() {
-            let should_upper = is_acronym
-                || pred
-                    .cap_mask
-                    .get(char_idx + cap_offset)
-                    .copied()
-                    .unwrap_or(false);
-            if should_upper && !is_cjk_char(ch) {
+            let should_upper = pred
+                .cap_mask
+                .get(char_idx + cap_offset)
+                .copied()
+                .unwrap_or(false);
+            if should_upper && !is_cjk_ideograph_or_kana(ch) {
                 for up in ch.to_uppercase() {
                     out.push(up);
                 }
             } else {
                 out.push(ch);
+            }
+            if is_acronym && ch.is_alphanumeric() {
+                out.push('.');
             }
         }
 
@@ -456,6 +624,32 @@ fn reconstruct_punct_cap_seg(
     }
 
     out.trim().to_string()
+}
+
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let mut chars = line.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(q) = in_quote {
+            if q == '"' && escaped {
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                if q == '\'' && chars.peek().is_some_and(|&(_, next)| next == '\'') {
+                    let _ = chars.next();
+                } else {
+                    in_quote = None;
+                }
+            }
+        } else if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+        } else if ch == '#' {
+            return line[..idx].trim_end();
+        }
+    }
+    line
 }
 
 fn parse_punct_cap_seg_yaml(
@@ -475,52 +669,67 @@ fn parse_punct_cap_seg_yaml(
     let mut section = Section::None;
 
     for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        let line = strip_yaml_comment(raw_line.trim()).trim();
+        if line.is_empty() {
             continue;
         }
         if let Some(rest) = line.strip_prefix("max_length:") {
             section = Section::None;
-            if let Ok(v) = rest.trim().parse::<usize>()
-                && v >= 8
-            {
-                max_length = v;
+            let val = rest.trim().parse::<usize>().map_err(|err| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!(
+                        "Invalid max_length '{rest}' in PunctCapSeg config {}: {err}",
+                        source.display()
+                    ),
+                )
+            })?;
+            if val < 4 {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!(
+                        "max_length {val} must be >= 4 in PunctCapSeg config {}",
+                        source.display()
+                    ),
+                ));
             }
+            max_length = val;
             continue;
         }
         if let Some(rest) = line.strip_prefix("pre_labels:") {
             section = Section::Pre;
-            extract_quoted_items(rest, &mut pre_labels);
-            if rest.contains(']') {
+            let closed = extract_yaml_items(rest, &mut pre_labels);
+            if closed {
                 section = Section::None;
             }
             continue;
         }
         if let Some(rest) = line.strip_prefix("post_labels:") {
             section = Section::Post;
-            extract_quoted_items(rest, &mut post_labels);
-            if rest.contains(']') {
+            let closed = extract_yaml_items(rest, &mut post_labels);
+            if closed {
                 section = Section::None;
             }
             continue;
         }
-        if line.ends_with(':')
-            || (line.contains(':') && !line.starts_with('"') && !line.starts_with('-'))
-        {
+
+        let is_quoted_or_list = line.starts_with('"')
+            || line.starts_with('\'')
+            || line.starts_with('-')
+            || line.starts_with(']');
+        if !is_quoted_or_list && (line.ends_with(':') || line.contains(':')) {
             section = Section::None;
             continue;
         }
 
         match section {
             Section::Pre => {
-                extract_quoted_items(line, &mut pre_labels);
-                if line.contains(']') {
+                if extract_yaml_items(line, &mut pre_labels) {
                     section = Section::None;
                 }
             }
             Section::Post => {
-                extract_quoted_items(line, &mut post_labels);
-                if line.contains(']') {
+                if extract_yaml_items(line, &mut post_labels) {
                     section = Section::None;
                 }
             }
@@ -545,17 +754,38 @@ fn parse_punct_cap_seg_yaml(
     })
 }
 
-fn extract_quoted_items(line: &str, out: &mut Vec<String>) {
+/// Parses quoted or unquoted YAML sequence items from a line, returning `true`
+/// if an unquoted flow-sequence closing bracket `]` was encountered.
+fn extract_yaml_items(line: &str, out: &mut Vec<String>) -> bool {
+    let stripped = line.trim();
+    if let Some(block_item) = stripped.strip_prefix("- ") {
+        let val = block_item.trim();
+        if val.starts_with('"') || val.starts_with('\'') {
+            return extract_quoted_or_close(val, out);
+        }
+        if !val.is_empty() {
+            out.push(val.to_string());
+        }
+        return false;
+    }
+    extract_quoted_or_close(stripped, out)
+}
+
+fn extract_quoted_or_close(line: &str, out: &mut Vec<String>) -> bool {
     let mut chars = line.chars().peekable();
+    let mut closed = false;
     while let Some(ch) = chars.next() {
         if ch == '"' || ch == '\'' {
             let quote = ch;
             let mut item = String::new();
             while let Some(c) = chars.next() {
-                if c == '\\' {
+                if quote == '"' && c == '\\' {
                     if let Some(escaped) = chars.next() {
                         item.push(escaped);
                     }
+                } else if quote == '\'' && c == '\'' && chars.peek().copied() == Some('\'') {
+                    let _ = chars.next();
+                    item.push('\'');
                 } else if c == quote {
                     break;
                 } else {
@@ -563,8 +793,12 @@ fn extract_quoted_items(line: &str, out: &mut Vec<String>) {
                 }
             }
             out.push(item);
+        } else if ch == ']' {
+            closed = true;
+            break;
         }
     }
+    closed
 }
 
 #[cfg(test)]
@@ -614,7 +848,7 @@ post_labels: [
                 "。".into(),
             ],
         };
-        let encoded = vec![(10, "\u{2581}hello".into()), (11, "\u{2581}usa".into())];
+        let encoded = vec![(10, "\u{2581}hello".into()), (11, "\u{2581}us".into())];
         let preds = vec![
             TokenPrediction {
                 pre_label: 0,
@@ -625,15 +859,15 @@ post_labels: [
             TokenPrediction {
                 pre_label: 0,
                 post_label: 1, // <ACRONYM>
-                cap_mask: vec![false, false, false, false],
+                cap_mask: vec![false, true, true],
             },
         ];
         assert_eq!(
             reconstruct_punct_cap_seg(&encoded, &preds, &cfg),
-            "Hello, USA"
+            "Hello, U.S."
         );
 
-        // CJK spacing omits extraneous spaces between CJK pieces
+        // CJK (Japanese/Chinese) omits extraneous spaces between ideograph/kana pieces
         let ja = vec![
             (20, "\u{2581}今日".into()),
             (21, "\u{2581}は".into()),
@@ -660,5 +894,105 @@ post_labels: [
             reconstruct_punct_cap_seg(&ja, &ja_preds, &cfg),
             "今日は晴れ。"
         );
+
+        // Korean (Hangul) preserves word spaces
+        let ko = vec![
+            (30, "\u{2581}안녕하세요".into()),
+            (31, "\u{2581}오늘".into()),
+            (32, "\u{2581}날씨가".into()),
+            (33, "\u{2581}좋네요".into()),
+        ];
+        let ko_preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 2,
+                cap_mask: vec![],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&ko, &ko_preds, &cfg),
+            "안녕하세요 오늘 날씨가 좋네요."
+        );
+    }
+
+    #[test]
+    fn yaml_parser_handles_single_quoted_colon_inline_comments_and_escaped_quotes() {
+        let yaml = r#"
+max_length: 256 # model limit
+pre_labels: [
+  '<NULL>',
+  '¿',
+] # end pre ]
+post_labels: [
+  '<NULL>',
+  ':',
+  '''',
+  '.',
+]
+"#;
+        let cfg = parse_punct_cap_seg_yaml(yaml, Path::new("config.yaml")).unwrap();
+        assert_eq!(cfg.max_length, 256);
+        assert_eq!(cfg.pre_labels, vec!["<NULL>", "¿"]);
+        assert_eq!(cfg.post_labels, vec!["<NULL>", ":", "'", "."]);
+
+        let too_small = "max_length: 2\npre_labels: [\"<NULL>\"]\npost_labels: [\"<NULL>\"]\n";
+        assert!(parse_punct_cap_seg_yaml(too_small, Path::new("config.yaml")).is_err());
+    }
+
+    #[test]
+    fn can_handle_supports_nested_onnx_subdirectory() {
+        let root = std::env::temp_dir().join(format!(
+            "sona-punct-cap-seg-nested-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("onnx")).unwrap();
+        let nested = root.join("onnx").join("model_q8.onnx");
+        std::fs::write(&nested, b"stub").unwrap();
+        std::fs::write(root.join("sp.model"), b"stub").unwrap();
+        std::fs::write(
+            root.join("config.yaml"),
+            b"pre_labels: [\"<NULL>\"]\npost_labels: [\"<NULL>\"]\n",
+        )
+        .unwrap();
+        assert!(PunctCapSegOnnxEngine.can_handle(&root));
+        assert!(PunctCapSegOnnxEngine.can_handle(&nested));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn window_commit_bounds_avoids_gap_and_overlap_on_odd_overlap() {
+        let total = 25usize;
+        let max_window = 11usize;
+        let stride = 8usize; // overlap = 3 (odd: left=1, right=2)
+        let mut covered = vec![0usize; total];
+        let mut start = 0usize;
+        loop {
+            let end = (start + max_window).min(total);
+            let (cs, ce) = window_commit_bounds(start, end, total, end - start, max_window, stride);
+            for slot in &mut covered[(start + cs)..(start + ce)] {
+                *slot += 1;
+            }
+            if end == total {
+                break;
+            }
+            start += stride;
+        }
+        assert!(covered.iter().all(|&c| c == 1), "coverage={covered:?}");
     }
 }

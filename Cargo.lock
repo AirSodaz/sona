@@ -6680,7 +6680,6 @@ dependencies = [
 name = "sona-punct"
 version = "0.10.13"
 dependencies = [
- "log",
  "ndarray",
  "ort",
  "serde_json",

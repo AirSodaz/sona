@@ -10,7 +10,6 @@ license.workspace = true
 role = "provider"
 
 [dependencies]
-log = { workspace = true }
 ndarray = { version = "0.17", default-features = false }
 serde_json = { workspace = true }
 sherpa-onnx = { workspace = true }

@@ -354,6 +354,11 @@ fn firered_vad_onnx_real_model_smoke_test() {
         !spans.is_empty(),
         "Expected FireRedVAD to detect speech spans"
     );
+    assert!(
+        spans
+            .iter()
+            .all(|s| s.start_sample < s.end_sample && s.end_sample <= audio.len())
+    );
 
     // 3. Streaming detection
     let streaming_opts = VadDetectionOptions::streaming_defaults(&model_dir);
@@ -375,6 +380,13 @@ fn firered_vad_onnx_real_model_smoke_test() {
             .any(|e| matches!(e, sona_core::ports::vad::VadStreamEvent::SpeechStart { .. })),
         "Expected SpeechStart event from FireRedVAD streaming"
     );
+    assert!(
+        all_events
+            .iter()
+            .any(|e| matches!(e, sona_core::ports::vad::VadStreamEvent::SpeechEnd { .. })),
+        "Expected SpeechEnd event after trailing silence"
+    );
+    assert!(!stream.is_speech_detected());
     stream.reset();
     assert!(!stream.is_speech_detected());
 }

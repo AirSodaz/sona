@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use sona_core::models::preset_models::{
-    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SENSEVOICE_INT8_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID,
+    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SENSEVOICE_INT8_MODEL_ID, DEFAULT_VAD_MODEL_ID,
     DEFAULT_WHISPER_TURBO_MODEL_ID,
 };
 
@@ -105,7 +105,7 @@ pub fn render_config_template(models_dir: Option<&Path>) -> String {
 
     CONFIG_TEMPLATE
         .replace("{models_dir_line}", &models_dir_line)
-        .replace("{vad_model_id}", DEFAULT_SILERO_VAD_MODEL_ID)
+        .replace("{vad_model_id}", DEFAULT_VAD_MODEL_ID)
         .replace("{punctuation_model_id}", DEFAULT_PUNCTUATION_MODEL_ID)
         .replace("{whisper_turbo_model_id}", DEFAULT_WHISPER_TURBO_MODEL_ID)
         .replace("{sensevoice_model_id}", DEFAULT_SENSEVOICE_INT8_MODEL_ID)

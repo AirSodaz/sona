@@ -5,7 +5,7 @@
 //! destroy ASR capitalization.
 
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
-use sona_core::text::cjk::is_cjk_char;
+use sona_core::text::cjk::{is_cjk_ideograph_or_kana, is_cjk_punctuation};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -16,13 +16,13 @@ pub(crate) struct WordPieceToken {
     pub is_continuation: bool,
     pub is_cjk: bool,
     pub is_punct: bool,
+    pub preceded_by_space: bool,
 }
 
 pub(crate) struct WordPieceTokenizer {
     vocab: HashMap<String, i64>,
     unk_id: i64,
     cls_id: i64,
-    sep_id: i64,
     continuing_prefix: String,
     max_input_chars_per_word: usize,
 }
@@ -67,9 +67,19 @@ impl WordPieceTokenizer {
 
         let mut vocab = HashMap::with_capacity(vocab_obj.len());
         for (tok, id_val) in vocab_obj {
-            if let Some(id) = id_val.as_i64() {
-                vocab.insert(tok.clone(), id);
+            let id = id_val.as_i64().ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Non-integer token ID for '{tok}' in {}", source.display()),
+                )
+            })?;
+            if id < 0 {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Negative token ID {id} for '{tok}' in {}", source.display()),
+                ));
             }
+            vocab.insert(tok.clone(), id);
         }
 
         let unk_token = model
@@ -86,15 +96,23 @@ impl WordPieceTokenizer {
             .and_then(|v| v.as_u64())
             .unwrap_or(100) as usize;
 
-        let unk_id = vocab.get(unk_token).copied().unwrap_or(100);
-        let cls_id = vocab.get("[CLS]").copied().unwrap_or(101);
-        let sep_id = vocab.get("[SEP]").copied().unwrap_or(102);
+        let unk_id = vocab.get(unk_token).copied().ok_or_else(|| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!("Missing unk_token '{unk_token}' in {}", source.display()),
+            )
+        })?;
+        let cls_id = vocab.get("[CLS]").copied().ok_or_else(|| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!("Missing '[CLS]' token in {}", source.display()),
+            )
+        })?;
 
         Ok(Self {
             vocab,
             unk_id,
             cls_id,
-            sep_id,
             continuing_prefix,
             max_input_chars_per_word,
         })
@@ -104,23 +122,19 @@ impl WordPieceTokenizer {
         self.cls_id
     }
 
-    #[allow(dead_code)]
-    pub fn sep_id(&self) -> i64 {
-        self.sep_id
-    }
-
     pub fn tokenize(&self, text: &str) -> Vec<WordPieceToken> {
         let mut out = Vec::new();
+        let mut candidate = String::new();
         for piece in pre_tokenize(text) {
             if piece.is_cjk {
-                let lower = piece.text.to_lowercase();
-                let id = self.vocab.get(&lower).copied().unwrap_or(self.unk_id);
+                let id = self.vocab.get(&piece.text).copied().unwrap_or(self.unk_id);
                 out.push(WordPieceToken {
                     id,
                     original: piece.text,
                     is_continuation: false,
                     is_cjk: true,
                     is_punct: false,
+                    preceded_by_space: piece.preceded_by_space,
                 });
                 continue;
             }
@@ -132,6 +146,7 @@ impl WordPieceTokenizer {
                     is_continuation: false,
                     is_cjk: false,
                     is_punct: true,
+                    preceded_by_space: piece.preceded_by_space,
                 });
                 continue;
             }
@@ -144,6 +159,7 @@ impl WordPieceTokenizer {
                     is_continuation: false,
                     is_cjk: false,
                     is_punct: false,
+                    preceded_by_space: piece.preceded_by_space,
                 });
                 continue;
             }
@@ -160,7 +176,7 @@ impl WordPieceTokenizer {
                 let mut end = lower_chars.len();
                 let mut found: Option<(i64, usize)> = None;
                 while start < end {
-                    let mut candidate = String::new();
+                    candidate.clear();
                     if start > 0 {
                         candidate.push_str(&self.continuing_prefix);
                     }
@@ -182,6 +198,7 @@ impl WordPieceTokenizer {
                             is_continuation: start > 0,
                             is_cjk: false,
                             is_punct: false,
+                            preceded_by_space: start == 0 && piece.preceded_by_space,
                         });
                         start = next_start;
                     }
@@ -199,6 +216,7 @@ impl WordPieceTokenizer {
                     is_continuation: false,
                     is_cjk: false,
                     is_punct: false,
+                    preceded_by_space: piece.preceded_by_space,
                 });
             } else {
                 out.extend(subwords);
@@ -212,28 +230,24 @@ struct PreToken {
     text: String,
     is_cjk: bool,
     is_punct: bool,
+    preceded_by_space: bool,
 }
 
 fn is_bert_punctuation(ch: char) -> bool {
-    let cp = ch as u32;
-    if (33..=47).contains(&cp)
-        || (58..=64).contains(&cp)
-        || (91..=96).contains(&cp)
-        || (123..=126).contains(&cp)
-    {
-        return true;
-    }
     ch.is_ascii_punctuation()
+        || is_cjk_punctuation(ch)
         || matches!(
             ch,
-            '，' | '。'
-                | '？'
-                | '！'
-                | '、'
-                | '；'
-                | '：'
-                | '（'
-                | '）'
+            '—' | '–'
+                | '…'
+                | '·'
+                | '～'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '【'
+                | '】'
                 | '《'
                 | '》'
                 | '“'
@@ -243,7 +257,16 @@ fn is_bert_punctuation(ch: char) -> bool {
         )
 }
 
-fn is_control(ch: char) -> bool {
+fn is_ignored_char(ch: char) -> bool {
+    if ch == '\0' || ch == '\u{FFFD}' {
+        return true;
+    }
+    if matches!(
+        ch,
+        '\u{FEFF}' | '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{00AD}'
+    ) {
+        return true;
+    }
     if ch == '\t' || ch == '\n' || ch == '\r' {
         return false;
     }
@@ -253,42 +276,56 @@ fn is_control(ch: char) -> bool {
 fn pre_tokenize(text: &str) -> Vec<PreToken> {
     let mut out = Vec::new();
     let mut buf = String::new();
+    let mut buf_preceded_by_space = false;
+    let mut pending_space = false;
 
-    let flush_buf = |buf: &mut String, out: &mut Vec<PreToken>| {
-        if !buf.is_empty() {
-            out.push(PreToken {
-                text: std::mem::take(buf),
-                is_cjk: false,
-                is_punct: false,
-            });
-        }
-    };
+    let flush_buf =
+        |buf: &mut String, buf_preceded_by_space: &mut bool, out: &mut Vec<PreToken>| {
+            if !buf.is_empty() {
+                out.push(PreToken {
+                    text: std::mem::take(buf),
+                    is_cjk: false,
+                    is_punct: false,
+                    preceded_by_space: *buf_preceded_by_space,
+                });
+                *buf_preceded_by_space = false;
+            }
+        };
 
     for ch in text.chars() {
-        if ch == '\0' || ch == '\u{FFFD}' || is_control(ch) {
+        if is_ignored_char(ch) {
             continue;
         }
         if ch.is_whitespace() {
-            flush_buf(&mut buf, &mut out);
-        } else if is_cjk_char(ch) {
-            flush_buf(&mut buf, &mut out);
+            flush_buf(&mut buf, &mut buf_preceded_by_space, &mut out);
+            pending_space = !out.is_empty();
+        } else if is_cjk_ideograph_or_kana(ch) {
+            flush_buf(&mut buf, &mut buf_preceded_by_space, &mut out);
             out.push(PreToken {
                 text: ch.to_string(),
                 is_cjk: true,
                 is_punct: false,
+                preceded_by_space: pending_space,
             });
+            pending_space = false;
         } else if is_bert_punctuation(ch) {
-            flush_buf(&mut buf, &mut out);
+            flush_buf(&mut buf, &mut buf_preceded_by_space, &mut out);
             out.push(PreToken {
                 text: ch.to_string(),
                 is_cjk: false,
                 is_punct: true,
+                preceded_by_space: pending_space,
             });
+            pending_space = false;
         } else {
+            if buf.is_empty() {
+                buf_preceded_by_space = pending_space;
+                pending_space = false;
+            }
             buf.push(ch);
         }
     }
-    flush_buf(&mut buf, &mut out);
+    flush_buf(&mut buf, &mut buf_preceded_by_space, &mut out);
     out
 }
 
@@ -301,7 +338,7 @@ mod tests {
             "model": {
                 "unk_token": "[UNK]",
                 "continuing_subword_prefix": "##",
-                "max_input_chars_per_word": 100,
+                "max_input_chars_per_word": 10,
                 "vocab": {
                     "[PAD]": 0,
                     "[UNK]": 100,
@@ -311,7 +348,10 @@ mod tests {
                     "好": 1962,
                     "open": 2330,
                     "##ai": 4886,
-                    "world": 2088
+                    "world": 2088,
+                    "hello": 7592,
+                    "—": 500,
+                    "안녕": 600
                 }
             }
         })
@@ -336,5 +376,44 @@ mod tests {
         assert!(tokens[3].is_continuation);
         assert_eq!(tokens[4].id, 2088);
         assert_eq!(tokens[4].original, "World");
+    }
+
+    #[test]
+    fn splits_unicode_punct_filters_format_chars_and_keeps_hangul_words() {
+        let tok = sample_tokenizer();
+        let tokens = tok.tokenize("\u{FEFF}Hello—World\u{200B} 안녕");
+        assert_eq!(tokens.len(), 4);
+        assert_eq!(tokens[0].original, "Hello");
+        assert_eq!(tokens[0].id, 7592);
+        assert_eq!(tokens[1].original, "—");
+        assert!(tokens[1].is_punct);
+        assert_eq!(tokens[2].original, "World");
+        assert_eq!(tokens[3].original, "안녕");
+        assert!(!tokens[3].is_cjk);
+    }
+
+    #[test]
+    fn maps_overlong_word_to_unk_and_handles_empty_input() {
+        let tok = sample_tokenizer();
+        assert!(tok.tokenize("   ").is_empty());
+        let tokens = tok.tokenize("supercalifragilistic");
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].id, 100);
+        assert_eq!(tokens[0].original, "supercalifragilistic");
+    }
+
+    #[test]
+    fn rejects_malformed_tokenizer_json() {
+        let negative_id = serde_json::json!({
+            "model": { "vocab": { "[UNK]": -1, "[CLS]": 1 } }
+        })
+        .to_string();
+        assert!(WordPieceTokenizer::from_json_str(&negative_id, Path::new("t.json")).is_err());
+
+        let missing_cls = serde_json::json!({
+            "model": { "vocab": { "[UNK]": 0 } }
+        })
+        .to_string();
+        assert!(WordPieceTokenizer::from_json_str(&missing_cls, Path::new("t.json")).is_err());
     }
 }

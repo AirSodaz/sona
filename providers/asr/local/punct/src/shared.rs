@@ -40,6 +40,20 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
         }
     }
     onnx_files.sort();
+    for canonical_name in [
+        "punc.q8w.onnx",
+        "punct_cap_seg_47lang_int8.onnx",
+        "model_q8.onnx",
+        "model.int8.onnx",
+        "model.onnx",
+    ] {
+        if let Some(canonical) = onnx_files
+            .iter()
+            .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(canonical_name))
+        {
+            return Ok(canonical.clone());
+        }
+    }
     onnx_files.into_iter().next().ok_or_else(|| {
         AsrPortError::new(
             AsrPortErrorKind::Model,

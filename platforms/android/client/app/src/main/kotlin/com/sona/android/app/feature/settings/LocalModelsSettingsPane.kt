@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +59,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -69,6 +71,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -640,47 +645,49 @@ internal fun LocalModelsSettingsPane(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             groupedAvailableFamilies.forEach { group ->
-                                if (!group.isMultiVariant) {
-                                    val model = group.leadModel
-                                    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                                        AvailableModelRow(
-                                            model = model,
-                                            installedSiblingCount = group.installedSiblingCount,
-                                            activeDownload = state.downloadManager.activeTask
-                                                ?.takeIf { it.modelId == model.id },
-                                            isQueued = state.downloadManager.isQueued(model.id),
-                                            pausedDownload = state.downloadManager.pausedByModelId[model.id],
-                                            failedDownload = state.downloadManager.failedByModelId[model.id],
+                                key(group.key) {
+                                    if (!group.isMultiVariant) {
+                                        val model = group.leadModel
+                                        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                                            AvailableModelRow(
+                                                model = model,
+                                                installedSiblingCount = group.installedSiblingCount,
+                                                activeDownload = state.downloadManager.activeTask
+                                                    ?.takeIf { it.modelId == model.id },
+                                                isQueued = state.downloadManager.isQueued(model.id),
+                                                pausedDownload = state.downloadManager.pausedByModelId[model.id],
+                                                failedDownload = state.downloadManager.failedByModelId[model.id],
+                                                downloadEnabled = deviceSupported,
+                                                onOpenDetail = { activeDetailModelId = model.id },
+                                                onDownload = { handleDownload(model.id) },
+                                                onPause = { onPauseDownload(model.id) },
+                                                onResume = { onResumeDownload(model.id) },
+                                                onRetry = { onRetryDownload(model.id) },
+                                                onOpenQueue = { queueSheetOpen = true },
+                                            )
+                                        }
+                                    } else {
+                                        val isExpanded = group.key in expandedFamilyKeys
+                                        AvailableModelFamilyCard(
+                                            group = group,
+                                            isExpanded = isExpanded,
+                                            downloadManager = state.downloadManager,
                                             downloadEnabled = deviceSupported,
-                                            onOpenDetail = { activeDetailModelId = model.id },
-                                            onDownload = { handleDownload(model.id) },
-                                            onPause = { onPauseDownload(model.id) },
-                                            onResume = { onResumeDownload(model.id) },
-                                            onRetry = { onRetryDownload(model.id) },
+                                            onToggleExpanded = {
+                                                expandedFamilyKeys = if (isExpanded) {
+                                                    expandedFamilyKeys - group.key
+                                                } else {
+                                                    expandedFamilyKeys + group.key
+                                                }
+                                            },
+                                            onOpenDetail = { activeDetailModelId = it },
+                                            onDownload = handleDownload,
+                                            onPause = onPauseDownload,
+                                            onResume = onResumeDownload,
+                                            onRetry = onRetryDownload,
                                             onOpenQueue = { queueSheetOpen = true },
                                         )
                                     }
-                                } else {
-                                    val isExpanded = group.key in expandedFamilyKeys
-                                    AvailableModelFamilyCard(
-                                        group = group,
-                                        isExpanded = isExpanded,
-                                        downloadManager = state.downloadManager,
-                                        downloadEnabled = deviceSupported,
-                                        onToggleExpanded = {
-                                            expandedFamilyKeys = if (isExpanded) {
-                                                expandedFamilyKeys - group.key
-                                            } else {
-                                                expandedFamilyKeys + group.key
-                                            }
-                                        },
-                                        onOpenDetail = { activeDetailModelId = it },
-                                        onDownload = handleDownload,
-                                        onPause = onPauseDownload,
-                                        onResume = onResumeDownload,
-                                        onRetry = onRetryDownload,
-                                        onOpenQueue = { queueSheetOpen = true },
-                                    )
                                 }
                             }
                         }
@@ -1235,7 +1242,21 @@ private fun AvailableModelFamilyCard(
 ) {
     val lead = group.leadModel
     val description = resolveLocalizedFamilyDescription(group)
-    val visibleVariants = group.visibleModels(isExpanded)
+    val pinnedVariantIds = remember(
+        group.models,
+        downloadManager.activeTask,
+        downloadManager.pausedByModelId,
+        downloadManager.failedByModelId,
+    ) {
+        group.models.mapNotNullTo(hashSetOf()) { variant ->
+            val hasActivity = downloadManager.activeTask?.modelId == variant.id ||
+                downloadManager.isQueued(variant.id) ||
+                variant.id in downloadManager.pausedByModelId ||
+                variant.id in downloadManager.failedByModelId
+            if (hasActivity) variant.id else null
+        }
+    }
+    val visibleVariants = group.visibleModels(isExpanded, pinnedVariantIds)
 
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1328,47 +1349,55 @@ private fun AvailableModelFamilyCard(
         TwoLineItemDivider(startIndent = 14.dp)
 
         visibleVariants.forEachIndexed { index, variant ->
-            AvailableModelVariantRow(
-                model = variant,
-                variantLabel = formatVariantRowLabel(variant, group.familyName),
-                showLanguages = group.hasDistinctVariantLanguages,
-                showModes = group.hasDistinctVariantModes,
-                activeDownload = downloadManager.activeTask?.takeIf { it.modelId == variant.id },
-                isQueued = downloadManager.isQueued(variant.id),
-                pausedDownload = downloadManager.pausedByModelId[variant.id],
-                failedDownload = downloadManager.failedByModelId[variant.id],
-                downloadEnabled = downloadEnabled,
-                onOpenDetail = { onOpenDetail(variant.id) },
-                onDownload = { onDownload(variant.id) },
-                onPause = { onPause(variant.id) },
-                onResume = { onResume(variant.id) },
-                onRetry = { onRetry(variant.id) },
-                onOpenQueue = onOpenQueue,
-            )
-            if (index < visibleVariants.lastIndex || group.canCollapse) {
-                TwoLineItemDivider(startIndent = 14.dp)
+            key(variant.id) {
+                AvailableModelVariantRow(
+                    model = variant,
+                    variantLabel = formatVariantRowLabel(variant, group.familyName),
+                    showLanguages = group.hasDistinctVariantLanguages,
+                    showModes = group.hasDistinctVariantModes,
+                    showRatings = group.hasDistinctVariantRatings,
+                    activeDownload = downloadManager.activeTask?.takeIf { it.modelId == variant.id },
+                    isQueued = downloadManager.isQueued(variant.id),
+                    pausedDownload = downloadManager.pausedByModelId[variant.id],
+                    failedDownload = downloadManager.failedByModelId[variant.id],
+                    downloadEnabled = downloadEnabled,
+                    onOpenDetail = { onOpenDetail(variant.id) },
+                    onDownload = { onDownload(variant.id) },
+                    onPause = { onPause(variant.id) },
+                    onResume = { onResume(variant.id) },
+                    onRetry = { onRetry(variant.id) },
+                    onOpenQueue = onOpenQueue,
+                )
+                if (index < visibleVariants.lastIndex || group.canCollapse) {
+                    TwoLineItemDivider(startIndent = 14.dp)
+                }
             }
         }
 
         if (group.canCollapse) {
+            val toggleLabel = if (isExpanded) {
+                stringResource(R.string.local_model_family_collapse)
+            } else {
+                pluralStringResource(
+                    R.plurals.local_model_family_expand_all,
+                    group.models.size,
+                    group.models.size,
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggleExpanded)
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onToggleExpanded)
+                    .semantics {
+                        stateDescription = toggleLabel
+                    }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    text = if (isExpanded) {
-                        stringResource(R.string.local_model_family_collapse)
-                    } else {
-                        pluralStringResource(
-                            R.plurals.local_model_family_expand_all,
-                            group.models.size,
-                            group.models.size,
-                        )
-                    },
+                    text = toggleLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -1391,6 +1420,7 @@ private fun AvailableModelVariantRow(
     variantLabel: String,
     showLanguages: Boolean,
     showModes: Boolean,
+    showRatings: Boolean,
     activeDownload: ActiveModelDownload?,
     isQueued: Boolean,
     pausedDownload: InterruptedLocalAsrDownload?,
@@ -1434,6 +1464,12 @@ private fun AvailableModelVariantRow(
                         LanguageIsoBadges(languages = model.languages, maxVisible = 3)
                     }
                 }
+            }
+            if (showRatings && model.ratings != null) {
+                ModelRatingMeters(
+                    ratings = model.ratings,
+                    compact = true,
+                )
             }
         }
 
@@ -1648,7 +1684,7 @@ private fun AvailableModelActionButton(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.local_model_action_resume),
                     modifier = Modifier.size(15.dp),
                 )
                 Spacer(Modifier.width(3.dp))

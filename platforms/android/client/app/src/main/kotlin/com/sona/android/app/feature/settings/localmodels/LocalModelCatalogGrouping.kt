@@ -37,16 +37,28 @@ internal data class LocalModelFamilyGroup(
         get() = leadModel.ratings ?: models.firstNotNullOfOrNull { it.ratings }
 
     val hasDistinctVariantLanguages: Boolean
-        get() = models.map { it.languages }.distinct().size > 1
+        get() = models.map { it.languages.toSet() }.distinct().size > 1
 
     val hasDistinctVariantModes: Boolean
         get() = models.map { it.supportedModes }.distinct().size > 1
 
+    val hasDistinctVariantRatings: Boolean
+        get() = models.map { it.ratings }.distinct().size > 1
+
     val canCollapse: Boolean
         get() = models.size > DEFAULT_COLLAPSED_VARIANT_LIMIT
 
-    fun visibleModels(expanded: Boolean): List<LocalAsrCatalogModel> =
-        if (!canCollapse || expanded) models else models.take(DEFAULT_COLLAPSED_VARIANT_LIMIT)
+    fun visibleModels(
+        expanded: Boolean,
+        pinnedIds: Set<String> = emptySet(),
+    ): List<LocalAsrCatalogModel> {
+        if (!canCollapse || expanded) return models
+        val head = models.take(DEFAULT_COLLAPSED_VARIANT_LIMIT)
+        if (pinnedIds.isEmpty()) return head
+        val headIds = head.mapTo(hashSetOf()) { it.id }
+        val pinnedTail = models.filter { it.id !in headIds && it.id in pinnedIds }
+        return if (pinnedTail.isEmpty()) head else head + pinnedTail
+    }
 }
 
 internal fun groupLocalCatalogModels(
@@ -69,12 +81,13 @@ internal fun groupLocalCatalogModels(
     }
 
     return grouped.map { (key, models) ->
-        val first = models.first()
-        val familyName = resolveFamilyDisplayName(first, models)
+        val sortedModels = models.sortedByDescending { it.isRecommended }
+        val first = sortedModels.first()
+        val familyName = resolveFamilyDisplayName(first, sortedModels)
         LocalModelFamilyGroup(
             key = key,
             familyName = familyName,
-            models = models,
+            models = sortedModels,
             installedSiblingCount = installedCountByGroup[key] ?: 0,
         )
     }.sortedByDescending { it.isRecommended }

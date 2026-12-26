@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use sona_core::models::preset_models::{
-    DEFAULT_MODEL_RULES, DEFAULT_SILERO_VAD_MODEL_ID, LanguageMode, ModelCatalogSectionType,
+    DEFAULT_MODEL_RULES, DEFAULT_VAD_MODEL_ID, LanguageMode, ModelCatalogSectionType,
     ModelDependencyConfigKey, ModelDependencyRequest, ModelLabel, ModelSelectionPaths,
     TimestampSupportHint, build_model_catalog_snapshot_with_installed_ids, find_preset_model,
     preset_models,
@@ -771,7 +771,7 @@ fn resolves_model_paths_without_filesystem_status_checks() {
         PathBuf::from("C:/models/silero_vad_v5.onnx")
     );
 
-    let default_vad = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    let default_vad = find_preset_model(DEFAULT_VAD_MODEL_ID).unwrap();
     assert_eq!(
         default_vad.resolve_install_path(Path::new("C:/models")),
         PathBuf::from("C:/models/firered-vad")
@@ -786,7 +786,7 @@ fn resolves_model_paths_without_filesystem_status_checks() {
 
 #[test]
 fn preset_rules_and_modes_are_core_domain_metadata() {
-    let vad = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    let vad = find_preset_model(DEFAULT_VAD_MODEL_ID).unwrap();
     assert_eq!(vad.resolved_rules(), DEFAULT_MODEL_RULES);
     assert!(!vad.supports_mode("batch"));
 
@@ -798,7 +798,7 @@ fn preset_rules_and_modes_are_core_domain_metadata() {
 fn builds_catalog_snapshot_from_injected_install_status() {
     let installed_ids = HashSet::from([
         "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17".to_string(),
-        DEFAULT_SILERO_VAD_MODEL_ID.to_string(),
+        DEFAULT_VAD_MODEL_ID.to_string(),
     ]);
 
     let snapshot =
@@ -808,7 +808,7 @@ fn builds_catalog_snapshot_from_injected_install_status() {
     let default_vad = snapshot
         .models
         .iter()
-        .find(|model| model.id == DEFAULT_SILERO_VAD_MODEL_ID)
+        .find(|model| model.id == DEFAULT_VAD_MODEL_ID)
         .unwrap();
     assert!(default_vad.is_installed);
     assert!(default_vad.install_path.ends_with("firered-vad"));
@@ -847,10 +847,7 @@ fn builds_catalog_snapshot_from_injected_install_status() {
     assert_eq!(snapshot.restore_defaults.batch_model_path, Some(int8_path));
     assert_eq!(
         snapshot.restore_defaults.vad_model_path,
-        snapshot
-            .model_path_by_id
-            .get(DEFAULT_SILERO_VAD_MODEL_ID)
-            .cloned()
+        snapshot.model_path_by_id.get(DEFAULT_VAD_MODEL_ID).cloned()
     );
 
     let sense_voice_dependencies = snapshot
@@ -860,9 +857,9 @@ fn builds_catalog_snapshot_from_injected_install_status() {
     assert_eq!(
         sense_voice_dependencies,
         &vec![ModelDependencyRequest {
-            model_id: DEFAULT_SILERO_VAD_MODEL_ID.to_string(),
+            model_id: DEFAULT_VAD_MODEL_ID.to_string(),
             config_key: ModelDependencyConfigKey::VadModelPath,
-            install_path: snapshot.model_path_by_id[DEFAULT_SILERO_VAD_MODEL_ID].clone(),
+            install_path: snapshot.model_path_by_id[DEFAULT_VAD_MODEL_ID].clone(),
             is_installed: true,
         }]
     );
@@ -1158,7 +1155,7 @@ fn supports_language_follows_mode_rules() {
     let vad = find_preset_model("silero-vad").unwrap();
     assert!(!vad.supports_language("auto"));
 
-    let default_vad = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    let default_vad = find_preset_model(DEFAULT_VAD_MODEL_ID).unwrap();
     assert_eq!(default_vad.id, "firered-vad");
     assert!(!default_vad.supports_language("auto"));
 }
@@ -1568,6 +1565,30 @@ fn new_sherpa_204_presets_are_verified_bundles() {
         assert_eq!(model.language_mode, LanguageMode::Auto);
         assert_eq!(model.size, expected_size);
         assert_eq!(model.artifacts.len(), 3);
+    }
+
+    assert_eq!(
+        sona_core::models::preset_models::canonical_preset_model_id("haas-ja"),
+        Some("sherpa-onnx-nemo-haas-ja-v1.5-int8")
+    );
+    assert_eq!(
+        sona_core::models::preset_models::canonical_preset_model_id("haas-ja-int8"),
+        Some("sherpa-onnx-nemo-haas-ja-v1.5-int8")
+    );
+    assert_eq!(
+        sona_core::models::preset_models::canonical_preset_model_id("haas-ja-fp32"),
+        Some("sherpa-onnx-nemo-haas-ja-v1.0")
+    );
+    assert_eq!(DEFAULT_VAD_MODEL_ID, "firered-vad");
+    let haas_v1_int8 = find_preset_model("sherpa-onnx-nemo-haas-ja-v1.0-int8").unwrap();
+    for artifact in &haas_v1_int8.artifacts {
+        assert!(
+            artifact
+                .url
+                .contains("/resolve/590e659cbb14dc72b709fb0d41a5a7239e9239f3/"),
+            "expected pinned commit URL for {}",
+            artifact.filename
+        );
     }
 }
 #[test]

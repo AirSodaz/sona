@@ -1,7 +1,8 @@
 //! Voice activity detection provider for Sona.
 //!
-//! Provides native ONNX Runtime implementations for Silero VAD (v4/v5/v6)
-//! and Alibaba FunASR FSMN-VAD with integrated 80-dim log-mel DSP frontend.
+//! Provides native ONNX Runtime implementations for FireRedVAD (8-layer DFSMN),
+//! Silero VAD (v4/v5/v6), and Alibaba FunASR FSMN-VAD with integrated 80-dim
+//! log-mel (Hamming / Povey) DSP frontends.
 
 pub mod engine;
 pub mod fbank;

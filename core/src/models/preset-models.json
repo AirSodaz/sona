@@ -4348,25 +4348,25 @@
     },
     "artifacts": [
       {
-        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/main/decoder.int8.onnx",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/590e659cbb14dc72b709fb0d41a5a7239e9239f3/decoder.int8.onnx",
         "filename": "decoder.int8.onnx",
         "sha256": "908f927904f173b887df5c8b856a0111b813371f92971084ec8bc1eaff996dfa",
         "sizeBytes": 3999407
       },
       {
-        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/main/encoder.int8.onnx",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/590e659cbb14dc72b709fb0d41a5a7239e9239f3/encoder.int8.onnx",
         "filename": "encoder.int8.onnx",
         "sha256": "3c9223f05eb8fb24901709c8b56cfe56459fa01f6702c824085ca16fd979e16f",
         "sizeBytes": 652283116
       },
       {
-        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/main/joiner.int8.onnx",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/590e659cbb14dc72b709fb0d41a5a7239e9239f3/joiner.int8.onnx",
         "filename": "joiner.int8.onnx",
         "sha256": "bbd7583a0cad71cc5314d2076057cf7a36de62f9298f708211d9584a6dbbf196",
         "sizeBytes": 3057993
       },
       {
-        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/main/tokens.txt",
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0-int8/resolve/590e659cbb14dc72b709fb0d41a5a7239e9239f3/tokens.txt",
         "filename": "tokens.txt",
         "sha256": "ec78b13c5d9f156cf0d5fdbd6b5aec5785680f319c92630c11d5d11b14b83a84",
         "sizeBytes": 28704

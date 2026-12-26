@@ -365,6 +365,18 @@ describe('asrConfigService', () => {
     expect(isBatchVadExemptModel({ path: 'C:/models/Confucius4_R2T2_Q8_0.gguf' })).toBe(true);
     expect(isBatchVadExemptModel({ path: 'C:/models/confucius4_r2t2.gguf' })).toBe(true);
     expect(isBatchVadExemptModel({ path: '/models/confucius4_r2t2/model.gguf' })).toBe(true);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        id: 'sherpa-onnx-rumble-2-flash-int8-2026-12-04',
+      })
+    ).toBe(false);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        path: '/models/sherpa-onnx-rumble-2-flash-int8-2026-12-04',
+      })
+    ).toBe(false);
   });
   it('evaluates isBatchVadForced correctly on AsrModelSelection', () => {
     expect(

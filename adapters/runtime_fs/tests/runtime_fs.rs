@@ -7,7 +7,7 @@ use sona_core::automation::{
     AutomationRule, AutomationRuntimePathCollectionOutcome, AutomationRuntimeRuleConfig,
 };
 use sona_core::export::ExportFormat;
-use sona_core::models::preset_models::{DEFAULT_SILERO_VAD_MODEL_ID, find_preset_model};
+use sona_core::models::preset_models::{DEFAULT_VAD_MODEL_ID, find_preset_model};
 use sona_core::ports::fs::{FileSystemError, FileSystemOperation, FileSystemPort};
 use sona_core::ports::runtime::{BatchTranscribePlanPort, ModelCatalogPort};
 use sona_core::ports::time::ClockPort;
@@ -69,7 +69,7 @@ fn install_dummy_preset(model: &sona_core::models::preset_models::PresetModel, m
 #[test]
 fn runtime_capability_model_catalog_provider_reports_installed_models() {
     let directory = tempfile::tempdir().unwrap();
-    let model = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    let model = find_preset_model(DEFAULT_VAD_MODEL_ID).unwrap();
     install_dummy_preset(model, directory.path());
 
     let snapshot = RuntimeModelCatalogProvider
@@ -80,7 +80,7 @@ fn runtime_capability_model_catalog_provider_reports_installed_models() {
         snapshot
             .models
             .iter()
-            .any(|entry| entry.id == DEFAULT_SILERO_VAD_MODEL_ID && entry.is_installed)
+            .any(|entry| entry.id == DEFAULT_VAD_MODEL_ID && entry.is_installed)
     );
 }
 
@@ -484,7 +484,7 @@ fn diagnostics_repository_collects_unicode_catalog_and_trimmed_path_statuses() {
     let dir = tempfile::tempdir().unwrap();
     let models_dir = dir.path().join("模型-目录-🌍");
     std::fs::create_dir_all(&models_dir).unwrap();
-    let vad_model = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    let vad_model = find_preset_model(DEFAULT_VAD_MODEL_ID).unwrap();
     install_dummy_preset(vad_model, &models_dir);
     let live_dir = dir.path().join("实时-模型");
     std::fs::create_dir_all(&live_dir).unwrap();
@@ -514,7 +514,7 @@ fn diagnostics_repository_collects_unicode_catalog_and_trimmed_path_statuses() {
             .model_catalog
             .models
             .iter()
-            .any(|model| model.id == DEFAULT_SILERO_VAD_MODEL_ID && model.is_installed)
+            .any(|model| model.id == DEFAULT_VAD_MODEL_ID && model.is_installed)
     );
     assert_eq!(
         measurements.path_statuses.live_model.as_ref().unwrap().path,
@@ -900,7 +900,7 @@ fn runtime_capability_batch_plan_resolver_allows_network_url() {
     for artifact in &model.artifacts {
         std::fs::write(install_path.join(&artifact.filename), b"dummy").unwrap();
     }
-    let vad = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    let vad = find_preset_model(DEFAULT_VAD_MODEL_ID).unwrap();
     install_dummy_preset(vad, directory.path());
 
     let plan = resolve_batch_transcribe_plan_with_runtime_paths_and_models_dir_status(

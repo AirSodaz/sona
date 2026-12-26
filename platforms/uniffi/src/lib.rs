@@ -2465,7 +2465,7 @@ pub fn parse_translate_chunk_v1(
 mod tests {
     use super::*;
     use sona_core::models::preset_models::{
-        DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID, find_preset_model,
+        DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID, find_preset_model,
     };
     use sona_core::ports::asr::VOLCENGINE_DOUBAO_PROVIDER_ID;
 
@@ -2475,13 +2475,10 @@ mod tests {
             runtime_bridge::normalize_export_format("SRT".to_string()).unwrap(),
             "srt"
         );
+        assert_eq!(model_bridge::default_vad_model_id(), DEFAULT_VAD_MODEL_ID);
         assert_eq!(
-            model_bridge::default_vad_model_id(),
-            DEFAULT_SILERO_VAD_MODEL_ID
-        );
-        assert_eq!(
-            model_bridge::preset_model_name(DEFAULT_SILERO_VAD_MODEL_ID.to_string()).as_deref(),
-            find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).map(|model| model.name.as_str())
+            model_bridge::preset_model_name(DEFAULT_VAD_MODEL_ID.to_string()).as_deref(),
+            find_preset_model(DEFAULT_VAD_MODEL_ID).map(|model| model.name.as_str())
         );
     }
 
@@ -3142,7 +3139,7 @@ mod tests {
 
         let vad = models
             .iter()
-            .find(|model| model.id == DEFAULT_SILERO_VAD_MODEL_ID)
+            .find(|model| model.id == DEFAULT_VAD_MODEL_ID)
             .expect("VAD preset should be exported");
 
         assert_eq!(vad.model_type, "vad");
@@ -3164,7 +3161,7 @@ mod tests {
             "C:/models".to_string(),
             vec![
                 "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17".to_string(),
-                DEFAULT_SILERO_VAD_MODEL_ID.to_string(),
+                DEFAULT_VAD_MODEL_ID.to_string(),
             ],
         );
 
@@ -3239,10 +3236,7 @@ mod tests {
             dependencies.requests[0].config_key,
             FfiModelDependencyConfigKey::VadModelPath
         );
-        assert_eq!(
-            dependencies.requests[0].model_id,
-            DEFAULT_SILERO_VAD_MODEL_ID
-        );
+        assert_eq!(dependencies.requests[0].model_id, DEFAULT_VAD_MODEL_ID);
         assert!(dependencies.requests[0].is_installed);
 
         assert_eq!(
@@ -3254,7 +3248,7 @@ mod tests {
             snapshot
                 .models
                 .iter()
-                .find(|model| model.id == DEFAULT_SILERO_VAD_MODEL_ID)
+                .find(|model| model.id == DEFAULT_VAD_MODEL_ID)
                 .map(|model| model.install_path.clone())
         );
     }
@@ -3401,7 +3395,7 @@ mod tests {
         );
         assert_eq!(
             download.required_companions.vad_model_id.as_deref(),
-            Some(DEFAULT_SILERO_VAD_MODEL_ID)
+            Some(DEFAULT_VAD_MODEL_ID)
         );
         assert_eq!(
             download.required_companions.punctuation_model_id.as_deref(),

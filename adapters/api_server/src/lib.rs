@@ -54,8 +54,7 @@ mod tests {
         routing::{get, post},
     };
     use sona_core::models::preset_models::{
-        DEFAULT_SILERO_VAD_MODEL_ID, ModelCatalogSnapshot,
-        build_model_catalog_snapshot_with_installed_ids,
+        DEFAULT_VAD_MODEL_ID, ModelCatalogSnapshot, build_model_catalog_snapshot_with_installed_ids,
     };
     use sona_core::ports::asr::BatchTranscriberPort;
     use sona_core::ports::runtime::{
@@ -277,7 +276,7 @@ mod tests {
     async fn injected_runtime_capability_builds_info_from_gpu_and_catalog_ports() {
         let mut installed = std::collections::HashSet::new();
         installed.insert("sherpa-onnx-whisper-turbo".to_string());
-        installed.insert(DEFAULT_SILERO_VAD_MODEL_ID.to_string());
+        installed.insert(DEFAULT_VAD_MODEL_ID.to_string());
         let snapshot = build_model_catalog_snapshot_with_installed_ids(
             StdPath::new("injected-models"),
             &installed,
@@ -305,12 +304,7 @@ mod tests {
         assert_eq!(info.models[0].id, "sherpa-onnx-whisper-turbo");
         assert_eq!(info.models[0].name, "Whisper · Large Turbo");
         assert!(!info.models[0].languages.is_empty());
-        assert!(
-            !info
-                .models
-                .iter()
-                .any(|m| m.id == DEFAULT_SILERO_VAD_MODEL_ID)
-        );
+        assert!(!info.models.iter().any(|m| m.id == DEFAULT_VAD_MODEL_ID));
         assert!(info.vad_installed);
         assert!(!info.punctuation_installed);
         assert!(
@@ -865,9 +859,7 @@ mod tests {
         };
         let defaults = ApiServerTranscriptionDefaults {
             gpu_acceleration: Some("cuda".to_string()),
-            vad_model_id: Some(
-                sona_core::models::preset_models::DEFAULT_SILERO_VAD_MODEL_ID.to_string(),
-            ),
+            vad_model_id: Some(sona_core::models::preset_models::DEFAULT_VAD_MODEL_ID.to_string()),
             punctuation_model_id: None,
             ffmpeg_path: Some("/custom/ffmpeg".to_string()),
         };
@@ -877,7 +869,7 @@ mod tests {
         assert_eq!(options.gpu_acceleration.as_deref(), Some("cuda"));
         assert_eq!(
             options.vad_model_id.as_deref(),
-            Some(sona_core::models::preset_models::DEFAULT_SILERO_VAD_MODEL_ID)
+            Some(sona_core::models::preset_models::DEFAULT_VAD_MODEL_ID)
         );
         assert!(options.punctuation_model_id.is_none());
         assert_eq!(options.input, input_path);

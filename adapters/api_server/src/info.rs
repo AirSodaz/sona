@@ -155,9 +155,10 @@ pub async fn build_info_response(
             language_mode: m.language_mode,
         })
         .collect::<Vec<_>>();
-    let vad_installed = snapshot.models.iter().any(|m| {
-        m.id == sona_core::models::preset_models::DEFAULT_SILERO_VAD_MODEL_ID && m.is_installed
-    });
+    let vad_installed = snapshot
+        .models
+        .iter()
+        .any(|m| m.id == sona_core::models::preset_models::DEFAULT_VAD_MODEL_ID && m.is_installed);
     let punctuation_installed = snapshot.models.iter().any(|m| {
         m.id == sona_core::models::preset_models::DEFAULT_PUNCTUATION_MODEL_ID && m.is_installed
     });

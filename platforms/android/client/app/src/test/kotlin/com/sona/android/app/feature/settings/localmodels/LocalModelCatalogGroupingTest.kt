@@ -5,6 +5,7 @@ import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrModel
 import com.sona.android.application.recording.LocalAsrModelLabel
+import com.sona.android.application.recording.LocalAsrModelRatings
 import com.sona.android.application.recording.LocalSherpaConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +24,7 @@ class LocalModelCatalogGroupingTest {
         isRecommended: Boolean = false,
         modes: Set<AsrMode> = setOf(AsrMode.STREAMING, AsrMode.BATCH),
         labels: Set<LocalAsrModelLabel> = emptySet(),
+        ratings: LocalAsrModelRatings? = null,
     ): LocalAsrCatalogModel = LocalAsrCatalogModel(
         id = id,
         displayName = displayName,
@@ -36,6 +38,7 @@ class LocalModelCatalogGroupingTest {
         groupId = groupId,
         familyName = familyName,
         labels = labels,
+        ratings = ratings,
     )
 
     @Test
@@ -115,5 +118,43 @@ class LocalModelCatalogGroupingTest {
 
         assertEquals("0.6B Ultra", formatVariantRowLabel(ultra, "Parakeet TDT"))
         assertEquals("Base JA", formatVariantRowLabel(moonJa, "Moonshine"))
+    }
+
+    @Test
+    fun `detects distinct ratings, compares languages as sets, sorts recommended lead, and keeps pinned collapsed variants`() {
+        val fast = catalogModel(
+            id = "u-240",
+            displayName = "Unified 240ms",
+            groupId = "unified",
+            familyName = "Unified",
+            languages = listOf("en", "zh"),
+            ratings = LocalAsrModelRatings(accuracy = 4, speed = 5),
+        )
+        val accurate = catalogModel(
+            id = "u-1120",
+            displayName = "Unified 1120ms",
+            groupId = "unified",
+            familyName = "Unified",
+            languages = listOf("zh", "en"),
+            isRecommended = true,
+            ratings = LocalAsrModelRatings(accuracy = 5, speed = 4),
+        )
+
+        val group = groupLocalCatalogModels(listOf(fast, accurate)).single()
+        assertEquals("u-1120", group.leadModel.id)
+        assertFalse(group.hasDistinctVariantLanguages)
+        assertTrue(group.hasDistinctVariantRatings)
+
+        val variants = (1..5).map { idx ->
+            catalogModel(
+                id = "m-$idx",
+                displayName = "M $idx",
+                groupId = "m",
+                familyName = "M",
+            )
+        }
+        val collapsible = groupLocalCatalogModels(variants).single()
+        val visible = collapsible.visibleModels(expanded = false, pinnedIds = setOf("m-5"))
+        assertEquals(listOf("m-1", "m-2", "m-3", "m-5"), visible.map { it.id })
     }
 }

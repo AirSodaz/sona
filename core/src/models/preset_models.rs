@@ -15,7 +15,7 @@ pub const DEFAULT_SENSEVOICE_FP32_MODEL_ID: &str =
     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
 pub const DEFAULT_WHISPER_TURBO_MODEL_ID: &str = "sherpa-onnx-whisper-turbo";
 
-pub const DEFAULT_SILERO_VAD_MODEL_ID: &str = "firered-vad";
+pub const DEFAULT_VAD_MODEL_ID: &str = "firered-vad";
 pub const DEFAULT_PUNCTUATION_MODEL_ID: &str = "firered-punc-q8w";
 
 /// Default model rules used when a preset omits explicit requirements.
@@ -271,7 +271,7 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
     ("haas-ja-v1.5-int8", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
     ("haas-ja-v1.0", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
     ("haas-ja-v1.0-int8", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
-    ("haas-ja-int8", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
+    ("haas-ja-int8", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
     ("haas-ja-v1.0-fp32", "sherpa-onnx-nemo-haas-ja-v1.0"),
     ("haas-ja-fp32", "sherpa-onnx-nemo-haas-ja-v1.0"),
     ("funasr-nano", "sherpa-onnx-funasr-nano-int8-2025-12-30"),
@@ -374,8 +374,8 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
     ("punct", DEFAULT_PUNCTUATION_MODEL_ID),
     ("firered-vad", "firered-vad"),
     ("fireredvad", "firered-vad"),
-    ("vad", DEFAULT_SILERO_VAD_MODEL_ID),
-    ("ten-vad", DEFAULT_SILERO_VAD_MODEL_ID),
+    ("vad", DEFAULT_VAD_MODEL_ID),
+    ("ten-vad", DEFAULT_VAD_MODEL_ID),
 ];
 
 /// Resolves an alias or canonical model identifier to its canonical preset model ID.
@@ -1217,7 +1217,7 @@ fn build_dependency_requests_by_model_id(
         if model.rules.requires_vad
             && let Some(request) = build_dependency_request(
                 &models_by_id,
-                DEFAULT_SILERO_VAD_MODEL_ID,
+                DEFAULT_VAD_MODEL_ID,
                 ModelDependencyConfigKey::VadModelPath,
             )
         {
@@ -1271,7 +1271,7 @@ fn build_restore_defaults(models: &[ModelCatalogModel]) -> ModelCatalogRestoreDe
         })
         .map(|model| model.install_path.clone());
     let vad_model_path = models_by_id
-        .get(DEFAULT_SILERO_VAD_MODEL_ID)
+        .get(DEFAULT_VAD_MODEL_ID)
         .filter(|model| model.is_installed)
         .map(|model| model.install_path.clone());
 

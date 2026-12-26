@@ -15,7 +15,7 @@ use sona_core::models::downloads::{
     resolve_model_download as core_resolve_model_download,
 };
 use sona_core::models::preset_models::{
-    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID,
+    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID,
     build_model_catalog_snapshot_with_installed_ids, find_preset_model,
     preset_models as core_preset_models, resolve_model_catalog_selected_ids,
 };
@@ -91,7 +91,7 @@ impl FfiDownloadCancelHandle {
 }
 
 pub(crate) fn default_vad_model_id() -> String {
-    DEFAULT_SILERO_VAD_MODEL_ID.to_string()
+    DEFAULT_VAD_MODEL_ID.to_string()
 }
 
 pub(crate) fn default_punctuation_model_id() -> String {
@@ -347,7 +347,7 @@ pub(crate) fn list_installed_companion_model_ids(
     }
     let dir = Path::new(&models_dir);
     let mut installed = Vec::new();
-    for companion_id in [DEFAULT_SILERO_VAD_MODEL_ID, DEFAULT_PUNCTUATION_MODEL_ID] {
+    for companion_id in [DEFAULT_VAD_MODEL_ID, DEFAULT_PUNCTUATION_MODEL_ID] {
         if core_resolve_model_download(companion_id, dir)
             .is_ok_and(|resolved| model_install_is_complete(&resolved))
         {
@@ -809,7 +809,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let models_dir = temp.path().join("models");
         let primary = core_resolve_model_download(SENSEVOICE_ID, &models_dir).unwrap();
-        let vad = core_resolve_model_download(DEFAULT_SILERO_VAD_MODEL_ID, &models_dir).unwrap();
+        let vad = core_resolve_model_download(DEFAULT_VAD_MODEL_ID, &models_dir).unwrap();
         std::fs::create_dir_all(&primary.install_path).unwrap();
         std::fs::write(primary.install_path.join("model.int8.onnx"), b"model").unwrap();
         std::fs::create_dir_all(&vad.install_path).unwrap();
@@ -900,7 +900,7 @@ mod tests {
                 .is_empty()
         );
 
-        let vad = core_resolve_model_download(DEFAULT_SILERO_VAD_MODEL_ID, &models_dir).unwrap();
+        let vad = core_resolve_model_download(DEFAULT_VAD_MODEL_ID, &models_dir).unwrap();
         std::fs::create_dir_all(&vad.install_path).unwrap();
         for artifact in &vad.artifacts {
             std::fs::write(&artifact.install_path, b"vad-bytes").unwrap();
@@ -908,7 +908,7 @@ mod tests {
 
         let installed =
             list_installed_companion_model_ids(models_dir.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(installed, vec![DEFAULT_SILERO_VAD_MODEL_ID.to_string()]);
+        assert_eq!(installed, vec![DEFAULT_VAD_MODEL_ID.to_string()]);
 
         let handle = FfiDownloadCancelHandle::new();
         assert!(!handle.is_cancelled());

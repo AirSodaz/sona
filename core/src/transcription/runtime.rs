@@ -1,7 +1,7 @@
 use crate::export::ExportFormat;
 use crate::models::paths::ModelsDirStatus;
 use crate::models::preset_models::{
-    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID, PresetModel, find_preset_model,
+    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID, PresetModel, find_preset_model,
 };
 use crate::runtime::config::{TranscribeConfigSection, TranscribeLiveConfigSection};
 use crate::runtime::error::RuntimeValidationError;
@@ -615,7 +615,7 @@ fn resolve_local_transcribe_settings(
     let vad_model = if rules.requires_vad {
         let companion_id = settings
             .vad_model_id
-            .unwrap_or_else(|| DEFAULT_SILERO_VAD_MODEL_ID.to_string());
+            .unwrap_or_else(|| DEFAULT_VAD_MODEL_ID.to_string());
         Some(require_installed_companion(
             &companion_id,
             &models_dir,

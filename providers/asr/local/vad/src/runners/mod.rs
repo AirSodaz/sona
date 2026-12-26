@@ -4,11 +4,11 @@ pub mod silero;
 
 use sona_core::ports::asr::AsrPortError;
 
-/// Trait implemented by VAD neural network model runners (Silero, FSMN).
+/// Trait implemented by VAD neural network model runners (FireRedVAD, Silero, FSMN).
 pub trait VadModelRunner: Send {
     /// Window size in PCM audio samples expected by [`step`].
     /// For Silero this is typically 512 samples (32ms @ 16kHz).
-    /// For FSMN this is typically 160 samples (10ms hop @ 16kHz).
+    /// For FSMN and FireRedVAD this is typically 160 samples (10ms hop @ 16kHz).
     fn window_size(&self) -> usize;
 
     /// Evaluates one audio chunk in a streaming session, advancing internal recurrent state

@@ -337,6 +337,7 @@ impl VadEnginePort for FireRedVadOnnxEngine {
         reject_unsupported_rate("FireRedVadOnnxEngine", sample_rate)?;
         reject_unsupported_rate("FireRedVadOnnxEngine", options.sample_rate)?;
         let onnx_path = resolve_model_onnx_path(&options.model_path)?;
+        FireRedVadRunner::validate_bundle_files(&onnx_path)?;
         let session = get_or_create_session(&onnx_path)?;
         let mut runner = FireRedVadRunner::from_session(session, Some(&onnx_path))?;
 
@@ -359,6 +360,7 @@ impl VadEnginePort for FireRedVadOnnxEngine {
     ) -> Result<Box<dyn StreamingVadPort>, AsrPortError> {
         reject_unsupported_rate("FireRedVadOnnxEngine", options.sample_rate)?;
         let onnx_path = resolve_model_onnx_path(&options.model_path)?;
+        FireRedVadRunner::validate_bundle_files(&onnx_path)?;
         let session = get_or_create_session(&onnx_path)?;
         let runner = FireRedVadRunner::from_session(session, Some(&onnx_path))?;
         Ok(Box::new(NativeStreamingVad::new(
@@ -382,16 +384,25 @@ impl VadEnginePort for FireRedVadOnnxEngine {
 }
 
 pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
+    if model_path.is_file() && model_path.extension().is_none_or(|e| e != "onnx") {
+        return false;
+    }
     let is_firered = |s: &str| {
         let lower = s.to_ascii_lowercase();
         lower.contains("firered") || lower.contains("fire-red") || lower.contains("fire_red")
     };
-    if model_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .is_some_and(is_firered)
-    {
-        return true;
+    let is_other_vad = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("silero") || lower.contains("fsmn")
+    };
+    if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
+        if is_firered(name) {
+            return true;
+        }
+        // Do not hijack Silero/FSMN models that happen to live under a `*firered*` directory.
+        if is_other_vad(name) {
+            return false;
+        }
     }
     let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
     if !parent.as_os_str().is_empty()
@@ -420,32 +431,33 @@ pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
 }
 
 pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
-    let check_str = |s: &str| s.to_ascii_lowercase().contains("fsmn");
-
-    let check_silero = |s: &str| s.to_ascii_lowercase().contains("silero");
-    if model_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .is_some_and(check_silero)
-    {
+    if model_path.is_file() && model_path.extension().is_none_or(|e| e != "onnx") {
         return false;
+    }
+    let check_str = |s: &str| s.to_ascii_lowercase().contains("fsmn");
+    let check_other = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("silero")
+            || lower.contains("firered")
+            || lower.contains("fire-red")
+            || lower.contains("fire_red")
+    };
+    if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
+        if check_other(name) {
+            return false;
+        }
+        if check_str(name) {
+            return true;
+        }
     }
     let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
     if !parent.as_os_str().is_empty()
         && parent
             .file_name()
             .and_then(|f| f.to_str())
-            .is_some_and(check_silero)
+            .is_some_and(check_other)
     {
         return false;
-    }
-
-    if model_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .is_some_and(check_str)
-    {
-        return true;
     }
 
     // parent already resolved above
@@ -496,10 +508,48 @@ mod tests {
 
         assert!(firered.can_handle(Path::new("models/firered-vad")));
         assert!(firered.can_handle(Path::new("models/firered-vad/firered_vad.onnx")));
+        assert!(firered.can_handle(Path::new("models/fire-red/model.onnx")));
+        assert!(firered.can_handle(Path::new("models/fire_red_vad/model.onnx")));
         assert!(!silero.can_handle(Path::new("models/firered-vad/firered_vad.onnx")));
         assert!(!fsmn.can_handle(Path::new("models/firered-vad/firered_vad.onnx")));
         assert!(!firered.can_handle(Path::new("models/silero_vad_v5.onnx")));
         assert!(!firered.can_handle(Path::new("models/fsmn_vad.onnx")));
+        // Silero/FSMN inside a *firered* parent dir must NOT be hijacked by FireRedVAD
+        assert!(!firered.can_handle(Path::new("models/firered/silero_vad.onnx")));
+        assert!(silero.can_handle(Path::new("models/firered/silero_vad.onnx")));
+        assert!(!firered.can_handle(Path::new("models/fire-red-asr2/fsmn_vad.onnx")));
+        assert!(fsmn.can_handle(Path::new("models/fire-red-asr2/fsmn_vad.onnx")));
+        // FireRed inside an *fsmn* parent dir must NOT match FSMN
+        assert!(firered.can_handle(Path::new("models/fsmn-backup/firered_vad.onnx")));
+        assert!(!fsmn.can_handle(Path::new("models/fsmn-backup/firered_vad.onnx")));
+
+        let root = std::env::temp_dir().join(format!(
+            "sona-vad-dispatch-order-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let fr_dir = root.join("firered-vad");
+        std::fs::create_dir_all(&fr_dir).unwrap();
+        std::fs::write(fr_dir.join("firered_vad.onnx"), b"stub").unwrap();
+        let fsmn_file = root.join("fsmn_vad.onnx");
+        std::fs::write(&fsmn_file, b"stub").unwrap();
+        let silero_file = root.join("silero_vad_v5.onnx");
+        std::fs::write(&silero_file, b"stub").unwrap();
+
+        let engines = crate::built_in_engines();
+        assert_eq!(
+            engines.resolve(Some(&fr_dir)).unwrap().engine_kind(),
+            VadEngineKind::FireRedVadOnnx
+        );
+        assert_eq!(
+            engines.resolve(Some(&fsmn_file)).unwrap().engine_kind(),
+            VadEngineKind::FsmnVadOnnx
+        );
+        assert_eq!(
+            engines.resolve(Some(&silero_file)).unwrap().engine_kind(),
+            VadEngineKind::SileroOnnx
+        );
+        let _ = std::fs::remove_dir_all(&root);
 
         assert!(fsmn.can_handle(Path::new("models/fsmn_vad.onnx")));
         assert!(fsmn.can_handle(Path::new("models/speech_fsmn_vad_zh-cn-16k-common.onnx")));
@@ -532,6 +582,28 @@ mod tests {
             Ok(_) => panic!("expected error for unsupported sample rate"),
         };
         assert_eq!(err.kind, AsrPortErrorKind::Unsupported);
+
+        let firered = FireRedVadOnnxEngine;
+        let err = firered.detect(&[0.0; 1600], 8_000, &opts).unwrap_err();
+        assert_eq!(err.kind, AsrPortErrorKind::Unsupported);
+        let err = match firered.create_stream_detector(&opts) {
+            Err(e) => e,
+            Ok(_) => panic!("expected error for unsupported sample rate"),
+        };
+        assert_eq!(err.kind, AsrPortErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn non_onnx_files_under_firered_dir_are_not_claimed() {
+        let root =
+            std::env::temp_dir().join(format!("sona-firered-non-onnx-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("firered-vad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cmvn = dir.join("cmvn.json");
+        std::fs::write(&cmvn, b"{}").unwrap();
+        assert!(!FireRedVadOnnxEngine.can_handle(&cmvn));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

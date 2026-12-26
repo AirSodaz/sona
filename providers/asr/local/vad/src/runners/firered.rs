@@ -12,10 +12,13 @@ use std::sync::{Arc, Mutex};
 const DEFAULT_NUM_BLOCKS: usize = 8;
 const DEFAULT_PROJ_DIM: usize = 128;
 const DEFAULT_CACHE_LEN: usize = 10;
+const MAX_NUM_BLOCKS: usize = 64;
+const MAX_PROJ_DIM: usize = 4096;
+const MAX_CACHE_LEN: usize = 4096;
 const BATCH_CHUNK_FRAMES: usize = 500;
 
 #[derive(Clone, Copy, Debug)]
-struct FireRedVadMeta {
+pub(crate) struct FireRedVadMeta {
     num_blocks: usize,
     proj_dim: usize,
     cache_len: usize,
@@ -29,6 +32,76 @@ impl Default for FireRedVadMeta {
             cache_len: DEFAULT_CACHE_LEN,
         }
     }
+}
+
+fn parse_meta_dim(
+    value: &serde_json::Value,
+    key: &str,
+    default: usize,
+    max: usize,
+    source: &Path,
+) -> Result<usize, AsrPortError> {
+    let Some(raw) = value.get(key) else {
+        return Ok(default);
+    };
+    let num = raw.as_u64().ok_or_else(|| {
+        AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "Invalid type for '{key}' in FireRedVAD metadata {}: expected unsigned integer",
+                source.display()
+            ),
+        )
+    })?;
+    let dim = usize::try_from(num).map_err(|_| {
+        AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "'{key}' value {num} overflows usize in FireRedVAD metadata {}",
+                source.display()
+            ),
+        )
+    })?;
+    if dim == 0 || dim > max {
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "Invalid FireRedVAD metadata '{key}'={dim} in {} (expected 1..={max})",
+                source.display()
+            ),
+        ));
+    }
+    Ok(dim)
+}
+
+fn validate_optional_exact_meta(
+    value: &serde_json::Value,
+    key: &str,
+    expected: u64,
+    source: &Path,
+) -> Result<(), AsrPortError> {
+    let Some(raw) = value.get(key) else {
+        return Ok(());
+    };
+    let actual = raw.as_u64().ok_or_else(|| {
+        AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "Invalid type for '{key}' in FireRedVAD metadata {}: expected integer",
+                source.display()
+            ),
+        )
+    })?;
+    if actual != expected {
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "Unsupported FireRedVAD '{key}'={actual} in {} (expected {expected})",
+                source.display()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 impl FireRedVadMeta {
@@ -51,27 +124,29 @@ impl FireRedVadMeta {
                 ),
             )
         })?;
-        let num_blocks = value
-            .get("num_blocks")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(DEFAULT_NUM_BLOCKS as u64) as usize;
-        let proj_dim = value
-            .get("proj_dim")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(DEFAULT_PROJ_DIM as u64) as usize;
-        let cache_len = value
-            .get("cache_len")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(DEFAULT_CACHE_LEN as u64) as usize;
-        if num_blocks == 0 || proj_dim == 0 || cache_len == 0 {
-            return Err(AsrPortError::new(
+        let num_blocks = parse_meta_dim(
+            &value,
+            "num_blocks",
+            DEFAULT_NUM_BLOCKS,
+            MAX_NUM_BLOCKS,
+            path,
+        )?;
+        let proj_dim = parse_meta_dim(&value, "proj_dim", DEFAULT_PROJ_DIM, MAX_PROJ_DIM, path)?;
+        let cache_len =
+            parse_meta_dim(&value, "cache_len", DEFAULT_CACHE_LEN, MAX_CACHE_LEN, path)?;
+        validate_optional_exact_meta(&value, "fbank_dim", NUM_MEL_BINS as u64, path)?;
+        validate_optional_exact_meta(&value, "output_dim", 1, path)?;
+        validate_optional_exact_meta(&value, "frame_length_ms", 25, path)?;
+        validate_optional_exact_meta(&value, "frame_shift_ms", 10, path)?;
+        let _ = proj_dim.checked_mul(cache_len).ok_or_else(|| {
+            AsrPortError::new(
                 AsrPortErrorKind::Model,
                 format!(
-                    "Invalid FireRedVAD metadata dimensions in {}: num_blocks={num_blocks}, proj_dim={proj_dim}, cache_len={cache_len}",
+                    "FireRedVAD cache size overflows usize in {}",
                     path.display()
                 ),
-            ));
-        }
+            )
+        })?;
         Ok(Self {
             num_blocks,
             proj_dim,
@@ -94,28 +169,46 @@ pub struct FireRedVadRunner {
 }
 
 impl FireRedVadRunner {
+    /// Pre-validates sidecar metadata and CMVN files before loading/caching the ONNX session.
+    pub(crate) fn validate_bundle_files(
+        path: &Path,
+    ) -> Result<(FireRedVadMeta, CmvnParams), AsrPortError> {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or_else(|| Path::new(""))
+        };
+        let meta_path = dir.join("model_meta.json");
+        let meta = if meta_path.is_file() {
+            FireRedVadMeta::load(&meta_path)?
+        } else {
+            FireRedVadMeta::default()
+        };
+        let json_path = dir.join("cmvn.json");
+        if !json_path.is_file() {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Missing FireRedVAD CMVN file 'cmvn.json' in {}",
+                    dir.display()
+                ),
+            ));
+        }
+        let cmvn = CmvnParams::load_firered_json(&json_path)?;
+        Ok((meta, cmvn))
+    }
+
     pub fn from_session(
         session: Arc<Mutex<Session>>,
         path: Option<&Path>,
     ) -> Result<Self, AsrPortError> {
-        let search_dir = path.map(|p| {
-            if p.is_dir() {
-                p.to_path_buf()
-            } else {
-                p.parent().unwrap_or_else(|| Path::new("")).to_path_buf()
-            }
-        });
-
-        let meta = if let Some(ref dir) = search_dir {
-            let meta_path = dir.join("model_meta.json");
-            if meta_path.is_file() {
-                FireRedVadMeta::load(&meta_path)?
-            } else {
-                FireRedVadMeta::default()
-            }
-        } else {
-            FireRedVadMeta::default()
-        };
+        let model_path = path.ok_or_else(|| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                "FireRedVAD requires a model path to load cmvn.json",
+            )
+        })?;
+        let (meta, cmvn) = Self::validate_bundle_files(model_path)?;
 
         let cache_in_names: Vec<String> =
             (0..meta.num_blocks).map(|i| format!("cache_{i}")).collect();
@@ -138,6 +231,20 @@ impl FireRedVadRunner {
                     ),
                 ));
             }
+            if let Some(feat_input) = session_guard.inputs().iter().find(|i| i.name() == "feat")
+                && let Some(shape) = feat_input.dtype().tensor_shape()
+                && shape.len() == 3
+                && shape[2] > 0
+                && shape[2] != NUM_MEL_BINS as i64
+            {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!(
+                        "Unsupported FireRedVAD 'feat' dim {} (expected {NUM_MEL_BINS})",
+                        shape[2]
+                    ),
+                ));
+            }
             let has_probs = session_guard.outputs().iter().any(|o| o.name() == "probs");
             let has_out_caches = cache_out_names
                 .iter()
@@ -153,27 +260,12 @@ impl FireRedVadRunner {
             }
         }
 
-        let cmvn = if let Some(ref dir) = search_dir {
-            let json_path = dir.join("cmvn.json");
-            if json_path.is_file() {
-                CmvnParams::load_firered_json(&json_path)?
-            } else {
-                return Err(AsrPortError::new(
-                    AsrPortErrorKind::Model,
-                    format!(
-                        "Missing FireRedVAD CMVN file 'cmvn.json' in {}",
-                        dir.display()
-                    ),
-                ));
-            }
-        } else {
-            return Err(AsrPortError::new(
+        let cache_elems = meta.proj_dim.checked_mul(meta.cache_len).ok_or_else(|| {
+            AsrPortError::new(
                 AsrPortErrorKind::Model,
-                "FireRedVAD requires a model path to load cmvn.json",
-            ));
-        };
-
-        let cache_elems = meta.proj_dim * meta.cache_len;
+                "FireRedVAD cache size overflows usize",
+            )
+        })?;
         let caches = (0..meta.num_blocks)
             .map(|_| vec![0.0f32; cache_elems])
             .collect();
@@ -242,34 +334,43 @@ impl FireRedVadRunner {
                 "Missing 'probs' in FireRedVAD output",
             )
         })?;
-        let (_, probs_data) = probs_tensor.try_extract_tensor::<f32>().map_err(|e| {
+        let (probs_shape, probs_data) = probs_tensor.try_extract_tensor::<f32>().map_err(|e| {
             AsrPortError::new(
                 AsrPortErrorKind::Runtime,
                 format!("Failed to extract FireRedVAD probs: {e}"),
             )
         })?;
-        if probs_data.len() < num_frames {
-            let actual_len = probs_data.len();
+        let probs_dims: &[i64] = probs_shape;
+        let expected_probs_shape = (probs_dims.len() == 3
+            && probs_dims[0] == 1
+            && probs_dims[1] == num_frames as i64
+            && probs_dims[2] == 1)
+            || (probs_dims.len() == 2 && probs_dims[0] == 1 && probs_dims[1] == num_frames as i64);
+        if !expected_probs_shape || probs_data.len() != num_frames {
+            let msg = format!(
+                "Unexpected FireRedVAD probs shape {probs_dims:?} / length {} for {num_frames} frames",
+                probs_data.len()
+            );
             drop(outputs);
             self.reset_state();
-            return Err(AsrPortError::new(
-                AsrPortErrorKind::Runtime,
-                format!(
-                    "FireRedVAD probs output length {actual_len} smaller than frame count {num_frames}"
-                ),
-            ));
+            return Err(AsrPortError::new(AsrPortErrorKind::Runtime, msg));
         }
 
-        let probs: Vec<f32> = probs_data[..num_frames]
+        let mut saw_non_finite = false;
+        let probs: Vec<f32> = probs_data
             .iter()
             .map(|&v| {
                 if v.is_finite() {
                     v.clamp(0.0, 1.0)
                 } else {
+                    saw_non_finite = true;
                     0.0
                 }
             })
             .collect();
+        if saw_non_finite {
+            log::warn!("FireRedVAD emitted non-finite speech probabilities; clamping to 0.0");
+        }
 
         let proj_dim = self.meta.proj_dim;
         let cache_len = self.meta.cache_len;
@@ -284,15 +385,22 @@ impl FireRedVadRunner {
                     .try_extract_tensor::<f32>()
                     .map_err(|e| format!("Failed to extract '{name}': {e}"))?;
                 let dims: &[i64] = shape;
-                if dims.len() != 3 || dims[0] != 1 || dims[1] as usize != proj_dim || dims[2] <= 0 {
+                if dims.len() != 3 || dims[0] != 1 || dims[1] != proj_dim as i64 || dims[2] <= 0 {
                     return Err(format!("Unexpected FireRedVAD '{name}' shape: {dims:?}"));
+                }
+                let out_len = usize::try_from(dims[2])
+                    .map_err(|_| format!("FireRedVAD '{name}' length overflows usize"))?;
+                if proj_dim.checked_mul(out_len) != Some(data.len()) {
+                    return Err(format!(
+                        "FireRedVAD '{name}' buffer length {} does not match shape {dims:?}",
+                        data.len()
+                    ));
                 }
                 if data.iter().any(|v| !v.is_finite()) {
                     return Err(format!(
                         "FireRedVAD '{name}' output contains non-finite values"
                     ));
                 }
-                let out_len = dims[2] as usize;
                 let mut next = vec![0.0f32; proj_dim * cache_len];
                 copy_trailing_cache(data, out_len, &mut next, cache_len, proj_dim);
                 next_caches.push(next);
@@ -332,12 +440,17 @@ fn copy_trailing_cache(
     }
 }
 
+/// Detects pure digital silence (~-126 dBFS over a 400-sample frame) so very quiet
+/// real speech is never suppressed while exact zero-padded silence stays at 0.0.
 fn is_digital_silence(samples: &[f32]) -> bool {
     let mut sum_sq = 0.0f32;
     for &s in samples {
+        if !s.is_finite() {
+            return false;
+        }
         sum_sq += s * s;
     }
-    sum_sq < 1e-10
+    sum_sq.is_finite() && sum_sq < 1e-10
 }
 
 impl VadModelRunner for FireRedVadRunner {
@@ -374,9 +487,10 @@ impl VadModelRunner for FireRedVadRunner {
             .fbank
             .extract_frame(&self.sample_buffer[..FRAME_LENGTH_SAMPLES]);
         self.cmvn.apply(&mut frame);
-        self.sample_buffer.drain(..FRAME_SHIFT_SAMPLES);
 
         let probs = self.run_frames(&frame, 1)?;
+        // Drain only after inference succeeds so transient errors keep audio and cache aligned.
+        self.sample_buffer.drain(..FRAME_SHIFT_SAMPLES);
         if is_silence {
             return Ok(0.0);
         }
@@ -417,6 +531,7 @@ impl VadModelRunner for FireRedVadRunner {
             frame_idx = chunk_end;
         }
 
+        self.reset_state();
         Ok(all_probs)
     }
 }
@@ -424,6 +539,70 @@ impl VadModelRunner for FireRedVadRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meta_load_validates_types_bounds_and_optional_fields() {
+        let dir =
+            std::env::temp_dir().join(format!("sona-firered-vad-meta-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta_path = dir.join("model_meta.json");
+
+        std::fs::write(&meta_path, r#"{"num_blocks": 8, "proj_dim": 128, "cache_len": 10, "fbank_dim": 80, "output_dim": 1}"#).unwrap();
+        let meta = FireRedVadMeta::load(&meta_path).unwrap();
+        assert_eq!(meta.num_blocks, 8);
+        assert_eq!(meta.proj_dim, 128);
+        assert_eq!(meta.cache_len, 10);
+
+        // Missing keys fall back to defaults
+        std::fs::write(&meta_path, r#"{}"#).unwrap();
+        let defaults = FireRedVadMeta::load(&meta_path).unwrap();
+        assert_eq!(defaults.num_blocks, DEFAULT_NUM_BLOCKS);
+
+        // Wrong type, zero, huge, and wrong fbank_dim must error
+        for bad in [
+            r#"{"num_blocks": "8"}"#,
+            r#"{"num_blocks": -1}"#,
+            r#"{"proj_dim": 0}"#,
+            r#"{"cache_len": 9999999}"#,
+            r#"{"fbank_dim": 40}"#,
+            r#"not json"#,
+        ] {
+            std::fs::write(&meta_path, bad).unwrap();
+            assert!(
+                FireRedVadMeta::load(&meta_path).is_err(),
+                "expected error for {bad}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_trailing_cache_handles_equal_shorter_and_longer_sources() {
+        let src_eq = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let mut dst = vec![0.0; 6];
+        copy_trailing_cache(&src_eq, 3, &mut dst, 3, 2);
+        assert_eq!(dst, src_eq);
+
+        let src_long = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        let mut dst_short = vec![0.0; 4];
+        copy_trailing_cache(&src_long, 4, &mut dst_short, 2, 2);
+        assert_eq!(dst_short, vec![3.0, 4.0, 7.0, 8.0]);
+
+        let src_short = vec![9.0, 8.0];
+        let mut dst_long = vec![0.0; 6];
+        copy_trailing_cache(&src_short, 1, &mut dst_long, 3, 2);
+        assert_eq!(dst_long, vec![0.0, 0.0, 9.0, 0.0, 0.0, 8.0]);
+    }
+
+    #[test]
+    fn digital_silence_handles_zeros_quiet_signal_and_non_finite() {
+        assert!(is_digital_silence(&vec![0.0; FRAME_LENGTH_SAMPLES]));
+        assert!(!is_digital_silence(&vec![0.01; FRAME_LENGTH_SAMPLES]));
+        assert!(!is_digital_silence(&[f32::NAN; 4]));
+        assert!(!is_digital_silence(&[f32::INFINITY; 4]));
+    }
 
     #[test]
     fn copy_trailing_cache_handles_same_longer_and_shorter_lengths() {

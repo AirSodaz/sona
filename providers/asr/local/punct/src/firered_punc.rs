@@ -16,25 +16,40 @@ use std::sync::{Arc, Mutex};
 
 const MAX_WINDOW_TOKENS: usize = 250;
 const WINDOW_STRIDE_TOKENS: usize = 200;
+const MAX_OUT_DICT_INDEX: usize = 10_000;
 
 /// Native ONNX Runtime FireRedPunc engine (ZH + EN).
 ///
 /// Claims model directories containing `tokenizer.json` and `out_dict`
-/// alongside a FireRedPunc ONNX model (`punc.q8w.onnx` or `*.onnx`).
+/// alongside a FireRedPunc ONNX model (`punc.q8w.onnx` or `*.onnx`), including
+/// layouts where the ONNX file lives inside an `onnx/` subdirectory.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FireRedPuncOnnxEngine;
 
-fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+fn resolve_bundle_dir(model_path: &Path) -> Option<PathBuf> {
     let dir = if model_path.is_dir() {
         model_path
     } else {
         model_path.parent()?
     };
+    if dir.join("tokenizer.json").is_file() && dir.join("out_dict").is_file() {
+        return Some(dir.to_path_buf());
+    }
+    if model_path.is_file()
+        && dir.file_name().and_then(|n| n.to_str()) == Some("onnx")
+        && let Some(parent) = dir.parent()
+        && parent.join("tokenizer.json").is_file()
+        && parent.join("out_dict").is_file()
+    {
+        return Some(parent.to_path_buf());
+    }
+    None
+}
+
+fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let dir = resolve_bundle_dir(model_path)?;
     let tokenizer = dir.join("tokenizer.json");
     let out_dict = dir.join("out_dict");
-    if !tokenizer.is_file() || !out_dict.is_file() {
-        return None;
-    }
     let onnx = if model_path.is_file() && model_path.extension().is_some_and(|ext| ext == "onnx") {
         model_path.to_path_buf()
     } else {
@@ -42,7 +57,7 @@ fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)
         if preferred.is_file() {
             preferred
         } else {
-            crate::shared::resolve_model_onnx_path(dir).ok()?
+            crate::shared::resolve_model_onnx_path(&dir).ok()?
         }
     };
     Some((onnx, tokenizer, out_dict))
@@ -216,40 +231,80 @@ impl FireRedPuncModel {
             )
         })?;
         let dims: &[i64] = shape;
-        if dims.len() != 3 || dims[0] != 1 || dims[2] <= 0 {
+        if dims.len() != 3 || dims[0] != 1 || dims[1] < 0 || dims[2] <= 0 {
             return Err(AsrPortError::new(
                 AsrPortErrorKind::Runtime,
                 format!("Unexpected FireRedPunc logits shape: {dims:?}"),
             ));
         }
 
-        let out_steps = dims[1] as usize;
-        let num_classes = dims[2] as usize;
+        let out_steps = usize::try_from(dims[1]).map_err(|_| {
+            AsrPortError::new(
+                AsrPortErrorKind::Runtime,
+                format!("FireRedPunc logits step count overflows usize: {}", dims[1]),
+            )
+        })?;
+        let num_classes = usize::try_from(dims[2]).map_err(|_| {
+            AsrPortError::new(
+                AsrPortErrorKind::Runtime,
+                format!(
+                    "FireRedPunc logits class count overflows usize: {}",
+                    dims[2]
+                ),
+            )
+        })?;
+        let required_elems = out_steps.checked_mul(num_classes).ok_or_else(|| {
+            AsrPortError::new(
+                AsrPortErrorKind::Runtime,
+                "FireRedPunc logits element count overflows usize",
+            )
+        })?;
+        if data.len() < required_elems {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Runtime,
+                format!(
+                    "FireRedPunc logits buffer length {} smaller than shape {dims:?}",
+                    data.len()
+                ),
+            ));
+        }
         // FireRedPunc slices off [CLS] inside the ONNX graph (`seq_minus_1`),
         // returning `token_ids.len()` rows; if another export keeps [CLS] at 0,
         // offset by 1 automatically.
         let offset = if out_steps == token_ids.len() + 1 {
             1
-        } else {
+        } else if out_steps == token_ids.len() {
             0
-        };
-        if out_steps < offset + token_ids.len() {
+        } else {
             return Err(AsrPortError::new(
                 AsrPortErrorKind::Runtime,
                 format!(
-                    "FireRedPunc logits step count {out_steps} smaller than expected {}",
-                    offset + token_ids.len()
+                    "FireRedPunc logits step count {out_steps} does not match expected {} or {}",
+                    token_ids.len(),
+                    token_ids.len() + 1
                 ),
             ));
-        }
+        };
 
         let mut preds = Vec::with_capacity(token_ids.len());
         for i in 0..token_ids.len() {
-            let row_start = (offset + i) * num_classes;
-            let row = &data[row_start..row_start + num_classes];
+            let row_start = (offset + i).checked_mul(num_classes).ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    "FireRedPunc logits row index overflows usize",
+                )
+            })?;
+            let row_end = row_start.checked_add(num_classes).ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    "FireRedPunc logits row end overflows usize",
+                )
+            })?;
+            let row = &data[row_start..row_end];
             let best = row
                 .iter()
                 .enumerate()
+                .filter(|(_, v)| v.is_finite())
                 .max_by(|a, b| a.1.total_cmp(b.1))
                 .map(|(idx, _)| idx)
                 .unwrap_or(0);
@@ -348,8 +403,28 @@ fn parse_out_dict(content: &str, source: &Path) -> Result<Vec<String>, AsrPortEr
         ));
     }
     let max_idx = entries.iter().map(|(i, _)| *i).max().unwrap_or(0);
+    if max_idx > MAX_OUT_DICT_INDEX {
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "FireRedPunc out_dict index {max_idx} exceeds safety limit {MAX_OUT_DICT_INDEX} in {}",
+                source.display()
+            ),
+        ));
+    }
     let mut labels = vec!["<space>".to_string(); max_idx + 1];
+    let mut seen = vec![false; max_idx + 1];
     for (idx, label) in entries {
+        if seen[idx] {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Duplicate class index {idx} in FireRedPunc out_dict {}",
+                    source.display()
+                ),
+            ));
+        }
+        seen[idx] = true;
         labels[idx] = label;
     }
     Ok(labels)
@@ -364,57 +439,125 @@ fn map_punct_for_context(mark: &str, ascii_only_text: bool) -> &str {
         "。" => ".",
         "？" => "?",
         "！" => "!",
+        "、" => ",",
+        "；" => ";",
+        "：" => ":",
         other => other,
     }
 }
 
+fn is_sentence_or_closing_punct(text: &str) -> bool {
+    text.chars().all(|c| {
+        matches!(
+            c,
+            '.' | ','
+                | '?'
+                | '!'
+                | ';'
+                | ':'
+                | ')'
+                | ']'
+                | '}'
+                | '。'
+                | '，'
+                | '？'
+                | '！'
+                | '、'
+                | '；'
+                | '：'
+                | '）'
+                | '》'
+                | '」'
+                | '』'
+                | '】'
+                | '”'
+                | '’'
+        )
+    })
+}
+
+fn is_local_cjk_context(tokens: &[WordPieceToken], index: usize) -> bool {
+    if tokens[index].is_cjk {
+        return true;
+    }
+    // Walk back to the start of the current word (skipping WordPiece continuations)
+    // so a multi-subword Latin term inside a Chinese clause ("你好，OpenAI。") uses
+    // full-width punctuation, while a separate English sentence uses ASCII punctuation.
+    let mut word_start = index;
+    while word_start > 0 && tokens[word_start].is_continuation {
+        word_start -= 1;
+    }
+    let prev_cjk = tokens[..word_start]
+        .iter()
+        .rev()
+        .find(|t| !t.is_punct)
+        .is_some_and(|t| t.is_cjk);
+    let next_cjk = tokens[(index + 1)..]
+        .iter()
+        .find(|t| !t.is_punct)
+        .is_some_and(|t| t.is_cjk);
+    if next_cjk {
+        return true;
+    }
+    if prev_cjk {
+        // Keep full-width punctuation after a Chinese clause unless the current
+        // token starts a new ASCII sentence (e.g. preceded by sentence-ending punct + space).
+        let after_ascii_sentence_break = tokens[..word_start]
+            .iter()
+            .rev()
+            .take_while(|t| t.is_punct)
+            .any(|t| matches!(t.original.as_str(), "." | "。" | "?" | "？" | "!" | "！"));
+        return !after_ascii_sentence_break || !tokens[word_start].preceded_by_space;
+    }
+    false
+}
+
 fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String]) -> String {
-    let has_cjk = tokens.iter().any(|t| t.is_cjk);
-    let ascii_only = !has_cjk;
     let mut out = String::new();
-    let mut prev_was_non_cjk_word = false;
-    let mut prev_was_ascii_punct = false;
+    let mut emitted_ascii_punct = false;
 
     for (i, tok) in tokens.iter().enumerate() {
         let next_is_continuation = tokens.get(i + 1).is_some_and(|n| n.is_continuation);
 
-        if !tok.is_continuation
-            && !tok.is_punct
-            && !out.is_empty()
-            && !tok.is_cjk
-            && (prev_was_non_cjk_word || prev_was_ascii_punct)
-        {
-            out.push(' ');
+        if !tok.is_continuation && !out.is_empty() {
+            let need_space = if tok.preceded_by_space {
+                // Keep original whitespace between tokens (e.g. "我用 OpenAI", "Hello world"),
+                // except immediately before existing closing/sentence punctuation.
+                !(tok.is_punct && is_sentence_or_closing_punct(&tok.original))
+            } else {
+                // Insert a space after newly emitted ASCII sentence punctuation when the next
+                // token is a non-CJK word (e.g. "Hello, world.").
+                emitted_ascii_punct && !tok.is_punct && !tok.is_cjk
+            };
+            if need_space {
+                out.push(' ');
+            }
         }
         out.push_str(&tok.original);
+        emitted_ascii_punct = false;
 
         if tok.is_punct {
-            prev_was_non_cjk_word = false;
-            prev_was_ascii_punct = tok.original.chars().all(|c| c.is_ascii_punctuation());
             continue;
         }
 
         // Only apply punctuation prediction at the final subword of a word.
-        let mut emitted_punct = false;
-        let mut emitted_ascii_punct = false;
         if !next_is_continuation {
-            let next_is_existing_punct = tokens.get(i + 1).is_some_and(|n| n.is_punct);
+            let next_is_existing_punct = tokens
+                .get(i + 1)
+                .is_some_and(|n| n.is_punct && is_sentence_or_closing_punct(&n.original));
             if !next_is_existing_punct {
                 let pred_idx = preds.get(i).copied().unwrap_or(0);
                 if let Some(label) = labels.get(pred_idx)
                     && label != "<space>"
                     && !label.is_empty()
                 {
-                    let rendered = map_punct_for_context(label, ascii_only);
+                    let use_ascii = !is_local_cjk_context(tokens, i);
+                    let rendered = map_punct_for_context(label, use_ascii);
                     out.push_str(rendered);
-                    emitted_punct = true;
                     emitted_ascii_punct = rendered.chars().all(|c| c.is_ascii_punctuation());
                 }
             }
         }
-
-        prev_was_non_cjk_word = !tok.is_cjk && !emitted_punct;
-        prev_was_ascii_punct = emitted_ascii_punct;
     }
 
     out
@@ -424,6 +567,23 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
 mod tests {
     use super::*;
 
+    fn tok(
+        original: &str,
+        is_continuation: bool,
+        is_cjk: bool,
+        is_punct: bool,
+        preceded_by_space: bool,
+    ) -> WordPieceToken {
+        WordPieceToken {
+            id: 1,
+            original: original.into(),
+            is_continuation,
+            is_cjk,
+            is_punct,
+            preceded_by_space,
+        }
+    }
+
     #[test]
     fn parses_out_dict_and_reconstructs_mixed_and_english_text() {
         let labels =
@@ -431,58 +591,21 @@ mod tests {
         assert_eq!(labels, vec!["<space>", "，", "。", "？", "！"]);
 
         let zh_tokens = vec![
-            WordPieceToken {
-                id: 1,
-                original: "你".into(),
-                is_continuation: false,
-                is_cjk: true,
-                is_punct: false,
-            },
-            WordPieceToken {
-                id: 2,
-                original: "好".into(),
-                is_continuation: false,
-                is_cjk: true,
-                is_punct: false,
-            },
-            WordPieceToken {
-                id: 3,
-                original: "Open".into(),
-                is_continuation: false,
-                is_cjk: false,
-                is_punct: false,
-            },
-            WordPieceToken {
-                id: 4,
-                original: "AI".into(),
-                is_continuation: true,
-                is_cjk: false,
-                is_punct: false,
-            },
+            tok("你", false, true, false, false),
+            tok("好", false, true, false, false),
+            tok("Open", false, false, false, false),
+            tok("AI", true, false, false, false),
         ];
         // Pred on "Open" (index 2) must be ignored since "AI" is its continuation
-        let preds = vec![0, 1, 1, 2];
         assert_eq!(
-            reconstruct_text(&zh_tokens, &preds, &labels),
+            reconstruct_text(&zh_tokens, &[0, 1, 1, 2], &labels),
             "你好，OpenAI。"
         );
 
         // Pure English maps full-width marks to ASCII punctuation with spacing
         let en_tokens = vec![
-            WordPieceToken {
-                id: 1,
-                original: "Hello".into(),
-                is_continuation: false,
-                is_cjk: false,
-                is_punct: false,
-            },
-            WordPieceToken {
-                id: 2,
-                original: "world".into(),
-                is_continuation: false,
-                is_cjk: false,
-                is_punct: false,
-            },
+            tok("Hello", false, false, false, false),
+            tok("world", false, false, false, true),
         ];
         assert_eq!(
             reconstruct_text(&en_tokens, &[1, 2], &labels),
@@ -491,14 +614,63 @@ mod tests {
     }
 
     #[test]
-    fn can_handle_requires_complete_fireredpunc_bundle() {
+    fn preserves_contractions_decimals_times_hyphens_quotes_and_mixed_spacing() {
+        let labels =
+            parse_out_dict("<space> 0\n， 1\n。 2\n？ 3\n！ 4\n", Path::new("out_dict")).unwrap();
+        let tokens = vec![
+            tok("I", false, false, false, false),
+            tok("'", false, false, true, false),
+            tok("m", false, false, false, false),
+            tok("at", false, false, false, true),
+            tok("3", false, false, false, true),
+            tok(".", false, false, true, false),
+            tok("14", false, false, false, false),
+            tok("(", false, false, true, true),
+            tok("12", false, false, false, false),
+            tok(":", false, false, true, false),
+            tok("30", false, false, false, false),
+            tok(")", false, false, true, false),
+            tok("well", false, false, false, true),
+            tok("-", false, false, true, false),
+            tok("known", false, false, false, false),
+        ];
+        let preds = vec![0; tokens.len()];
+        assert_eq!(
+            reconstruct_text(&tokens, &preds, &labels),
+            "I'm at 3.14 (12:30) well-known"
+        );
+
+        // Preserves spacing around Latin tokens in Chinese sentences
+        let mixed = vec![
+            tok("我", false, true, false, false),
+            tok("用", false, true, false, false),
+            tok("OpenAI", false, false, false, true),
+            tok("和", false, true, false, true),
+            tok("Rust", false, false, false, true),
+        ];
+        assert_eq!(
+            reconstruct_text(&mixed, &[0, 0, 0, 0, 2], &labels),
+            "我用 OpenAI 和 Rust。"
+        );
+    }
+
+    #[test]
+    fn rejects_overflow_and_duplicate_indices_in_out_dict() {
+        assert!(parse_out_dict("<space> 0\n， 999999\n", Path::new("out_dict")).is_err());
+        assert!(parse_out_dict("<space> 0\n， 0\n", Path::new("out_dict")).is_err());
+    }
+
+    #[test]
+    fn can_handle_requires_complete_fireredpunc_bundle_and_supports_nested_onnx_dir() {
         let root = std::env::temp_dir().join(format!(
             "sona-fireredpunc-dispatch-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("onnx")).unwrap();
+        let nested_onnx = root.join("onnx").join("model_q8.onnx");
         std::fs::write(root.join("punc.q8w.onnx"), b"stub").unwrap();
+        std::fs::write(&nested_onnx, b"stub").unwrap();
         assert!(!FireRedPuncOnnxEngine.can_handle(&root));
 
         std::fs::write(root.join("tokenizer.json"), b"{}").unwrap();
@@ -506,6 +678,7 @@ mod tests {
 
         std::fs::write(root.join("out_dict"), b"<space> 0\n").unwrap();
         assert!(FireRedPuncOnnxEngine.can_handle(&root));
+        assert!(FireRedPuncOnnxEngine.can_handle(&nested_onnx));
 
         let _ = std::fs::remove_dir_all(&root);
     }
