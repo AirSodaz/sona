@@ -812,7 +812,10 @@ mod tests {
         let vad = core_resolve_model_download(DEFAULT_SILERO_VAD_MODEL_ID, &models_dir).unwrap();
         std::fs::create_dir_all(&primary.install_path).unwrap();
         std::fs::write(primary.install_path.join("model.int8.onnx"), b"model").unwrap();
-        std::fs::write(&vad.install_path, b"vad").unwrap();
+        std::fs::create_dir_all(&vad.install_path).unwrap();
+        for artifact in &vad.artifacts {
+            std::fs::write(&artifact.install_path, b"vad").unwrap();
+        }
 
         assert!(
             list_installed_local_asr_models(models_dir.to_string_lossy().into_owned(), 2)
@@ -898,8 +901,10 @@ mod tests {
         );
 
         let vad = core_resolve_model_download(DEFAULT_SILERO_VAD_MODEL_ID, &models_dir).unwrap();
-        std::fs::create_dir_all(vad.install_path.parent().unwrap()).unwrap();
-        std::fs::write(&vad.install_path, b"vad-bytes").unwrap();
+        std::fs::create_dir_all(&vad.install_path).unwrap();
+        for artifact in &vad.artifacts {
+            std::fs::write(&artifact.install_path, b"vad-bytes").unwrap();
+        }
 
         let installed =
             list_installed_companion_model_ids(models_dir.to_string_lossy().into_owned()).unwrap();

@@ -44,7 +44,12 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
         .collect();
 
     onnx_files.sort();
-    for canonical_name in ["model.onnx", "silero_vad.onnx", "fsmn_vad.onnx"] {
+    for canonical_name in [
+        "model.onnx",
+        "silero_vad.onnx",
+        "fsmn_vad.onnx",
+        "firered_vad.onnx",
+    ] {
         if let Some(canonical) = onnx_files
             .iter()
             .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(canonical_name))

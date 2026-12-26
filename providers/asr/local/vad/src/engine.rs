@@ -1,4 +1,5 @@
 use crate::runners::VadModelRunner;
+use crate::runners::firered::FireRedVadRunner;
 use crate::runners::fsmn::FsmnVadRunner;
 use crate::runners::silero::SileroVadRunner;
 use crate::shared::{SUPPORTED_SAMPLE_RATE, reject_unsupported_rate, resolve_model_onnx_path};
@@ -186,7 +187,7 @@ impl VadEnginePort for SileroOnnxEngine {
     }
 
     fn can_handle(&self, model_path: &Path) -> bool {
-        !is_fsmn_vad_model_path(model_path)
+        !is_firered_vad_model_path(model_path) && !is_fsmn_vad_model_path(model_path)
     }
 
     fn detect(
@@ -311,6 +312,113 @@ impl VadEnginePort for FsmnVadOnnxEngine {
     }
 }
 
+/// FireRedTeam FireRedVAD (Stream-VAD DFSMN) engine running on native ONNX Runtime.
+///
+/// Uses an embedded 80-dim Kaldi Povey log-mel filterbank frontend, JSON CMVN,
+/// and 8-layer streaming DFSMN caches for both live streaming and batch detection.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FireRedVadOnnxEngine;
+
+impl VadEnginePort for FireRedVadOnnxEngine {
+    fn engine_kind(&self) -> VadEngineKind {
+        VadEngineKind::FireRedVadOnnx
+    }
+
+    fn can_handle(&self, model_path: &Path) -> bool {
+        is_firered_vad_model_path(model_path)
+    }
+
+    fn detect(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        options: &VadDetectionOptions,
+    ) -> Result<Vec<SpeechSpan>, AsrPortError> {
+        reject_unsupported_rate("FireRedVadOnnxEngine", sample_rate)?;
+        reject_unsupported_rate("FireRedVadOnnxEngine", options.sample_rate)?;
+        let onnx_path = resolve_model_onnx_path(&options.model_path)?;
+        let session = get_or_create_session(&onnx_path)?;
+        let mut runner = FireRedVadRunner::from_session(session, Some(&onnx_path))?;
+
+        let probs = runner.predict_probs_batch(samples)?;
+        let mut batch_options = options.clone();
+        batch_options.speech_pad_seconds = 0.0;
+        let mut state_machine = UniversalVadStateMachine::new(&batch_options, sample_rate);
+        let mut spans = state_machine.batch_detect(&probs, runner.window_size());
+        for span in &mut spans {
+            span.start_sample = span.start_sample.min(samples.len());
+            span.end_sample = span.end_sample.min(samples.len());
+        }
+        spans.retain(|s| s.start_sample < s.end_sample);
+        Ok(spans)
+    }
+
+    fn create_stream_detector(
+        &self,
+        options: &VadDetectionOptions,
+    ) -> Result<Box<dyn StreamingVadPort>, AsrPortError> {
+        reject_unsupported_rate("FireRedVadOnnxEngine", options.sample_rate)?;
+        let onnx_path = resolve_model_onnx_path(&options.model_path)?;
+        let session = get_or_create_session(&onnx_path)?;
+        let runner = FireRedVadRunner::from_session(session, Some(&onnx_path))?;
+        Ok(Box::new(NativeStreamingVad::new(
+            Box::new(runner),
+            options,
+            SUPPORTED_SAMPLE_RATE,
+        )))
+    }
+
+    fn prune_idle(&self, active_path: Option<&Path>) {
+        prune_idle_sessions(active_path);
+    }
+
+    fn clear_cache(&self) {
+        clear_session_cache();
+    }
+
+    fn cached_count(&self) -> usize {
+        cached_session_count_matching(|p| self.can_handle(p))
+    }
+}
+
+pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
+    let is_firered = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("firered") || lower.contains("fire-red") || lower.contains("fire_red")
+    };
+    if model_path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .is_some_and(is_firered)
+    {
+        return true;
+    }
+    let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
+    if !parent.as_os_str().is_empty()
+        && parent
+            .file_name()
+            .and_then(|f| f.to_str())
+            .is_some_and(is_firered)
+    {
+        return true;
+    }
+    if model_path.is_file()
+        && model_path.extension().is_some_and(|e| e == "onnx")
+        && parent.join("cmvn.json").is_file()
+        && parent.join("model_meta.json").is_file()
+    {
+        return true;
+    }
+    if model_path.is_dir()
+        && (model_path.join("firered_vad.onnx").is_file()
+            || (model_path.join("cmvn.json").is_file()
+                && model_path.join("model_meta.json").is_file()))
+    {
+        return true;
+    }
+    false
+}
+
 pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
     let check_str = |s: &str| s.to_ascii_lowercase().contains("fsmn");
 
@@ -380,9 +488,18 @@ mod tests {
     fn engine_kind_and_dispatch_routing() {
         let silero = SileroOnnxEngine;
         let fsmn = FsmnVadOnnxEngine;
+        let firered = FireRedVadOnnxEngine;
 
         assert_eq!(silero.engine_kind(), VadEngineKind::SileroOnnx);
         assert_eq!(fsmn.engine_kind(), VadEngineKind::FsmnVadOnnx);
+        assert_eq!(firered.engine_kind(), VadEngineKind::FireRedVadOnnx);
+
+        assert!(firered.can_handle(Path::new("models/firered-vad")));
+        assert!(firered.can_handle(Path::new("models/firered-vad/firered_vad.onnx")));
+        assert!(!silero.can_handle(Path::new("models/firered-vad/firered_vad.onnx")));
+        assert!(!fsmn.can_handle(Path::new("models/firered-vad/firered_vad.onnx")));
+        assert!(!firered.can_handle(Path::new("models/silero_vad_v5.onnx")));
+        assert!(!firered.can_handle(Path::new("models/fsmn_vad.onnx")));
 
         assert!(fsmn.can_handle(Path::new("models/fsmn_vad.onnx")));
         assert!(fsmn.can_handle(Path::new("models/speech_fsmn_vad_zh-cn-16k-common.onnx")));

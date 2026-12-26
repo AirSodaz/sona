@@ -132,6 +132,11 @@ class UniffiLocalAsrModelCatalogAdapterTest {
         val rumble = models["sherpa-onnx-rumble-2-flash-int8-2026-12-04"]
         assertEquals("qwen3-asr", rumble?.modelType)
 
+        val haasV15 = models["sherpa-onnx-nemo-haas-ja-v1.5-int8"]
+        assertEquals("parakeet-tdt", haasV15?.modelType)
+        assertEquals(listOf("ja"), haasV15?.languages)
+        assertEquals("~866 MB", haasV15?.size)
+
         val haas = models["sherpa-onnx-nemo-haas-ja-v1.0-int8"]
         assertEquals("parakeet-tdt", haas?.modelType)
         assertEquals(listOf("ja"), haas?.languages)

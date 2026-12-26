@@ -515,7 +515,7 @@ internal fun classifyComponent(progress: LocalAsrDownloadProgress): DownloadComp
     val id = progress.componentModelId.lowercase()
     return when {
         id.contains("vad") -> DownloadComponentKind.VAD
-        id.contains("punct") -> DownloadComponentKind.PUNCTUATION
+        id.contains("punc") -> DownloadComponentKind.PUNCTUATION
         else -> DownloadComponentKind.MAIN
     }
 }

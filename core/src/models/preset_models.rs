@@ -15,9 +15,8 @@ pub const DEFAULT_SENSEVOICE_FP32_MODEL_ID: &str =
     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
 pub const DEFAULT_WHISPER_TURBO_MODEL_ID: &str = "sherpa-onnx-whisper-turbo";
 
-pub const DEFAULT_SILERO_VAD_MODEL_ID: &str = "silero-v5-vad";
-pub const DEFAULT_PUNCTUATION_MODEL_ID: &str =
-    "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12";
+pub const DEFAULT_SILERO_VAD_MODEL_ID: &str = "firered-vad";
+pub const DEFAULT_PUNCTUATION_MODEL_ID: &str = "firered-punc-q8w";
 
 /// Default model rules used when a preset omits explicit requirements.
 pub const DEFAULT_MODEL_RULES: ModelRules = ModelRules {
@@ -267,8 +266,14 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
         "parakeet-unified-1120ms-fp32",
         "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms",
     ),
-    ("haas-ja", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
+    ("haas-ja", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
+    ("haas-ja-v1.5", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
+    ("haas-ja-v1.5-int8", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
+    ("haas-ja-v1.0", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
+    ("haas-ja-v1.0-int8", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
     ("haas-ja-int8", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
+    ("haas-ja-v1.0-fp32", "sherpa-onnx-nemo-haas-ja-v1.0"),
+    ("haas-ja-fp32", "sherpa-onnx-nemo-haas-ja-v1.0"),
     ("funasr-nano", "sherpa-onnx-funasr-nano-int8-2025-12-30"),
     (
         "funasr-nano-int8",
@@ -346,6 +351,20 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
     ),
     ("canary-1b-fp16", "sherpa-onnx-nemo-canary-1b-en-es-de-fr"),
     ("canary-1b-fp32", "sherpa-onnx-nemo-canary-1b-en-es-de-fr"),
+    ("firered-punc", "firered-punc-q8w"),
+    ("fireredpunc", "firered-punc-q8w"),
+    (
+        "ct-transformer",
+        "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
+    ),
+    (
+        "punct-ct-transformer",
+        "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
+    ),
+    ("punct-47lang", "punct-pcs-47lang-int8"),
+    ("pcs-47lang", "punct-pcs-47lang-int8"),
+    ("punct-xlm-roberta", "punct-xlm-roberta-47lang-int8"),
+    ("xlm-roberta-punct", "punct-xlm-roberta-47lang-int8"),
     ("online-punct", "sherpa-onnx-online-punct-en-2024-08-06"),
     (
         "online-punctuation",
@@ -353,6 +372,8 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
     ),
     ("punctuation", DEFAULT_PUNCTUATION_MODEL_ID),
     ("punct", DEFAULT_PUNCTUATION_MODEL_ID),
+    ("firered-vad", "firered-vad"),
+    ("fireredvad", "firered-vad"),
     ("vad", DEFAULT_SILERO_VAD_MODEL_ID),
     ("ten-vad", DEFAULT_SILERO_VAD_MODEL_ID),
 ];

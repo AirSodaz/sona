@@ -4259,6 +4259,69 @@
     ]
   },
   {
+    "id": "sherpa-onnx-nemo-haas-ja-v1.5-int8",
+    "name": "Haas-ja",
+    "description": "settings.descriptions.haas_ja",
+    "type": "parakeet-tdt",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "ja"
+    ],
+    "languageMode": "fixed",
+    "size": "~866 MB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "token",
+      "initialRefreshRateMs": 250
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/sakurasui/Haas-ja-v1.5-sherpa-onnx-int8/resolve/a37a9abef13de1d96eaf3723f791f4c03701cb9c/encoder.int8.onnx",
+        "filename": "encoder.int8.onnx",
+        "sha256": "11a61a5faa17362deddd874aeb1c14a5500ef6674d2d195c27f3d8100e420269",
+        "sizeBytes": 879748302
+      },
+      {
+        "url": "https://huggingface.co/sakurasui/Haas-ja-v1.5-sherpa-onnx-int8/resolve/a37a9abef13de1d96eaf3723f791f4c03701cb9c/decoder.onnx",
+        "filename": "decoder.onnx",
+        "sha256": "b0a2ea6c122a44ba4ebaf8eda5f166c7de3598dc81668df8f232c198fa85d717",
+        "sizeBytes": 15793936
+      },
+      {
+        "url": "https://huggingface.co/sakurasui/Haas-ja-v1.5-sherpa-onnx-int8/resolve/a37a9abef13de1d96eaf3723f791f4c03701cb9c/joiner.onnx",
+        "filename": "joiner.onnx",
+        "sha256": "2ca1343a85c5d4873fc20ce92f3a6bdfcf881ff2474916a2109f3267b532183b",
+        "sizeBytes": 12158641
+      },
+      {
+        "url": "https://huggingface.co/sakurasui/Haas-ja-v1.5-sherpa-onnx-int8/resolve/a37a9abef13de1d96eaf3723f791f4c03701cb9c/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "ec78b13c5d9f156cf0d5fdbd6b5aec5785680f319c92630c11d5d11b14b83a84",
+        "sizeBytes": 28704
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.int8.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "haas-ja",
+    "versionLabel": "v1.5 Int8",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
     "id": "sherpa-onnx-nemo-haas-ja-v1.0-int8",
     "name": "Haas-ja",
     "description": "settings.descriptions.haas_ja",
@@ -4320,6 +4383,284 @@
     "labels": [
       "accurate"
     ]
+  },
+  {
+    "id": "sherpa-onnx-nemo-haas-ja-v1.0",
+    "name": "Haas-ja",
+    "description": "settings.descriptions.haas_ja",
+    "type": "parakeet-tdt",
+    "modes": [
+      "streaming",
+      "batch"
+    ],
+    "languages": [
+      "ja"
+    ],
+    "languageMode": "fixed",
+    "size": "~2.33 GB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 3
+    },
+    "engine": "sherpa-onnx",
+    "rules": {
+      "requiresVad": true,
+      "requiresPunctuation": false,
+      "timestampSupportHint": "token",
+      "initialRefreshRateMs": 350
+    },
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0/resolve/2819c6243c7d1cdcb88ceb72f92105c18e1e199f/encoder.onnx",
+        "filename": "encoder.onnx",
+        "sha256": "b88f5520fb1685e739bd32cc4ec411c1ce45e655b1d9cbaa3108f51e7a8344c0",
+        "sizeBytes": 41838957
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0/resolve/2819c6243c7d1cdcb88ceb72f92105c18e1e199f/encoder.weights",
+        "filename": "encoder.weights",
+        "sha256": "309a72d82bbf4d90740e3faac6bf61b7db353672a3cd2772ff74752b1dea523e",
+        "sizeBytes": 2435420160
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0/resolve/2819c6243c7d1cdcb88ceb72f92105c18e1e199f/decoder.onnx",
+        "filename": "decoder.onnx",
+        "sha256": "b6c77df8cb870a44e8ca440ee86fd705afc6acac7a3b437cb234da46ef1b8503",
+        "sizeBytes": 15531676
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0/resolve/2819c6243c7d1cdcb88ceb72f92105c18e1e199f/joiner.onnx",
+        "filename": "joiner.onnx",
+        "sha256": "56c886441979cfd3735df94f6ab06209bdeea0f2b776e830d5bfbbcca10edf7d",
+        "sizeBytes": 12158649
+      },
+      {
+        "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-haas-ja-v1.0/resolve/2819c6243c7d1cdcb88ceb72f92105c18e1e199f/tokens.txt",
+        "filename": "tokens.txt",
+        "sha256": "ec78b13c5d9f156cf0d5fdbd6b5aec5785680f319c92630c11d5d11b14b83a84",
+        "sizeBytes": 28704
+      }
+    ],
+    "fileConfig": {
+      "encoder": "encoder.onnx",
+      "decoder": "decoder.onnx",
+      "joiner": "joiner.onnx",
+      "tokens": "tokens.txt"
+    },
+    "groupId": "haas-ja",
+    "versionLabel": "v1.0 Fp32",
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "firered-punc-q8w",
+    "name": "FireRedPunc",
+    "description": "settings.descriptions.firered_punc",
+    "type": "punctuation",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "languageMode": "auto",
+    "size": "~155 MB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 4
+    },
+    "isRecommended": true,
+    "engine": "sherpa-onnx",
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/jiangzhuo9357/fireredpunc-onnx/resolve/21ae0448b33874552d0c69dfcb0f1db45edf3f79/punc.q8w.onnx",
+        "filename": "punc.q8w.onnx",
+        "sha256": "5b7cfdd8a8b7228c56b4d2123b4b09a4af34d70cd43f613d1fcccb35bd2ece8f",
+        "sizeBytes": 162771205
+      },
+      {
+        "url": "https://huggingface.co/jiangzhuo9357/fireredpunc-onnx/resolve/21ae0448b33874552d0c69dfcb0f1db45edf3f79/tokenizer.json",
+        "filename": "tokenizer.json",
+        "sha256": "53ff61207898738bbdc000f38abebef01041c8d23b6270c11855fc692d0a3ad6",
+        "sizeBytes": 268961
+      },
+      {
+        "url": "https://huggingface.co/jiangzhuo9357/fireredpunc-onnx/resolve/21ae0448b33874552d0c69dfcb0f1db45edf3f79/out_dict",
+        "filename": "out_dict",
+        "sha256": "6f0f7e0004881d617bc6e1d7b5b39972da80dcb49576bca489b1603ee55e20bb",
+        "sizeBytes": 33
+      }
+    ],
+    "labels": [
+      "accurate"
+    ]
+  },
+  {
+    "id": "punct-pcs-47lang-int8",
+    "name": "Multilingual Punctuation (47 Languages)",
+    "description": "settings.descriptions.punct_47lang",
+    "type": "punctuation",
+    "languages": [
+      "af",
+      "am",
+      "ar",
+      "bg",
+      "bn",
+      "de",
+      "el",
+      "en",
+      "es",
+      "et",
+      "fa",
+      "fi",
+      "fr",
+      "gu",
+      "hi",
+      "hr",
+      "hu",
+      "id",
+      "is",
+      "it",
+      "ja",
+      "kk",
+      "kn",
+      "ko",
+      "ky",
+      "lt",
+      "lv",
+      "mk",
+      "ml",
+      "mr",
+      "nl",
+      "or",
+      "pa",
+      "pl",
+      "ps",
+      "pt",
+      "ro",
+      "ru",
+      "rw",
+      "so",
+      "sr",
+      "sw",
+      "ta",
+      "te",
+      "tr",
+      "uk",
+      "zh"
+    ],
+    "languageMode": "auto",
+    "size": "~57 MB",
+    "ratings": {
+      "accuracy": 4,
+      "speed": 5
+    },
+    "engine": "sherpa-onnx",
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/anchor-flux/punct-pcs-47lang/resolve/17ff4cc34a5434b791eb9bb45fbef0be05c3c432/punct_cap_seg_47lang_int8.onnx",
+        "filename": "punct_cap_seg_47lang_int8.onnx",
+        "sha256": "fa630cad87cdf398422aee51c66fda532b82dc8164d9653a588277a2ea98adcb",
+        "sizeBytes": 58702685
+      },
+      {
+        "url": "https://huggingface.co/anchor-flux/punct-pcs-47lang/resolve/17ff4cc34a5434b791eb9bb45fbef0be05c3c432/spe_unigram_64k_lowercase_47lang.model",
+        "filename": "spe_unigram_64k_lowercase_47lang.model",
+        "sha256": "1bc15b6e5fd80dfac9999582ce3efcad2ac1f7cf4e0e9769b329f5de9ca5af47",
+        "sizeBytes": 1186519
+      },
+      {
+        "url": "https://huggingface.co/anchor-flux/punct-pcs-47lang/resolve/17ff4cc34a5434b791eb9bb45fbef0be05c3c432/config.yaml",
+        "filename": "config.yaml",
+        "sha256": "30eb8e05fcea3865828ab73f41fbba21dd7faf127a61950a706af9156f5b84f2",
+        "sizeBytes": 516
+      }
+    ],
+    "groupId": "punct-47lang",
+    "versionLabel": "Lite Int8"
+  },
+  {
+    "id": "punct-xlm-roberta-47lang-int8",
+    "name": "Multilingual Punctuation (47 Languages)",
+    "description": "settings.descriptions.punct_47lang",
+    "type": "punctuation",
+    "languages": [
+      "af",
+      "am",
+      "ar",
+      "bg",
+      "bn",
+      "de",
+      "el",
+      "en",
+      "es",
+      "et",
+      "fa",
+      "fi",
+      "fr",
+      "gu",
+      "hi",
+      "hr",
+      "hu",
+      "id",
+      "is",
+      "it",
+      "ja",
+      "kk",
+      "kn",
+      "ko",
+      "ky",
+      "lt",
+      "lv",
+      "mk",
+      "ml",
+      "mr",
+      "nl",
+      "or",
+      "pa",
+      "pl",
+      "ps",
+      "pt",
+      "ro",
+      "ru",
+      "rw",
+      "so",
+      "sr",
+      "sw",
+      "ta",
+      "te",
+      "tr",
+      "uk",
+      "zh"
+    ],
+    "languageMode": "auto",
+    "size": "~271 MB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 3
+    },
+    "engine": "sherpa-onnx",
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/Younicorn/xlm-roberta_punctuation_fullstop_truecase-ONNX/resolve/ae9b7d29819c2a9d389be031464518084afbba6b/onnx/model_q8.onnx",
+        "filename": "onnx/model_q8.onnx",
+        "sha256": "1e99fff9af21658928a2acf92c24efdd404a617bdf59a5f1ad02b344bf8d87bc",
+        "sizeBytes": 278908613
+      },
+      {
+        "url": "https://huggingface.co/Younicorn/xlm-roberta_punctuation_fullstop_truecase-ONNX/resolve/ae9b7d29819c2a9d389be031464518084afbba6b/sp.model",
+        "filename": "sp.model",
+        "sha256": "7f944d0be93b275f62e1913fd409f378ddbba108e57fe4a9cb47e8c047f6bef1",
+        "sizeBytes": 5069059
+      },
+      {
+        "url": "https://huggingface.co/Younicorn/xlm-roberta_punctuation_fullstop_truecase-ONNX/resolve/ae9b7d29819c2a9d389be031464518084afbba6b/config.yaml",
+        "filename": "config.yaml",
+        "sha256": "fb27ec0ddc253655cd89aee3de9976a4c6b5d1b3a6a6e8fdcb511f7a522dde00",
+        "sizeBytes": 531
+      }
+    ],
+    "groupId": "punct-47lang",
+    "versionLabel": "XLM-R Int8"
   },
   {
     "id": "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
@@ -4662,6 +5003,42 @@
         "filename": "silero_vad_v5.onnx",
         "sha256": "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396",
         "sizeBytes": 2313101
+      }
+    ]
+  },
+  {
+    "id": "firered-vad",
+    "name": "FireRedVAD",
+    "description": "settings.descriptions.firered_vad",
+    "type": "vad",
+    "languages": [],
+    "languageMode": "none",
+    "size": "~2.2 MB",
+    "ratings": {
+      "accuracy": 5,
+      "speed": 5
+    },
+    "isRecommended": true,
+    "isArchive": false,
+    "engine": "sherpa-onnx",
+    "artifacts": [
+      {
+        "url": "https://huggingface.co/Mazino0/fire-red-streaming-vad-onnx/resolve/e6aa50a817e8788a0cbfaf06ca8922469edde506/firered_vad.onnx",
+        "filename": "firered_vad.onnx",
+        "sha256": "e91eb229a5f7c91d76976b186d89fa0798141abd473bcc06113a67ccfcf401f6",
+        "sizeBytes": 2312089
+      },
+      {
+        "url": "https://huggingface.co/Mazino0/fire-red-streaming-vad-onnx/resolve/e6aa50a817e8788a0cbfaf06ca8922469edde506/cmvn.json",
+        "filename": "cmvn.json",
+        "sha256": "f3dabbc5d611fd2d73edadb0730909b4f03ac93538cff75c6a43c23f4cd771b4",
+        "sizeBytes": 3269
+      },
+      {
+        "url": "https://huggingface.co/Mazino0/fire-red-streaming-vad-onnx/resolve/e6aa50a817e8788a0cbfaf06ca8922469edde506/model_meta.json",
+        "filename": "model_meta.json",
+        "sha256": "eccccc44a35ac2bbb604abbbcf4a2cd46e317e091dd6a61ab741a2ae0eb5c433",
+        "sizeBytes": 170
       }
     ]
   },

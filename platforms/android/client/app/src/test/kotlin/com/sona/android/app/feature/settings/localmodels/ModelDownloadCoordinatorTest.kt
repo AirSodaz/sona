@@ -177,6 +177,12 @@ class ModelDownloadCoordinatorTest {
             ),
         )
         assertEquals(
+            DownloadComponentKind.VAD,
+            classifyComponent(
+                LocalAsrDownloadProgress("m1", LocalAsrDownloadStage.DOWNLOADING, 10, 20, "firered-vad"),
+            ),
+        )
+        assertEquals(
             DownloadComponentKind.PUNCTUATION,
             classifyComponent(
                 LocalAsrDownloadProgress(
@@ -185,6 +191,18 @@ class ModelDownloadCoordinatorTest {
                     10,
                     20,
                     "sherpa-onnx-punct-ct-transformer",
+                ),
+            ),
+        )
+        assertEquals(
+            DownloadComponentKind.PUNCTUATION,
+            classifyComponent(
+                LocalAsrDownloadProgress(
+                    "m1",
+                    LocalAsrDownloadStage.DOWNLOADING,
+                    10,
+                    20,
+                    "firered-punc-q8w",
                 ),
             ),
         )

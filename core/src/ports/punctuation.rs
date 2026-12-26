@@ -8,6 +8,8 @@ pub enum PunctuationEngineKind {
     #[default]
     CtTransformerOnnx,
     CnnBiLstmOnnx,
+    FireRedPuncOnnx,
+    PunctCapSegOnnx,
 }
 
 /// A loaded punctuation model instance, ready for repeated calls.

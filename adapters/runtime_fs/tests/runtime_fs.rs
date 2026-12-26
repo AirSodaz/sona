@@ -54,11 +54,23 @@ fn native_automation_file_system_probes_and_creates_directories() {
     assert_eq!(error.path, regular_file);
 }
 
+fn install_dummy_preset(model: &sona_core::models::preset_models::PresetModel, models_dir: &Path) {
+    let install_path = model.resolve_install_path(models_dir);
+    if model.filename.is_some() {
+        std::fs::write(&install_path, b"model").unwrap();
+    } else {
+        std::fs::create_dir_all(&install_path).unwrap();
+        for artifact in &model.artifacts {
+            std::fs::write(install_path.join(&artifact.filename), b"model").unwrap();
+        }
+    }
+}
+
 #[test]
 fn runtime_capability_model_catalog_provider_reports_installed_models() {
     let directory = tempfile::tempdir().unwrap();
     let model = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
-    std::fs::write(model.resolve_install_path(directory.path()), b"model").unwrap();
+    install_dummy_preset(model, directory.path());
 
     let snapshot = RuntimeModelCatalogProvider
         .build_model_catalog_snapshot(directory.path())
@@ -473,7 +485,7 @@ fn diagnostics_repository_collects_unicode_catalog_and_trimmed_path_statuses() {
     let models_dir = dir.path().join("模型-目录-🌍");
     std::fs::create_dir_all(&models_dir).unwrap();
     let vad_model = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
-    std::fs::write(vad_model.resolve_install_path(&models_dir), b"model bytes").unwrap();
+    install_dummy_preset(vad_model, &models_dir);
     let live_dir = dir.path().join("实时-模型");
     std::fs::create_dir_all(&live_dir).unwrap();
     let vad_path = dir.path().join("vad-探针.onnx");
@@ -664,7 +676,7 @@ fn automation_runtime_candidate_paths_skip_excluded_directory() {
 fn preset_model_install_status_uses_filesystem_shape() {
     let dir = tempfile::tempdir().unwrap();
     let models_dir = dir.path();
-    let model = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    let model = find_preset_model("silero-v5-vad").unwrap();
     let install_path = model.resolve_install_path(models_dir);
 
     std::fs::write(&install_path, []).unwrap();
@@ -889,7 +901,7 @@ fn runtime_capability_batch_plan_resolver_allows_network_url() {
         std::fs::write(install_path.join(&artifact.filename), b"dummy").unwrap();
     }
     let vad = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
-    std::fs::write(vad.resolve_install_path(directory.path()), b"vad").unwrap();
+    install_dummy_preset(vad, directory.path());
 
     let plan = resolve_batch_transcribe_plan_with_runtime_paths_and_models_dir_status(
         BatchTranscribeOptions {

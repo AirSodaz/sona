@@ -2489,7 +2489,10 @@
       "gladia_transcription": "高速文字起こしと話者分離に対応した Gladia v2 多言語エンジン。",
       "revai_transcription": "多様なアクセントや話者分離に対応した Rev.ai 高精度音声認識エンジン。",
       "fal_whisper_transcription": "サーバーレスで柔軟かつ秒単位の高速推論を実現する FAL.ai クラウド Whisper。",
-      "haas_ja": "Third Intelligence が開発した高精度 0.6B 日本語 FastConformer-TDT モデル。Kimi Delta Attention 予測ネットワークにより高い認識精度と高速推論を両立しています。"
+      "haas_ja": "Third Intelligence が開発した高精度 0.6B 日本語 FastConformer-TDT モデルファミリー（v1.5 / v1.0）。Kimi Delta Attention 予測ネットワークにより高い認識精度・句読点精度と耐雑音性を両立しています。",
+      "firered_vad": "Xiaohongshu（FireRed Team）が開発した 8 層 DFSMN ベースの軽量ストリーミング・オフライン音声区間検出（VAD）モデル。100 以上の言語に対応し、雑音環境でも高精度に検出します。",
+      "firered_punc": "Xiaohongshu（FireRed Team）が開発した高精度 BERT ベースの中英句読点復元モデル（8-bit 重み量子化 ONNX）。英語の元の大小文字を保ちつつ自然な句読点を付与します。",
+      "punct_47lang": "日本語・中国語・英語・韓国語や主要欧州言語を含む 47 言語に対応した多言語句読点・大文字小文字復元モデルファミリー（軽量 Int8 / 高精度 XLM-R）。"
     },
     "recognition_models": "認識モデル",
     "recognition_path_label": "モデルの選択",

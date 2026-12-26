@@ -9,6 +9,7 @@ pub enum VadEngineKind {
     #[default]
     SileroOnnx,
     FsmnVadOnnx,
+    FireRedVadOnnx,
 }
 
 /// Tuning parameters for one voice activity detection pass.

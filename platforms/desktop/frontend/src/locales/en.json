@@ -2489,7 +2489,10 @@
       "gladia_transcription": "Gladia v2 multilingual engine featuring fast audio transcription and speaker diarization.",
       "revai_transcription": "Rev.ai high-accuracy speech engine with professional accent and speaker diarization support.",
       "fal_whisper_transcription": "FAL.ai cloud serverless Whisper inference delivering elastic sub-second responses.",
-      "haas_ja": "Developed by Third Intelligence. High-accuracy 0.6B Japanese FastConformer-TDT model featuring a Kimi Delta Attention prediction network."
+      "haas_ja": "Developed by Third Intelligence. High-accuracy 0.6B Japanese FastConformer-TDT family (v1.5 & v1.0) featuring a Kimi Delta Attention prediction network with strong punctuation and noise robustness.",
+      "firered_vad": "Developed by Xiaohongshu (FireRed Team). Compact 8-layer DFSMN streaming and offline Voice Activity Detection (VAD) model supporting 100+ languages with strong noise and singing robustness.",
+      "firered_punc": "Developed by Xiaohongshu (FireRed Team). High-accuracy BERT-based Chinese and English punctuation restoration model (weight-only 8-bit ONNX) that preserves original English casing.",
+      "punct_47lang": "Multilingual punctuation restoration, truecasing, and sentence segmentation family covering 47 languages including Chinese, English, Japanese, Korean, and major European languages."
     },
     "recognition_models": "Recognition Models",
     "recognition_path_label": "Select Model",

@@ -21,17 +21,32 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
             format!("Failed to read model directory {}: {error}", path.display()),
         )
     })?;
-    entries
+    let mut onnx_files: Vec<PathBuf> = entries
         .flatten()
-        .find(|entry| entry.path().extension().is_some_and(|ext| ext == "onnx"))
         .map(|entry| entry.path())
-        .ok_or_else(|| {
-            AsrPortError::new(
-                AsrPortErrorKind::Model,
-                format!(
-                    "No .onnx file found in punctuation model directory {}",
-                    path.display()
-                ),
-            )
-        })
+        .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "onnx"))
+        .collect();
+    if onnx_files.is_empty() {
+        let nested_onnx = path.join("onnx");
+        if nested_onnx.is_dir()
+            && let Ok(nested_entries) = std::fs::read_dir(&nested_onnx)
+        {
+            onnx_files.extend(
+                nested_entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "onnx")),
+            );
+        }
+    }
+    onnx_files.sort();
+    onnx_files.into_iter().next().ok_or_else(|| {
+        AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "No .onnx file found in punctuation model directory {}",
+                path.display()
+            ),
+        )
+    })
 }

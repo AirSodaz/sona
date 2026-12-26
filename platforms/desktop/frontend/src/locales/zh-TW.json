@@ -2489,7 +2489,10 @@
       "gladia_transcription": "Gladia v2 多語種引擎，支援極速音訊轉錄與說話人分離。",
       "revai_transcription": "Rev.ai 高精度語音轉錄引擎，專業口音與說話人分離支援。",
       "fal_whisper_transcription": "FAL.ai 雲端極速 Serverless Whisper 推論，秒級彈性出字。",
-      "haas_ja": "由 Third Intelligence 開發。高精度 0.6B 日語 FastConformer-TDT 模型，採用 Kimi Delta Attention 預測網路，兼顧高準確率與高推論速度。"
+      "haas_ja": "由 Third Intelligence 開發。高精度 0.6B 日語 FastConformer-TDT 模型家族（含 v1.5 與 v1.0），採用 Kimi Delta Attention 預測網路，兼顧頂尖辨識精度、標點表現與抗噪能力。",
+      "firered_vad": "由小紅書（FireRed 團隊）開發。基於 8 層 DFSMN 的輕量級串流與離線語音活動偵測（VAD）模型，支援 100+ 語種，在嘈雜與人聲音樂混合場景下表現出色。",
+      "firered_punc": "由小紅書（FireRed 團隊）開發。基於 BERT 的高精度中英文標點恢復模型（8-bit 權重量化 ONNX），大幅提升斷句與標點準確率並保留原始英文大小寫。",
+      "punct_47lang": "涵蓋 47 種語言的多語言標點恢復與大小寫還原模型家族，支援中、英、日、韓及主流歐洲語言，提供輕量 Int8 與高精度 XLM-R 兩種規格。"
     },
     "recognition_models": "辨識模型",
     "recognition_path_label": "選擇模型",

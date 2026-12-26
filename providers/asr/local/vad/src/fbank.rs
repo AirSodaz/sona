@@ -268,6 +268,87 @@ impl CmvnParams {
 
         Ok(Self { shifts, rescales })
     }
+
+    /// Loads CMVN parameters from a FireRedVAD `cmvn.json` file containing
+    /// `means` and `inv_stddevs` 80-dim vectors (`(x - mean) * inv_stddev`).
+    pub fn load_firered_json(path: &Path) -> Result<Self, AsrPortError> {
+        let content = std::fs::read_to_string(path).map_err(|err| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Failed to read FireRed CMVN JSON at {}: {err}",
+                    path.display()
+                ),
+            )
+        })?;
+        Self::from_firered_json_str(&content, path)
+    }
+
+    pub fn from_firered_json_str(content: &str, source: &Path) -> Result<Self, AsrPortError> {
+        let value: serde_json::Value = serde_json::from_str(content).map_err(|err| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Failed to parse FireRed CMVN JSON at {}: {err}",
+                    source.display()
+                ),
+            )
+        })?;
+        let means = value
+            .get("means")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Missing 'means' array in {}", source.display()),
+                )
+            })?;
+        let inv_stddevs = value
+            .get("inv_stddevs")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Missing 'inv_stddevs' array in {}", source.display()),
+                )
+            })?;
+        if means.len() != NUM_MEL_BINS || inv_stddevs.len() != NUM_MEL_BINS {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Invalid FireRed CMVN dimension in {}: expected {NUM_MEL_BINS}, got means={} inv_stddevs={}",
+                    source.display(),
+                    means.len(),
+                    inv_stddevs.len()
+                ),
+            ));
+        }
+        let mut shifts = [0.0f32; NUM_MEL_BINS];
+        let mut rescales = [1.0f32; NUM_MEL_BINS];
+        for i in 0..NUM_MEL_BINS {
+            let m = means[i].as_f64().ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Non-numeric means[{i}] in {}", source.display()),
+                )
+            })? as f32;
+            let s = inv_stddevs[i].as_f64().ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Non-numeric inv_stddevs[{i}] in {}", source.display()),
+                )
+            })? as f32;
+            if !m.is_finite() || !s.is_finite() {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Non-finite CMVN value at index {i} in {}", source.display()),
+                ));
+            }
+            shifts[i] = -m;
+            rescales[i] = s;
+        }
+        Ok(Self { shifts, rescales })
+    }
 }
 
 fn parse_kaldi_vector_multiline(
@@ -378,12 +459,22 @@ impl Default for FbankExtractor {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowKind {
+    Hamming,
+    Povey,
+}
+
 impl FbankTables {
-    fn new() -> Self {
-        // 1. Precompute Hamming window
+    fn new(kind: WindowKind) -> Self {
+        // 1. Precompute window (Hamming for FunASR FSMN-VAD, Povey for Kaldi/FireRedVAD)
         let mut window = [0.0f32; FRAME_LENGTH_SAMPLES];
         for (n, w) in window.iter_mut().enumerate() {
-            *w = 0.54 - 0.46 * (2.0 * PI * n as f32 / (FRAME_LENGTH_SAMPLES as f32 - 1.0)).cos();
+            let angle = 2.0 * PI * n as f32 / (FRAME_LENGTH_SAMPLES as f32 - 1.0);
+            *w = match kind {
+                WindowKind::Hamming => 0.54 - 0.46 * angle.cos(),
+                WindowKind::Povey => (0.5 - 0.5 * angle.cos()).powf(0.85),
+            };
         }
 
         // 2. Precompute triangular Mel filterbanks matching Kaldi mel-computations
@@ -466,7 +557,15 @@ impl FbankExtractor {
     pub fn new() -> Self {
         // Frame size, sample rate and filter definitions are fixed for FSMN.
         static TABLES: std::sync::LazyLock<FbankTables> =
-            std::sync::LazyLock::new(FbankTables::new);
+            std::sync::LazyLock::new(|| FbankTables::new(WindowKind::Hamming));
+        Self { tables: &TABLES }
+    }
+
+    /// Creates an 80-dim Kaldi log-mel filterbank extractor with a Povey window
+    /// (matching `kaldi_native_fbank` defaults used by FireRedVAD).
+    pub fn new_povey() -> Self {
+        static TABLES: std::sync::LazyLock<FbankTables> =
+            std::sync::LazyLock::new(|| FbankTables::new(WindowKind::Povey));
         Self { tables: &TABLES }
     }
 

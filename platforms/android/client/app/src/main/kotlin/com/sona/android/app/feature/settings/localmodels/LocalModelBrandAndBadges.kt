@@ -38,9 +38,8 @@ import java.util.Locale
 import com.composables.icons.lucide.AudioLines
 import com.composables.icons.lucide.Lucide
 
-internal const val DEFAULT_VAD_COMPANION_ID = "silero-v5-vad"
-internal const val DEFAULT_PUNCTUATION_COMPANION_ID =
-    "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12"
+internal const val DEFAULT_VAD_COMPANION_ID = "firered-vad"
+internal const val DEFAULT_PUNCTUATION_COMPANION_ID = "firered-punc-q8w"
 
 @DrawableRes
 internal fun resolveModelBrandDrawable(

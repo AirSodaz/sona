@@ -1,3 +1,4 @@
+pub mod firered;
 pub mod fsmn;
 pub mod silero;
 

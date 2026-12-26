@@ -158,6 +158,18 @@ class AndroidModelSourceRepository(
                 description = "Compact NVIDIA multilingual model for English, Spanish, German, and French with native punctuation",
             ),
             AndroidModelSource(
+                id = "sherpa-onnx-nemo-haas-ja-v1.5-int8",
+                name = "Haas-ja v1.5",
+                modelType = "parakeet-tdt",
+                quantization = "int8",
+                size = "~866 MB",
+                languages = listOf("ja"),
+                languageMode = "fixed",
+                modes = listOf("streaming", "batch"),
+                isRecommended = false,
+                description = "Latest high-accuracy Japanese FastConformer-TDT recognition model with improved punctuation and noise robustness",
+            ),
+            AndroidModelSource(
                 id = "sherpa-onnx-nemo-haas-ja-v1.0-int8",
                 name = "Haas-ja v1.0",
                 modelType = "parakeet-tdt",

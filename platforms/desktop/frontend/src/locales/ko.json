@@ -2489,7 +2489,10 @@
       "gladia_transcription": "빠른 오디오 전사와 화자 분리를 지원하는 Gladia v2 다국어 엔진입니다.",
       "revai_transcription": "전문적인 억양 인식 및 화자 분리를 지원하는 Rev.ai 고정밀 음성 인식 엔진입니다.",
       "fal_whisper_transcription": "초 단위의 탄력적 응답을 제공하는 FAL.ai 클라우드 서버리스 Whisper 모델입니다.",
-      "haas_ja": "Third Intelligence가 개발한 고정밀 0.6B 일본어 FastConformer-TDT 모델로 Kimi Delta Attention 예측 네트워크를 적용해 높은 정확도와 빠른 추론 속도를 겸비합니다."
+      "haas_ja": "Third Intelligence가 개발한 고정밀 0.6B 일본어 FastConformer-TDT 모델 패밀리(v1.5 및 v1.0)로, Kimi Delta Attention 예측 네트워크를 적용해 뛰어난 인식 정확도와 구두점·잡음 내성을 제공합니다.",
+      "firered_vad": "Xiaohongshu(FireRed Team)가 개발한 8레이어 DFSMN 기반 경량 스트리밍/오프라인 음성 활동 감지(VAD) 모델로 100개 이상의 언어를 지원하며 잡음 환경에서 뛰어난 성능을 보입니다.",
+      "firered_punc": "Xiaohongshu(FireRed Team)가 개발한 고정밀 BERT 기반 중·영문 구두점 복원 모델(8-bit 가중치 양자화 ONNX)로, 원본 영문 대소문자를 유지하면서 정확한 구두점을 복원합니다.",
+      "punct_47lang": "한국어, 중국어, 영어, 일본어 및 주요 유럽어 등 47개 언어를 지원하는 다국어 구두점 및 대소문자 복원 모델 패밀리(경량 Int8 / 고정밀 XLM-R)입니다."
     },
     "recognition_models": "Recognition 모델",
     "recognition_path_label": "선택 모델",

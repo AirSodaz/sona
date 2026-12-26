@@ -761,7 +761,7 @@ fn resolves_model_paths_without_filesystem_status_checks() {
         PathBuf::from("C:/models/qwen3-asr-0.6b-q8-gguf")
     );
 
-    let file_model = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    let file_model = find_preset_model("silero-v5-vad").unwrap();
     assert_eq!(
         file_model.resolve_install_path(Path::new("C:/models")),
         PathBuf::from("C:/models/silero_vad_v5.onnx")
@@ -769,6 +769,12 @@ fn resolves_model_paths_without_filesystem_status_checks() {
     assert_eq!(
         file_model.resolve_download_path(Path::new("C:/models")),
         PathBuf::from("C:/models/silero_vad_v5.onnx")
+    );
+
+    let default_vad = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    assert_eq!(
+        default_vad.resolve_install_path(Path::new("C:/models")),
+        PathBuf::from("C:/models/firered-vad")
     );
 
     let multi_file_model = find_preset_model("sherpa-onnx-whisper-turbo").unwrap();
@@ -799,13 +805,13 @@ fn builds_catalog_snapshot_from_injected_install_status() {
         build_model_catalog_snapshot_with_installed_ids(Path::new("C:/models"), &installed_ids);
 
     assert_eq!(snapshot.models_dir, "C:/models");
-    let silero = snapshot
+    let default_vad = snapshot
         .models
         .iter()
         .find(|model| model.id == DEFAULT_SILERO_VAD_MODEL_ID)
         .unwrap();
-    assert!(silero.is_installed);
-    assert!(silero.install_path.ends_with("silero_vad_v5.onnx"));
+    assert!(default_vad.is_installed);
+    assert!(default_vad.install_path.ends_with("firered-vad"));
 
     let asr_section = snapshot
         .sections
@@ -1152,9 +1158,9 @@ fn supports_language_follows_mode_rules() {
     let vad = find_preset_model("silero-vad").unwrap();
     assert!(!vad.supports_language("auto"));
 
-    let v5_vad = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
-    assert_eq!(v5_vad.id, "silero-v5-vad");
-    assert!(!v5_vad.supports_language("auto"));
+    let default_vad = find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).unwrap();
+    assert_eq!(default_vad.id, "firered-vad");
+    assert!(!default_vad.supports_language("auto"));
 }
 
 #[test]
@@ -1256,6 +1262,42 @@ fn resolves_canonical_aliases_and_suggestions() {
     assert_eq!(
         canonical_preset_model_id("online-punctuation"),
         Some("sherpa-onnx-online-punct-en-2024-08-06")
+    );
+    assert_eq!(
+        canonical_preset_model_id("haas-ja"),
+        Some("sherpa-onnx-nemo-haas-ja-v1.5-int8")
+    );
+    assert_eq!(
+        canonical_preset_model_id("haas-ja-v1.5"),
+        Some("sherpa-onnx-nemo-haas-ja-v1.5-int8")
+    );
+    assert_eq!(
+        canonical_preset_model_id("haas-ja-v1.0"),
+        Some("sherpa-onnx-nemo-haas-ja-v1.0-int8")
+    );
+    assert_eq!(
+        canonical_preset_model_id("haas-ja-v1.0-fp32"),
+        Some("sherpa-onnx-nemo-haas-ja-v1.0")
+    );
+    assert_eq!(
+        canonical_preset_model_id("firered-vad"),
+        Some("firered-vad")
+    );
+    assert_eq!(
+        canonical_preset_model_id("punctuation"),
+        Some("firered-punc-q8w")
+    );
+    assert_eq!(
+        canonical_preset_model_id("firered-punc"),
+        Some("firered-punc-q8w")
+    );
+    assert_eq!(
+        canonical_preset_model_id("pcs-47lang"),
+        Some("punct-pcs-47lang-int8")
+    );
+    assert_eq!(
+        canonical_preset_model_id("xlm-roberta-punct"),
+        Some("punct-xlm-roberta-47lang-int8")
     );
     let whisper = find_preset_model("whisper-turbo").expect("alias whisper-turbo must resolve");
     assert_eq!(whisper.id, "sherpa-onnx-whisper-turbo");
@@ -1461,17 +1503,72 @@ fn new_sherpa_204_presets_are_verified_bundles() {
         assert_eq!(fc.tokens.as_deref(), Some("tokens.txt"));
     }
 
-    let haas = find_preset_model("sherpa-onnx-nemo-haas-ja-v1.0-int8").unwrap();
-    assert_eq!(haas.group_id.as_deref(), Some("haas-ja"));
-    assert_eq!(haas.model_type, "parakeet-tdt");
-    assert_eq!(haas.languages, vec!["ja"]);
-    assert_eq!(haas.language_mode, LanguageMode::Fixed);
-    assert_eq!(
-        haas.resolved_rules().timestamp_support_hint,
-        Some(TimestampSupportHint::Token)
-    );
-    assert!(haas.supports_mode("streaming"));
-    assert!(haas.supports_mode("batch"));
+    for (id, expected_version, expected_encoder, expected_artifacts) in [
+        (
+            "sherpa-onnx-nemo-haas-ja-v1.5-int8",
+            "v1.5 Int8",
+            "encoder.int8.onnx",
+            4,
+        ),
+        (
+            "sherpa-onnx-nemo-haas-ja-v1.0-int8",
+            "v1.0 Int8",
+            "encoder.int8.onnx",
+            4,
+        ),
+        (
+            "sherpa-onnx-nemo-haas-ja-v1.0",
+            "v1.0 Fp32",
+            "encoder.onnx",
+            5,
+        ),
+    ] {
+        let haas = find_preset_model(id).unwrap();
+        assert_eq!(haas.group_id.as_deref(), Some("haas-ja"));
+        assert_eq!(haas.model_type, "parakeet-tdt");
+        assert_eq!(haas.version_label.as_deref(), Some(expected_version));
+        assert_eq!(haas.languages, vec!["ja"]);
+        assert_eq!(haas.language_mode, LanguageMode::Fixed);
+        assert_eq!(haas.labels, vec![ModelLabel::Accurate]);
+        assert_eq!(
+            haas.resolved_rules().timestamp_support_hint,
+            Some(TimestampSupportHint::Token)
+        );
+        assert!(haas.supports_mode("streaming"));
+        assert!(haas.supports_mode("batch"));
+        assert_eq!(haas.artifacts.len(), expected_artifacts);
+        let fc = haas.file_config.as_ref().unwrap();
+        assert_eq!(fc.encoder.as_deref(), Some(expected_encoder));
+        assert_eq!(fc.tokens.as_deref(), Some("tokens.txt"));
+    }
+
+    let firered_vad = find_preset_model("firered-vad").unwrap();
+    assert_eq!(firered_vad.model_type, "vad");
+    assert_eq!(firered_vad.language_mode, LanguageMode::None);
+    assert_eq!(firered_vad.size, "~2.2 MB");
+    assert_eq!(firered_vad.artifacts.len(), 3);
+
+    let firered_punc = find_preset_model("firered-punc-q8w").unwrap();
+    assert_eq!(firered_punc.model_type, "punctuation");
+    assert_eq!(firered_punc.is_recommended, Some(true));
+    assert_eq!(firered_punc.languages, vec!["en", "zh"]);
+    assert_eq!(firered_punc.language_mode, LanguageMode::Auto);
+    assert_eq!(firered_punc.size, "~155 MB");
+    assert_eq!(firered_punc.artifacts.len(), 3);
+
+    for (id, expected_version, expected_size) in [
+        ("punct-pcs-47lang-int8", "Lite Int8", "~57 MB"),
+        ("punct-xlm-roberta-47lang-int8", "XLM-R Int8", "~271 MB"),
+    ] {
+        let model = find_preset_model(id).unwrap();
+        assert_eq!(model.model_type, "punctuation");
+        assert_eq!(model.group_id.as_deref(), Some("punct-47lang"));
+        assert_eq!(model.version_label.as_deref(), Some(expected_version));
+        assert_eq!(model.languages.len(), 47);
+        assert_eq!(model.language_mode, LanguageMode::Auto);
+        assert_eq!(model.size, expected_size);
+        assert_eq!(model.artifacts.len(), 3);
+    }
 }
 #[test]
 fn opus_mt_presets_are_verified_bundles() {
