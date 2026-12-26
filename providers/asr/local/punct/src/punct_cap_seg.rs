@@ -27,11 +27,16 @@ struct PunctCapSegConfig {
     max_length: usize,
     pre_labels: Vec<String>,
     post_labels: Vec<String>,
+    pre_null_idx: usize,
+    post_null_idx: usize,
 }
 
 fn has_punct_cap_seg_config(dir: &Path) -> bool {
     let config_path = dir.join("config.yaml");
-    if !config_path.is_file() {
+    let Ok(meta) = std::fs::metadata(&config_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > MAX_CONFIG_YAML_BYTES {
         return false;
     }
     std::fs::read_to_string(&config_path)
@@ -269,8 +274,14 @@ impl PunctCapSegModel {
             )
         })?;
 
-        let pre_indices = extract_index_sequence(pre_tensor, seq_len, "pre_preds")?;
-        let post_indices = extract_index_sequence(post_tensor, seq_len, "post_preds")?;
+        let pre_indices =
+            extract_index_sequence(pre_tensor, seq_len, "pre_preds", self.config.pre_null_idx)?;
+        let post_indices = extract_index_sequence(
+            post_tensor,
+            seq_len,
+            "post_preds",
+            self.config.post_null_idx,
+        )?;
         let (cap_dim, cap_flat) = extract_cap_masks(cap_tensor, seq_len)?;
 
         let mut out = Vec::with_capacity(token_ids.len());
@@ -283,8 +294,14 @@ impl PunctCapSegModel {
                 Vec::new()
             };
             out.push(TokenPrediction {
-                pre_label: pre_indices.get(pos).copied().unwrap_or(0),
-                post_label: post_indices.get(pos).copied().unwrap_or(0),
+                pre_label: pre_indices
+                    .get(pos)
+                    .copied()
+                    .unwrap_or(self.config.pre_null_idx),
+                post_label: post_indices
+                    .get(pos)
+                    .copied()
+                    .unwrap_or(self.config.post_null_idx),
                 cap_mask,
             });
         }
@@ -296,6 +313,7 @@ fn extract_index_sequence(
     value: &ort::value::Value,
     seq_len: usize,
     name: &str,
+    default_idx: usize,
 ) -> Result<Vec<usize>, AsrPortError> {
     if let Ok((shape, data)) = value.try_extract_tensor::<i64>() {
         let dims: &[i64] = shape;
@@ -315,7 +333,9 @@ fn extract_index_sequence(
             return Ok(data
                 .iter()
                 .take(seq_len)
-                .map(|&v| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX }))
+                .map(|&v| {
+                    usize::try_from(v).unwrap_or(if v < 0 { default_idx } else { usize::MAX })
+                })
                 .collect());
         }
         return Err(AsrPortError::new(
@@ -341,7 +361,9 @@ fn extract_index_sequence(
             return Ok(data
                 .iter()
                 .take(seq_len)
-                .map(|&v| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX }))
+                .map(|&v| {
+                    usize::try_from(v).unwrap_or(if v < 0 { default_idx } else { usize::MAX })
+                })
                 .collect());
         }
         return Err(AsrPortError::new(
@@ -391,7 +413,7 @@ fn extract_index_sequence(
                     .filter(|(_, v)| v.is_finite())
                     .max_by(|a, b| a.1.total_cmp(b.1))
                     .map(|(idx, _)| idx)
-                    .unwrap_or(0);
+                    .unwrap_or(default_idx);
                 out.push(best);
             }
             return Ok(out);
@@ -507,7 +529,8 @@ impl PunctuationModel for PunctCapSegModel {
             return Ok(text.to_string());
         }
 
-        let input_text = if self.lowercase_input {
+        let should_lowercase = self.lowercase_input || is_all_uppercase_text(trimmed);
+        let input_text = if should_lowercase {
             trimmed.to_lowercase()
         } else {
             trimmed.to_string()
@@ -523,8 +546,8 @@ impl PunctuationModel for PunctCapSegModel {
 
         let mut merged = vec![
             TokenPrediction {
-                pre_label: 0,
-                post_label: 0,
+                pre_label: self.config.pre_null_idx,
+                post_label: self.config.post_null_idx,
                 cap_mask: Vec::new(),
             };
             token_ids.len()
@@ -592,6 +615,41 @@ fn detect_lowercase_vocab(
         }
     }
     alpha_pieces >= 100 && upper_pieces * 200 < alpha_pieces
+}
+
+fn is_all_uppercase_text(text: &str) -> bool {
+    let mut has_upper = false;
+    for ch in text.chars() {
+        if ch.is_lowercase() {
+            return false;
+        }
+        if ch.is_uppercase() {
+            has_upper = true;
+        }
+    }
+    has_upper
+}
+
+fn is_sentence_post_punct_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '.' | ','
+            | '?'
+            | '!'
+            | ';'
+            | ':'
+            | '。'
+            | '，'
+            | '？'
+            | '！'
+            | '、'
+            | '；'
+            | '：'
+            | '؟'
+            | '،'
+            | '।'
+            | '۔'
+    )
 }
 
 fn reconstruct_punct_cap_seg(
@@ -664,35 +722,51 @@ fn reconstruct_punct_cap_seg(
             }
         }
 
-        if let Some(pre_mark) = pre {
+        if let Some(pre_mark) = pre
+            && !out.ends_with(pre_mark)
+            && !bare.starts_with(pre_mark)
+        {
             out.push_str(pre_mark);
         }
 
         // Apply per-character truecasing. For `<ACRONYM>` (`1-800-BAD-CODE/punctuators`),
         // insert periods after each alphanumeric character while respecting `cap_mask`.
         // `cap_preds` aligns with raw SentencePiece piece chars including leading `▁`.
-        let cap_offset = usize::from(starts_with_space);
+        let cap_offset = usize::from(piece.raw_has_metaspace);
         for (char_idx, ch) in bare.chars().enumerate() {
-            let should_upper = pred
-                .cap_mask
-                .get(char_idx + cap_offset)
-                .copied()
-                .unwrap_or(false);
-            if should_upper && !is_cjk_ideograph_or_kana(ch) {
-                for up in ch.to_uppercase() {
-                    out.push(up);
+            match pred.cap_mask.get(char_idx + cap_offset).copied() {
+                Some(true) if !is_cjk_ideograph_or_kana(ch) => {
+                    for up in ch.to_uppercase() {
+                        out.push(up);
+                    }
                 }
-            } else {
-                out.push(ch);
+                Some(false) if !is_cjk_ideograph_or_kana(ch) => {
+                    for lo in ch.to_lowercase() {
+                        out.push(lo);
+                    }
+                }
+                _ => out.push(ch),
             }
             if is_acronym && ch.is_alphanumeric() {
                 out.push('.');
             }
         }
 
+        let next_starts_with_punct = encoded[i + 1..]
+            .iter()
+            .find(|n| !n.text.is_empty() || !n.is_byte_continuation)
+            .and_then(|n| n.text.chars().next())
+            .is_some_and(is_sentence_post_punct_char);
+        let trailing_is_space_or_punct = out
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || is_sentence_post_punct_char(c));
+
         if let Some(post_mark) = post
-            && !out.is_empty()
+            && !(bare.is_empty() && !piece.is_byte_continuation)
+            && !trailing_is_space_or_punct
             && !out.ends_with(post_mark)
+            && !next_starts_with_punct
             && !encoded.get(i + 1).is_some_and(|n| n.is_byte_continuation)
         {
             out.push_str(post_mark);
@@ -746,10 +820,22 @@ fn parse_punct_cap_seg_yaml(
             ),
         ));
     }
+    let pre_null_idx = raw
+        .pre_labels
+        .iter()
+        .position(|l| l == "<NULL>")
+        .unwrap_or(0);
+    let post_null_idx = raw
+        .post_labels
+        .iter()
+        .position(|l| l == "<NULL>")
+        .unwrap_or(0);
     Ok(PunctCapSegConfig {
         max_length: raw.max_length,
         pre_labels: raw.pre_labels,
         post_labels: raw.post_labels,
+        pre_null_idx,
+        post_null_idx,
     })
 }
 
@@ -799,11 +885,14 @@ post_labels: [
                 "？".into(),
                 "。".into(),
             ],
+            pre_null_idx: 0,
+            post_null_idx: 0,
         };
         let ep = |id: i64, text: &str, starts_with_space: bool| EncodedPiece {
             id,
             text: text.into(),
             starts_with_space,
+            raw_has_metaspace: starts_with_space,
             is_byte_continuation: false,
         };
         let encoded = vec![ep(10, "hello", true), ep(11, "us", true)];
@@ -988,30 +1077,36 @@ post_labels: ["<NULL>"]
             max_length: 128,
             pre_labels: vec!["<NULL>".into()],
             post_labels: vec!["<NULL>".into(), "。".into()],
+            pre_null_idx: 0,
+            post_null_idx: 0,
         };
         let encoded = vec![
             EncodedPiece {
                 id: 1,
                 text: "你好".into(),
                 starts_with_space: true,
+                raw_has_metaspace: true,
                 is_byte_continuation: false,
             },
             EncodedPiece {
                 id: 2,
                 text: "".into(),
                 starts_with_space: true,
+                raw_has_metaspace: true,
                 is_byte_continuation: false,
             },
             EncodedPiece {
                 id: 3,
                 text: "世".into(),
                 starts_with_space: false,
+                raw_has_metaspace: false,
                 is_byte_continuation: false,
             },
             EncodedPiece {
                 id: 4,
                 text: "界".into(),
                 starts_with_space: false,
+                raw_has_metaspace: false,
                 is_byte_continuation: false,
             },
         ];
@@ -1026,6 +1121,93 @@ post_labels: ["<NULL>"]
         assert_eq!(
             reconstruct_punct_cap_seg(&encoded, &preds, &cfg),
             "你好世界"
+        );
+    }
+
+    #[test]
+    fn truecases_uppercase_dedups_existing_punct_and_suppresses_post_on_standalone_space() {
+        let cfg = PunctCapSegConfig {
+            max_length: 128,
+            pre_labels: vec!["<NULL>".into(), "¿".into()],
+            post_labels: vec!["<NULL>".into(), ",".into(), ".".into(), "?".into()],
+            pre_null_idx: 0,
+            post_null_idx: 0,
+        };
+        let ep = |id: i64, text: &str, space: bool| EncodedPiece {
+            id,
+            text: text.into(),
+            starts_with_space: space,
+            raw_has_metaspace: space,
+            is_byte_continuation: false,
+        };
+
+        // Explicit cap_mask=false lowercases uppercase input characters.
+        assert!(is_all_uppercase_text("HELLO FRIEND"));
+        assert!(!is_all_uppercase_text("Hello friend"));
+        let upper = vec![ep(1, "HELLO", true), ep(2, "WORLD", true)];
+        let upper_preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 1,
+                cap_mask: vec![false, true, false, false, false, false],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 2,
+                cap_mask: vec![false, false, false, false, false, false],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&upper, &upper_preds, &cfg),
+            "Hello, world."
+        );
+
+        // Already-punctuated input must not duplicate pre or post punctuation.
+        let already_punct = vec![ep(1, "¿", true), ep(2, "hola", false), ep(3, "?", false)];
+        let dup_preds = vec![
+            TokenPrediction {
+                pre_label: 1,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 1,
+                post_label: 3,
+                cap_mask: vec![true, false, false, false],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 3,
+                cap_mask: vec![],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&already_punct, &dup_preds, &cfg),
+            "¿Hola?"
+        );
+
+        // Standalone ▁ piece predicting post_label must not emit "Hello ,world".
+        let standalone_space = vec![ep(1, "hello", true), ep(2, "", true), ep(3, "world", false)];
+        let space_preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![false, true, false, false, false, false],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 1,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 2,
+                cap_mask: vec![false, false, false, false, false],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&standalone_space, &space_preds, &cfg),
+            "Hello world."
         );
     }
 

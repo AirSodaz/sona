@@ -617,19 +617,29 @@ export function SettingsModelsTab({
       const models = getSectionGroups(type).flatMap((group) => group.models as ModelCatalogModel[]);
       return models
         .filter((model) => model.isInstalled || model.id === selectedId)
-        .map((model) => ({ value: model.id, label: model.name }));
+        .map((model) => ({
+          value: model.id,
+          label: model.versionLabel ? `${model.name} · ${model.versionLabel}` : model.name,
+        }));
     },
     [getSectionGroups]
   );
 
+  const selectedPunctuationId = isBatchScenario
+    ? (selectedModelIds.batchPunctuation ?? '')
+    : (selectedModelIds.livePunctuation ?? '');
+  const selectedVadId = isBatchScenario
+    ? (selectedModelIds.batchVad ?? '')
+    : (selectedModelIds.liveVad ?? '');
+
   const punctuationOptions = useMemo(
-    () => sectionModelDropdownOptions('punctuation', selectedModelIds.livePunctuation ?? ''),
-    [sectionModelDropdownOptions, selectedModelIds.livePunctuation]
+    () => sectionModelDropdownOptions('punctuation', selectedPunctuationId),
+    [sectionModelDropdownOptions, selectedPunctuationId]
   );
 
   const vadOptions = useMemo(
-    () => sectionModelDropdownOptions('vad', selectedModelIds.liveVad ?? ''),
-    [sectionModelDropdownOptions, selectedModelIds.liveVad]
+    () => sectionModelDropdownOptions('vad', selectedVadId),
+    [sectionModelDropdownOptions, selectedVadId]
   );
 
   const activeAsrRulesBadge = useMemo(() => {

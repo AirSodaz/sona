@@ -49,6 +49,7 @@ pub(crate) struct EncodedPiece {
     pub id: i64,
     pub text: String,
     pub starts_with_space: bool,
+    pub raw_has_metaspace: bool,
     pub is_byte_continuation: bool,
 }
 
@@ -105,6 +106,10 @@ impl SentencePieceModel {
         let mut special_piece_to_id = HashMap::new();
         let mut byte_pieces = [None; 256];
         let mut byte_fallback = false;
+        let mut spec_unk_id: Option<i64> = None;
+        let mut spec_bos_id: Option<i64> = None;
+        let mut spec_eos_id: Option<i64> = None;
+        let mut unknown_piece_id: Option<i64> = None;
         let mut max_piece_len = 0usize;
         let mut min_normal_score = 0.0f32;
         let mut has_normal_score = false;
@@ -147,6 +152,9 @@ impl SentencePieceModel {
                         }
                         piece_to_id.entry(entry.piece.clone()).or_insert(token_id);
                     } else {
+                        if entry.piece_type == PieceType::Unknown {
+                            unknown_piece_id.get_or_insert(token_id);
+                        }
                         if entry.piece_type == PieceType::Byte
                             && let Some(byte_val) = parse_byte_piece(&entry.piece)
                         {
@@ -176,9 +184,9 @@ impl SentencePieceModel {
                             "Unexpected EOF reading SentencePiece trainer_spec",
                         )
                     })?;
-                let (model_type, spec_byte_fallback) = parse_trainer_spec(&bytes[idx..sub_end])?;
+                let spec = parse_trainer_spec(&bytes[idx..sub_end])?;
                 idx = sub_end;
-                if let Some(mt) = model_type
+                if let Some(mt) = spec.model_type
                     && mt != 1
                 {
                     return Err(AsrPortError::new(
@@ -188,8 +196,17 @@ impl SentencePieceModel {
                         ),
                     ));
                 }
-                if let Some(bf) = spec_byte_fallback {
+                if let Some(bf) = spec.byte_fallback {
                     byte_fallback = bf;
+                }
+                if let Some(id) = spec.unk_id {
+                    spec_unk_id = Some(id);
+                }
+                if let Some(id) = spec.bos_id {
+                    spec_bos_id = Some(id);
+                }
+                if let Some(id) = spec.eos_id {
+                    spec_eos_id = Some(id);
                 }
             } else {
                 idx = skip_field(bytes, idx, wire_type)?;
@@ -203,6 +220,9 @@ impl SentencePieceModel {
             ));
         }
 
+        let valid_spec_id = |id: Option<i64>| -> Option<i64> {
+            id.filter(|&v| v >= 0 && (v as usize) < pieces.len())
+        };
         let lookup_special = |token: &str, fallback: i64| {
             special_piece_to_id
                 .get(token)
@@ -210,9 +230,11 @@ impl SentencePieceModel {
                 .copied()
                 .unwrap_or(fallback)
         };
-        let unk_id = lookup_special("<unk>", 0);
-        let bos_id = lookup_special("<s>", 1);
-        let eos_id = lookup_special("</s>", 2);
+        let unk_id = valid_spec_id(spec_unk_id)
+            .or(unknown_piece_id)
+            .unwrap_or_else(|| lookup_special("<unk>", 0));
+        let bos_id = valid_spec_id(spec_bos_id).unwrap_or_else(|| lookup_special("<s>", 1));
+        let eos_id = valid_spec_id(spec_eos_id).unwrap_or_else(|| lookup_special("</s>", 2));
 
         Ok(Self {
             pieces,
@@ -283,24 +305,24 @@ impl SentencePieceModel {
             return Vec::new();
         }
 
-        let mut best_score = vec![f32::NEG_INFINITY; n + 1];
+        let mut best_score = vec![f64::NEG_INFINITY; n + 1];
         let mut best_prev = vec![(0usize, self.unk_id); n + 1];
         best_score[0] = 0.0;
 
-        let unk_penalty = self.min_normal_score - 10.0;
+        let unk_penalty = f64::from(self.min_normal_score) - 10.0;
         let unk_score = self
             .pieces
             .get(self.unk_id as usize)
             .map_or(unk_penalty, |p| {
                 if p.score.is_finite() && p.score < self.min_normal_score {
-                    p.score
+                    f64::from(p.score)
                 } else {
                     unk_penalty
                 }
             });
 
         for i in 0..n {
-            if best_score[i] == f32::NEG_INFINITY {
+            if best_score[i] == f64::NEG_INFINITY {
                 continue;
             }
             let max_l = self.max_piece_len.min(n - i);
@@ -316,7 +338,7 @@ impl SentencePieceModel {
                     let score = self
                         .pieces
                         .get(token_id as usize)
-                        .map_or(unk_penalty, |p| p.score);
+                        .map_or(unk_penalty, |p| f64::from(p.score));
                     if !score.is_finite() {
                         continue;
                     }
@@ -362,8 +384,8 @@ impl SentencePieceModel {
                         .bytes()
                         .all(|b| self.byte_pieces[usize::from(b)].is_some())
                 {
+                    let mut pending_space = starts_with_space || pending_unk_space;
                     pending_unk_space = false;
-                    let mut pending_space = starts_with_space;
                     for ch in bare_slice.chars() {
                         let mut buf = [0u8; 4];
                         let bytes = ch.encode_utf8(&mut buf).as_bytes();
@@ -377,6 +399,7 @@ impl SentencePieceModel {
                                     String::new()
                                 },
                                 starts_with_space: bi == 0 && pending_space,
+                                raw_has_metaspace: false,
                                 is_byte_continuation: bi > 0,
                             });
                         }
@@ -405,20 +428,24 @@ impl SentencePieceModel {
                     continue;
                 }
 
+                let effective_space = starts_with_space || pending_unk_space;
                 pending_unk_space = false;
                 tokens.push(EncodedPiece {
                     id: self.unk_id,
                     text: bare_slice.to_string(),
-                    starts_with_space,
+                    starts_with_space: effective_space,
+                    raw_has_metaspace: starts_with_space,
                     is_byte_continuation: false,
                 });
             } else {
+                let effective_space = starts_with_space || pending_unk_space;
                 pending_unk_space = false;
                 let raw_piece = self
                     .pieces
                     .get(token_id as usize)
                     .map(|p| p.piece.as_str())
                     .unwrap_or(slice);
+                let raw_has_metaspace = raw_piece.starts_with('\u{2581}');
                 let text = if starts_with_space {
                     raw_piece
                         .strip_prefix('\u{2581}')
@@ -430,7 +457,8 @@ impl SentencePieceModel {
                 tokens.push(EncodedPiece {
                     id: token_id,
                     text,
-                    starts_with_space,
+                    starts_with_space: effective_space,
+                    raw_has_metaspace,
                     is_byte_continuation: false,
                 });
             }
@@ -447,10 +475,18 @@ fn parse_byte_piece(piece: &str) -> Option<u8> {
     u8::from_str_radix(hex, 16).ok()
 }
 
-fn parse_trainer_spec(bytes: &[u8]) -> Result<(Option<u64>, Option<bool>), AsrPortError> {
+#[derive(Default)]
+struct ParsedTrainerSpec {
+    model_type: Option<u64>,
+    byte_fallback: Option<bool>,
+    unk_id: Option<i64>,
+    bos_id: Option<i64>,
+    eos_id: Option<i64>,
+}
+
+fn parse_trainer_spec(bytes: &[u8]) -> Result<ParsedTrainerSpec, AsrPortError> {
     let mut idx = 0;
-    let mut model_type = None;
-    let mut byte_fallback = None;
+    let mut spec = ParsedTrainerSpec::default();
     while idx < bytes.len() {
         let (tag, new_idx) = read_varint(bytes, idx)?;
         idx = new_idx;
@@ -460,19 +496,34 @@ fn parse_trainer_spec(bytes: &[u8]) -> Result<(Option<u64>, Option<bool>), AsrPo
             (3, 0) => {
                 let (val, new_idx) = read_varint(bytes, idx)?;
                 idx = new_idx;
-                model_type = Some(val);
+                spec.model_type = Some(val);
             }
             (35, 0) => {
                 let (val, new_idx) = read_varint(bytes, idx)?;
                 idx = new_idx;
-                byte_fallback = Some(val != 0);
+                spec.byte_fallback = Some(val != 0);
+            }
+            (40, 0) => {
+                let (val, new_idx) = read_varint(bytes, idx)?;
+                idx = new_idx;
+                spec.unk_id = Some(i64::from(val as i32));
+            }
+            (41, 0) => {
+                let (val, new_idx) = read_varint(bytes, idx)?;
+                idx = new_idx;
+                spec.bos_id = Some(i64::from(val as i32));
+            }
+            (42, 0) => {
+                let (val, new_idx) = read_varint(bytes, idx)?;
+                idx = new_idx;
+                spec.eos_id = Some(i64::from(val as i32));
             }
             _ => {
                 idx = skip_field(bytes, idx, wire_type)?;
             }
         }
     }
-    Ok((model_type, byte_fallback))
+    Ok(spec)
 }
 
 fn parse_sentencepiece_entry(bytes: &[u8]) -> Result<PieceEntry, AsrPortError> {
@@ -796,5 +847,25 @@ mod tests {
         assert!(split_model.byte_fallback);
         // NFD input "e\u{0301}" normalizes via NFKC to match NFC piece "▁é"
         assert_eq!(split_model.encode_pieces("e\u{0301}")[0].id, 3);
+    }
+
+    #[test]
+    fn preserves_space_after_unk_before_known_piece_without_metaspace() {
+        let mut proto = Vec::new();
+        push_piece(&mut proto, "<unk>", -1.0, PieceType::Unknown as u64);
+        push_piece(&mut proto, "<s>", 0.0, PieceType::Control as u64);
+        push_piece(&mut proto, "</s>", 0.0, PieceType::Control as u64);
+        // Vocab has "hi" without leading ▁ and no standalone ▁
+        push_piece(&mut proto, "hi", -1.0, PieceType::Normal as u64);
+        let model = SentencePieceModel::from_bytes(&proto).unwrap();
+
+        let pieces = model.encode_pieces("x hi");
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].id, model.unk_id);
+        assert_eq!(pieces[0].text, "x");
+        assert_eq!(pieces[1].id, 3);
+        assert_eq!(pieces[1].text, "hi");
+        assert!(pieces[1].starts_with_space);
+        assert!(!pieces[1].raw_has_metaspace);
     }
 }

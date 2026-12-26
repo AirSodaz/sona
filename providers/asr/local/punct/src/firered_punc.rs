@@ -110,6 +110,8 @@ pub struct FireRedPuncModel {
     has_token_type_ids: bool,
 }
 
+const MAX_OUT_DICT_BYTES: u64 = 1024 * 1024;
+
 impl FireRedPuncModel {
     pub fn load(
         onnx_path: &Path,
@@ -118,6 +120,25 @@ impl FireRedPuncModel {
         num_threads: i32,
     ) -> Result<Self, AsrPortError> {
         let tokenizer = WordPieceTokenizer::from_file(tokenizer_path)?;
+        let out_dict_meta = std::fs::metadata(out_dict_path).map_err(|err| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Failed to stat FireRedPunc out_dict {}: {err}",
+                    out_dict_path.display()
+                ),
+            )
+        })?;
+        if out_dict_meta.len() > MAX_OUT_DICT_BYTES {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "FireRedPunc out_dict {} exceeds max size ({} bytes)",
+                    out_dict_path.display(),
+                    MAX_OUT_DICT_BYTES
+                ),
+            ));
+        }
         let out_dict_text = std::fs::read_to_string(out_dict_path).map_err(|err| {
             AsrPortError::new(
                 AsrPortErrorKind::Model,
@@ -285,6 +306,7 @@ impl FireRedPuncModel {
             ));
         };
 
+        let blank_idx = self.labels.iter().position(|l| l == "<space>").unwrap_or(0);
         let mut preds = Vec::with_capacity(token_ids.len());
         for i in 0..token_ids.len() {
             let row_start = (offset + i).checked_mul(num_classes).ok_or_else(|| {
@@ -300,7 +322,6 @@ impl FireRedPuncModel {
                 )
             })?;
             let row = &data[row_start..row_end];
-            let blank_idx = self.labels.iter().position(|l| l == "<space>").unwrap_or(0);
             let best = row
                 .iter()
                 .enumerate()
@@ -451,7 +472,7 @@ fn is_unambiguous_closing_bracket(text: &str) -> bool {
         && text.chars().all(|c| {
             matches!(
                 c,
-                ')' | ']' | '}' | '）' | '］' | '｝' | '》' | '」' | '』' | '】'
+                ')' | ']' | '}' | '）' | '］' | '｝' | '》' | '」' | '』' | '】' | '”'
             )
         })
 }
@@ -494,10 +515,12 @@ fn allows_punct_after_token(tokens: &[WordPieceToken], index: usize) -> bool {
         return false;
     }
     let next = tokens.get(index + 1);
-    let next_is_attached_non_punct = next.is_some_and(|n| !n.preceded_by_space && !n.is_punct);
-    // Apostrophes inside contractions (e.g. "I'm", "don’t") and opening quotes before a word
-    // must never receive inserted punctuation.
-    if next_is_attached_non_punct {
+    let next_is_attached_non_cjk_word =
+        next.is_some_and(|n| !n.preceded_by_space && !n.is_punct && !n.is_cjk);
+    // Apostrophes inside contractions (e.g. "I'm", "don’t") and opening quotes before a
+    // Latin word must never receive inserted punctuation, while Chinese closing quotes
+    // directly followed by CJK characters (e.g. `他说"你好"然后走了`) remain eligible.
+    if next_is_attached_non_cjk_word {
         return false;
     }
     // Closing quotes must follow a word/closer without intervening whitespace.
@@ -519,6 +542,30 @@ fn is_sentence_ending_punct(text: &str) -> bool {
             .all(|c| matches!(c, '.' | '?' | '!' | ';' | '。' | '？' | '！' | '；'))
 }
 
+fn is_decimal_dot(tokens: &[WordPieceToken], index: usize) -> bool {
+    let tok = &tokens[index];
+    if tok.original != "." || tok.preceded_by_space {
+        return false;
+    }
+    let prev_is_digit = index
+        .checked_sub(1)
+        .and_then(|p| tokens.get(p))
+        .is_some_and(|t| {
+            t.original
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_digit())
+        });
+    let next_is_attached_digit = tokens.get(index + 1).is_some_and(|n| {
+        !n.preceded_by_space
+            && n.original
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+    });
+    prev_is_digit && next_is_attached_digit
+}
+
 fn is_sentence_or_closing_punct(text: &str) -> bool {
     !text.is_empty()
         && text.chars().all(|c| {
@@ -529,7 +576,6 @@ fn is_sentence_or_closing_punct(text: &str) -> bool {
                     | '!'
                     | ';'
                     | ':'
-                    | '-'
                     | '"'
                     | '\''
                     | ')'
@@ -555,41 +601,73 @@ fn is_sentence_or_closing_punct(text: &str) -> bool {
         })
 }
 
-fn is_local_cjk_context(tokens: &[WordPieceToken], index: usize) -> bool {
+fn is_opening_quote_token(tok: &WordPieceToken) -> bool {
+    tok.is_punct && tok.preceded_by_space && is_quote_or_apostrophe(&tok.original)
+}
+
+fn is_predicted_sentence_break(
+    tokens: &[WordPieceToken],
+    preds: &[usize],
+    labels: &[String],
+    index: usize,
+) -> bool {
+    let next_is_continuation = tokens.get(index + 1).is_some_and(|n| n.is_continuation);
+    if next_is_continuation || !allows_punct_after_token(tokens, index) {
+        return false;
+    }
+    preds
+        .get(index)
+        .and_then(|&id| labels.get(id))
+        .is_some_and(|label| label != "<space>" && is_sentence_ending_punct(label))
+}
+
+fn is_clause_end_token(
+    tokens: &[WordPieceToken],
+    preds: &[usize],
+    labels: &[String],
+    index: usize,
+) -> bool {
+    let tok = &tokens[index];
+    if tok.is_punct && is_sentence_ending_punct(&tok.original) && !is_decimal_dot(tokens, index) {
+        return true;
+    }
+    is_predicted_sentence_break(tokens, preds, labels, index)
+}
+
+fn is_local_cjk_context(
+    tokens: &[WordPieceToken],
+    preds: &[usize],
+    labels: &[String],
+    index: usize,
+) -> bool {
     if tokens[index].is_cjk {
         return true;
     }
-    // Walk to the clause boundaries (bounded by sentence-ending punctuation) so
-    // mixed phrases like "你好，Hello world" keep consistent width within the clause,
-    // while a new English sentence after "你好。" uses ASCII punctuation.
+    // Walk to clause boundaries (bounded by either existing or model-predicted sentence-ending
+    // punctuation) so mixed clauses like "你好，Hello world" stay consistent in width, while an
+    // English sentence following a CJK sentence uses ASCII punctuation.
     let mut clause_start = index;
     while clause_start > 0 {
-        let prev = &tokens[clause_start - 1];
-        if prev.is_punct && is_sentence_ending_punct(&prev.original) {
+        if is_clause_end_token(tokens, preds, labels, clause_start - 1) {
             break;
         }
         clause_start -= 1;
     }
     let mut clause_end = index + 1;
-    while clause_end < tokens.len() {
-        let curr = &tokens[clause_end];
-        if curr.is_punct && is_sentence_ending_punct(&curr.original) {
-            break;
+    if !is_clause_end_token(tokens, preds, labels, index) {
+        while clause_end < tokens.len() {
+            let curr = &tokens[clause_end];
+            if curr.is_punct
+                && is_sentence_ending_punct(&curr.original)
+                && !is_decimal_dot(tokens, clause_end)
+            {
+                break;
+            }
+            clause_end += 1;
+            if is_predicted_sentence_break(tokens, preds, labels, clause_end - 1) {
+                break;
+            }
         }
-        clause_end += 1;
-    }
-    // If preceded by sentence-ending punct + whitespace and current token is Latin,
-    // treat as a fresh English sentence rather than inheriting the previous clause.
-    let mut word_start = index;
-    while word_start > clause_start && tokens[word_start].is_continuation {
-        word_start -= 1;
-    }
-    if word_start == clause_start
-        && clause_start > 0
-        && tokens[clause_start].preceded_by_space
-        && !tokens[clause_start].is_cjk
-    {
-        return tokens[clause_start..clause_end].iter().any(|t| t.is_cjk);
     }
     tokens[clause_start..clause_end].iter().any(|t| t.is_cjk)
 }
@@ -604,14 +682,11 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
 
         if !tok.is_continuation && !out.is_empty() {
             let need_space = if tok.preceded_by_space {
-                // Keep original whitespace between tokens (e.g. "我用 OpenAI", "Hello world"),
-                // and before opening quotes (e.g. `he said "hi"`), while omitting it before
-                // existing closing/sentence punctuation.
-                let is_opening_quote = is_quote_or_apostrophe(&tok.original)
-                    && tokens
-                        .get(i + 1)
-                        .is_some_and(|n| !n.preceded_by_space && !n.is_punct);
-                is_opening_quote || !(tok.is_punct && is_sentence_or_closing_punct(&tok.original))
+                // Keep original whitespace between tokens (e.g. "我用 OpenAI", "Hello world",
+                // "it is -5", `he said "(hi)"`), while omitting it before existing closing or
+                // sentence punctuation.
+                is_opening_quote_token(tok)
+                    || !(tok.is_punct && is_sentence_or_closing_punct(&tok.original))
             } else {
                 // Insert a space after newly emitted ASCII sentence punctuation when the next
                 // token is a non-CJK word (e.g. "Hello, world.").
@@ -632,16 +707,18 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
 
         // Only apply punctuation prediction at the final subword of a word.
         if !next_is_continuation {
-            let next_is_existing_punct = tokens
-                .get(i + 1)
-                .is_some_and(|n| n.is_punct && is_sentence_or_closing_punct(&n.original));
+            let next_is_existing_punct = tokens.get(i + 1).is_some_and(|n| {
+                n.is_punct
+                    && is_sentence_or_closing_punct(&n.original)
+                    && !is_opening_quote_token(n)
+            });
             if !next_is_existing_punct {
                 let pred_idx = preds.get(i).copied().unwrap_or(blank_idx);
                 if let Some(label) = labels.get(pred_idx)
                     && label != "<space>"
                     && !label.is_empty()
                 {
-                    let use_ascii = !is_local_cjk_context(tokens, i);
+                    let use_ascii = !is_local_cjk_context(tokens, preds, labels, i);
                     let rendered = map_punct_for_context(label, use_ascii);
                     out.push_str(rendered);
                     emitted_ascii_punct = rendered.chars().all(|c| c.is_ascii_punctuation());
@@ -864,6 +941,62 @@ mod tests {
         assert_eq!(
             reconstruct_text(&curly_contraction, &[2, 0, 2], &labels),
             "don’t"
+        );
+    }
+
+    #[test]
+    fn handles_bilingual_predicted_breaks_negatives_opening_quotes_and_cjk_closing_quotes() {
+        let labels =
+            parse_out_dict("<space> 0\n， 1\n。 2\n？ 3\n", Path::new("out_dict")).unwrap();
+
+        // Unpunctuated bilingual transcript: predicted `。` ends CJK sentence, so subsequent
+        // English sentence receives ASCII punctuation instead of full-width Chinese marks.
+        let bilingual = vec![
+            tok("你", false, true, false, false),
+            tok("好", false, true, false, false),
+            tok("Hello", false, false, false, true),
+            tok("friend", false, false, false, true),
+            tok("how", false, false, false, true),
+            tok("are", false, false, false, true),
+            tok("you", false, false, false, true),
+        ];
+        assert_eq!(
+            reconstruct_text(&bilingual, &[0, 2, 0, 1, 0, 0, 3], &labels),
+            "你好。 Hello friend, how are you?"
+        );
+
+        // Negative numbers, spaced hyphens, opening quotes before punctuation, and commas before opening quotes.
+        let neg_and_quotes = vec![
+            tok("it", false, false, false, false),
+            tok("is", false, false, false, true),
+            tok("-", false, false, true, true),
+            tok("5", false, false, false, false),
+            tok("he", false, false, false, true),
+            tok("said", false, false, false, true),
+            tok("\"", false, false, true, true),
+            tok("(", false, false, true, false),
+            tok("hi", false, false, false, false),
+            tok(")", false, false, true, false),
+            tok("\"", false, false, true, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&neg_and_quotes, &[0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 2], &labels),
+            "it is -5. he said, \"(hi)\"."
+        );
+
+        // Chinese closing quote directly followed by CJK allows inserted comma.
+        let zh_quote = vec![
+            tok("他", false, true, false, false),
+            tok("说", false, true, false, false),
+            tok("“", false, false, true, false),
+            tok("好", false, true, false, false),
+            tok("”", false, false, true, false),
+            tok("然", false, true, false, false),
+            tok("后", false, true, false, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&zh_quote, &[0, 0, 0, 0, 1, 0, 2], &labels),
+            "他说“好”，然后。"
         );
     }
 }

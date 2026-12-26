@@ -3143,12 +3143,11 @@ mod tests {
             .expect("VAD preset should be exported");
 
         assert_eq!(vad.model_type, "vad");
-        assert_eq!(vad.engine, "sherpa-onnx");
+        assert_eq!(vad.engine, "ort");
         assert!(
-            vad.filename
-                .as_deref()
-                .unwrap_or_default()
-                .ends_with(".onnx")
+            vad.artifacts
+                .iter()
+                .any(|artifact| artifact.filename.ends_with(".onnx"))
         );
         assert!(vad.modes.is_empty());
         assert!(vad.rules.requires_vad);

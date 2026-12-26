@@ -104,9 +104,7 @@ internal fun LocalModelDetailSheet(
     val supportedModes = installedModel?.supportedModes ?: catalogModel?.supportedModes.orEmpty()
     val engineLabel = engineDisplayLabel(catalogModel?.engine ?: "sherpa-onnx")
     val description = resolveLocalizedModelDescription(catalogModel)
-    val currentLocale = androidx.core.os.ConfigurationCompat
-        .getLocales(androidx.compose.ui.platform.LocalConfiguration.current)
-        .get(0) ?: java.util.Locale.getDefault()
+    val currentLocale = androidx.compose.ui.platform.LocalLocale.current.platformLocale
     val localizedLanguages = remember(catalogModel, currentLocale) {
         catalogModel?.localizedLanguages(currentLocale).orEmpty()
     }

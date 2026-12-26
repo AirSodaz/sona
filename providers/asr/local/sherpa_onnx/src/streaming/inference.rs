@@ -1,11 +1,11 @@
 use super::offline_audio::OfflineAudio;
 use super::telemetry::{build_live_metric, record_live_metric};
-use crate::punctuation::Punctuation;
 use crate::recognizer::{SafeOfflineRecognizer, decode_offline_samples};
 use log::{debug, info, trace};
 use sona_core::ports::asr::{
     AsrRuntimeObserver, AsrTranscriptUpdateEvent, TranscriptNormalizationOptions,
 };
+use sona_core::ports::punctuation::{PunctuationModel, apply_optional_punctuation};
 use sona_core::transcription::asr_metrics::duration_to_ms;
 use sona_core::transcription::postprocess::TranscriptPostprocessor;
 use sona_core::transcription::transcript::{
@@ -30,7 +30,7 @@ pub(super) fn build_transcript_update(
     build_transcript_update_with_id_generator(segment, options, new_transcript_segment_id)
 }
 
-pub(super) fn format_transcript(text: &str, punctuation: Option<&Punctuation>) -> String {
+pub(super) fn format_transcript(text: &str, punctuation: Option<&dyn PunctuationModel>) -> String {
     let mut result = text.trim().to_string();
     if result.is_empty() {
         return result;
@@ -47,13 +47,13 @@ pub(super) fn format_transcript(text: &str, punctuation: Option<&Punctuation>) -
         }
     }
 
-    if let Some(punctuation) = punctuation {
-        result = punctuation.add_punct(&result);
-    }
-    result
+    apply_optional_punctuation(punctuation, &result)
 }
 
-fn finalize_transcript_text(cleaned_text: &str, punctuation: Option<&Punctuation>) -> String {
+fn finalize_transcript_text(
+    cleaned_text: &str,
+    punctuation: Option<&dyn PunctuationModel>,
+) -> String {
     let formatted_text = format_transcript(cleaned_text, punctuation);
     select_final_transcript_text(cleaned_text, &formatted_text)
 }
@@ -141,7 +141,7 @@ pub(super) fn run_offline_inference(
     audio: &OfflineAudio,
     observer: &dyn AsrRuntimeObserver,
     r: &SafeOfflineRecognizer,
-    punctuation: Option<&Punctuation>,
+    punctuation: Option<&dyn PunctuationModel>,
     segment_id: &str,
     global_start: f64,
     is_final: bool,

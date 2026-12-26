@@ -2,7 +2,10 @@ use crate::runners::VadModelRunner;
 use crate::runners::firered::FireRedVadRunner;
 use crate::runners::fsmn::FsmnVadRunner;
 use crate::runners::silero::SileroVadRunner;
-use crate::shared::{SUPPORTED_SAMPLE_RATE, reject_unsupported_rate, resolve_model_onnx_path};
+use crate::shared::{
+    SUPPORTED_SAMPLE_RATE, reject_unsupported_rate, resolve_model_onnx_path,
+    resolve_model_onnx_path_for_kind,
+};
 use crate::state_machine::UniversalVadStateMachine;
 use crate::streaming::NativeStreamingVad;
 use ort::session::Session;
@@ -20,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 struct GuardedVadSession {
+    engine_kind: VadEngineKind,
     session: Arc<Mutex<Session>>,
     _memory_guard: LoadedModelGuard,
 }
@@ -31,6 +35,9 @@ static ORT_DYLIB_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// Ensures the global ONNX Runtime library and environment are initialized without retaining a
 /// static `Arc<Environment>`, allowing `ort`'s exit hook to call `ReleaseEnv` cleanly.
 fn ensure_ort_initialized() -> Result<(), AsrPortError> {
+    if ort::environment::Environment::current().is_ok() {
+        return Ok(());
+    }
     let dylib_path =
         ORT_DYLIB_PATH.get_or_init(sona_core::runtime::paths::resolve_bundled_onnxruntime_dylib);
     if let Some(dylib_path) = dylib_path {
@@ -64,6 +71,24 @@ pub fn prune_idle_sessions(active_path: Option<&Path>) {
     });
 }
 
+fn prune_idle_sessions_for_kind(kind: VadEngineKind, active_path: Option<&Path>) {
+    let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let active_canonical = active_path
+        .map(|p| resolve_model_onnx_path_for_kind(p, kind).unwrap_or_else(|_| p.to_path_buf()))
+        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+    cache.retain(|path, entry| {
+        if entry.engine_kind != kind {
+            return true;
+        }
+        if let Some(ref active) = active_canonical
+            && path == active
+        {
+            return true;
+        }
+        Arc::strong_count(&entry.session) > 1
+    });
+}
+
 /// Clears all cached ONNX sessions unconditionally.
 pub fn clear_session_cache() {
     let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -74,6 +99,11 @@ pub fn clear_session_cache() {
 pub fn clear_session_cache_matching<F: Fn(&Path) -> bool>(predicate: F) {
     let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache.retain(|path, _| !predicate(path));
+}
+
+fn clear_session_cache_for_kind(kind: VadEngineKind) {
+    let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|_, entry| entry.engine_kind != kind);
 }
 
 /// Returns the current number of cached sessions.
@@ -94,7 +124,33 @@ pub fn cached_session_count_matching<F: Fn(&Path) -> bool>(predicate: F) -> usiz
         .count()
 }
 
+fn cached_session_count_for_kind(kind: VadEngineKind) -> usize {
+    SESSION_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|entry| entry.engine_kind == kind)
+        .count()
+}
+
+fn infer_engine_kind_for_path(path: &Path) -> VadEngineKind {
+    if is_firered_vad_model_path(path) {
+        VadEngineKind::FireRedVadOnnx
+    } else if is_fsmn_vad_model_path(path) {
+        VadEngineKind::FsmnVadOnnx
+    } else {
+        VadEngineKind::SileroOnnx
+    }
+}
+
 pub(crate) fn get_or_create_session(path: &Path) -> Result<Arc<Mutex<Session>>, AsrPortError> {
+    get_or_create_session_for_kind(path, infer_engine_kind_for_path(path))
+}
+
+pub(crate) fn get_or_create_session_for_kind(
+    path: &Path,
+    engine_kind: VadEngineKind,
+) -> Result<Arc<Mutex<Session>>, AsrPortError> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let model_id = format!("vad:{}", canonical.display());
     {
@@ -113,6 +169,8 @@ pub(crate) fn get_or_create_session(path: &Path) -> Result<Arc<Mutex<Session>>, 
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))?
         .with_intra_threads(1)
+        .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))?
+        .with_inter_threads(1)
         .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))?
         .commit_from_file(&canonical)
         .map_err(|e| {
@@ -173,6 +231,7 @@ pub(crate) fn get_or_create_session(path: &Path) -> Result<Arc<Mutex<Session>>, 
     cache.insert(
         canonical,
         GuardedVadSession {
+            engine_kind,
             session: session_arc.clone(),
             _memory_guard: guard,
         },
@@ -211,8 +270,9 @@ impl VadEnginePort for SileroOnnxEngine {
     ) -> Result<Vec<SpeechSpan>, AsrPortError> {
         reject_unsupported_rate("SileroOnnxEngine", sample_rate)?;
         reject_unsupported_rate("SileroOnnxEngine", options.sample_rate)?;
-        let onnx_path = resolve_model_onnx_path(&options.model_path)?;
-        let session = get_or_create_session(&onnx_path)?;
+        let onnx_path =
+            resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::SileroOnnx)?;
+        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::SileroOnnx)?;
         let mut runner = SileroVadRunner::from_session(session)?;
 
         let probs = runner.predict_probs_batch(samples)?;
@@ -233,8 +293,9 @@ impl VadEnginePort for SileroOnnxEngine {
         options: &VadDetectionOptions,
     ) -> Result<Box<dyn StreamingVadPort>, AsrPortError> {
         reject_unsupported_rate("SileroOnnxEngine", options.sample_rate)?;
-        let onnx_path = resolve_model_onnx_path(&options.model_path)?;
-        let session = get_or_create_session(&onnx_path)?;
+        let onnx_path =
+            resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::SileroOnnx)?;
+        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::SileroOnnx)?;
         let runner = SileroVadRunner::from_session(session)?;
         Ok(Box::new(NativeStreamingVad::new(
             Box::new(runner),
@@ -244,15 +305,15 @@ impl VadEnginePort for SileroOnnxEngine {
     }
 
     fn prune_idle(&self, active_path: Option<&Path>) {
-        prune_idle_sessions(active_path);
+        prune_idle_sessions_for_kind(VadEngineKind::SileroOnnx, active_path);
     }
 
     fn clear_cache(&self) {
-        clear_session_cache_matching(|p| self.can_handle(p));
+        clear_session_cache_for_kind(VadEngineKind::SileroOnnx);
     }
 
     fn cached_count(&self) -> usize {
-        cached_session_count_matching(|p| self.can_handle(p))
+        cached_session_count_for_kind(VadEngineKind::SileroOnnx)
     }
 }
 
@@ -280,8 +341,9 @@ impl VadEnginePort for FsmnVadOnnxEngine {
     ) -> Result<Vec<SpeechSpan>, AsrPortError> {
         reject_unsupported_rate("FsmnVadOnnxEngine", sample_rate)?;
         reject_unsupported_rate("FsmnVadOnnxEngine", options.sample_rate)?;
-        let onnx_path = resolve_model_onnx_path(&options.model_path)?;
-        let session = get_or_create_session(&onnx_path)?;
+        let onnx_path =
+            resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FsmnVadOnnx)?;
+        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::FsmnVadOnnx)?;
         let mut runner = FsmnVadRunner::from_session(session, Some(&onnx_path))?;
 
         let probs = runner.predict_probs_batch(samples)?;
@@ -302,8 +364,9 @@ impl VadEnginePort for FsmnVadOnnxEngine {
         options: &VadDetectionOptions,
     ) -> Result<Box<dyn StreamingVadPort>, AsrPortError> {
         reject_unsupported_rate("FsmnVadOnnxEngine", options.sample_rate)?;
-        let onnx_path = resolve_model_onnx_path(&options.model_path)?;
-        let session = get_or_create_session(&onnx_path)?;
+        let onnx_path =
+            resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FsmnVadOnnx)?;
+        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::FsmnVadOnnx)?;
         let runner = FsmnVadRunner::from_session(session, Some(&onnx_path))?;
         Ok(Box::new(NativeStreamingVad::new(
             Box::new(runner),
@@ -313,15 +376,15 @@ impl VadEnginePort for FsmnVadOnnxEngine {
     }
 
     fn prune_idle(&self, active_path: Option<&Path>) {
-        prune_idle_sessions(active_path);
+        prune_idle_sessions_for_kind(VadEngineKind::FsmnVadOnnx, active_path);
     }
 
     fn clear_cache(&self) {
-        clear_session_cache_matching(|p| self.can_handle(p));
+        clear_session_cache_for_kind(VadEngineKind::FsmnVadOnnx);
     }
 
     fn cached_count(&self) -> usize {
-        cached_session_count_matching(|p| self.can_handle(p))
+        cached_session_count_for_kind(VadEngineKind::FsmnVadOnnx)
     }
 }
 
@@ -349,9 +412,10 @@ impl VadEnginePort for FireRedVadOnnxEngine {
     ) -> Result<Vec<SpeechSpan>, AsrPortError> {
         reject_unsupported_rate("FireRedVadOnnxEngine", sample_rate)?;
         reject_unsupported_rate("FireRedVadOnnxEngine", options.sample_rate)?;
-        let onnx_path = resolve_model_onnx_path(&options.model_path)?;
+        let onnx_path =
+            resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FireRedVadOnnx)?;
         let (meta, cmvn) = FireRedVadRunner::validate_bundle_files(&onnx_path)?;
-        let session = get_or_create_session(&onnx_path)?;
+        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::FireRedVadOnnx)?;
         let mut runner = FireRedVadRunner::from_session_with_bundle(session, meta, cmvn)?;
 
         let probs = runner.predict_probs_batch(samples)?;
@@ -372,9 +436,10 @@ impl VadEnginePort for FireRedVadOnnxEngine {
         options: &VadDetectionOptions,
     ) -> Result<Box<dyn StreamingVadPort>, AsrPortError> {
         reject_unsupported_rate("FireRedVadOnnxEngine", options.sample_rate)?;
-        let onnx_path = resolve_model_onnx_path(&options.model_path)?;
+        let onnx_path =
+            resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FireRedVadOnnx)?;
         let (meta, cmvn) = FireRedVadRunner::validate_bundle_files(&onnx_path)?;
-        let session = get_or_create_session(&onnx_path)?;
+        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::FireRedVadOnnx)?;
         let runner = FireRedVadRunner::from_session_with_bundle(session, meta, cmvn)?;
         Ok(Box::new(NativeStreamingVad::new(
             Box::new(runner),
@@ -384,16 +449,38 @@ impl VadEnginePort for FireRedVadOnnxEngine {
     }
 
     fn prune_idle(&self, active_path: Option<&Path>) {
-        prune_idle_sessions(active_path);
+        prune_idle_sessions_for_kind(VadEngineKind::FireRedVadOnnx, active_path);
     }
 
     fn clear_cache(&self) {
-        clear_session_cache_matching(|p| self.can_handle(p));
+        clear_session_cache_for_kind(VadEngineKind::FireRedVadOnnx);
     }
 
     fn cached_count(&self) -> usize {
-        cached_session_count_matching(|p| self.can_handle(p))
+        cached_session_count_for_kind(VadEngineKind::FireRedVadOnnx)
     }
+}
+
+fn dir_has_firered_onnx(dir: &Path) -> bool {
+    if dir.join("firered_vad.onnx").is_file() {
+        return true;
+    }
+    std::fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.path().is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("firered_vad.onnx"))
+        })
+    })
+}
+
+fn dir_has_firered_markers(dir: &Path) -> bool {
+    let has_mvn = dir.join("am.mvn").is_file() || dir.join("vad.mvn").is_file();
+    let has_cmvn = dir.join("cmvn.json").is_file();
+    let has_meta = dir.join("model_meta.json").is_file();
+    dir_has_firered_onnx(dir) || (has_cmvn && (has_meta || !has_mvn))
 }
 
 pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
@@ -412,10 +499,7 @@ pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
         lower.contains("silero") || lower.contains("fsmn")
     };
     if model_path.is_dir() {
-        let has_firered_markers = model_path.join("firered_vad.onnx").is_file()
-            || (model_path.join("cmvn.json").is_file()
-                && model_path.join("model_meta.json").is_file());
-        if has_firered_markers {
+        if dir_has_firered_markers(model_path) {
             return true;
         }
         if model_path.join("am.mvn").is_file() || model_path.join("vad.mvn").is_file() {
@@ -431,14 +515,14 @@ pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
             return true;
         }
     }
-    let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
-    let parent_has_firered_bundle =
-        parent.join("cmvn.json").is_file() && parent.join("model_meta.json").is_file();
-    let parent_has_fsmn_bundle =
-        parent.join("am.mvn").is_file() || parent.join("vad.mvn").is_file();
     if model_path.is_dir() {
         return false;
     }
+    let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
+    let parent_has_firered_bundle =
+        !parent.as_os_str().is_empty() && dir_has_firered_markers(parent);
+    let parent_has_fsmn_bundle =
+        parent.join("am.mvn").is_file() || parent.join("vad.mvn").is_file();
     if is_onnx && parent_has_firered_bundle {
         return true;
     }
@@ -470,16 +554,38 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
             || lower.contains("fire_red")
     };
     if model_path.is_dir() {
-        let has_firered_markers = model_path.join("firered_vad.onnx").is_file()
-            || (model_path.join("cmvn.json").is_file()
-                && model_path.join("model_meta.json").is_file());
-        if has_firered_markers {
+        if dir_has_firered_markers(model_path) {
             return false;
         }
         if model_path.join("am.mvn").is_file() || model_path.join("vad.mvn").is_file() {
             return true;
         }
+        if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
+            if check_other(name) {
+                return false;
+            }
+            if check_str(name) {
+                return true;
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(model_path) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str()
+                    && ((check_str(name)
+                        && entry
+                            .path()
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx")))
+                        || name == "am.mvn"
+                        || name == "vad.mvn")
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
+
     if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
         if check_other(name) {
             return false;
@@ -490,7 +596,7 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
     }
     let parent = model_path.parent().unwrap_or_else(|| Path::new(""));
     let parent_has_firered_bundle =
-        parent.join("cmvn.json").is_file() && parent.join("model_meta.json").is_file();
+        !parent.as_os_str().is_empty() && dir_has_firered_markers(parent);
     let sibling_mvn =
         is_onnx && (parent.join("am.mvn").is_file() || parent.join("vad.mvn").is_file());
     if sibling_mvn && !parent_has_firered_bundle {
@@ -505,35 +611,11 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
         return false;
     }
 
-    // parent already resolved above
-    let parent_matches = !parent.as_os_str().is_empty()
+    !parent.as_os_str().is_empty()
         && parent
             .file_name()
             .and_then(|f| f.to_str())
-            .is_some_and(check_str);
-
-    if parent_matches {
-        return true;
-    }
-    if model_path.is_dir()
-        && let Ok(entries) = std::fs::read_dir(model_path)
-    {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str()
-                && ((check_str(name)
-                    && entry
-                        .path()
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx")))
-                    || name == "am.mvn"
-                    || name == "vad.mvn")
-            {
-                return true;
-            }
-        }
-    }
-
-    false
+            .is_some_and(check_str)
 }
 
 #[cfg(test)]
@@ -772,6 +854,42 @@ mod tests {
         // 3. Uppercase .ONNX file resolves cleanly
         let resolved = crate::shared::resolve_model_onnx_path(&both_markers).unwrap();
         assert_eq!(resolved, both_onnx);
+
+        // 4. FSMN dir without am.mvn inside a *firered* parent must still route to FSMN
+        let nested_fsmn = base.join("firered_parent").join("vad_dir");
+        std::fs::create_dir_all(&nested_fsmn).unwrap();
+        std::fs::write(nested_fsmn.join("fsmn_vad.onnx"), b"stub").unwrap();
+        assert!(is_fsmn_vad_model_path(&nested_fsmn));
+        assert!(!is_firered_vad_model_path(&nested_fsmn));
+
+        // 5. Silero dir inside an *fsmn* parent must NOT be hijacked by FSMN
+        let nested_silero = base.join("fsmn_experiments").join("custom_vad");
+        std::fs::create_dir_all(&nested_silero).unwrap();
+        std::fs::write(nested_silero.join("model.onnx"), b"stub").unwrap();
+        assert!(!is_fsmn_vad_model_path(&nested_silero));
+        assert!(SileroOnnxEngine.can_handle(&nested_silero));
+
+        // 6. FireRed bundle with cmvn.json only (no model_meta.json) routes to FireRed
+        let cmvn_only = base.join("custom_firered");
+        std::fs::create_dir_all(&cmvn_only).unwrap();
+        std::fs::write(cmvn_only.join("model.onnx"), b"stub").unwrap();
+        std::fs::write(cmvn_only.join("cmvn.json"), b"{}").unwrap();
+        assert!(is_firered_vad_model_path(&cmvn_only));
+        assert!(!is_fsmn_vad_model_path(&cmvn_only));
+
+        // 7. Mixed directory with silero_vad.onnx + fsmn_vad.onnx resolves engine-appropriate file
+        let mixed_dir = base.join("mixed_vad_dir");
+        std::fs::create_dir_all(&mixed_dir).unwrap();
+        std::fs::write(mixed_dir.join("silero_vad.onnx"), b"silero").unwrap();
+        std::fs::write(mixed_dir.join("fsmn_vad.onnx"), b"fsmn").unwrap();
+        assert_eq!(
+            resolve_model_onnx_path_for_kind(&mixed_dir, VadEngineKind::FsmnVadOnnx).unwrap(),
+            mixed_dir.join("fsmn_vad.onnx")
+        );
+        assert_eq!(
+            resolve_model_onnx_path_for_kind(&mixed_dir, VadEngineKind::SileroOnnx).unwrap(),
+            mixed_dir.join("silero_vad.onnx")
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

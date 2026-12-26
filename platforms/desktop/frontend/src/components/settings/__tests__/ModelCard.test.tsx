@@ -418,4 +418,39 @@ describe('ModelCard interrupted download', () => {
 
     expect(screen.getByText('ONNX Runtime')).toBeTruthy();
   });
+
+  it('uses family description for multi-version whisper card and shows per-variant ratings when ratings differ', () => {
+    const turbo: ModelInfo = {
+      ...mockModel,
+      id: 'sherpa-onnx-whisper-turbo',
+      name: 'Whisper',
+      type: 'whisper',
+      groupId: 'whisper',
+      description: 'settings.descriptions.whisper_turbo',
+      versionLabel: 'Large Turbo',
+      ratings: { accuracy: 4, speed: 4 },
+    };
+    const large: ModelInfo = {
+      ...turbo,
+      id: 'sherpa-onnx-whisper-large-v3',
+      description: 'settings.descriptions.whisper_large',
+      versionLabel: 'Large-v3',
+      ratings: { accuracy: 5, speed: 2 },
+    };
+
+    const { container } = render(
+      <ModelCard
+        models={[turbo, large]}
+        installedModels={new Set()}
+        downloads={{}}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('settings.descriptions.whisper_family')).toBeTruthy();
+    expect(container.querySelector('.model-card-tags-row .model-ratings')).toBeNull();
+    expect(container.querySelectorAll('.model-version-row .model-ratings')).toHaveLength(2);
+  });
 });

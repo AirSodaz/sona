@@ -68,10 +68,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.os.ConfigurationCompat
-import java.util.Locale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -260,7 +258,7 @@ internal fun LocalModelsSettingsPane(
             .filterNot { it.id in installedById }
             .sortedByDescending { it.isRecommended }
     }
-    val currentLocale = ConfigurationCompat.getLocales(LocalConfiguration.current).get(0) ?: Locale.getDefault()
+    val currentLocale = LocalLocale.current.platformLocale
     val filteredAvailableModels = remember(availableModels, filterCriteria, currentLocale) {
         filterLocalCatalogModels(availableModels, filterCriteria, currentLocale)
     }
@@ -824,12 +822,14 @@ private fun DownloadTasksGroup(
             var renderedItems = 0
 
             downloadManager.activeTask?.let { active ->
-                ActiveDownloadRow(
-                    active = active,
-                    catalogModel = catalogById[active.modelId],
-                    onOpenDetail = { onOpenDetail(active.modelId) },
-                    onPause = { onPauseDownload(active.modelId) },
-                )
+                key(active.modelId) {
+                    ActiveDownloadRow(
+                        active = active,
+                        catalogModel = catalogById[active.modelId],
+                        onOpenDetail = { onOpenDetail(active.modelId) },
+                        onPause = { onPauseDownload(active.modelId) },
+                    )
+                }
                 renderedItems++
             }
 
@@ -1264,6 +1264,8 @@ private fun AvailableModelFamilyCard(
         }
     }
     val visibleVariants = group.visibleModels(isExpanded, pinnedVariantIds)
+    val canToggleCollapse =
+        group.visibleModels(expanded = false, pinnedIds = pinnedVariantIds).size < group.models.size
 
     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1377,13 +1379,13 @@ private fun AvailableModelFamilyCard(
                     onRetry = { onRetry(variant.id) },
                     onOpenQueue = onOpenQueue,
                 )
-                if (index < visibleVariants.lastIndex || group.canCollapse) {
+                if (index < visibleVariants.lastIndex || canToggleCollapse) {
                     TwoLineItemDivider(startIndent = 14.dp)
                 }
             }
         }
 
-        if (group.canCollapse) {
+        if (canToggleCollapse) {
             val toggleLabel = if (isExpanded) {
                 stringResource(R.string.local_model_family_collapse)
             } else {

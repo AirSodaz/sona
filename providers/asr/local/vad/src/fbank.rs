@@ -718,6 +718,7 @@ impl FbankExtractor {
 
     /// Produce the ONNX input directly, without retaining a second timeline of
     /// raw or normalized 80-bin frames.
+    #[cfg(test)]
     pub(crate) fn fsmn_features(&self, samples: &[f32], cmvn: &CmvnParams) -> Vec<[f32; 400]> {
         stack_normalized_frames(self.frames(samples), cmvn, 1)
     }

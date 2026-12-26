@@ -2431,6 +2431,7 @@
     "descriptions": {
       "sensevoice": "由阿里巴巴 FunASR 開發。一種快速的多語言模型，支援中文、英文、日文、韓文和粵語。包含內建標點和格式化。",
       "paraformer": "由阿里巴巴 FunASR 開發。一種堅固的流式模型，針對中、英、粵混認進行了最佳化。",
+      "whisper_family": "由 OpenAI 開發。Whisper 語音辨識模型家族，包含涵蓋 99 種語言的精簡高速 Turbo、全精度 Large-v3 與針對中文微調的 AISHELL 版本。",
       "whisper_turbo": "由 OpenAI 開發。Whisper 的精簡版本，旨在實現快速且準確的本機轉錄。",
       "whisper_large": "由 OpenAI 開發。Whisper 最準確的版本，非常適合跨多種語言的複雜本機轉錄任務。",
       "whisper_medium_aishell": "基於 OpenAI 的 Whisper medium，專門在 AISHELL 資料集上進行了微調，以提高中文辨識率。",

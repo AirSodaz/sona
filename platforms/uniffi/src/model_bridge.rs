@@ -90,6 +90,14 @@ impl FfiDownloadCancelHandle {
     }
 }
 
+const COMPATIBLE_VAD_COMPANION_IDS: &[&str] =
+    &[DEFAULT_VAD_MODEL_ID, "silero-v5-vad", "silero-vad"];
+
+const COMPATIBLE_PUNCTUATION_COMPANION_IDS: &[&str] = &[
+    DEFAULT_PUNCTUATION_MODEL_ID,
+    "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
+];
+
 pub(crate) fn default_vad_model_id() -> String {
     DEFAULT_VAD_MODEL_ID.to_string()
 }
@@ -315,11 +323,15 @@ pub(crate) fn inspect_interrupted_local_asr_downloads(
             results.push(mapper::interrupted_download_info_to_ffi(info));
             continue;
         }
-        for companion_id in companion_model_ids(&resolved) {
-            if let Some(mut info) = inspect_interrupted_download(dir, &companion_id) {
-                info.model_id = model_id.clone();
-                results.push(mapper::interrupted_download_info_to_ffi(info));
-                break;
+        // Only attribute an interrupted companion download to this ASR model if the primary
+        // model itself is already installed (downloads always complete primary before companions).
+        if model_install_is_complete(&resolved) {
+            for companion_id in companion_model_ids(&resolved) {
+                if let Some(mut info) = inspect_interrupted_download(dir, &companion_id) {
+                    info.model_id = model_id.clone();
+                    results.push(mapper::interrupted_download_info_to_ffi(info));
+                    break;
+                }
             }
         }
     }
@@ -333,10 +345,21 @@ pub(crate) fn discard_interrupted_local_asr_download(
     if models_dir.trim().is_empty() {
         return Err(invalid_model_input("Models directory must not be blank"));
     }
-    let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
+    let dir = Path::new(&models_dir);
+    let resolved = resolve_download(&model_id, dir)?;
     require_recognition_model(&resolved)?;
-    clean_interrupted_download(Path::new(&models_dir), &model_id)
-        .map_err(|error| map_download_error(DownloadError::Io(error)))
+    let mut removed = clean_interrupted_download(dir, &model_id)
+        .map_err(|error| map_download_error(DownloadError::Io(error)))?;
+    if model_install_is_complete(&resolved) {
+        for companion_id in companion_model_ids(&resolved) {
+            if clean_interrupted_download(dir, &companion_id)
+                .map_err(|error| map_download_error(DownloadError::Io(error)))?
+            {
+                removed = true;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 pub(crate) fn list_installed_companion_model_ids(
@@ -347,11 +370,14 @@ pub(crate) fn list_installed_companion_model_ids(
     }
     let dir = Path::new(&models_dir);
     let mut installed = Vec::new();
-    for companion_id in [DEFAULT_VAD_MODEL_ID, DEFAULT_PUNCTUATION_MODEL_ID] {
+    for companion_id in COMPATIBLE_VAD_COMPANION_IDS
+        .iter()
+        .chain(COMPATIBLE_PUNCTUATION_COMPANION_IDS.iter())
+    {
         if core_resolve_model_download(companion_id, dir)
             .is_ok_and(|resolved| model_install_is_complete(&resolved))
         {
-            installed.push(companion_id.to_string());
+            installed.push((*companion_id).to_string());
         }
     }
     Ok(installed)
@@ -364,7 +390,8 @@ pub(crate) async fn validate_local_asr_model(
     if models_dir.trim().is_empty() {
         return Err(invalid_model_input("Models directory must not be blank"));
     }
-    let resolved = resolve_download(&model_id, Path::new(&models_dir))?;
+    let dir = Path::new(&models_dir);
+    let resolved = resolve_download(&model_id, dir)?;
     require_recognition_model(&resolved)?;
     if !model_install_is_valid(&resolved)
         .await
@@ -373,7 +400,10 @@ pub(crate) async fn validate_local_asr_model(
         return Ok(false);
     }
     for companion_id in companion_model_ids(&resolved) {
-        let companion = resolve_download(&companion_id, Path::new(&models_dir))?;
+        let companion = match resolve_installed_companion(&companion_id, dir) {
+            Some(existing) => existing,
+            None => resolve_download(&companion_id, dir)?,
+        };
         if !model_install_is_valid(&companion)
             .await
             .map_err(map_download_error)?
@@ -584,6 +614,29 @@ fn companion_model_ids(
         .collect()
 }
 
+fn companion_candidates(primary_companion_id: &str) -> Vec<&str> {
+    if primary_companion_id == DEFAULT_VAD_MODEL_ID {
+        COMPATIBLE_VAD_COMPANION_IDS.to_vec()
+    } else if primary_companion_id == DEFAULT_PUNCTUATION_MODEL_ID {
+        COMPATIBLE_PUNCTUATION_COMPANION_IDS.to_vec()
+    } else {
+        vec![primary_companion_id]
+    }
+}
+
+fn resolve_installed_companion(
+    primary_companion_id: &str,
+    models_dir: &Path,
+) -> Option<sona_core::models::downloads::ResolvedModelDownload> {
+    companion_candidates(primary_companion_id)
+        .into_iter()
+        .find_map(|candidate_id| {
+            core_resolve_model_download(candidate_id, models_dir)
+                .ok()
+                .filter(model_install_is_complete)
+        })
+}
+
 fn model_bundle_is_complete(
     resolved: &sona_core::models::downloads::ResolvedModelDownload,
 ) -> bool {
@@ -591,8 +644,7 @@ fn model_bundle_is_complete(
         && companion_model_ids(resolved)
             .into_iter()
             .all(|companion_id| {
-                resolve_download(&companion_id, &resolved.models_dir)
-                    .is_ok_and(|companion| model_install_is_complete(&companion))
+                resolve_installed_companion(&companion_id, &resolved.models_dir).is_some()
             })
 }
 
@@ -707,8 +759,11 @@ fn installed_model_to_ffi(
         })?;
     let companions = required_companion_models(&resolved.model);
     let companion_path = |id: Option<String>| -> Option<String> {
-        id.and_then(|id| core_resolve_model_download(&id, &resolved.models_dir).ok())
-            .map(|download| download.install_path.to_string_lossy().into_owned())
+        id.and_then(|id| {
+            resolve_installed_companion(&id, &resolved.models_dir)
+                .or_else(|| core_resolve_model_download(&id, &resolved.models_dir).ok())
+        })
+        .map(|download| download.install_path.to_string_lossy().into_owned())
     };
     let display_name = match resolved.model.version_label.as_deref() {
         Some(version) if version != resolved.model.name => {
@@ -914,6 +969,81 @@ mod tests {
         assert!(!handle.is_cancelled());
         handle.cancel();
         assert!(handle.is_cancelled());
+    }
+
+    #[test]
+    fn legacy_installed_companions_preserve_upgraded_asr_models() {
+        let temp = tempfile::tempdir().unwrap();
+        let models_dir = temp.path().join("models");
+        let primary = core_resolve_model_download(SENSEVOICE_ID, &models_dir).unwrap();
+        let legacy_vad = core_resolve_model_download("silero-v5-vad", &models_dir).unwrap();
+        std::fs::create_dir_all(&primary.install_path).unwrap();
+        std::fs::write(primary.install_path.join("model.int8.onnx"), b"model").unwrap();
+        std::fs::write(primary.install_path.join("tokens.txt"), b"tokens").unwrap();
+        std::fs::create_dir_all(legacy_vad.install_path.parent().unwrap()).unwrap();
+        std::fs::write(&legacy_vad.install_path, b"silero-v5").unwrap();
+
+        let installed =
+            list_installed_local_asr_models(models_dir.to_string_lossy().into_owned(), 2).unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].id, SENSEVOICE_ID);
+        assert_eq!(
+            installed[0].vad_model_path.as_deref(),
+            Some(legacy_vad.install_path.to_string_lossy().as_ref())
+        );
+
+        let companions =
+            list_installed_companion_model_ids(models_dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(companions, vec!["silero-v5-vad".to_string()]);
+    }
+
+    #[test]
+    fn interrupted_companion_only_attaches_to_installed_primary_and_can_be_discarded() {
+        let temp = tempfile::tempdir().unwrap();
+        let models_dir = temp.path().join("models");
+        let vad = core_resolve_model_download(DEFAULT_VAD_MODEL_ID, &models_dir).unwrap();
+        let vad_staging = sona_core::models::downloads::staging_install_path(&vad.install_path);
+        std::fs::create_dir_all(&vad_staging).unwrap();
+        let partial = vad_staging.join("firered_vad.onnx.download");
+        std::fs::write(&partial, vec![0u8; 2048]).unwrap();
+
+        // Uninstalled primary model must NOT inherit an interrupted companion download.
+        let none_when_uninstalled = inspect_interrupted_local_asr_downloads(
+            models_dir.to_string_lossy().into_owned(),
+            vec![SENSEVOICE_ID.to_string()],
+        )
+        .unwrap();
+        assert!(none_when_uninstalled.is_empty());
+
+        // Once primary is installed, the interrupted companion attaches and can be discarded.
+        let primary = core_resolve_model_download(SENSEVOICE_ID, &models_dir).unwrap();
+        std::fs::create_dir_all(&primary.install_path).unwrap();
+        std::fs::write(primary.install_path.join("model.int8.onnx"), b"model").unwrap();
+        std::fs::write(primary.install_path.join("tokens.txt"), b"tokens").unwrap();
+
+        let paused = inspect_interrupted_local_asr_downloads(
+            models_dir.to_string_lossy().into_owned(),
+            vec![SENSEVOICE_ID.to_string()],
+        )
+        .unwrap();
+        assert_eq!(paused.len(), 1);
+        assert_eq!(paused[0].model_id, SENSEVOICE_ID);
+
+        let discarded = discard_interrupted_local_asr_download(
+            SENSEVOICE_ID.to_string(),
+            models_dir.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(discarded);
+        assert!(!partial.exists());
+        assert!(
+            inspect_interrupted_local_asr_downloads(
+                models_dir.to_string_lossy().into_owned(),
+                vec![SENSEVOICE_ID.to_string()],
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]

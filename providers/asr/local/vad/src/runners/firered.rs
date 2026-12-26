@@ -139,6 +139,7 @@ impl FireRedVadMeta {
         validate_optional_exact_meta(&value, "output_dim", 1, path)?;
         validate_optional_exact_meta(&value, "frame_length_ms", 25, path)?;
         validate_optional_exact_meta(&value, "frame_shift_ms", 10, path)?;
+        validate_optional_exact_meta(&value, "sample_rate", 16_000, path)?;
         let total_cache_elems = num_blocks
             .checked_mul(proj_dim)
             .and_then(|v| v.checked_mul(cache_len))
@@ -252,19 +253,37 @@ impl FireRedVadRunner {
                     ),
                 ));
             }
-            if let Some(feat_input) = session_guard.inputs().iter().find(|i| i.name() == "feat")
-                && let Some(shape) = feat_input.dtype().tensor_shape()
-                && shape.len() == 3
-                && shape[2] > 0
-                && shape[2] != NUM_MEL_BINS as i64
-            {
-                return Err(AsrPortError::new(
-                    AsrPortErrorKind::Model,
-                    format!(
-                        "Unsupported FireRedVAD 'feat' dim {} (expected {NUM_MEL_BINS})",
-                        shape[2]
-                    ),
-                ));
+            if let Some(feat_input) = session_guard.inputs().iter().find(|i| i.name() == "feat") {
+                if let Some(elem_type) = feat_input.dtype().tensor_type()
+                    && elem_type != ort::value::TensorElementType::Float32
+                {
+                    return Err(AsrPortError::new(
+                        AsrPortErrorKind::Model,
+                        format!(
+                            "Unsupported FireRedVAD 'feat' dtype {elem_type:?} (expected Float32)"
+                        ),
+                    ));
+                }
+                if let Some(shape) = feat_input.dtype().tensor_shape() {
+                    if shape.len() != 3 {
+                        return Err(AsrPortError::new(
+                            AsrPortErrorKind::Model,
+                            format!(
+                                "Unsupported FireRedVAD 'feat' rank {} (expected 3)",
+                                shape.len()
+                            ),
+                        ));
+                    }
+                    if shape[2] > 0 && shape[2] != NUM_MEL_BINS as i64 {
+                        return Err(AsrPortError::new(
+                            AsrPortErrorKind::Model,
+                            format!(
+                                "Unsupported FireRedVAD 'feat' dim {} (expected {NUM_MEL_BINS})",
+                                shape[2]
+                            ),
+                        ));
+                    }
+                }
             }
             let has_probs = session_guard.outputs().iter().any(|o| o.name() == "probs");
             let has_out_caches = cache_out_names
@@ -568,10 +587,15 @@ impl VadModelRunner for FireRedVadRunner {
             return Ok(0.0);
         }
 
-        let is_silence = is_digital_silence(&self.sample_buffer[..FRAME_LENGTH_SAMPLES]);
-        let mut frame = self
-            .fbank
-            .extract_frame(&self.sample_buffer[..FRAME_LENGTH_SAMPLES]);
+        let raw_window = &self.sample_buffer[..FRAME_LENGTH_SAMPLES];
+        let has_non_finite = raw_window.iter().any(|s| !s.is_finite());
+        let is_silence = has_non_finite || is_digital_silence(raw_window);
+        let zero_window = [0.0f32; FRAME_LENGTH_SAMPLES];
+        let mut frame = self.fbank.extract_frame(if has_non_finite {
+            &zero_window
+        } else {
+            raw_window
+        });
         self.cmvn.apply(&mut frame);
         // Drain before inference (matching FsmnVadRunner) so transient errors keep
         // audio cursor aligned with NativeStreamingVad and prevent unbounded growth.
@@ -594,6 +618,7 @@ impl VadModelRunner for FireRedVadRunner {
         // are scored through samples.len().
         let num_frames = samples.len().div_ceil(FRAME_SHIFT_SAMPLES);
         let mut window_buf = [0.0f32; FRAME_LENGTH_SAMPLES];
+        let zero_window = [0.0f32; FRAME_LENGTH_SAMPLES];
         let mut all_probs = Vec::with_capacity(num_frames);
         let mut chunk_feats = Vec::with_capacity(BATCH_CHUNK_FRAMES * NUM_MEL_BINS);
         let mut chunk_silence = Vec::with_capacity(BATCH_CHUNK_FRAMES);
@@ -615,8 +640,11 @@ impl VadModelRunner for FireRedVadRunner {
                     window_buf[..avail].copy_from_slice(&samples[start..start + avail]);
                     &window_buf
                 };
-                chunk_silence.push(is_digital_silence(window));
-                let mut frame = self.fbank.extract_frame(window);
+                let has_non_finite = window.iter().any(|s| !s.is_finite());
+                chunk_silence.push(has_non_finite || is_digital_silence(window));
+                let mut frame =
+                    self.fbank
+                        .extract_frame(if has_non_finite { &zero_window } else { window });
                 self.cmvn.apply(&mut frame);
                 chunk_feats.extend_from_slice(&frame);
             }

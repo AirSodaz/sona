@@ -1,4 +1,5 @@
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
+use sona_core::ports::vad::VadEngineKind;
 use std::path::{Path, PathBuf};
 
 pub(crate) const SUPPORTED_SAMPLE_RATE: u32 = 16_000;
@@ -19,7 +20,10 @@ pub(crate) fn reject_unsupported_rate(
     }
 }
 
-pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
+pub(crate) fn resolve_model_onnx_path_for_kind(
+    path: &Path,
+    kind: VadEngineKind,
+) -> Result<PathBuf, AsrPortError> {
     if !path.exists() {
         return Err(AsrPortError::new(
             AsrPortErrorKind::Model,
@@ -48,25 +52,40 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
         .collect();
 
     onnx_files.sort();
-    let prefer_firered = path.is_dir()
-        && (path.join("model_meta.json").is_file()
-            || path.join("cmvn.json").is_file()
-            || path.join("firered_vad.onnx").is_file());
-    let canonical_order: &[&str] = if prefer_firered {
-        &[
+    let canonical_order: &[&str] = match kind {
+        VadEngineKind::FireRedVadOnnx => &[
             "firered_vad.onnx",
             "model.onnx",
             "silero_vad.onnx",
             "fsmn_vad.onnx",
-        ]
-    } else {
-        &[
+        ],
+        VadEngineKind::FsmnVadOnnx => &[
+            "fsmn_vad.onnx",
             "model.onnx",
             "silero_vad.onnx",
+            "firered_vad.onnx",
+        ],
+        VadEngineKind::SileroOnnx => &[
+            "silero_vad.onnx",
+            "silero_vad_v5.onnx",
+            "silero_vad_v6.onnx",
+            "model.onnx",
             "fsmn_vad.onnx",
             "firered_vad.onnx",
-        ]
+        ],
     };
+
+    // For FSMN, also prefer any `*fsmn*.onnx` file before falling back to unrelated models.
+    if kind == VadEngineKind::FsmnVadOnnx
+        && let Some(fsmn_named) = onnx_files.iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.to_ascii_lowercase().contains("fsmn"))
+        })
+    {
+        return Ok(fsmn_named.clone());
+    }
+
     for canonical_name in canonical_order {
         if let Some(canonical) = onnx_files.iter().find(|p| {
             p.file_name()
@@ -86,6 +105,21 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
             ),
         )
     })
+}
+
+pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
+    let kind = if path.is_dir()
+        && (path.join("model_meta.json").is_file()
+            || path.join("cmvn.json").is_file()
+            || path.join("firered_vad.onnx").is_file())
+    {
+        VadEngineKind::FireRedVadOnnx
+    } else if path.is_dir() && (path.join("am.mvn").is_file() || path.join("vad.mvn").is_file()) {
+        VadEngineKind::FsmnVadOnnx
+    } else {
+        VadEngineKind::SileroOnnx
+    };
+    resolve_model_onnx_path_for_kind(path, kind)
 }
 
 #[cfg(test)]

@@ -38,15 +38,19 @@ fn parse_normalizer_flags(root: &serde_json::Value) -> (bool, bool) {
         let ty = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match ty {
             "BertNormalizer" => {
-                if let Some(lc) = obj.get("lowercase").and_then(|v| v.as_bool()) {
-                    *lowercase = Some(lc);
-                }
-                if let Some(sa) = obj.get("strip_accents").and_then(|v| v.as_bool()) {
-                    *strip = Some(sa);
-                } else if obj.get("strip_accents").is_some_and(|v| v.is_null())
-                    && let Some(lc) = obj.get("lowercase").and_then(|v| v.as_bool())
-                {
-                    *strip = Some(lc);
+                let lc = obj
+                    .get("lowercase")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                *lowercase = Some(lc);
+                match obj.get("strip_accents") {
+                    Some(v) if v.is_boolean() => {
+                        *strip = v.as_bool();
+                    }
+                    None | Some(serde_json::Value::Null) => {
+                        *strip = Some(lc);
+                    }
+                    _ => {}
                 }
             }
             "Lowercase" => {
@@ -349,6 +353,11 @@ struct PreToken {
 }
 
 fn is_bert_punctuation(ch: char) -> bool {
+    // Exclude alphanumeric characters (e.g. Latin-1 `µ`, `²`, `½`, `ª`) and CJK
+    // ideographic zero (`〇`) / iteration mark (`々`) which sit in punctuation ranges.
+    if ch.is_alphanumeric() || matches!(ch, '\u{3005}' | '\u{3007}') {
+        return false;
+    }
     ch.is_ascii_punctuation()
         || is_cjk_punctuation(ch)
         || matches!(
@@ -634,5 +643,27 @@ mod tests {
             clamped.max_input_chars_per_word,
             MAX_INPUT_CHARS_PER_WORD_CAP
         );
+
+        // BertNormalizer with omitted lowercase & strip_accents defaults both to true
+        let default_bert_json = serde_json::json!({
+            "normalizer": { "type": "BertNormalizer" },
+            "model": {
+                "vocab": { "[UNK]": 0, "[CLS]": 1, "cafe": 2 }
+            }
+        })
+        .to_string();
+        let default_bert =
+            WordPieceTokenizer::from_json_str(&default_bert_json, Path::new("t.json")).unwrap();
+        assert_eq!(default_bert.tokenize("Café")[0].id, 2);
+
+        // Latin-1 alphanumeric symbols (`µ`, `²`, `½`) and CJK `〇`/`々` are not punctuation
+        assert!(!is_bert_punctuation('µ'));
+        assert!(!is_bert_punctuation('²'));
+        assert!(!is_bert_punctuation('½'));
+        assert!(!is_bert_punctuation('〇'));
+        assert!(!is_bert_punctuation('々'));
+        let unit_toks = default_bert.tokenize("10µs");
+        assert_eq!(unit_toks.len(), 1);
+        assert!(!unit_toks[0].is_punct);
     }
 }

@@ -12,7 +12,19 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
     }
 
     if path.is_file() {
-        return Ok(path.to_path_buf());
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
+        {
+            return Ok(path.to_path_buf());
+        }
+        return Err(AsrPortError::new(
+            AsrPortErrorKind::Model,
+            format!(
+                "Punctuation model path is not an .onnx file: {}",
+                path.display()
+            ),
+        ));
     }
 
     let entries = std::fs::read_dir(path).map_err(|error| {

@@ -395,6 +395,18 @@ export function ModelCard({
   const anyRecommended = isMultiVersion
     ? models.some((model) => !!model.isRecommended)
     : !!baseModel.isRecommended;
+  const hasDistinctVariantRatings =
+    isMultiVersion &&
+    new Set(
+      models.map((model) => {
+        const ratings = resolveModelRatings(model);
+        return `${ratings?.accuracy ?? ''}:${ratings?.speed ?? ''}`;
+      })
+    ).size > 1;
+  const familyDescriptionKey =
+    isMultiVersion && baseModel.groupId === 'whisper'
+      ? 'settings.descriptions.whisper_family'
+      : baseModel.description;
 
   const isAsr = isAsrProp ?? isAsrModel(baseModel);
   const brand = isAsr ? resolveModelBrand(baseModel) : null;
@@ -460,11 +472,11 @@ export function ModelCard({
         </div>
         <ModelStatusChip status={headerStatus} />
       </div>
-      <div className="model-description">{t(baseModel.description)}</div>
+      <div className="model-description">{t(familyDescriptionKey)}</div>
 
       {isMultiVersion && (
-        /* One family-level rating set, right-aligned on the group tag row —
-           version rows stay rating-free so the family shows it only once. */
+        /* Show one family-level rating set when all variants share ratings;
+           when variants have distinct ratings, render ratings per variant row below. */
         <div className="model-card-tags-row">
           <ModelTags
             model={baseModel}
@@ -473,7 +485,7 @@ export function ModelCard({
             labelsOverride={allLabels}
             isRecommendedOverride={anyRecommended}
           />
-          <RatingMeters model={baseModel} />
+          {!hasDistinctVariantRatings && <RatingMeters model={baseModel} />}
         </div>
       )}
 
@@ -522,6 +534,7 @@ export function ModelCard({
                   <div className="model-version-info">
                     <span className="model-version-label">{model.versionLabel || model.name}</span>
                     <span className="model-tag model-tag-engine">{ENGINE_LABEL[model.engine]}</span>
+                    {hasDistinctVariantRatings && <RatingMeters model={model} />}
                     {isInstalled && <CheckIcon className="model-version-check" />}
                     {!isInstalled && !isDownloading && model.interruptedDownload && (
                       <span className="model-status-chip model-status-interrupted">

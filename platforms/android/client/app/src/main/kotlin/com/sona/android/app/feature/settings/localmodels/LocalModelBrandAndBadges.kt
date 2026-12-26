@@ -63,6 +63,9 @@ internal fun resolveModelBrandDrawable(
         return null
     }
     val token = "${groupId.orEmpty()} $id $modelType $displayName".lowercase(Locale.ROOT)
+    if (normalizedType.isBlank() && (token.contains("vad") || token.contains("punc"))) {
+        return null
+    }
     return when {
         token.contains("rumble") -> R.drawable.ic_model_rumble
         token.contains("haas") -> R.drawable.ic_model_haas

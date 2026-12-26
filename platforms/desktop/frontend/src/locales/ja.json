@@ -2431,6 +2431,7 @@
     "descriptions": {
       "sensevoice": "Alibaba FunASR によって開発されました。中国語、英語、日本語、韓国語、広東語をサポートする高速な多言語モデル。組み込みの句読点と書式設定が含まれています。",
       "paraformer": "Alibaba FunASR によって開発されました。中国語、広東語、英語の混合言語認識用に最適化された堅牢なストリーミング モデル。",
+      "whisper_family": "OpenAI が開発した Whisper 音声認識モデルファミリー。99 言語対応の高速な Turbo 版、高精度な Large-v3 版、中国語向け AISHELL 版を提供します。",
       "whisper_turbo": "OpenAI によって開発されました。 Whisper の合理化されたバージョンで、高速かつ正確なローカル文字起こし用に設計されています。",
       "whisper_large": "OpenAI によって開発されました。 Whisper の最も正確なバージョン。多くの言語にわたる複雑なローカル文字起こしタスクに最適です。",
       "whisper_medium_aishell": "OpenAI の Whisper メディアに基づいており、中国語の認識を向上させるために AISHELL データセットで特に微調整されています。",
