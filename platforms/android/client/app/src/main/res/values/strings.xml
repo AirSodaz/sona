@@ -1178,6 +1178,7 @@
     <string name="local_model_detail_companion_vad">VAD (Voice Activity Detection)</string>
     <string name="local_model_detail_companion_punct">Punctuation restoration</string>
     <string name="local_model_detail_companion_ready">Installed</string>
+    <string name="local_model_detail_companion_missing">Missing (required)</string>
     <string name="local_model_detail_companion_auto">Auto-downloaded with model</string>
     <string name="local_model_detail_companion_none">Built-in (no extra companion needed)</string>
     <string name="local_model_detail_download_with_size">Download model (%1$s)</string>
@@ -1237,6 +1238,16 @@
     <string name="speaker_sensitivity_label">Separation sensitivity</string>
     <string name="speaker_sensitivity_permissive">Permissive</string>
     <string name="speaker_sensitivity_strict">Strict</string>
+    <string name="companion_settings_header">Companion models</string>
+    <string name="companion_settings_title">VAD &amp; punctuation</string>
+    <string name="companion_settings_hint">Choose the speech detection and punctuation models used for local recognition.</string>
+    <string name="companion_vad_model_label">VAD model</string>
+    <string name="companion_punctuation_model_label">Punctuation model</string>
+    <string name="companion_model_not_installed">Not installed</string>
+    <string name="companion_model_missing_required">Missing (required)</string>
+    <string name="companion_missing_required_hint">The selected local recognition model requires a companion model before recording or batch transcription can start.</string>
+    <string name="companion_model_delete_title">Delete companion model</string>
+    <string name="companion_model_delete_body">Delete companion model &quot;%1$s&quot; from this device?</string>
     <string name="speaker_settings_header">Speaker recognition</string>
     <string name="speaker_settings_title">Local speaker diarization</string>
     <plurals name="speaker_profiles_manage_count">

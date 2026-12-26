@@ -49,7 +49,13 @@ fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)
     let dir = resolve_bundle_dir(model_path)?;
     let tokenizer = dir.join("tokenizer.json");
     let out_dict = dir.join("out_dict");
-    let onnx = if model_path.is_file() && model_path.extension().is_some_and(|ext| ext == "onnx") {
+    let onnx = if model_path.is_file() {
+        if !model_path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
+        {
+            return None;
+        }
         model_path.to_path_buf()
     } else {
         let preferred = dir.join("punc.q8w.onnx");
@@ -503,7 +509,56 @@ fn is_word_or_closing_char(ch: char) -> bool {
         )
 }
 
-fn allows_punct_after_token(tokens: &[WordPieceToken], index: usize) -> bool {
+fn compute_opening_quote_flags(tokens: &[WordPieceToken]) -> Vec<bool> {
+    let mut flags = vec![false; tokens.len()];
+    let mut double_quote_open = false;
+    let mut single_quote_open = false;
+
+    for (i, tok) in tokens.iter().enumerate() {
+        if !tok.is_punct {
+            continue;
+        }
+        match tok.original.as_str() {
+            "\"" => {
+                let is_open = if tok.preceded_by_space {
+                    true
+                } else {
+                    !double_quote_open
+                };
+                flags[i] = is_open;
+                double_quote_open = is_open;
+            }
+            "'" => {
+                let prev_attached_word = i
+                    .checked_sub(1)
+                    .and_then(|p| tokens.get(p))
+                    .is_some_and(|p| !tok.preceded_by_space && !p.is_punct && !p.is_cjk);
+                let next_attached_word = tokens
+                    .get(i + 1)
+                    .is_some_and(|n| !n.preceded_by_space && !n.is_punct && !n.is_cjk);
+                // Contraction apostrophe (e.g. "I'm") is neither an opening nor closing quote.
+                if prev_attached_word && next_attached_word {
+                    continue;
+                }
+                let is_open = if tok.preceded_by_space {
+                    true
+                } else {
+                    !single_quote_open
+                };
+                flags[i] = is_open;
+                single_quote_open = is_open;
+            }
+            _ => {}
+        }
+    }
+    flags
+}
+
+fn allows_punct_after_token(
+    tokens: &[WordPieceToken],
+    opening_quotes: &[bool],
+    index: usize,
+) -> bool {
     let tok = &tokens[index];
     if !tok.is_punct {
         return true;
@@ -512,6 +567,9 @@ fn allows_punct_after_token(tokens: &[WordPieceToken], index: usize) -> bool {
         return true;
     }
     if !is_quote_or_apostrophe(&tok.original) {
+        return false;
+    }
+    if opening_quotes.get(index).copied().unwrap_or(false) {
         return false;
     }
     let next = tokens.get(index + 1);
@@ -601,18 +659,30 @@ fn is_sentence_or_closing_punct(text: &str) -> bool {
         })
 }
 
-fn is_opening_quote_token(tok: &WordPieceToken) -> bool {
-    tok.is_punct && tok.preceded_by_space && is_quote_or_apostrophe(&tok.original)
+fn next_token_blocks_inserted_punct(
+    tokens: &[WordPieceToken],
+    opening_quotes: &[bool],
+    index: usize,
+) -> bool {
+    tokens.get(index + 1).is_some_and(|n| {
+        n.is_punct
+            && is_sentence_or_closing_punct(&n.original)
+            && !opening_quotes.get(index + 1).copied().unwrap_or(false)
+    })
 }
 
 fn is_predicted_sentence_break(
     tokens: &[WordPieceToken],
+    opening_quotes: &[bool],
     preds: &[usize],
     labels: &[String],
     index: usize,
 ) -> bool {
     let next_is_continuation = tokens.get(index + 1).is_some_and(|n| n.is_continuation);
-    if next_is_continuation || !allows_punct_after_token(tokens, index) {
+    if next_is_continuation
+        || !allows_punct_after_token(tokens, opening_quotes, index)
+        || next_token_blocks_inserted_punct(tokens, opening_quotes, index)
+    {
         return false;
     }
     preds
@@ -623,6 +693,7 @@ fn is_predicted_sentence_break(
 
 fn is_clause_end_token(
     tokens: &[WordPieceToken],
+    opening_quotes: &[bool],
     preds: &[usize],
     labels: &[String],
     index: usize,
@@ -631,11 +702,12 @@ fn is_clause_end_token(
     if tok.is_punct && is_sentence_ending_punct(&tok.original) && !is_decimal_dot(tokens, index) {
         return true;
     }
-    is_predicted_sentence_break(tokens, preds, labels, index)
+    is_predicted_sentence_break(tokens, opening_quotes, preds, labels, index)
 }
 
 fn is_local_cjk_context(
     tokens: &[WordPieceToken],
+    opening_quotes: &[bool],
     preds: &[usize],
     labels: &[String],
     index: usize,
@@ -648,13 +720,13 @@ fn is_local_cjk_context(
     // English sentence following a CJK sentence uses ASCII punctuation.
     let mut clause_start = index;
     while clause_start > 0 {
-        if is_clause_end_token(tokens, preds, labels, clause_start - 1) {
+        if is_clause_end_token(tokens, opening_quotes, preds, labels, clause_start - 1) {
             break;
         }
         clause_start -= 1;
     }
     let mut clause_end = index + 1;
-    if !is_clause_end_token(tokens, preds, labels, index) {
+    if !is_clause_end_token(tokens, opening_quotes, preds, labels, index) {
         while clause_end < tokens.len() {
             let curr = &tokens[clause_end];
             if curr.is_punct
@@ -664,7 +736,7 @@ fn is_local_cjk_context(
                 break;
             }
             clause_end += 1;
-            if is_predicted_sentence_break(tokens, preds, labels, clause_end - 1) {
+            if is_predicted_sentence_break(tokens, opening_quotes, preds, labels, clause_end - 1) {
                 break;
             }
         }
@@ -676,6 +748,7 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
     let mut out = String::new();
     let mut emitted_ascii_punct = false;
     let blank_idx = labels.iter().position(|l| l == "<space>").unwrap_or(0);
+    let opening_quotes = compute_opening_quote_flags(tokens);
 
     for (i, tok) in tokens.iter().enumerate() {
         let next_is_continuation = tokens.get(i + 1).is_some_and(|n| n.is_continuation);
@@ -685,8 +758,7 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
                 // Keep original whitespace between tokens (e.g. "我用 OpenAI", "Hello world",
                 // "it is -5", `he said "(hi)"`), while omitting it before existing closing or
                 // sentence punctuation.
-                is_opening_quote_token(tok)
-                    || !(tok.is_punct && is_sentence_or_closing_punct(&tok.original))
+                opening_quotes[i] || !(tok.is_punct && is_sentence_or_closing_punct(&tok.original))
             } else {
                 // Insert a space after newly emitted ASCII sentence punctuation when the next
                 // token is a non-CJK word (e.g. "Hello, world.").
@@ -701,28 +773,21 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
 
         // Skip punctuation prediction on punctuation except closing brackets/quotes,
         // which may legitimately be followed by commas or periods (e.g. "(world),", "hi\".").
-        if !allows_punct_after_token(tokens, i) {
+        if !allows_punct_after_token(tokens, &opening_quotes, i) {
             continue;
         }
 
         // Only apply punctuation prediction at the final subword of a word.
-        if !next_is_continuation {
-            let next_is_existing_punct = tokens.get(i + 1).is_some_and(|n| {
-                n.is_punct
-                    && is_sentence_or_closing_punct(&n.original)
-                    && !is_opening_quote_token(n)
-            });
-            if !next_is_existing_punct {
-                let pred_idx = preds.get(i).copied().unwrap_or(blank_idx);
-                if let Some(label) = labels.get(pred_idx)
-                    && label != "<space>"
-                    && !label.is_empty()
-                {
-                    let use_ascii = !is_local_cjk_context(tokens, preds, labels, i);
-                    let rendered = map_punct_for_context(label, use_ascii);
-                    out.push_str(rendered);
-                    emitted_ascii_punct = rendered.chars().all(|c| c.is_ascii_punctuation());
-                }
+        if !next_is_continuation && !next_token_blocks_inserted_punct(tokens, &opening_quotes, i) {
+            let pred_idx = preds.get(i).copied().unwrap_or(blank_idx);
+            if let Some(label) = labels.get(pred_idx)
+                && label != "<space>"
+                && !label.is_empty()
+            {
+                let use_ascii = !is_local_cjk_context(tokens, &opening_quotes, preds, labels, i);
+                let rendered = map_punct_for_context(label, use_ascii);
+                out.push_str(rendered);
+                emitted_ascii_punct = rendered.chars().all(|c| c.is_ascii_punctuation());
             }
         }
     }
@@ -997,6 +1062,22 @@ mod tests {
         assert_eq!(
             reconstruct_text(&zh_quote, &[0, 0, 0, 0, 1, 0, 2], &labels),
             "他说“好”，然后。"
+        );
+
+        // Unspaced Chinese straight quotes: opening quote must NOT receive punctuation,
+        // token before opening quote MAY receive punctuation, closing quote MAY receive punctuation.
+        let zh_straight_quote = vec![
+            tok("他", false, true, false, false),
+            tok("说", false, true, false, false),
+            tok("\"", false, false, true, false),
+            tok("好", false, true, false, false),
+            tok("\"", false, false, true, false),
+            tok("然", false, true, false, false),
+            tok("后", false, true, false, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&zh_straight_quote, &[0, 1, 1, 0, 1, 0, 2], &labels),
+            "他说，\"好\"，然后。"
         );
     }
 }

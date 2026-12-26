@@ -990,4 +990,42 @@ describe('useModelManager download lifecycle and errors (H1-H8)', () => {
       expect(useModelDownloadStore.getState().downloads[SILERO_VAD_ID]?.status).toBe('completed');
     });
   });
+
+  it('background companion download only fills empty scenario paths without overwriting existing selections', async () => {
+    setTestConfig({
+      liveVadModelPath: '/models/custom-live-vad',
+      batchVadModelPath: '',
+    });
+    const vadCatalogModel = {
+      ...catalogModel,
+      id: SILERO_VAD_ID,
+      type: 'vad',
+      modes: [],
+      installPath: `/models/${SILERO_VAD_ID}`,
+      isInstalled: false,
+    };
+    vi.mocked(modelService.getModelCatalogSnapshot).mockResolvedValue({
+      ...modelCatalogSnapshot,
+      models: [catalogModel, vadCatalogModel],
+    });
+    vi.mocked(modelService.downloadModel).mockResolvedValue(`/models/${SILERO_VAD_ID}`);
+
+    const { result } = renderHook(() => useModelManager(true));
+    await waitFor(() => {
+      expect(result.current.catalogLoadState).toBe('ready');
+    });
+
+    await act(async () => {
+      document.dispatchEvent(
+        new CustomEvent('download-background-model', {
+          detail: { modelId: SILERO_VAD_ID, skipMeteredConfirm: true },
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.batchVadModelPath).toBe(`/models/${SILERO_VAD_ID}`);
+    });
+    expect(useConfigStore.getState().config.liveVadModelPath).toBe('/models/custom-live-vad');
+  });
 });

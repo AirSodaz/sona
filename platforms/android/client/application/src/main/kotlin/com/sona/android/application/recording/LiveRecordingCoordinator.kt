@@ -45,6 +45,8 @@ class LiveRecordingCoordinator(
     private val vocabularyConfig: VocabularyConfigPort? = null,
     private val speakerSettings: SpeakerSettingsPort? = null,
     private val speakerModels: SpeakerModelStoragePort? = null,
+    private val companionSettings: CompanionSettingsPort? = null,
+    private val companionModels: CompanionModelStoragePort? = null,
 ) : LiveRecordingController {
     private val commandMutex = Mutex()
     private val mutableState = MutableStateFlow<LiveRecordingState>(LiveRecordingState.Idle)
@@ -448,6 +450,47 @@ class LiveRecordingCoordinator(
                 ) {
                     mutableState.value = LiveRecordingState.NeedsConfiguration
                     null
+                } else if (companionSettings != null && companionModels != null) {
+                    val resolvedCompanions = try {
+                        resolveLocalAsrCompanions(
+                            model = model,
+                            scenario = CompanionScenario.LIVE,
+                            config = companionSettings.load(),
+                            installedCompanions = companionModels.listInstalledModels(),
+                        )
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        mutableState.value = LiveRecordingState.Failed(
+                            RecordingFailure(
+                                category = RecordingFailureCategory.STARTUP,
+                                message = "Unable to load companion model settings.",
+                            ),
+                        )
+                        return null
+                    }
+                    when (resolvedCompanions) {
+                        is ResolvedLocalAsrCompanions.Missing -> {
+                            mutableState.value = LiveRecordingState.Failed(
+                                RecordingFailure(
+                                    category = RecordingFailureCategory.INVALID_CONFIGURATION,
+                                    message = formatMissingCompanionsMessage(
+                                        missingVad = resolvedCompanions.missingVad,
+                                        missingPunctuation = resolvedCompanions.missingPunctuation,
+                                    ),
+                                ),
+                            )
+                            null
+                        }
+                        is ResolvedLocalAsrCompanions.Ready -> {
+                            StreamingEngineConfig.LocalSherpa(
+                                model.config.copy(
+                                    vadModel = resolvedCompanions.vadModelPath,
+                                    punctuationModel = resolvedCompanions.punctuationModelPath,
+                                ),
+                            )
+                        }
+                    }
                 } else {
                     StreamingEngineConfig.LocalSherpa(model.config)
                 }

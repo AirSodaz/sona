@@ -166,6 +166,9 @@ class MainActivity : AppCompatActivity() {
                     speakerModelCatalog = container.speakerModelCatalog,
                     speakerModelStorage = container.speakerModelStorage,
                     speakerProfiles = container.speakerProfiles,
+                    companionSettings = container.companionSettings,
+                    companionModelCatalog = container.companionModelCatalog,
+                    companionModelStorage = container.companionModelStorage,
                 ),
             )
             val syncSettingsViewModel: SyncSettingsViewModel = viewModel(

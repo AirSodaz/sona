@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +53,10 @@ import com.sona.android.app.ui.liquid.SonaTagTone
 import com.sona.android.app.ui.liquid.SonaTonalTag
 import com.sona.android.app.ui.liquid.raisedSonaSurfaceColor
 import com.sona.android.application.recording.AsrMode
+import com.sona.android.application.recording.COMPATIBLE_PUNCTUATION_MODEL_IDS
+import com.sona.android.application.recording.COMPATIBLE_VAD_MODEL_IDS
+import com.sona.android.application.recording.CompanionModelKind
+import com.sona.android.application.recording.InstalledCompanionModel
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LanguageMode
 import com.sona.android.application.recording.LocalAsrCatalogModel
@@ -77,6 +82,7 @@ internal fun LocalModelDetailSheet(
     catalogModel: LocalAsrCatalogModel?,
     installedModel: LocalAsrModel?,
     installedCompanionIds: Set<String>,
+    installedCompanionModels: List<InstalledCompanionModel> = emptyList(),
     isLiveDefault: Boolean,
     isBatchDefault: Boolean,
     validationResult: Boolean?,
@@ -498,7 +504,8 @@ internal fun LocalModelDetailSheet(
                         }
                     }
 
-                    catalogModel?.rules?.let { rules ->
+                    val effectiveRules = catalogModel?.rules ?: installedModel?.rules
+                    effectiveRules?.let { rules ->
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                         )
@@ -510,33 +517,39 @@ internal fun LocalModelDetailSheet(
                             )
                         } else {
                             if (rules.requiresVad) {
-                                val vadInstalled = DEFAULT_VAD_COMPANION_ID in installedCompanionIds ||
+                                val vadInstalled = installedCompanionModels.any { it.kind == CompanionModelKind.VAD } ||
+                                    COMPATIBLE_VAD_MODEL_IDS.any { it in installedCompanionIds } ||
                                     !installedModel?.config?.vadModel.isNullOrBlank()
+                                val vadMissingWhileInstalled = installedModel != null && !vadInstalled
                                 DetailKeyValueRow(
                                     label = stringResource(R.string.local_model_detail_companion_vad),
                                     value = stringResource(
-                                        if (vadInstalled) {
-                                            R.string.local_model_detail_companion_ready
-                                        } else {
-                                            R.string.local_model_detail_companion_auto
+                                        when {
+                                            vadInstalled -> R.string.local_model_detail_companion_ready
+                                            vadMissingWhileInstalled -> R.string.local_model_detail_companion_missing
+                                            else -> R.string.local_model_detail_companion_auto
                                         },
                                     ),
                                     highlightValue = vadInstalled,
+                                    errorValue = vadMissingWhileInstalled,
                                 )
                             }
                             if (rules.requiresPunctuation) {
-                                val punctInstalled = DEFAULT_PUNCTUATION_COMPANION_ID in installedCompanionIds ||
+                                val punctInstalled = installedCompanionModels.any { it.kind == CompanionModelKind.PUNCTUATION } ||
+                                    COMPATIBLE_PUNCTUATION_MODEL_IDS.any { it in installedCompanionIds } ||
                                     !installedModel?.config?.punctuationModel.isNullOrBlank()
+                                val punctMissingWhileInstalled = installedModel != null && !punctInstalled
                                 DetailKeyValueRow(
                                     label = stringResource(R.string.local_model_detail_companion_punct),
                                     value = stringResource(
-                                        if (punctInstalled) {
-                                            R.string.local_model_detail_companion_ready
-                                        } else {
-                                            R.string.local_model_detail_companion_auto
+                                        when {
+                                            punctInstalled -> R.string.local_model_detail_companion_ready
+                                            punctMissingWhileInstalled -> R.string.local_model_detail_companion_missing
+                                            else -> R.string.local_model_detail_companion_auto
                                         },
                                     ),
                                     highlightValue = punctInstalled,
+                                    errorValue = punctMissingWhileInstalled,
                                 )
                             }
                         }
@@ -652,81 +665,83 @@ internal fun LocalModelDetailSheet(
                 }
 
                 activeDownload != null -> {
-                    val progress = activeDownload.progress
-                    val fraction = if (progress != null && progress.totalBytes > 0L &&
-                        progress.stage == LocalAsrDownloadStage.DOWNLOADING
-                    ) {
-                        (progress.downloadedBytes.toFloat() / progress.totalBytes).coerceIn(0f, 1f)
-                    } else {
-                        null
-                    }
-                    val animatedFraction by animateFloatAsState(
-                        targetValue = fraction ?: 0f,
-                        animationSpec = SonaLiquidMotion.effectsFast(),
-                        label = "detailDownloadProgress",
-                    )
-
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    key(activeDownload.modelId, activeDownload.progress?.componentModelId) {
+                        val progress = activeDownload.progress
+                        val fraction = if (progress != null && progress.totalBytes > 0L &&
+                            progress.stage == LocalAsrDownloadStage.DOWNLOADING
                         ) {
-                            val stageText = resolveDownloadStageText(
-                                activeDownload.componentKind,
-                                progress?.stage,
-                            )
-                            val speedText = activeDownload.speedBytesPerSec?.let(::formatTransferSpeed).orEmpty()
-                            val etaText = activeDownload.etaSeconds?.let { formatEtaLabel(it) }.orEmpty()
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            (progress.downloadedBytes.toFloat() / progress.totalBytes).coerceIn(0f, 1f)
+                        } else {
+                            null
+                        }
+                        val animatedFraction by animateFloatAsState(
+                            targetValue = fraction ?: 0f,
+                            animationSpec = SonaLiquidMotion.effectsFast(),
+                            label = "detailDownloadProgress",
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = listOf(stageText, speedText, etaText)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
+                                val stageText = resolveDownloadStageText(
+                                    activeDownload.componentKind,
+                                    progress?.stage,
                                 )
-                                if (fraction != null) {
+                                val speedText = activeDownload.speedBytesPerSec?.let(::formatTransferSpeed).orEmpty()
+                                val etaText = activeDownload.etaSeconds?.let { formatEtaLabel(it) }.orEmpty()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
-                                        text = "${(fraction * 100).toInt()}%",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        text = listOf(stageText, speedText, etaText)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (fraction != null) {
+                                        Text(
+                                            text = "${(fraction * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                                if (fraction == null) {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp)),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { animatedFraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp)),
                                     )
                                 }
-                            }
-                            if (fraction == null) {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                )
-                            } else {
-                                LinearProgressIndicator(
-                                    progress = { animatedFraction },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                )
-                            }
-                            if (progress != null && progress.totalBytes > 0L) {
-                                Text(
-                                    text = "${formatLocalModelBytes(progress.downloadedBytes)} / ${formatLocalModelBytes(progress.totalBytes)}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                if (progress != null && progress.totalBytes > 0L) {
+                                    Text(
+                                        text = "${formatLocalModelBytes(progress.downloadedBytes)} / ${formatLocalModelBytes(progress.totalBytes)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
@@ -843,6 +858,7 @@ private fun DetailKeyValueRow(
     label: String,
     value: String,
     highlightValue: Boolean = false,
+    errorValue: Boolean = false,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -858,8 +874,12 @@ private fun DetailKeyValueRow(
         Text(
             text = value,
             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-            fontWeight = if (highlightValue) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (highlightValue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (highlightValue || errorValue) FontWeight.SemiBold else FontWeight.Medium,
+            color = when {
+                errorValue -> MaterialTheme.colorScheme.error
+                highlightValue -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+            },
         )
     }
 }

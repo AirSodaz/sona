@@ -195,29 +195,44 @@ pub async fn resolve_punctuation(
     let canonical_p = Path::new(&p_path)
         .canonicalize()
         .unwrap_or_else(|_| Path::new(&p_path).to_path_buf());
-    let cell = pool.punctuation_cell_for_path(p_path.clone()).await;
+    let canonical_key = canonical_p.to_string_lossy().into_owned();
+    let cell = pool.punctuation_cell_for_path(canonical_key.clone()).await;
     let mut cold_loaded = false;
     let mut window = None;
     let model = cell
         .get_or_try_init(|| async {
             cold_loaded = true;
             window = Some(ModelMemoryRegistry::global().begin_load_window());
-            match load_configured_punctuation(punct_engines, Some(Path::new(&p_path))) {
-                Ok(Some(loaded)) => Ok(loaded),
-                Ok(None) => {
+            let engines = punct_engines.clone();
+            let path_for_load = canonical_p.clone();
+            let loaded_res = tokio::task::spawn_blocking(move || {
+                load_configured_punctuation(&engines, Some(path_for_load.as_path()))
+            })
+            .await;
+            match loaded_res {
+                Ok(Ok(Some(loaded))) => Ok(loaded),
+                Ok(Ok(None)) => {
                     log::warn!(
                         "[Streaming ASR] no registered punctuation engine claimed path: {}",
-                        p_path
+                        canonical_p.display()
                     );
                     Err("No punctuation engine handled model path".to_string())
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     log::warn!(
                         "[Streaming ASR] failed to load punctuation model {}: {}",
-                        p_path,
+                        canonical_p.display(),
                         error
                     );
                     Err(error.to_string())
+                }
+                Err(join_error) => {
+                    log::warn!(
+                        "[Streaming ASR] punctuation load task failed for {}: {}",
+                        canonical_p.display(),
+                        join_error
+                    );
+                    Err(join_error.to_string())
                 }
             }
         })
@@ -227,7 +242,7 @@ pub async fn resolve_punctuation(
 
     let model_id = format!("punct:{}", canonical_p.display());
     if cold_loaded && let Some(window) = window {
-        let file_size_mb = path_size_mb(Path::new(&p_path));
+        let file_size_mb = path_size_mb(&canonical_p);
         let measured = ModelMemoryRegistry::global().finish_load_window(
             window,
             &ModelMemoryEstimationHint {
@@ -241,12 +256,12 @@ pub async fn resolve_punctuation(
         let guard = ModelMemoryRegistry::global().register_model(RegisteredModelSpec {
             id: model_id,
             family: ModelFamily::Punctuation,
-            display_name: Path::new(&p_path)
+            display_name: canonical_p
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("Punctuation")
                 .to_string(),
-            model_path: p_path.clone(),
+            model_path: canonical_key.clone(),
             execution_provider: "cpu".to_string(),
             uses_mmap: false,
             file_size_mb,
@@ -259,7 +274,7 @@ pub async fn resolve_punctuation(
             lease_counter: Some(LeaseCounter::from_arc_refs(&model)),
             default_leases: 0,
         });
-        pool.register_punctuation_memory_guard(p_path, &cell, guard)
+        pool.register_punctuation_memory_guard(canonical_key, &cell, guard)
             .await;
     } else {
         ModelMemoryRegistry::global().touch_model(&model_id);

@@ -63,7 +63,12 @@ internal fun resolveModelBrandDrawable(
         return null
     }
     val token = "${groupId.orEmpty()} $id $modelType $displayName".lowercase(Locale.ROOT)
-    if (normalizedType.isBlank() && (token.contains("vad") || token.contains("punc"))) {
+    if (
+        normalizedType.isBlank() &&
+        !token.contains("asr") &&
+        !token.contains("zipformer") &&
+        (token.contains("vad") || token.contains("punc"))
+    ) {
         return null
     }
     return when {

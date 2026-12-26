@@ -11,7 +11,8 @@ use axum::{Router, routing::get};
 use serde::{Deserialize, Serialize};
 
 use sona_core::models::preset_models::{
-    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID, find_preset_model,
+    COMPATIBLE_PUNCTUATION_MODEL_IDS, COMPATIBLE_VAD_MODEL_IDS, DEFAULT_PUNCTUATION_MODEL_ID,
+    DEFAULT_VAD_MODEL_ID, PresetModel, find_preset_model,
 };
 use sona_core::ports::asr::{
     AsrEngineConfig, AsrMode, AsrRuntimeObserver, AsrStreamingErrorEvent, AsrTranscriptUpdateEvent,
@@ -31,8 +32,8 @@ pub enum ClientMessage {
         #[serde(default = "default_language")]
         language: String,
         hotwords: Option<String>,
-        #[serde(default = "default_vad_model_id")]
-        vad_model_id: String,
+        #[serde(default)]
+        vad_model_id: Option<String>,
         #[serde(default)]
         punctuation_model_id: Option<String>,
     },
@@ -41,10 +42,6 @@ pub enum ClientMessage {
 
 fn default_language() -> String {
     "auto".to_string()
-}
-
-fn default_vad_model_id() -> String {
-    DEFAULT_VAD_MODEL_ID.to_string()
 }
 
 #[derive(Serialize, Debug)]
@@ -277,11 +274,13 @@ async fn handle_streaming_socket(
             return;
         };
         let model_path = preset.resolve_install_path(&state.models_dir);
-        let vad_model_path = resolve_vad_model_path(&state.models_dir, &vad_model_id);
-        let punct_model_id = punctuation_model_id
-            .or_else(|| state.transcription_defaults.punctuation_model_id.clone())
-            .unwrap_or_else(|| DEFAULT_PUNCTUATION_MODEL_ID.to_string());
-        let punct_model_path = resolve_punctuation_model_path(&state.models_dir, &punct_model_id);
+        let (vad_model_path, punct_model_path) = resolve_streaming_companions(
+            &state.models_dir,
+            preset,
+            &state.transcription_defaults,
+            vad_model_id.as_deref(),
+            punctuation_model_id.as_deref(),
+        );
         let live_gpu_acceleration = state.live_gpu_acceleration.read().await.clone();
         let engine_name = preset.engine.as_deref().unwrap_or("sherpa-onnx");
         let local_engine =
@@ -293,9 +292,9 @@ async fn handle_streaming_socket(
                 model_id: Some(model_id.clone()),
                 model_path: model_path.to_string_lossy().to_string(),
                 num_threads: 2,
-                punctuation_model: Some(punct_model_path.to_string_lossy().to_string()),
+                punctuation_model: punct_model_path.map(|p| p.to_string_lossy().to_string()),
                 alignment_model: None,
-                vad_model: Some(vad_model_path.to_string_lossy().to_string()),
+                vad_model: vad_model_path.map(|p| p.to_string_lossy().to_string()),
                 vad_buffer: 0.0,
                 batch_segmentation_mode: sona_core::ports::asr::BatchSegmentationMode::default(),
                 ffmpeg_enabled: None,
@@ -469,6 +468,64 @@ async fn handle_streaming_socket(
     let _ = session.stop().await;
 }
 
+fn resolve_companion_with_installed_fallback(
+    models_dir: &Path,
+    explicit: Option<&str>,
+    default_id: Option<String>,
+    compatible_ids: &[&str],
+    resolver: fn(&Path, &str) -> PathBuf,
+) -> Option<PathBuf> {
+    if let Some(explicit_id) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(resolver(models_dir, explicit_id));
+    }
+    let candidate_id = default_id?;
+    let primary_path = resolver(models_dir, &candidate_id);
+    if primary_path.exists() {
+        return Some(primary_path);
+    }
+    for fallback_id in compatible_ids {
+        let fallback_path = resolver(models_dir, fallback_id);
+        if fallback_path.exists() {
+            return Some(fallback_path);
+        }
+    }
+    Some(primary_path)
+}
+
+fn resolve_streaming_companions(
+    models_dir: &Path,
+    preset: &PresetModel,
+    defaults: &crate::ApiServerTranscriptionDefaults,
+    requested_vad: Option<&str>,
+    requested_punct: Option<&str>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let rules = preset.resolved_rules();
+    let (default_vad, default_punct) = defaults.companion_models_for(&preset.id);
+    let effective_default_vad =
+        default_vad.or_else(|| rules.requires_vad.then(|| DEFAULT_VAD_MODEL_ID.to_string()));
+    let effective_default_punct = default_punct.or_else(|| {
+        rules
+            .requires_punctuation
+            .then(|| DEFAULT_PUNCTUATION_MODEL_ID.to_string())
+    });
+
+    let vad_path = resolve_companion_with_installed_fallback(
+        models_dir,
+        requested_vad,
+        effective_default_vad,
+        COMPATIBLE_VAD_MODEL_IDS,
+        resolve_vad_model_path,
+    );
+    let punct_path = resolve_companion_with_installed_fallback(
+        models_dir,
+        requested_punct,
+        effective_default_punct,
+        COMPATIBLE_PUNCTUATION_MODEL_IDS,
+        resolve_punctuation_model_path,
+    );
+    (vad_path, punct_path)
+}
+
 pub fn resolve_vad_model_path(models_dir: &Path, vad_model_id_or_path: &str) -> PathBuf {
     find_preset_model(vad_model_id_or_path)
         .map(|model| model.resolve_install_path(models_dir))
@@ -543,7 +600,7 @@ mod tests {
                 assert_eq!(model_id, "sherpa-onnx-sense-voice");
                 assert_eq!(language, "auto");
                 assert_eq!(hotwords, None);
-                assert_eq!(vad_model_id, DEFAULT_VAD_MODEL_ID);
+                assert_eq!(vad_model_id, None);
                 assert_eq!(punctuation_model_id, None);
             }
             _ => panic!("Expected ClientMessage::Start"),
@@ -565,7 +622,7 @@ mod tests {
                 assert_eq!(model_id, "my-model");
                 assert_eq!(language, "zh");
                 assert_eq!(hotwords.as_deref(), Some("AI"));
-                assert_eq!(vad_model_id, "custom-vad");
+                assert_eq!(vad_model_id.as_deref(), Some("custom-vad"));
                 assert_eq!(punctuation_model_id.as_deref(), Some("custom-punct"));
             }
             _ => panic!("Expected ClientMessage::Start"),
@@ -594,6 +651,56 @@ mod tests {
         let models_dir = Path::new("C:/models");
         let path = resolve_punctuation_model_path(models_dir, "D:/custom/punct.onnx");
         assert_eq!(path, PathBuf::from("D:/custom/punct.onnx"));
+    }
+
+    #[test]
+    fn streaming_companions_honor_server_defaults_rules_and_legacy_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let models_dir = temp.path();
+        let legacy_vad_path = resolve_vad_model_path(models_dir, "silero-v5-vad");
+        std::fs::write(&legacy_vad_path, b"silero").unwrap();
+
+        let sensevoice =
+            find_preset_model("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17").unwrap();
+        let defaults = crate::ApiServerTranscriptionDefaults {
+            gpu_acceleration: None,
+            vad_model_id: Some(DEFAULT_VAD_MODEL_ID.to_string()),
+            punctuation_model_id: Some(DEFAULT_PUNCTUATION_MODEL_ID.to_string()),
+            ffmpeg_path: None,
+        };
+
+        // SenseVoice requires VAD (falls back to installed legacy silero-v5-vad) and does NOT
+        // require punctuation (must not force firered-punc-q8w).
+        let (vad, punct) =
+            resolve_streaming_companions(models_dir, sensevoice, &defaults, None, None);
+        assert_eq!(vad.as_deref(), Some(legacy_vad_path.as_path()));
+        assert_eq!(punct, None);
+
+        // Explicit server VAD default is respected when present.
+        let explicit_defaults = crate::ApiServerTranscriptionDefaults {
+            gpu_acceleration: None,
+            vad_model_id: Some("silero-v5-vad".to_string()),
+            punctuation_model_id: None,
+            ffmpeg_path: None,
+        };
+        let (vad_explicit, _) =
+            resolve_streaming_companions(models_dir, sensevoice, &explicit_defaults, None, None);
+        assert_eq!(vad_explicit.as_deref(), Some(legacy_vad_path.as_path()));
+
+        // Paraformer requires punctuation and resolves punctuation companion.
+        let paraformer =
+            find_preset_model("sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en")
+                .unwrap();
+        let (para_vad, para_punct) =
+            resolve_streaming_companions(models_dir, paraformer, &defaults, None, None);
+        assert_eq!(para_vad, None);
+        assert_eq!(
+            para_punct,
+            Some(resolve_punctuation_model_path(
+                models_dir,
+                DEFAULT_PUNCTUATION_MODEL_ID
+            ))
+        );
     }
 
     struct MockStreamingSession {

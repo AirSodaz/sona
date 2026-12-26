@@ -179,8 +179,14 @@ impl RecognizerPool {
     }
 
     pub async fn prune_idle_punctuations(&self, active_path: Option<&str>) {
+        let canonical_active = active_path.map(|p| {
+            std::path::Path::new(p)
+                .canonicalize()
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| p.to_string())
+        });
         let mut punctuations = self.punctuations.lock().await;
-        Self::prune_idle_punctuations_locked(&mut punctuations, active_path);
+        Self::prune_idle_punctuations_locked(&mut punctuations, canonical_active.as_deref());
         if let Ok(mut guards) = self.punctuation_guards.lock() {
             guards.retain(|k, _| punctuations.contains_key(k));
         }

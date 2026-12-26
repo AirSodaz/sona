@@ -866,6 +866,53 @@ fn builds_catalog_snapshot_from_injected_install_status() {
 }
 
 #[test]
+fn legacy_installed_companions_satisfy_dependencies_and_restore_defaults() {
+    let legacy_vad = "silero-v5-vad";
+    let legacy_punct = "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12";
+    let snapshot = build_model_catalog_snapshot_with_installed_ids(
+        Path::new("C:/models"),
+        &HashSet::from([
+            "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17".to_string(),
+            legacy_vad.to_string(),
+            legacy_punct.to_string(),
+        ]),
+    );
+
+    assert_eq!(
+        snapshot.restore_defaults.vad_model_path,
+        snapshot.model_path_by_id.get(legacy_vad).cloned()
+    );
+
+    let paraformer_deps = snapshot
+        .dependency_requests_by_model_id
+        .get("sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en")
+        .unwrap();
+    assert_eq!(
+        paraformer_deps,
+        &vec![ModelDependencyRequest {
+            model_id: legacy_punct.to_string(),
+            config_key: ModelDependencyConfigKey::PunctuationModelPath,
+            install_path: snapshot.model_path_by_id[legacy_punct].clone(),
+            is_installed: true,
+        }]
+    );
+
+    let sense_voice_deps = snapshot
+        .dependency_requests_by_model_id
+        .get("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17")
+        .unwrap();
+    assert_eq!(
+        sense_voice_deps,
+        &vec![ModelDependencyRequest {
+            model_id: legacy_vad.to_string(),
+            config_key: ModelDependencyConfigKey::VadModelPath,
+            install_path: snapshot.model_path_by_id[legacy_vad].clone(),
+            is_installed: true,
+        }]
+    );
+}
+
+#[test]
 fn resolves_catalog_selection_ids_without_adapter_state() {
     let snapshot = build_model_catalog_snapshot_with_installed_ids(
         Path::new("C:/models"),

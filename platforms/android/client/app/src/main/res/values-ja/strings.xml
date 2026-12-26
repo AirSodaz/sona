@@ -1152,6 +1152,7 @@
     <string name="local_model_detail_companion_vad">VAD（音声区間検出）</string>
     <string name="local_model_detail_companion_punct">句読点復元</string>
     <string name="local_model_detail_companion_ready">インストール済み</string>
+    <string name="local_model_detail_companion_missing">未インストール（必須）</string>
     <string name="local_model_detail_companion_auto">モデルと同時に自動ダウンロード</string>
     <string name="local_model_detail_companion_none">内蔵（追加モデル不要）</string>
     <string name="local_model_detail_download_with_size">モデルをダウンロード（%1$s）</string>
@@ -1211,6 +1212,16 @@
     <string name="speaker_sensitivity_label">分離感度</string>
     <string name="speaker_sensitivity_permissive">緩め</string>
     <string name="speaker_sensitivity_strict">厳格</string>
+    <string name="companion_settings_header">コンパニオンモデル</string>
+    <string name="companion_settings_title">VAD と句読点復元</string>
+    <string name="companion_settings_hint">ローカル音声認識で使用する音声区間検出と句読点復元のモデルを選択します。</string>
+    <string name="companion_vad_model_label">VAD モデル</string>
+    <string name="companion_punctuation_model_label">句読点復元モデル</string>
+    <string name="companion_model_not_installed">未インストール</string>
+    <string name="companion_model_missing_required">未インストール（必須）</string>
+    <string name="companion_missing_required_hint">選択中のローカル認識モデルには必須のコンパニオンモデルが不足しています。ダウンロード後に録音またはバッチ文字起こしを開始できます。</string>
+    <string name="companion_model_delete_title">コンパニオンモデルを削除</string>
+    <string name="companion_model_delete_body">この端末からコンパニオンモデル「%1$s」を削除しますか？</string>
     <string name="speaker_settings_header">話者認識</string>
     <string name="speaker_settings_title">ローカル話者分離</string>
     <plurals name="speaker_profiles_manage_count">

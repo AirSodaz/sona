@@ -111,7 +111,7 @@ internal fun LocalModelDownloadQueueSheet(
                 )
             } else {
                 downloadManager.activeTask?.let { active ->
-                    key(active.modelId) {
+                    key(active.modelId, active.progress?.componentModelId) {
                         val progress = active.progress
                         val fraction = if (progress != null && progress.totalBytes > 0L &&
                             progress.stage == LocalAsrDownloadStage.DOWNLOADING

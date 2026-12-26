@@ -18,6 +18,24 @@ pub const DEFAULT_WHISPER_TURBO_MODEL_ID: &str = "sherpa-onnx-whisper-turbo";
 pub const DEFAULT_VAD_MODEL_ID: &str = "firered-vad";
 pub const DEFAULT_PUNCTUATION_MODEL_ID: &str = "firered-punc-q8w";
 
+/// Compatible VAD preset IDs in default fallback priority order.
+pub const COMPATIBLE_VAD_MODEL_IDS: &[&str] = &[
+    DEFAULT_VAD_MODEL_ID,
+    "silero-v5-vad",
+    "silero-v6-vad",
+    "fsmn-vad",
+    "silero-vad",
+];
+
+/// Compatible punctuation preset IDs in default fallback priority order.
+pub const COMPATIBLE_PUNCTUATION_MODEL_IDS: &[&str] = &[
+    DEFAULT_PUNCTUATION_MODEL_ID,
+    "punct-pcs-47lang-int8",
+    "punct-xlm-roberta-47lang-int8",
+    "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
+    "sherpa-onnx-online-punct-en-2024-08-06",
+];
+
 /// Default model rules used when a preset omits explicit requirements.
 pub const DEFAULT_MODEL_RULES: ModelRules = ModelRules {
     requires_vad: true,
@@ -1207,6 +1225,24 @@ fn build_path_match_tokens(models: &[ModelCatalogModel]) -> Vec<ModelCatalogPath
         .collect()
 }
 
+fn resolve_installed_companion_model<'a>(
+    models_by_id: &HashMap<&str, &'a ModelCatalogModel>,
+    preferred_ids: &[&str],
+    model_type: ModelCatalogModelType,
+) -> Option<&'a ModelCatalogModel> {
+    for candidate_id in preferred_ids {
+        if let Some(model) = models_by_id.get(candidate_id)
+            && model.is_installed
+        {
+            return Some(*model);
+        }
+    }
+    models_by_id
+        .values()
+        .copied()
+        .find(|model| model.model_type == model_type && model.is_installed)
+}
+
 fn build_dependency_requests_by_model_id(
     models: &[ModelCatalogModel],
 ) -> HashMap<String, Vec<ModelDependencyRequest>> {
@@ -1222,6 +1258,8 @@ fn build_dependency_requests_by_model_id(
             && let Some(request) = build_dependency_request(
                 &models_by_id,
                 DEFAULT_VAD_MODEL_ID,
+                COMPATIBLE_VAD_MODEL_IDS,
+                ModelCatalogModelType::Vad,
                 ModelDependencyConfigKey::VadModelPath,
             )
         {
@@ -1231,6 +1269,8 @@ fn build_dependency_requests_by_model_id(
             && let Some(request) = build_dependency_request(
                 &models_by_id,
                 DEFAULT_PUNCTUATION_MODEL_ID,
+                COMPATIBLE_PUNCTUATION_MODEL_IDS,
+                ModelCatalogModelType::Punctuation,
                 ModelDependencyConfigKey::PunctuationModelPath,
             )
         {
@@ -1247,10 +1287,13 @@ fn build_dependency_requests_by_model_id(
 
 fn build_dependency_request(
     models_by_id: &HashMap<&str, &ModelCatalogModel>,
-    model_id: &str,
+    default_model_id: &str,
+    compatible_ids: &[&str],
+    model_type: ModelCatalogModelType,
     config_key: ModelDependencyConfigKey,
 ) -> Option<ModelDependencyRequest> {
-    let model = models_by_id.get(model_id)?;
+    let model = resolve_installed_companion_model(models_by_id, compatible_ids, model_type)
+        .or_else(|| models_by_id.get(default_model_id).copied())?;
     Some(ModelDependencyRequest {
         model_id: model.id.clone(),
         config_key,
@@ -1274,10 +1317,12 @@ fn build_restore_defaults(models: &[ModelCatalogModel]) -> ModelCatalogRestoreDe
                 .filter(|model| model.is_installed)
         })
         .map(|model| model.install_path.clone());
-    let vad_model_path = models_by_id
-        .get(DEFAULT_VAD_MODEL_ID)
-        .filter(|model| model.is_installed)
-        .map(|model| model.install_path.clone());
+    let vad_model_path = resolve_installed_companion_model(
+        &models_by_id,
+        COMPATIBLE_VAD_MODEL_IDS,
+        ModelCatalogModelType::Vad,
+    )
+    .map(|model| model.install_path.clone());
 
     ModelCatalogRestoreDefaults {
         streaming_model_path: fallback_asr_path.clone(),

@@ -1152,6 +1152,7 @@
     <string name="local_model_detail_companion_vad">VAD 语音活动检测</string>
     <string name="local_model_detail_companion_punct">标点恢复模型</string>
     <string name="local_model_detail_companion_ready">已就绪</string>
+    <string name="local_model_detail_companion_missing">缺失（必需）</string>
     <string name="local_model_detail_companion_auto">随模型自动下载</string>
     <string name="local_model_detail_companion_none">内置（无需额外伴随模型）</string>
     <string name="local_model_detail_download_with_size">下载模型（%1$s）</string>
@@ -1211,6 +1212,16 @@
     <string name="speaker_sensitivity_label">分离灵敏度</string>
     <string name="speaker_sensitivity_permissive">宽松</string>
     <string name="speaker_sensitivity_strict">严格</string>
+    <string name="companion_settings_header">伴随模型</string>
+    <string name="companion_settings_title">VAD 与标点恢复</string>
+    <string name="companion_settings_hint">为本地识别选择实时与批量场景使用的语音活动检测和标点恢复模型。</string>
+    <string name="companion_vad_model_label">VAD 模型</string>
+    <string name="companion_punctuation_model_label">标点恢复模型</string>
+    <string name="companion_model_not_installed">未安装</string>
+    <string name="companion_model_missing_required">缺失（必需）</string>
+    <string name="companion_missing_required_hint">当前选中的本地识别模型缺少必需的伴随模型，下载后才能开始录音或批量转写。</string>
+    <string name="companion_model_delete_title">删除伴随模型</string>
+    <string name="companion_model_delete_body">确定要从此设备删除伴随模型「%1$s」吗？</string>
     <string name="speaker_settings_header">说话人识别</string>
     <string name="speaker_settings_title">本地说话人分离</string>
     <plurals name="speaker_profiles_manage_count">

@@ -434,7 +434,7 @@ impl SentencePieceModel {
                     id: self.unk_id,
                     text: bare_slice.to_string(),
                     starts_with_space: effective_space,
-                    raw_has_metaspace: starts_with_space,
+                    raw_has_metaspace: false,
                     is_byte_continuation: false,
                 });
             } else {
@@ -863,6 +863,8 @@ mod tests {
         assert_eq!(pieces.len(), 2);
         assert_eq!(pieces[0].id, model.unk_id);
         assert_eq!(pieces[0].text, "x");
+        assert!(pieces[0].starts_with_space);
+        assert!(!pieces[0].raw_has_metaspace);
         assert_eq!(pieces[1].id, 3);
         assert_eq!(pieces[1].text, "hi");
         assert!(pieces[1].starts_with_space);

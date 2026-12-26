@@ -36,7 +36,11 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
     let mut onnx_files: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "onnx"))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
+        })
         .collect();
     if onnx_files.is_empty() {
         let nested_onnx = path.join("onnx");
@@ -47,7 +51,11 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
                 nested_entries
                     .flatten()
                     .map(|entry| entry.path())
-                    .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "onnx")),
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
+                    }),
             );
         }
     }

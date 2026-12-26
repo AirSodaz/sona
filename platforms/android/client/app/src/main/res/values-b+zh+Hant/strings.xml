@@ -1152,6 +1152,7 @@
     <string name="local_model_detail_companion_vad">VAD 語音活動偵測</string>
     <string name="local_model_detail_companion_punct">標點還原模型</string>
     <string name="local_model_detail_companion_ready">已就緒</string>
+    <string name="local_model_detail_companion_missing">缺失（必需）</string>
     <string name="local_model_detail_companion_auto">隨模型自動下載</string>
     <string name="local_model_detail_companion_none">內建（無需額外伴隨模型）</string>
     <string name="local_model_detail_download_with_size">下載模型（%1$s）</string>
@@ -1211,6 +1212,16 @@
     <string name="speaker_sensitivity_label">分離靈敏度</string>
     <string name="speaker_sensitivity_permissive">寬鬆</string>
     <string name="speaker_sensitivity_strict">嚴格</string>
+    <string name="companion_settings_header">伴隨模型</string>
+    <string name="companion_settings_title">VAD 與標點還原</string>
+    <string name="companion_settings_hint">為本機辨識選擇即時與批次場景使用的語音活動偵測和標點還原模型。</string>
+    <string name="companion_vad_model_label">VAD 模型</string>
+    <string name="companion_punctuation_model_label">標點還原模型</string>
+    <string name="companion_model_not_installed">未安裝</string>
+    <string name="companion_model_missing_required">缺失（必需）</string>
+    <string name="companion_missing_required_hint">目前選中的本機辨識模型缺少必需的伴隨模型，下載後才能開始錄音或批次轉寫。</string>
+    <string name="companion_model_delete_title">刪除伴隨模型</string>
+    <string name="companion_model_delete_body">確定要從此裝置刪除伴隨模型「%1$s」嗎？</string>
     <string name="speaker_settings_header">說話人辨識</string>
     <string name="speaker_settings_title">本機說話人分離</string>
     <plurals name="speaker_profiles_manage_count">

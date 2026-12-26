@@ -127,8 +127,8 @@ pub use mapper::{
     FfiWebviewCacheUsageCategoryV1,
 };
 pub use model_bridge::{
-    FfiDownloadCancelHandle, FfiInstalledSpeakerModel, FfiModelDownloadObserver,
-    FfiModelDownloadProgress, FfiModelDownloadStage,
+    FfiDownloadCancelHandle, FfiInstalledCompanionModel, FfiInstalledSpeakerModel,
+    FfiModelDownloadObserver, FfiModelDownloadProgress, FfiModelDownloadStage,
 };
 pub use sona_context::SonaContext;
 use std::sync::Arc;
@@ -1702,6 +1702,60 @@ pub async fn validate_local_asr_model(
 #[uniffi::export]
 pub fn delete_local_asr_model(model_id: String, models_dir: String) -> SonaCoreBindingResult<()> {
     model_bridge::delete_local_asr_model(model_id, models_dir)
+}
+
+#[uniffi::export]
+pub fn list_installed_companion_models(
+    models_dir: String,
+) -> SonaCoreBindingResult<Vec<FfiInstalledCompanionModel>> {
+    model_bridge::list_installed_companion_models(models_dir)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn download_companion_model_with_cancel(
+    model_id: String,
+    models_dir: String,
+    mirror_preferences: FfiMirrorPreferences,
+    cancel_handle: std::sync::Arc<FfiDownloadCancelHandle>,
+    observer: std::sync::Arc<dyn FfiModelDownloadObserver>,
+) -> SonaCoreBindingResult<FfiInstalledCompanionModel> {
+    model_bridge::download_companion_model_with_cancel(
+        model_id,
+        models_dir,
+        mirror_preferences,
+        cancel_handle,
+        observer,
+    )
+    .await
+}
+
+#[uniffi::export]
+pub fn inspect_interrupted_companion_downloads(
+    models_dir: String,
+    model_ids: Vec<String>,
+) -> SonaCoreBindingResult<Vec<FfiInterruptedDownloadInfo>> {
+    model_bridge::inspect_interrupted_companion_downloads(models_dir, model_ids)
+}
+
+#[uniffi::export]
+pub fn discard_interrupted_companion_download(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    model_bridge::discard_interrupted_companion_download(model_id, models_dir)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn validate_companion_model(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    model_bridge::validate_companion_model(model_id, models_dir).await
+}
+
+#[uniffi::export]
+pub fn delete_companion_model(model_id: String, models_dir: String) -> SonaCoreBindingResult<()> {
+    model_bridge::delete_companion_model(model_id, models_dir)
 }
 
 #[uniffi::export]

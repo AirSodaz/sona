@@ -29,6 +29,7 @@ data class LocalAsrModel(
     val supportedModes: Set<AsrMode> = setOf(AsrMode.STREAMING, AsrMode.BATCH),
     val sizeBytes: Long = 0,
     val source: LocalAsrModelSource = LocalAsrModelSource.IMPORTED,
+    val rules: LocalAsrModelRules = LocalAsrModelRules(),
 ) {
     fun supports(mode: AsrMode): Boolean = mode in supportedModes
 }

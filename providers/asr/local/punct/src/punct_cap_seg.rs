@@ -75,7 +75,13 @@ fn resolve_bundle_paths(model_path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)
     sp_models.sort();
     let sp_model = sp_models.into_iter().next()?;
 
-    let onnx_path = if model_path.is_file() && model_path.extension().is_some_and(|e| e == "onnx") {
+    let onnx_path = if model_path.is_file() {
+        if !model_path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
+        {
+            return None;
+        }
         model_path.to_path_buf()
     } else {
         resolve_model_onnx_path(&dir).ok()?
@@ -577,7 +583,13 @@ impl PunctuationModel for PunctCapSegModel {
             }
         }
 
-        Ok(reconstruct_punct_cap_seg(&encoded, &merged, &self.config))
+        Ok(reconstruct_punct_cap_seg_with_context(
+            &encoded,
+            &merged,
+            &self.config,
+            Some(self.tokenizer.unk_id),
+            !should_lowercase,
+        ))
     }
 }
 
@@ -652,10 +664,21 @@ fn is_sentence_post_punct_char(ch: char) -> bool {
     )
 }
 
+#[cfg(test)]
 fn reconstruct_punct_cap_seg(
     encoded: &[EncodedPiece],
     preds: &[TokenPrediction],
     config: &PunctCapSegConfig,
+) -> String {
+    reconstruct_punct_cap_seg_with_context(encoded, preds, config, None, false)
+}
+
+fn reconstruct_punct_cap_seg_with_context(
+    encoded: &[EncodedPiece],
+    preds: &[TokenPrediction],
+    config: &PunctCapSegConfig,
+    unk_id: Option<i64>,
+    preserve_cased_partial: bool,
 ) -> String {
     let mut out = String::new();
 
@@ -722,9 +745,15 @@ fn reconstruct_punct_cap_seg(
             }
         }
 
+        let next_non_empty_text = encoded[i + 1..]
+            .iter()
+            .find(|n| !n.text.is_empty())
+            .map(|n| n.text.as_str());
+
         if let Some(pre_mark) = pre
             && !out.ends_with(pre_mark)
             && !bare.starts_with(pre_mark)
+            && !(bare.is_empty() && next_non_empty_text.is_some_and(|t| t.starts_with(pre_mark)))
         {
             out.push_str(pre_mark);
         }
@@ -733,14 +762,18 @@ fn reconstruct_punct_cap_seg(
         // insert periods after each alphanumeric character while respecting `cap_mask`.
         // `cap_preds` aligns with raw SentencePiece piece chars including leading `▁`.
         let cap_offset = usize::from(piece.raw_has_metaspace);
+        let is_unk = unk_id.is_some_and(|id| piece.id == id);
+        let bare_char_count = bare.chars().count();
+        let allow_lowercase = !is_unk
+            && !(preserve_cased_partial && pred.cap_mask.len() < bare_char_count + cap_offset);
         for (char_idx, ch) in bare.chars().enumerate() {
             match pred.cap_mask.get(char_idx + cap_offset).copied() {
-                Some(true) if !is_cjk_ideograph_or_kana(ch) => {
+                Some(true) if !is_cjk_ideograph_or_kana(ch) && !is_unk => {
                     for up in ch.to_uppercase() {
                         out.push(up);
                     }
                 }
-                Some(false) if !is_cjk_ideograph_or_kana(ch) => {
+                Some(false) if allow_lowercase && !is_cjk_ideograph_or_kana(ch) => {
                     for lo in ch.to_lowercase() {
                         out.push(lo);
                     }
@@ -752,10 +785,8 @@ fn reconstruct_punct_cap_seg(
             }
         }
 
-        let next_starts_with_punct = encoded[i + 1..]
-            .iter()
-            .find(|n| !n.text.is_empty() || !n.is_byte_continuation)
-            .and_then(|n| n.text.chars().next())
+        let next_starts_with_punct = next_non_empty_text
+            .and_then(|t| t.chars().next())
             .is_some_and(is_sentence_post_punct_char);
         let trailing_is_space_or_punct = out
             .chars()
@@ -1208,6 +1239,71 @@ post_labels: ["<NULL>"]
         assert_eq!(
             reconstruct_punct_cap_seg(&standalone_space, &space_preds, &cfg),
             "Hello world."
+        );
+
+        // Standalone ▁ before existing punctuation must still suppress duplicate post/pre marks.
+        let spaced_q = vec![ep(1, "hello", true), ep(2, "", true), ep(3, "?", false)];
+        let spaced_q_preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 3,
+                cap_mask: vec![false, true, false, false, false, false],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 3,
+                cap_mask: vec![],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&spaced_q, &spaced_q_preds, &cfg),
+            "Hello ?"
+        );
+
+        let spaced_pre = vec![ep(1, "", true), ep(2, "¿", false), ep(3, "hola", false)];
+        let spaced_pre_preds = vec![
+            TokenPrediction {
+                pre_label: 1,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![],
+            },
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 3,
+                cap_mask: vec![true, false, false, false],
+            },
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&spaced_pre, &spaced_pre_preds, &cfg),
+            "¿Hola?"
+        );
+
+        // `<unk>` tokens keep original casing even when cap_mask predicts false.
+        let unk_piece = vec![EncodedPiece {
+            id: 0,
+            text: "OpenAI".into(),
+            starts_with_space: true,
+            raw_has_metaspace: false,
+            is_byte_continuation: false,
+        }];
+        let unk_preds = vec![TokenPrediction {
+            pre_label: 0,
+            post_label: 2,
+            cap_mask: vec![false; 6],
+        }];
+        assert_eq!(
+            reconstruct_punct_cap_seg_with_context(&unk_piece, &unk_preds, &cfg, Some(0), true),
+            "OpenAI."
         );
     }
 

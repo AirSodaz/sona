@@ -7,12 +7,20 @@ import com.sona.android.app.feature.settings.localmodels.ModelDownloadCoordinato
 import com.sona.android.app.feature.settings.localmodels.ModelDownloadManagerState
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.CompanionModelCatalogItem
+import com.sona.android.application.recording.CompanionModelCatalogPort
+import com.sona.android.application.recording.CompanionModelKind
+import com.sona.android.application.recording.CompanionModelStoragePort
+import com.sona.android.application.recording.CompanionScenario
+import com.sona.android.application.recording.CompanionSettingsPort
+import com.sona.android.application.recording.InstalledCompanionModel
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDeviceCapabilities
 import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
 import com.sona.android.application.recording.LocalAsrDownloadProgress
 import com.sona.android.application.recording.LocalAsrModel
 import com.sona.android.application.recording.LocalAsrModelCatalogPort
+import com.sona.android.application.recording.LocalCompanionConfig
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettingsPort
 import com.sona.android.application.settings.GeneralSettingsPort
@@ -63,6 +71,9 @@ data class RecognitionSettingsUiState(
     val speakerCatalogModels: List<SpeakerModelCatalogItem> = emptyList(),
     val installedSpeakerModels: List<InstalledSpeakerModel> = emptyList(),
     val speakerProfileCount: Int = 0,
+    val companionConfig: LocalCompanionConfig = LocalCompanionConfig(),
+    val companionCatalogModels: List<CompanionModelCatalogItem> = emptyList(),
+    val installedCompanionModels: List<InstalledCompanionModel> = emptyList(),
 )
 
 fun interface ModelDownloadNotificationPort {
@@ -87,6 +98,9 @@ class RecognitionSettingsViewModel(
     private val speakerModelCatalog: SpeakerModelCatalogPort? = null,
     private val speakerModelStorage: SpeakerModelStoragePort? = null,
     private val speakerProfiles: SpeakerProfilePort? = null,
+    private val companionSettings: CompanionSettingsPort? = null,
+    private val companionModelCatalog: CompanionModelCatalogPort? = null,
+    private val companionModelStorage: CompanionModelStoragePort? = null,
 ) : ViewModel() {
     private val coordinator: ModelDownloadCoordinator = downloadCoordinator ?: ModelDownloadCoordinator(
         settingsPort = settingsPort,
@@ -104,14 +118,19 @@ class RecognitionSettingsViewModel(
             settingsPort.settings.collect { settings ->
                 val installedIds = settings.installedModels.mapTo(mutableSetOf()) { it.id }
                 coordinator.reconcileInstalledModels(installedIds)
-                val companions = runCatching { settingsPort.listInstalledCompanionModelIds() }
-                    .getOrDefault(mutableUiState.value.installedCompanionIds)
+                val installedCompanions = companionModelStorage?.let { storage ->
+                    runCatching { storage.listInstalledModels() }.getOrNull()
+                }
+                val companions = installedCompanions?.mapTo(mutableSetOf()) { it.id }
+                    ?: runCatching { settingsPort.listInstalledCompanionModelIds() }
+                        .getOrDefault(mutableUiState.value.installedCompanionIds)
                 mutableUiState.update {
                     it.copy(
                         liveSelection = settings.liveSelection,
                         batchSelection = settings.batchSelection,
                         installedModels = settings.installedModels,
                         installedCompanionIds = companions,
+                        installedCompanionModels = installedCompanions ?: it.installedCompanionModels,
                     )
                 }
             }
@@ -135,6 +154,12 @@ class RecognitionSettingsViewModel(
                 ) {
                     refreshInstalledSpeakerModels()
                 }
+                if (previousActiveId != null &&
+                    previousActiveId != currentActiveId &&
+                    companionModelStorage != null
+                ) {
+                    refreshInstalledCompanionModels()
+                }
                 previousActiveId = currentActiveId
             }
         }
@@ -142,6 +167,13 @@ class RecognitionSettingsViewModel(
             viewModelScope.launch {
                 port.settings.collect { config ->
                     mutableUiState.update { it.copy(speakerConfig = config) }
+                }
+            }
+        }
+        companionSettings?.let { port ->
+            viewModelScope.launch {
+                port.settings.collect { config ->
+                    mutableUiState.update { it.copy(companionConfig = config) }
                 }
             }
         }
@@ -174,6 +206,8 @@ class RecognitionSettingsViewModel(
 
     fun downloadLocalModel(modelId: String, allowMetered: Boolean = false) {
         val model = mutableUiState.value.catalogModels.firstOrNull { it.id == modelId }
+            ?: mutableUiState.value.companionCatalogModels.firstOrNull { it.id == modelId }
+                ?.toDownloadCatalogModel()
             ?: mutableUiState.value.speakerCatalogModels.firstOrNull { it.id == modelId }
                 ?.toDownloadCatalogModel()
             ?: return
@@ -460,6 +494,126 @@ class RecognitionSettingsViewModel(
         }
     }
 
+    fun selectCompanionModel(scenario: CompanionScenario, kind: CompanionModelKind, modelId: String) {
+        val port = companionSettings ?: return
+        mutableUiState.update { it.copy(operationError = false) }
+        viewModelScope.launch {
+            try {
+                port.update { current ->
+                    current.withModelRef(scenario, kind, modelId)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                mutableUiState.update { it.copy(operationError = true) }
+            }
+        }
+    }
+
+    fun validateCompanionModel(modelId: String) {
+        val storage = companionModelStorage ?: return
+        if (modelId in mutableUiState.value.validatingModelIds || modelId in mutableUiState.value.deletingModelIds) {
+            return
+        }
+        mutableUiState.update {
+            it.copy(
+                validatingModelIds = it.validatingModelIds + modelId,
+                operationError = false,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val valid = storage.validateModel(modelId)
+                mutableUiState.update {
+                    it.copy(validationByModelId = it.validationByModelId + (modelId to valid))
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                mutableUiState.update { it.copy(operationError = true) }
+            } finally {
+                mutableUiState.update { it.copy(validatingModelIds = it.validatingModelIds - modelId) }
+            }
+        }
+    }
+
+    fun deleteCompanionModel(modelId: String) {
+        val storage = companionModelStorage ?: return
+        if (modelId in mutableUiState.value.deletingModelIds || modelId in mutableUiState.value.validatingModelIds) {
+            return
+        }
+        val deletingModel = mutableUiState.value.installedCompanionModels.firstOrNull { it.id == modelId }
+        mutableUiState.update {
+            it.copy(
+                deletingModelIds = it.deletingModelIds + modelId,
+                operationError = false,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                storage.deleteModel(modelId)
+                val installed = try {
+                    storage.listInstalledModels()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    mutableUiState.value.installedCompanionModels.filterNot { it.id == modelId }
+                }
+                val installedIds = installed.mapTo(mutableSetOf()) { it.id }
+                coordinator.reconcileInstalledModels(installedIds)
+                val capabilities = runCatching { deviceCapabilitiesPort.detect() }.getOrNull()
+                mutableUiState.update {
+                    it.copy(
+                        installedCompanionModels = installed,
+                        installedCompanionIds = installedIds,
+                        validationByModelId = it.validationByModelId - modelId,
+                        deviceCapabilities = capabilities ?: it.deviceCapabilities,
+                    )
+                }
+                companionSettings?.update { current ->
+                    fun matchesDeleted(ref: String): Boolean {
+                        if (ref.isBlank()) return false
+                        if (deletingModel != null) return deletingModel.matchesRef(ref)
+                        return ref.trim() == modelId
+                    }
+                    var next = current
+                    if (matchesDeleted(next.liveVadModelPath)) next = next.copy(liveVadModelPath = "")
+                    if (matchesDeleted(next.batchVadModelPath)) next = next.copy(batchVadModelPath = "")
+                    if (matchesDeleted(next.livePunctuationModelPath)) next = next.copy(livePunctuationModelPath = "")
+                    if (matchesDeleted(next.batchPunctuationModelPath)) next = next.copy(batchPunctuationModelPath = "")
+                    next
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                mutableUiState.update { it.copy(operationError = true) }
+            } finally {
+                mutableUiState.update { it.copy(deletingModelIds = it.deletingModelIds - modelId) }
+            }
+        }
+    }
+
+    fun refreshInstalledCompanionModels() {
+        val storage = companionModelStorage ?: return
+        viewModelScope.launch {
+            val installed = try {
+                storage.listInstalledModels()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return@launch
+            }
+            val installedIds = installed.mapTo(mutableSetOf()) { it.id }
+            coordinator.reconcileInstalledModels(installedIds)
+            mutableUiState.update {
+                it.copy(
+                    installedCompanionModels = installed,
+                    installedCompanionIds = installedIds,
+                )
+            }
+        }
+    }
+
     fun refreshCatalog() {
         if (mutableUiState.value.catalogLoading) return
         loadCatalogAndCapabilities()
@@ -476,11 +630,20 @@ class RecognitionSettingsViewModel(
                 val installedSpeakers = runCatching { speakerModelStorage?.listInstalledModels().orEmpty() }
                     .getOrDefault(emptyList())
                 val profileCount = runCatching { speakerProfiles?.load()?.size ?: 0 }.getOrDefault(0)
-                val companions = runCatching { settingsPort.listInstalledCompanionModelIds() }
-                    .getOrDefault(emptySet())
+                val companionCatalog = runCatching { companionModelCatalog?.loadModels().orEmpty() }
+                    .getOrDefault(emptyList())
+                val installedCompanionModels = runCatching { companionModelStorage?.listInstalledModels().orEmpty() }
+                    .getOrDefault(emptyList())
+                val companions = if (companionModelStorage != null) {
+                    installedCompanionModels.mapTo(mutableSetOf()) { it.id }
+                } else {
+                    runCatching { settingsPort.listInstalledCompanionModelIds() }
+                        .getOrDefault(emptySet())
+                }
                 coordinator.refreshInterruptedDownloads(
                     modelIds = catalog.map { it.id },
                     speakerModelIds = speakerCatalog.map { it.id },
+                    companionModelIds = companionCatalog.map { it.id },
                 )
                 mutableUiState.update {
                     it.copy(
@@ -488,6 +651,8 @@ class RecognitionSettingsViewModel(
                         speakerCatalogModels = speakerCatalog,
                         installedSpeakerModels = installedSpeakers,
                         speakerProfileCount = profileCount,
+                        companionCatalogModels = companionCatalog,
+                        installedCompanionModels = installedCompanionModels,
                         deviceCapabilities = capabilities,
                         installedCompanionIds = companions,
                         catalogLoading = false,
@@ -520,6 +685,9 @@ class RecognitionSettingsViewModel(
             speakerModelCatalog: SpeakerModelCatalogPort? = null,
             speakerModelStorage: SpeakerModelStoragePort? = null,
             speakerProfiles: SpeakerProfilePort? = null,
+            companionSettings: CompanionSettingsPort? = null,
+            companionModelCatalog: CompanionModelCatalogPort? = null,
+            companionModelStorage: CompanionModelStoragePort? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -536,6 +704,9 @@ class RecognitionSettingsViewModel(
                     speakerModelCatalog = speakerModelCatalog,
                     speakerModelStorage = speakerModelStorage,
                     speakerProfiles = speakerProfiles,
+                    companionSettings = companionSettings,
+                    companionModelCatalog = companionModelCatalog,
+                    companionModelStorage = companionModelStorage,
                 ) as T
             }
         }

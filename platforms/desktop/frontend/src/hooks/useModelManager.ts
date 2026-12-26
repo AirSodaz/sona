@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  buildEmptyCompanionPathConfigPatch,
   buildModelPathConfigPatch,
   buildModelRemovalConfigPatch,
   buildRestoreDefaultModelConfigPatch,
@@ -331,7 +332,14 @@ export function useModelManager(isOpen: boolean) {
             });
             lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
             await refreshModelCatalogSnapshot();
-            setModelPath(model, path);
+            const updates = buildEmptyCompanionPathConfigPatch(
+              useConfigStore.getState().config,
+              model,
+              path
+            );
+            if (Object.keys(updates).length > 0) {
+              updateConfig(updates);
+            }
           } catch (e) {
             const errorMsg = extractErrorMessage(e);
             if (errorMsg !== 'Download cancelled') {
@@ -346,7 +354,7 @@ export function useModelManager(isOpen: boolean) {
     return () => {
       document.removeEventListener('download-background-model', handleBackgroundDownload);
     };
-  }, [getCatalogModel, refreshModelCatalogSnapshot, setModelPath, config]);
+  }, [getCatalogModel, refreshModelCatalogSnapshot, updateConfig, config]);
 
   async function executeDownload(
     model: ModelInfo,

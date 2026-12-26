@@ -118,6 +118,8 @@ import com.sona.android.app.ui.liquid.liquidPressFeedback
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.CompanionModelKind
+import com.sona.android.application.recording.CompanionScenario
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDownloadStage
@@ -180,6 +182,9 @@ internal fun LocalModelsSettingsPane(
     onValidateSpeakerModel: (String) -> Unit = {},
     onDeleteSpeakerModel: (String) -> Unit = {},
     onSelectSpeakerSensitivity: (SpeakerDiarizationSensitivity) -> Unit = {},
+    onSelectCompanionModel: (CompanionScenario, CompanionModelKind, String) -> Unit = { _, _, _ -> },
+    onValidateCompanionModel: (String) -> Unit = {},
+    onDeleteCompanionModel: (String) -> Unit = {},
     onOpenSpeakerProfiles: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
@@ -234,21 +239,30 @@ internal fun LocalModelsSettingsPane(
     val catalogById = remember(state.catalogModels) {
         state.catalogModels.associateBy { it.id }
     }
-    val downloadCatalogById = remember(state.catalogModels, state.speakerCatalogModels) {
-        catalogById + state.speakerCatalogModels.associate { speaker ->
-            speaker.id to LocalAsrCatalogModel(
-                id = speaker.id,
-                displayName = speaker.name,
-                modelType = speaker.kind.modelType,
-                sizeLabel = speaker.sizeLabel,
-                estimatedSizeBytes = speaker.estimatedSizeBytes,
-                isRecommended = speaker.isRecommended,
-                supportedModes = emptySet(),
-            )
-        }
+    val downloadCatalogById = remember(
+        state.catalogModels,
+        state.companionCatalogModels,
+        state.speakerCatalogModels,
+    ) {
+        catalogById +
+            state.companionCatalogModels.associate { companion ->
+                companion.id to companion.toDownloadCatalogModel()
+            } +
+            state.speakerCatalogModels.associate { speaker ->
+                speaker.id to LocalAsrCatalogModel(
+                    id = speaker.id,
+                    displayName = speaker.name,
+                    modelType = speaker.kind.modelType,
+                    sizeLabel = speaker.sizeLabel,
+                    estimatedSizeBytes = speaker.estimatedSizeBytes,
+                    isRecommended = speaker.isRecommended,
+                    supportedModes = emptySet(),
+                )
+            }
     }
-    val speakerCatalogIds = remember(state.speakerCatalogModels) {
-        state.speakerCatalogModels.mapTo(mutableSetOf()) { it.id }
+    val nonAsrCatalogIds = remember(state.speakerCatalogModels, state.companionCatalogModels) {
+        state.speakerCatalogModels.mapTo(mutableSetOf()) { it.id } +
+            state.companionCatalogModels.mapTo(mutableSetOf()) { it.id }
     }
     val installedById = remember(state.installedModels) {
         state.installedModels.associateBy { it.id }
@@ -289,6 +303,7 @@ internal fun LocalModelsSettingsPane(
             catalogModel = catalog,
             installedModel = installed,
             installedCompanionIds = state.installedCompanionIds,
+            installedCompanionModels = state.installedCompanionModels,
             isLiveDefault = isLiveDefault,
             isBatchDefault = isBatchDefault,
             validationResult = state.validationByModelId[modelId],
@@ -480,7 +495,7 @@ internal fun LocalModelsSettingsPane(
                     downloadManager = state.downloadManager,
                     catalogById = downloadCatalogById,
                     onOpenDetail = { modelId ->
-                        if (modelId !in speakerCatalogIds) {
+                        if (modelId !in nonAsrCatalogIds) {
                             activeDetailModelId = modelId
                         }
                     },
@@ -517,6 +532,33 @@ internal fun LocalModelsSettingsPane(
                         }
                     }
                 }
+            }
+
+            if (state.companionCatalogModels.isNotEmpty() || state.installedCompanionModels.isNotEmpty()) {
+                val liveLocalRules = (state.liveSelection as? AsrModelSelection.Local)?.modelId?.let { id ->
+                    installedById[id]?.rules ?: catalogById[id]?.rules
+                }
+                val batchLocalRules = (state.batchSelection as? AsrModelSelection.Local)?.modelId?.let { id ->
+                    installedById[id]?.rules ?: catalogById[id]?.rules
+                }
+                LocalCompanionSettingsSection(
+                    config = state.companionConfig,
+                    catalogModels = state.companionCatalogModels,
+                    installedModels = state.installedCompanionModels,
+                    downloadManager = state.downloadManager,
+                    onSelectCompanionModel = onSelectCompanionModel,
+                    onDownloadCompanionModel = handleDownload,
+                    onPauseDownload = onPauseDownload,
+                    onDeleteCompanionModel = onDeleteCompanionModel,
+                    validationByModelId = state.validationByModelId,
+                    validatingModelIds = state.validatingModelIds,
+                    deletingModelIds = state.deletingModelIds,
+                    onValidateCompanionModel = onValidateCompanionModel,
+                    liveModelRequiresVad = liveLocalRules?.requiresVad == true,
+                    liveModelRequiresPunctuation = liveLocalRules?.requiresPunctuation == true,
+                    batchModelRequiresVad = batchLocalRules?.requiresVad == true,
+                    batchModelRequiresPunctuation = batchLocalRules?.requiresPunctuation == true,
+                )
             }
 
             if (state.speakerCatalogModels.isNotEmpty() || state.installedSpeakerModels.isNotEmpty()) {
@@ -822,7 +864,7 @@ private fun DownloadTasksGroup(
             var renderedItems = 0
 
             downloadManager.activeTask?.let { active ->
-                key(active.modelId) {
+                key(active.modelId, active.progress?.componentModelId) {
                     ActiveDownloadRow(
                         active = active,
                         catalogModel = catalogById[active.modelId],

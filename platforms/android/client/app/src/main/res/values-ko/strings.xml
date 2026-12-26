@@ -1152,6 +1152,7 @@
     <string name="local_model_detail_companion_vad">VAD (음성 활동 감지)</string>
     <string name="local_model_detail_companion_punct">구두점 복원</string>
     <string name="local_model_detail_companion_ready">설치됨</string>
+    <string name="local_model_detail_companion_missing">없음 (필수)</string>
     <string name="local_model_detail_companion_auto">모델과 함께 자동 다운로드</string>
     <string name="local_model_detail_companion_none">내장 (추가 모델 불필요)</string>
     <string name="local_model_detail_download_with_size">모델 다운로드 (%1$s)</string>
@@ -1211,6 +1212,16 @@
     <string name="speaker_sensitivity_label">분리 민감도</string>
     <string name="speaker_sensitivity_permissive">관대함</string>
     <string name="speaker_sensitivity_strict">엄격함</string>
+    <string name="companion_settings_header">보조 모델</string>
+    <string name="companion_settings_title">VAD 및 구두점 복원</string>
+    <string name="companion_settings_hint">로컬 음성 인식에서 실시간 및 일괄 처리에 사용할 음성 활동 감지와 구두점 복원 모델을 선택합니다.</string>
+    <string name="companion_vad_model_label">VAD 모델</string>
+    <string name="companion_punctuation_model_label">구두점 복원 모델</string>
+    <string name="companion_model_not_installed">설치되지 않음</string>
+    <string name="companion_model_missing_required">없음 (필수)</string>
+    <string name="companion_missing_required_hint">선택한 로컬 인식 모델에 필수 보조 모델이 없습니다. 다운로드한 뒤 녹음이나 일괄 변환을 시작할 수 있습니다.</string>
+    <string name="companion_model_delete_title">보조 모델 삭제</string>
+    <string name="companion_model_delete_body">이 기기에서 보조 모델 &quot;%1$s&quot;을(를) 삭제할까요?</string>
     <string name="speaker_settings_header">화자 인식</string>
     <string name="speaker_settings_title">로컬 화자 분리</string>
     <plurals name="speaker_profiles_manage_count">

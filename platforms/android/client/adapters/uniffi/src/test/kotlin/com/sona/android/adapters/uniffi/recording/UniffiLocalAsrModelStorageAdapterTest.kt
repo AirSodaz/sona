@@ -20,6 +20,7 @@ import uniffi.sona_uniffi_bind.FfiModelDownloadObserver
 import uniffi.sona_uniffi_bind.FfiModelDownloadProgress
 import uniffi.sona_uniffi_bind.FfiModelDownloadStage
 import uniffi.sona_uniffi_bind.FfiModelFileConfig
+import uniffi.sona_uniffi_bind.FfiModelRules
 import uniffi.sona_uniffi_bind.SonaCoreBindingException
 
 class UniffiLocalAsrModelStorageAdapterTest {
@@ -210,5 +211,10 @@ private fun installedModel(
         uncachedDecoder = null,
         cachedDecoder = null,
         mergedDecoder = null,
+    ),
+    rules = FfiModelRules(
+        requiresVad = true,
+        requiresPunctuation = false,
+        timestampSupportHint = null,
     ),
 )

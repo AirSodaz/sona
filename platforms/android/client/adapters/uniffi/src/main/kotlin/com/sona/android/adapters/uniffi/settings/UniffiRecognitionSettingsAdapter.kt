@@ -9,6 +9,8 @@ import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository.Com
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.COMPATIBLE_PUNCTUATION_MODEL_IDS
+import com.sona.android.application.recording.COMPATIBLE_VAD_MODEL_IDS
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
@@ -98,10 +100,14 @@ class UniffiRecognitionSettingsAdapter(
                 message = "This device does not support local recognition.",
             )
         }
+        val installedCompanions = runCatching { storage.listInstalledCompanionModelIds() }
+            .getOrDefault(emptySet())
+        val extraCompanionBytes = estimateMissingCompanionBytes(model, installedCompanions)
+        val totalEstimatedBytes = model.estimatedSizeBytes.coerceAtLeast(0L) + extraCompanionBytes
         if (
             !hasLocalModelDownloadStorage(
                 capabilities.availableStorageBytes,
-                model.estimatedSizeBytes,
+                totalEstimatedBytes,
             )
         ) {
             throw LocalAsrDownloadException(
@@ -220,6 +226,8 @@ class UniffiRecognitionSettingsAdapter(
 
     companion object {
         private const val LOCAL_MODEL_STORAGE_MARGIN_BYTES = 128L * 1_024 * 1_024
+        private const val DEFAULT_VAD_ESTIMATED_BYTES = 3L * 1_024 * 1_024
+        private const val DEFAULT_PUNCTUATION_ESTIMATED_BYTES = 156L * 1_024 * 1_024
 
         private val DEFAULT_STREAMING_PROVIDERS = setOf(
             OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
@@ -228,6 +236,23 @@ class UniffiRecognitionSettingsAdapter(
             "assemblyai",
             "elevenlabs",
         )
+
+        internal fun estimateMissingCompanionBytes(
+            model: LocalAsrCatalogModel,
+            installedCompanionIds: Set<String>,
+        ): Long {
+            var extra = 0L
+            if (model.rules.requiresVad && COMPATIBLE_VAD_MODEL_IDS.none { it in installedCompanionIds }) {
+                extra += DEFAULT_VAD_ESTIMATED_BYTES
+            }
+            if (
+                model.rules.requiresPunctuation &&
+                COMPATIBLE_PUNCTUATION_MODEL_IDS.none { it in installedCompanionIds }
+            ) {
+                extra += DEFAULT_PUNCTUATION_ESTIMATED_BYTES
+            }
+            return extra
+        }
 
         internal fun hasLocalModelDownloadStorage(availableBytes: Long, estimatedSizeBytes: Long): Boolean {
             if (estimatedSizeBytes <= 0) return true

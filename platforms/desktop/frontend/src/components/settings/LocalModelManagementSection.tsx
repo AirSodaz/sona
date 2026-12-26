@@ -177,7 +177,7 @@ export function LocalModelManagementSection({
             value={engineFilter}
             onChange={(value) => setEngineFilter(value as 'all' | LocalAsrEngine | 'ort')}
             options={engineFilterOptions}
-            style={{ width: '130px' }}
+            style={{ width: '164px' }}
           />
           <Dropdown
             id="settings-model-status-filter"
