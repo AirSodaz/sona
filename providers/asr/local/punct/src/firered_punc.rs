@@ -446,26 +446,70 @@ fn map_punct_for_context(mark: &str, ascii_only_text: bool) -> &str {
     }
 }
 
-fn is_closing_punct(text: &str) -> bool {
+fn is_unambiguous_closing_bracket(text: &str) -> bool {
     !text.is_empty()
         && text.chars().all(|c| {
             matches!(
                 c,
-                ')' | ']'
-                    | '}'
-                    | '）'
-                    | '］'
-                    | '｝'
-                    | '》'
-                    | '」'
-                    | '』'
-                    | '】'
-                    | '”'
-                    | '’'
-                    | '"'
-                    | '\''
+                ')' | ']' | '}' | '）' | '］' | '｝' | '》' | '」' | '』' | '】'
             )
         })
+}
+
+fn is_quote_or_apostrophe(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| matches!(c, '\'' | '’' | '"' | '”'))
+}
+
+fn is_word_or_closing_char(ch: char) -> bool {
+    ch.is_alphanumeric()
+        || matches!(
+            ch,
+            ')' | ']'
+                | '}'
+                | '）'
+                | '］'
+                | '｝'
+                | '》'
+                | '」'
+                | '』'
+                | '】'
+                | '.'
+                | '!'
+                | '?'
+                | '。'
+                | '！'
+                | '？'
+        )
+}
+
+fn allows_punct_after_token(tokens: &[WordPieceToken], index: usize) -> bool {
+    let tok = &tokens[index];
+    if !tok.is_punct {
+        return true;
+    }
+    if is_unambiguous_closing_bracket(&tok.original) {
+        return true;
+    }
+    if !is_quote_or_apostrophe(&tok.original) {
+        return false;
+    }
+    let next = tokens.get(index + 1);
+    let next_is_attached_non_punct = next.is_some_and(|n| !n.preceded_by_space && !n.is_punct);
+    // Apostrophes inside contractions (e.g. "I'm", "don’t") and opening quotes before a word
+    // must never receive inserted punctuation.
+    if next_is_attached_non_punct {
+        return false;
+    }
+    // Closing quotes must follow a word/closer without intervening whitespace.
+    let Some(prev) = index.checked_sub(1).and_then(|p| tokens.get(p)) else {
+        return false;
+    };
+    !tok.preceded_by_space
+        && prev
+            .original
+            .chars()
+            .next_back()
+            .is_some_and(is_word_or_closing_char)
 }
 
 fn is_sentence_ending_punct(text: &str) -> bool {
@@ -561,8 +605,13 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
         if !tok.is_continuation && !out.is_empty() {
             let need_space = if tok.preceded_by_space {
                 // Keep original whitespace between tokens (e.g. "我用 OpenAI", "Hello world"),
-                // except immediately before existing closing/sentence punctuation.
-                !(tok.is_punct && is_sentence_or_closing_punct(&tok.original))
+                // and before opening quotes (e.g. `he said "hi"`), while omitting it before
+                // existing closing/sentence punctuation.
+                let is_opening_quote = is_quote_or_apostrophe(&tok.original)
+                    && tokens
+                        .get(i + 1)
+                        .is_some_and(|n| !n.preceded_by_space && !n.is_punct);
+                is_opening_quote || !(tok.is_punct && is_sentence_or_closing_punct(&tok.original))
             } else {
                 // Insert a space after newly emitted ASCII sentence punctuation when the next
                 // token is a non-CJK word (e.g. "Hello, world.").
@@ -576,8 +625,8 @@ fn reconstruct_text(tokens: &[WordPieceToken], preds: &[usize], labels: &[String
         emitted_ascii_punct = false;
 
         // Skip punctuation prediction on punctuation except closing brackets/quotes,
-        // which may legitimately be followed by commas or periods (e.g. "(world),").
-        if tok.is_punct && !is_closing_punct(&tok.original) {
+        // which may legitimately be followed by commas or periods (e.g. "(world),", "hi\".").
+        if !allows_punct_after_token(tokens, i) {
             continue;
         }
 
@@ -768,7 +817,8 @@ mod tests {
             "你好。 How are you."
         );
 
-        // Intra-word apostrophe and hyphen never receive inserted punctuation
+        // Intra-word apostrophe and hyphen never receive inserted punctuation,
+        // even when the model predicts a non-blank label at those indices.
         let intra = vec![
             tok("I", false, false, false, false),
             tok("'", false, false, true, false),
@@ -778,8 +828,42 @@ mod tests {
             tok("known", false, false, false, false),
         ];
         assert_eq!(
-            reconstruct_text(&intra, &[0, 2, 2, 0, 2, 2], &labels),
+            reconstruct_text(&intra, &[2, 0, 2, 2, 0, 2], &labels),
             "I'm well-known"
+        );
+
+        // Opening quotes must not receive punctuation, while closing quotes may.
+        let opening_quote = vec![
+            tok("\"", false, false, true, false),
+            tok("hello", false, false, false, false),
+            tok("\"", false, false, true, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&opening_quote, &[0, 2, 1], &labels),
+            "\"hello\"."
+        );
+
+        let spaced_quote = vec![
+            tok("he", false, false, false, false),
+            tok("said", false, false, false, true),
+            tok("\"", false, false, true, true),
+            tok("hi", false, false, false, false),
+            tok("\"", false, false, true, false),
+            tok("bye", false, false, false, true),
+        ];
+        assert_eq!(
+            reconstruct_text(&spaced_quote, &[2, 2, 0, 2, 0, 2], &labels),
+            "he said \"hi\", bye"
+        );
+
+        let curly_contraction = vec![
+            tok("don", false, false, false, false),
+            tok("’", false, false, true, false),
+            tok("t", false, false, false, false),
+        ];
+        assert_eq!(
+            reconstruct_text(&curly_contraction, &[2, 0, 2], &labels),
+            "don’t"
         );
     }
 }

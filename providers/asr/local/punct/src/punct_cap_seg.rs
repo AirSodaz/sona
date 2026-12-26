@@ -136,6 +136,9 @@ struct TokenPrediction {
     cap_mask: Vec<bool>,
 }
 
+const MAX_CONFIG_YAML_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PUNCT_CAP_SEG_LENGTH: usize = 16_384;
+
 impl PunctCapSegModel {
     pub fn load(
         onnx_path: &Path,
@@ -143,6 +146,25 @@ impl PunctCapSegModel {
         config_path: &Path,
         num_threads: i32,
     ) -> Result<Self, AsrPortError> {
+        let meta = std::fs::metadata(config_path).map_err(|err| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Failed to stat PunctCapSeg config {}: {err}",
+                    config_path.display()
+                ),
+            )
+        })?;
+        if meta.len() > MAX_CONFIG_YAML_BYTES {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "PunctCapSeg config {} exceeds max size ({} bytes)",
+                    config_path.display(),
+                    MAX_CONFIG_YAML_BYTES
+                ),
+            ));
+        }
         let config_text = std::fs::read_to_string(config_path).map_err(|err| {
             AsrPortError::new(
                 AsrPortErrorKind::Model,
@@ -293,7 +315,7 @@ fn extract_index_sequence(
             return Ok(data
                 .iter()
                 .take(seq_len)
-                .map(|&v| v.max(0) as usize)
+                .map(|&v| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX }))
                 .collect());
         }
         return Err(AsrPortError::new(
@@ -319,7 +341,7 @@ fn extract_index_sequence(
             return Ok(data
                 .iter()
                 .take(seq_len)
-                .map(|&v| v.max(0) as usize)
+                .map(|&v| usize::try_from(v).unwrap_or(if v < 0 { 0 } else { usize::MAX }))
                 .collect());
         }
         return Err(AsrPortError::new(
@@ -497,7 +519,7 @@ impl PunctuationModel for PunctCapSegModel {
 
         let token_ids: Vec<i64> = encoded.iter().map(|p| p.id).collect();
         let max_window = self.config.max_length.saturating_sub(2).max(2);
-        let stride = (max_window * 3 / 4).max(1);
+        let stride = (max_window / 4).saturating_mul(3).max(1);
 
         let mut merged = vec![
             TokenPrediction {
@@ -550,9 +572,21 @@ fn detect_lowercase_vocab(
     let mut alpha_pieces = 0usize;
     let mut upper_pieces = 0usize;
     for piece in piece_to_id.keys() {
-        if piece.chars().any(|c| c.is_alphabetic()) {
+        let mut has_casable = false;
+        let mut has_upper = false;
+        for c in piece.chars() {
+            if c.is_uppercase() {
+                has_casable = true;
+                has_upper = true;
+                break;
+            }
+            if c.is_lowercase() {
+                has_casable = true;
+            }
+        }
+        if has_casable {
             alpha_pieces += 1;
-            if piece.chars().any(|c| c.is_uppercase()) {
+            if has_upper {
                 upper_pieces += 1;
             }
         }
@@ -594,7 +628,26 @@ fn reconstruct_punct_cap_seg(
             let prev_char = out.chars().next_back();
             let next_char = pre
                 .and_then(|s| s.chars().next())
-                .or_else(|| bare.chars().next());
+                .or_else(|| bare.chars().next())
+                .or_else(|| {
+                    encoded[i + 1..]
+                        .iter()
+                        .enumerate()
+                        .find_map(|(offset, next_piece)| {
+                            let next_pre = if next_piece.is_byte_continuation {
+                                None
+                            } else {
+                                config
+                                    .pre_labels
+                                    .get(preds[i + 1 + offset].pre_label)
+                                    .map(String::as_str)
+                                    .filter(|&l| l != "<NULL>")
+                            };
+                            next_pre
+                                .and_then(|s| s.chars().next())
+                                .or_else(|| next_piece.text.chars().next())
+                        })
+                });
             let skip_space = match (prev_char, next_char) {
                 (Some(p), _) if p.is_whitespace() => true,
                 (Some(p), Some(n))
@@ -674,11 +727,11 @@ fn parse_punct_cap_seg_yaml(
             ),
         )
     })?;
-    if raw.max_length < 4 {
+    if !(4..=MAX_PUNCT_CAP_SEG_LENGTH).contains(&raw.max_length) {
         return Err(AsrPortError::new(
             AsrPortErrorKind::Model,
             format!(
-                "max_length {} must be >= 4 in PunctCapSeg config {}",
+                "max_length {} must be in 4..={MAX_PUNCT_CAP_SEG_LENGTH} in PunctCapSeg config {}",
                 raw.max_length,
                 source.display()
             ),
@@ -917,5 +970,73 @@ post_labels:
             start += stride;
         }
         assert!(covered.iter().all(|&c| c == 1), "coverage={covered:?}");
+    }
+
+    #[test]
+    fn rejects_excessive_max_length_in_yaml() {
+        let yaml = r#"
+max_length: 10000000000000000000
+pre_labels: ["<NULL>"]
+post_labels: ["<NULL>"]
+"#;
+        assert!(parse_punct_cap_seg_yaml(yaml, Path::new("config.yaml")).is_err());
+    }
+
+    #[test]
+    fn standalone_space_piece_before_cjk_omits_spurious_space() {
+        let cfg = PunctCapSegConfig {
+            max_length: 128,
+            pre_labels: vec!["<NULL>".into()],
+            post_labels: vec!["<NULL>".into(), "。".into()],
+        };
+        let encoded = vec![
+            EncodedPiece {
+                id: 1,
+                text: "你好".into(),
+                starts_with_space: true,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 2,
+                text: "".into(),
+                starts_with_space: true,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 3,
+                text: "世".into(),
+                starts_with_space: false,
+                is_byte_continuation: false,
+            },
+            EncodedPiece {
+                id: 4,
+                text: "界".into(),
+                starts_with_space: false,
+                is_byte_continuation: false,
+            },
+        ];
+        let preds = vec![
+            TokenPrediction {
+                pre_label: 0,
+                post_label: 0,
+                cap_mask: vec![],
+            };
+            4
+        ];
+        assert_eq!(
+            reconstruct_punct_cap_seg(&encoded, &preds, &cfg),
+            "你好世界"
+        );
+    }
+
+    #[test]
+    fn lowercase_vocab_heuristic_ignores_caseless_cjk_majority() {
+        let mut pieces = std::collections::HashMap::new();
+        for i in 0..500 {
+            pieces.insert(format!("词{i}"), i as i64);
+        }
+        pieces.insert("\u{2581}OpenAI".into(), 1000);
+        pieces.insert("\u{2581}Rust".into(), 1001);
+        assert!(!detect_lowercase_vocab(Path::new("sp.model"), &pieces));
     }
 }

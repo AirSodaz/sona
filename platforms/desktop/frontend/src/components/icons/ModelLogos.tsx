@@ -704,6 +704,8 @@ const NON_ASR_MODEL_TYPES = new Set([
   'itn',
   'speaker-segmentation',
   'speaker-embedding',
+  'onnx-nmt',
+  'alignment',
 ]);
 
 /**
@@ -721,8 +723,9 @@ export function isAsrModel(model: {
   if (model.type && NON_ASR_MODEL_TYPES.has(model.type)) {
     return false;
   }
-  const token =
-    `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`.toLowerCase();
+  const token = `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`
+    .trimStart()
+    .toLowerCase();
   if (
     (token.includes('punc') && !token.includes('asr') && !token.includes('zipformer')) ||
     token.includes('ct-transformer') ||
@@ -799,8 +802,9 @@ export function resolveModelBrand(model: {
     return null;
   }
 
-  const token =
-    `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`.toLowerCase();
+  const token = `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`
+    .trimStart()
+    .toLowerCase();
 
   if (token.includes('volcengine') || token.includes('doubao')) {
     return 'volcengine';

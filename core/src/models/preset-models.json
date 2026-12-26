@@ -4469,7 +4469,7 @@
       "speed": 4
     },
     "isRecommended": true,
-    "engine": "sherpa-onnx",
+    "engine": "ort",
     "artifacts": [
       {
         "url": "https://huggingface.co/jiangzhuo9357/fireredpunc-onnx/resolve/21ae0448b33874552d0c69dfcb0f1db45edf3f79/punc.q8w.onnx",
@@ -4554,7 +4554,7 @@
       "accuracy": 4,
       "speed": 5
     },
-    "engine": "sherpa-onnx",
+    "engine": "ort",
     "artifacts": [
       {
         "url": "https://huggingface.co/anchor-flux/punct-pcs-47lang/resolve/17ff4cc34a5434b791eb9bb45fbef0be05c3c432/punct_cap_seg_47lang_int8.onnx",
@@ -4638,7 +4638,7 @@
       "accuracy": 5,
       "speed": 3
     },
-    "engine": "sherpa-onnx",
+    "engine": "ort",
     "artifacts": [
       {
         "url": "https://huggingface.co/Younicorn/xlm-roberta_punctuation_fullstop_truecase-ONNX/resolve/ae9b7d29819c2a9d389be031464518084afbba6b/onnx/model_q8.onnx",
@@ -5020,7 +5020,7 @@
     },
     "isRecommended": true,
     "isArchive": false,
-    "engine": "sherpa-onnx",
+    "engine": "ort",
     "artifacts": [
       {
         "url": "https://huggingface.co/Mazino0/fire-red-streaming-vad-onnx/resolve/e6aa50a817e8788a0cbfaf06ca8922469edde506/firered_vad.onnx",

@@ -227,6 +227,8 @@ describe('ModelLogos - resolveModelBrand', () => {
     expect(
       resolveModelBrand({ id: '3dspeaker_speech_campplus', type: 'speaker-embedding' })
     ).toBeNull();
+    expect(isAsrModel({ id: 'opus-mt-en-zh-whisper-like', type: 'onnx-nmt' })).toBe(false);
+    expect(isAsrModel({ id: 'wav2vec2-aligner-asr', type: 'alignment' })).toBe(false);
   });
 });
 

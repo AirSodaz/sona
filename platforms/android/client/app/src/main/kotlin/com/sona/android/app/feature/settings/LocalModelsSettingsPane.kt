@@ -68,7 +68,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.os.ConfigurationCompat
+import java.util.Locale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -257,8 +260,9 @@ internal fun LocalModelsSettingsPane(
             .filterNot { it.id in installedById }
             .sortedByDescending { it.isRecommended }
     }
-    val filteredAvailableModels = remember(availableModels, filterCriteria) {
-        filterLocalCatalogModels(availableModels, filterCriteria)
+    val currentLocale = ConfigurationCompat.getLocales(LocalConfiguration.current).get(0) ?: Locale.getDefault()
+    val filteredAvailableModels = remember(availableModels, filterCriteria, currentLocale) {
+        filterLocalCatalogModels(availableModels, filterCriteria, currentLocale)
     }
     val groupedAvailableFamilies = remember(filteredAvailableModels, state.installedModels, catalogById) {
         groupLocalCatalogModels(
@@ -368,7 +372,7 @@ internal fun LocalModelsSettingsPane(
 
     state.pendingMeteredDownloadModelId?.let { modelId ->
         val modelName = downloadCatalogById[modelId]?.displayName ?: modelId
-        var pendingConfirm by remember { mutableStateOf(false) }
+        var pendingConfirm by remember(modelId) { mutableStateOf(false) }
         SonaSnapSheet(
             onDismissRequest = {
                 if (pendingConfirm) {
@@ -498,17 +502,19 @@ internal fun LocalModelsSettingsPane(
                     )
                     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                         state.installedModels.forEachIndexed { index, model ->
-                            val catalog = catalogById[model.id]
-                            InstalledModelRow(
-                                model = model,
-                                catalogModel = catalog,
-                                isLiveDefault = state.liveSelection == AsrModelSelection.Local(model.id),
-                                isBatchDefault = state.batchSelection == AsrModelSelection.Local(model.id),
-                                validationResult = state.validationByModelId[model.id],
-                                onClick = { activeDetailModelId = model.id },
-                            )
-                            if (index < state.installedModels.lastIndex) {
-                                TwoLineItemDivider(startIndent = 68.dp)
+                            key(model.id) {
+                                val catalog = catalogById[model.id]
+                                InstalledModelRow(
+                                    model = model,
+                                    catalogModel = catalog,
+                                    isLiveDefault = state.liveSelection == AsrModelSelection.Local(model.id),
+                                    isBatchDefault = state.batchSelection == AsrModelSelection.Local(model.id),
+                                    validationResult = state.validationByModelId[model.id],
+                                    onClick = { activeDetailModelId = model.id },
+                                )
+                                if (index < state.installedModels.lastIndex) {
+                                    TwoLineItemDivider(startIndent = 68.dp)
+                                }
                             }
                         }
                     }
@@ -1244,10 +1250,10 @@ private fun AvailableModelFamilyCard(
     val description = resolveLocalizedFamilyDescription(group)
     val pinnedVariantIds = remember(
         group.models,
-        downloadManager.activeTask,
+        downloadManager.activeTask?.modelId,
         downloadManager.queuedModels,
-        downloadManager.pausedByModelId,
-        downloadManager.failedByModelId,
+        downloadManager.pausedByModelId.keys,
+        downloadManager.failedByModelId.keys,
     ) {
         group.models.mapNotNullTo(hashSetOf()) { variant ->
             val hasActivity = downloadManager.activeTask?.modelId == variant.id ||
@@ -1669,7 +1675,11 @@ private fun AvailableModelActionButton(
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = stringResource(R.string.local_model_action_retry),
+                    text = if (failedDownload.canRetry) {
+                        stringResource(R.string.local_model_action_retry)
+                    } else {
+                        stringResource(R.string.local_model_status_failed)
+                    },
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
@@ -1684,7 +1694,11 @@ private fun AvailableModelActionButton(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = stringResource(R.string.local_model_action_resume),
+                    contentDescription = if (pausedDownload.percentage != null) {
+                        stringResource(R.string.local_model_action_resume)
+                    } else {
+                        null
+                    },
                     modifier = Modifier.size(15.dp),
                 )
                 Spacer(Modifier.width(3.dp))

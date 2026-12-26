@@ -70,10 +70,20 @@ data class ModelDownloadManagerState(
             failedByModelId.isNotEmpty()
 
     val totalTaskCount: Int
-        get() = (if (activeTask != null) 1 else 0) +
-            queuedModels.size +
-            pausedByModelId.size +
-            failedByModelId.size
+        get() {
+            val activeId = activeTask?.modelId
+            val queuedIds = queuedModels.mapTo(mutableSetOf()) { it.modelId }
+            val pausedOnlyCount = pausedByModelId.keys.count {
+                it != activeId && it !in queuedIds && it !in failedByModelId
+            }
+            val failedOnlyCount = failedByModelId.keys.count {
+                it != activeId && it !in queuedIds
+            }
+            return (if (activeId != null) 1 else 0) +
+                queuedModels.size +
+                pausedOnlyCount +
+                failedOnlyCount
+        }
 
     fun isActive(modelId: String): Boolean = activeTask?.modelId == modelId
 
@@ -184,17 +194,24 @@ class ModelDownloadCoordinator(
 
     fun discardPaused(modelId: String) {
         scope.launch {
-            val isActive = lock.withLock { activeModel?.id == modelId }
-            if (isActive) return@launch
+            val isBusy = lock.withLock {
+                activeModel?.id == modelId || pendingQueue.any { it.id == modelId }
+            }
+            if (isBusy) return@launch
             val discarded = runCatching { settingsPort.discardInterruptedDownload(modelId) }.getOrDefault(false)
             if (!discarded && speakerModelStorage != null) {
                 runCatching { speakerModelStorage.discardInterruptedDownload(modelId) }
             }
-            mutableState.update { current ->
-                current.copy(
-                    pausedByModelId = current.pausedByModelId - modelId,
-                    failedByModelId = current.failedByModelId - modelId,
-                )
+            lock.withLock {
+                if (activeModel?.id == modelId || pendingQueue.any { it.id == modelId }) {
+                    return@withLock
+                }
+                mutableState.update { current ->
+                    current.copy(
+                        pausedByModelId = current.pausedByModelId - modelId,
+                        failedByModelId = current.failedByModelId - modelId,
+                    )
+                }
             }
         }
     }
@@ -209,23 +226,43 @@ class ModelDownloadCoordinator(
     fun refreshInterruptedDownloads(modelIds: List<String>, speakerModelIds: List<String> = emptyList()) {
         if (modelIds.isEmpty() && speakerModelIds.isEmpty()) return
         scope.launch {
-            val inspectedAsr = if (modelIds.isNotEmpty()) {
+            val asrResult = if (modelIds.isNotEmpty()) {
                 runCatching { settingsPort.inspectInterruptedDownloads(modelIds) }
-                    .getOrDefault(emptyMap())
             } else {
-                emptyMap()
+                Result.success(emptyMap())
             }
-            val inspectedSpeaker = if (speakerModelIds.isNotEmpty() && speakerModelStorage != null) {
+            val speakerResult = if (speakerModelIds.isNotEmpty() && speakerModelStorage != null) {
                 runCatching { speakerModelStorage.inspectInterruptedDownloads(speakerModelIds) }
-                    .getOrDefault(emptyMap())
             } else {
-                emptyMap()
+                Result.success(emptyMap())
             }
-            val inspected = inspectedAsr + inspectedSpeaker
-            val activeId = lock.withLock { activeModel?.id }
-            mutableState.update { current ->
-                val filtered = if (activeId != null) inspected - activeId else inspected
-                current.copy(pausedByModelId = filtered)
+            val asrScope = modelIds.toSet()
+            val speakerScope = speakerModelIds.toSet()
+            lock.withLock {
+                val activeId = activeModel?.id
+                val queuedIds = pendingQueue.mapTo(mutableSetOf()) { it.id }
+                mutableState.update { current ->
+                    val next = current.pausedByModelId.toMutableMap()
+                    asrResult.onSuccess { inspectedAsr ->
+                        asrScope.forEach { next.remove(it) }
+                        inspectedAsr.forEach { (id, info) ->
+                            if (id != activeId && id !in queuedIds) {
+                                next[id] = info
+                            }
+                        }
+                    }
+                    speakerResult.onSuccess { inspectedSpeaker ->
+                        speakerScope.forEach { next.remove(it) }
+                        inspectedSpeaker.forEach { (id, info) ->
+                            if (id != activeId && id !in queuedIds) {
+                                next[id] = info
+                            }
+                        }
+                    }
+                    if (activeId != null) next.remove(activeId)
+                    queuedIds.forEach { next.remove(it) }
+                    current.copy(pausedByModelId = next)
+                }
             }
         }
     }

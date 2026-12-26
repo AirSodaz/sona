@@ -27,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -209,6 +210,49 @@ class ModelDownloadCoordinatorTest {
     }
 
     @Test
+    fun `totalTaskCount deduplicates paused entries that also appear in failed map`() {
+        val paused = InterruptedLocalAsrDownload(
+            modelId = "m1",
+            downloadedBytes = 100,
+            totalBytes = 1_000,
+        )
+        val failed = ModelDownloadFailure(
+            modelId = "m1",
+            displayName = "M1",
+            kind = LocalAsrDownloadErrorKind.NETWORK,
+            message = "offline",
+            canRetry = true,
+        )
+        val state = ModelDownloadManagerState(
+            pausedByModelId = mapOf("m1" to paused, "m2" to paused.copy(modelId = "m2")),
+            failedByModelId = mapOf("m1" to failed),
+        )
+        // m1 is counted once (failed), m2 once (paused)
+        assertEquals(2, state.totalTaskCount)
+    }
+
+    @Test
+    fun `refreshInterruptedDownloads preserves existing paused state when inspect fails`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val port = QueueFakeRecognitionPort(onDownload = { _, _, _ -> error("unused") })
+            val paused = InterruptedLocalAsrDownload("m1", 512, 1_024)
+            port.interruptedById["m1"] = paused
+            val coordinator = ModelDownloadCoordinator(
+                settingsPort = port,
+                scope = backgroundScope,
+            )
+
+            coordinator.refreshInterruptedDownloads(listOf("m1"))
+            runCurrent()
+            assertEquals(setOf("m1"), coordinator.state.value.pausedByModelId.keys)
+
+            port.throwOnInspect = true
+            coordinator.refreshInterruptedDownloads(listOf("m1"))
+            runCurrent()
+            assertEquals(setOf("m1"), coordinator.state.value.pausedByModelId.keys)
+        }
+
+    @Test
     fun `speaker model pause uses speaker cancel handle and prechecks storage`() =
         runTest(mainDispatcherRule.dispatcher) {
             var asrCancelCalled = false
@@ -335,6 +379,7 @@ private class QueueFakeRecognitionPort(
 ) : RecognitionSettingsPort {
     private val state = MutableStateFlow(RecognitionSettings())
     val interruptedById = mutableMapOf<String, InterruptedLocalAsrDownload>()
+    var throwOnInspect: Boolean = false
     var lastDiscardedId: String? = null
 
     override val settings: Flow<RecognitionSettings> = state
@@ -355,8 +400,10 @@ private class QueueFakeRecognitionPort(
 
     override suspend fun inspectInterruptedDownloads(
         modelIds: List<String>,
-    ): Map<String, InterruptedLocalAsrDownload> =
-        interruptedById.filterKeys { it in modelIds }
+    ): Map<String, InterruptedLocalAsrDownload> {
+        if (throwOnInspect) throw IllegalStateException("transient I/O error")
+        return interruptedById.filterKeys { it in modelIds }
+    }
 
     override suspend fun discardInterruptedDownload(modelId: String): Boolean {
         lastDiscardedId = modelId

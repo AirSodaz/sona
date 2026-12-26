@@ -146,6 +146,10 @@ class UniffiLocalAsrModelCatalogAdapterTest {
         assertEquals(setOf("streaming"), parakeetUnified?.modes?.toSet())
 
         assertTrue("Expected Whisper Large Turbo on Android", models.containsKey("sherpa-onnx-whisper-turbo"))
+        assertFalse(
+            "Whisper Large Turbo intentionally remains non-recommended on Android mobile catalog",
+            models["sherpa-onnx-whisper-turbo"]?.isRecommended ?: true,
+        )
         assertTrue("Expected Moonshine Base JA on Android", models.containsKey("sherpa-onnx-moonshine-base-ja-quantized-2026-02-27"))
     }
 

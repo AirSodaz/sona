@@ -3473,7 +3473,7 @@ export type ModelDependencyRequest = {
 	isInstalled: boolean,
 };
 
-export type ModelEngine = "sherpa-onnx" | "llama-cpp" | "onnx-nmt";
+export type ModelEngine = "sherpa-onnx" | "llama-cpp" | "onnx-nmt" | "ort";
 
 export type ModelFamily = "asr_streaming" | "asr_batch" | "local_llm" | "onnx_nmt" | "vad" | "punctuation" | "aligner" | "speaker";
 

@@ -2800,6 +2800,8 @@
     "model_rating_speed": "속도",
     "model_tag_accurate": "정확",
     "model_tag_lite": "경량",
+    "model_mode_live": "실시간",
+    "model_mode_batch": "파일",
     "model_filter_tag_all": "모든 태그",
     "model_filter_tag_label": "태그로 필터",
     "models_check_failed": "로컬 모델을 확인할 수 없습니다: {{error}}. 다운로드 상태가 오래되었을 수 있습니다.",

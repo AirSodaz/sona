@@ -11,6 +11,12 @@ pub trait VadModelRunner: Send {
     /// For FSMN and FireRedVAD this is typically 160 samples (10ms hop @ 16kHz).
     fn window_size(&self) -> usize;
 
+    /// Fixed warmup/lookahead delay in PCM samples before [`step`] emits the first scored frame.
+    /// Used by streaming adapters to keep emitted event timestamps aligned with the audio cursor.
+    fn frame_delay_samples(&self) -> usize {
+        0
+    }
+
     /// Evaluates one audio chunk in a streaming session, advancing internal recurrent state
     /// and returning the speech probability scalar for the chunk.
     fn step(&mut self, chunk: &[f32]) -> Result<f32, AsrPortError>;

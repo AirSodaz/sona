@@ -352,4 +352,70 @@ describe('ModelCard interrupted download', () => {
     expect(screen.getByText('JA')).toBeTruthy();
     expect(screen.getByText('KO')).toBeTruthy();
   });
+
+  it('aggregates modes, labels, and recommendation in multi-version header and includes versionLabel in aria-label', () => {
+    const v1: ModelInfo = {
+      ...mockModel,
+      id: 'family-v1',
+      name: 'Family',
+      groupId: 'family',
+      versionLabel: 'V1 Int8',
+      modes: ['streaming'],
+      labels: ['lite'],
+      isRecommended: false,
+    };
+    const v2: ModelInfo = {
+      ...mockModel,
+      id: 'family-v2',
+      name: 'Family',
+      groupId: 'family',
+      versionLabel: 'V2 Fp32',
+      modes: ['batch'],
+      labels: ['accurate'],
+      isRecommended: true,
+    };
+
+    render(
+      <ModelCard
+        models={[v1, v2]}
+        installedModels={new Set()}
+        downloads={{}}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Live')).toBeTruthy();
+    expect(screen.getByText('Batch')).toBeTruthy();
+    expect(screen.getByText('lite')).toBeTruthy();
+    expect(screen.getByText('accurate')).toBeTruthy();
+    expect(screen.getByText('common.recommended')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'common.download Family V1 Int8' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'common.download Family V2 Fp32' })).toBeTruthy();
+  });
+
+  it('renders ONNX Runtime label for ort engine models', () => {
+    const ortModel: ModelInfo = {
+      ...mockModel,
+      id: 'firered-vad',
+      name: 'FireRedVAD',
+      type: 'vad',
+      engine: 'ort',
+      versionLabel: undefined,
+    };
+
+    render(
+      <ModelCard
+        models={[ortModel]}
+        installedModels={new Set()}
+        downloads={{}}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('ONNX Runtime')).toBeTruthy();
+  });
 });

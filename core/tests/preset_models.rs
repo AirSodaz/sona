@@ -1541,12 +1541,14 @@ fn new_sherpa_204_presets_are_verified_bundles() {
 
     let firered_vad = find_preset_model("firered-vad").unwrap();
     assert_eq!(firered_vad.model_type, "vad");
+    assert_eq!(firered_vad.engine.as_deref(), Some("ort"));
     assert_eq!(firered_vad.language_mode, LanguageMode::None);
     assert_eq!(firered_vad.size, "~2.2 MB");
     assert_eq!(firered_vad.artifacts.len(), 3);
 
     let firered_punc = find_preset_model("firered-punc-q8w").unwrap();
     assert_eq!(firered_punc.model_type, "punctuation");
+    assert_eq!(firered_punc.engine.as_deref(), Some("ort"));
     assert_eq!(firered_punc.is_recommended, Some(true));
     assert_eq!(firered_punc.languages, vec!["en", "zh"]);
     assert_eq!(firered_punc.language_mode, LanguageMode::Auto);
@@ -1559,6 +1561,7 @@ fn new_sherpa_204_presets_are_verified_bundles() {
     ] {
         let model = find_preset_model(id).unwrap();
         assert_eq!(model.model_type, "punctuation");
+        assert_eq!(model.engine.as_deref(), Some("ort"));
         assert_eq!(model.group_id.as_deref(), Some("punct-47lang"));
         assert_eq!(model.version_label.as_deref(), Some(expected_version));
         assert_eq!(model.languages.len(), 47);

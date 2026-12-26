@@ -48,6 +48,20 @@ internal fun resolveModelBrandDrawable(
     groupId: String? = null,
     displayName: String = "",
 ): Int? {
+    val normalizedType = modelType.lowercase(Locale.ROOT)
+    if (
+        normalizedType in setOf(
+            "punctuation",
+            "vad",
+            "itn",
+            "speaker-segmentation",
+            "speaker-embedding",
+            "onnx-nmt",
+            "alignment",
+        )
+    ) {
+        return null
+    }
     val token = "${groupId.orEmpty()} $id $modelType $displayName".lowercase(Locale.ROOT)
     return when {
         token.contains("rumble") -> R.drawable.ic_model_rumble
@@ -209,6 +223,7 @@ internal fun ModelCapabilityTags(
     supportedModes: Set<AsrMode>,
     modifier: Modifier = Modifier,
 ) {
+    if (supportedModes.isEmpty()) return
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -251,6 +266,7 @@ internal fun engineDisplayLabel(engine: String): String = when (engine.lowercase
     "sherpa-onnx" -> "ONNX"
     "llama-cpp" -> "GGUF"
     "onnx-nmt" -> "NMT"
+    "ort" -> "ONNX Runtime"
     else -> engine.uppercase(Locale.ROOT)
 }
 

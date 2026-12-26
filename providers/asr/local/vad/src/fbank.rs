@@ -626,6 +626,9 @@ impl FbankExtractor {
     }
 
     /// Extracts 80 log-mel filterbank energies from a single 400-sample (25ms) frame.
+    ///
+    /// # Panics
+    /// Panics if `window_samples.len() != 400`.
     pub fn extract_frame(&self, window_samples: &[f32]) -> [f32; NUM_MEL_BINS] {
         self.frame_with_fft(window_samples, |re, im| self.fft(re, im))
     }
@@ -683,9 +686,13 @@ impl FbankExtractor {
             for (w_idx, &weight) in filter.weights.iter().enumerate() {
                 energy += weight * power[filter.offset + w_idx];
             }
-            // Log energy with float epsilon floor matching Kaldi; preserve NaN instead of masking it.
-            out[bin_idx] = if energy.is_nan() {
-                f32::NAN
+            // Log energy with float epsilon floor matching Kaldi; propagate non-finite values cleanly.
+            out[bin_idx] = if !energy.is_finite() {
+                if energy.is_nan() {
+                    f32::NAN
+                } else {
+                    f32::MAX.ln()
+                }
             } else {
                 energy.max(f32::EPSILON).ln()
             };

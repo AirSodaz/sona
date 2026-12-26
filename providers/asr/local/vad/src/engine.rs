@@ -70,6 +70,12 @@ pub fn clear_session_cache() {
     cache.clear();
 }
 
+/// Clears cached ONNX sessions whose path matches `predicate`.
+pub fn clear_session_cache_matching<F: Fn(&Path) -> bool>(predicate: F) {
+    let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|path, _| !predicate(path));
+}
+
 /// Returns the current number of cached sessions.
 pub fn cached_session_count() -> usize {
     SESSION_CACHE
@@ -242,7 +248,7 @@ impl VadEnginePort for SileroOnnxEngine {
     }
 
     fn clear_cache(&self) {
-        clear_session_cache();
+        clear_session_cache_matching(|p| self.can_handle(p));
     }
 
     fn cached_count(&self) -> usize {
@@ -311,7 +317,7 @@ impl VadEnginePort for FsmnVadOnnxEngine {
     }
 
     fn clear_cache(&self) {
-        clear_session_cache();
+        clear_session_cache_matching(|p| self.can_handle(p));
     }
 
     fn cached_count(&self) -> usize {
@@ -382,7 +388,7 @@ impl VadEnginePort for FireRedVadOnnxEngine {
     }
 
     fn clear_cache(&self) {
-        clear_session_cache();
+        clear_session_cache_matching(|p| self.can_handle(p));
     }
 
     fn cached_count(&self) -> usize {
@@ -405,12 +411,16 @@ pub(crate) fn is_firered_vad_model_path(model_path: &Path) -> bool {
         let lower = s.to_ascii_lowercase();
         lower.contains("silero") || lower.contains("fsmn")
     };
-    if model_path.is_dir()
-        && (model_path.join("firered_vad.onnx").is_file()
+    if model_path.is_dir() {
+        let has_firered_markers = model_path.join("firered_vad.onnx").is_file()
             || (model_path.join("cmvn.json").is_file()
-                && model_path.join("model_meta.json").is_file()))
-    {
-        return true;
+                && model_path.join("model_meta.json").is_file());
+        if has_firered_markers {
+            return true;
+        }
+        if model_path.join("am.mvn").is_file() || model_path.join("vad.mvn").is_file() {
+            return false;
+        }
     }
     if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
         // Do not hijack Silero/FSMN models even if their name also mentions firered.
@@ -459,11 +469,16 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
             || lower.contains("fire-red")
             || lower.contains("fire_red")
     };
-    if model_path.is_dir()
-        && model_path.join("cmvn.json").is_file()
-        && model_path.join("model_meta.json").is_file()
-    {
-        return false;
+    if model_path.is_dir() {
+        let has_firered_markers = model_path.join("firered_vad.onnx").is_file()
+            || (model_path.join("cmvn.json").is_file()
+                && model_path.join("model_meta.json").is_file());
+        if has_firered_markers {
+            return false;
+        }
+        if model_path.join("am.mvn").is_file() || model_path.join("vad.mvn").is_file() {
+            return true;
+        }
     }
     if let Some(name) = model_path.file_name().and_then(|f| f.to_str()) {
         if check_other(name) {
@@ -497,7 +512,7 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
             .and_then(|f| f.to_str())
             .is_some_and(check_str);
 
-    if parent_matches || sibling_mvn {
+    if parent_matches {
         return true;
     }
     if model_path.is_dir()
@@ -505,7 +520,11 @@ pub(crate) fn is_fsmn_vad_model_path(model_path: &Path) -> bool {
     {
         for entry in entries.flatten() {
             if let Some(name) = entry.file_name().to_str()
-                && ((check_str(name) && name.ends_with(".onnx"))
+                && ((check_str(name)
+                    && entry
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx")))
                     || name == "am.mvn"
                     || name == "vad.mvn")
             {
@@ -723,5 +742,37 @@ mod tests {
             clear_session_cache();
             assert_eq!(cached_session_count(), 0);
         }
+    }
+
+    #[test]
+    fn firered_and_fsmn_routing_edge_cases_do_not_overlap() {
+        let base =
+            std::env::temp_dir().join(format!("sona-vad-routing-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // 1. Directory named "firered-test" containing only am.mvn + model.onnx must route to FSMN
+        let fsmn_named_firered = base.join("firered-test");
+        std::fs::create_dir_all(&fsmn_named_firered).unwrap();
+        std::fs::write(fsmn_named_firered.join("model.onnx"), b"stub").unwrap();
+        std::fs::write(fsmn_named_firered.join("am.mvn"), b"stub").unwrap();
+        assert!(!is_firered_vad_model_path(&fsmn_named_firered));
+        assert!(is_fsmn_vad_model_path(&fsmn_named_firered));
+
+        // 2. Directory containing both FireRed bundle and am.mvn must only be claimed by FireRed
+        let both_markers = base.join("hybrid-vad");
+        std::fs::create_dir_all(&both_markers).unwrap();
+        let both_onnx = both_markers.join("MODEL.ONNX");
+        std::fs::write(&both_onnx, b"stub").unwrap();
+        std::fs::write(both_markers.join("cmvn.json"), b"{}").unwrap();
+        std::fs::write(both_markers.join("model_meta.json"), b"{}").unwrap();
+        std::fs::write(both_markers.join("am.mvn"), b"stub").unwrap();
+        assert!(is_firered_vad_model_path(&both_onnx));
+        assert!(!is_fsmn_vad_model_path(&both_onnx));
+
+        // 3. Uppercase .ONNX file resolves cleanly
+        let resolved = crate::shared::resolve_model_onnx_path(&both_markers).unwrap();
+        assert_eq!(resolved, both_onnx);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

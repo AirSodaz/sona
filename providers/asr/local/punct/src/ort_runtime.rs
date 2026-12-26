@@ -7,9 +7,6 @@ use std::sync::OnceLock;
 static ORT_DYLIB_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 pub(crate) fn ensure_ort_initialized() -> Result<(), AsrPortError> {
-    if ort::environment::Environment::current().is_ok() {
-        return Ok(());
-    }
     let dylib_path =
         ORT_DYLIB_PATH.get_or_init(sona_core::runtime::paths::resolve_bundled_onnxruntime_dylib);
     if let Some(path) = dylib_path {

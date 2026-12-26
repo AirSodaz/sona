@@ -377,6 +377,24 @@ describe('asrConfigService', () => {
         path: '/models/sherpa-onnx-rumble-2-flash-int8-2026-12-04',
       })
     ).toBe(false);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        path: 'C:/Users/grumble/models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25',
+      })
+    ).toBe(true);
+    expect(
+      isBatchVadExemptModel({
+        type: 'parakeet-tdt',
+        path: 'C:/Users/grumble/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
+      })
+    ).toBe(true);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        path: 'C:/models/rumble-2-flash/encoder.int8.onnx',
+      })
+    ).toBe(false);
   });
   it('evaluates isBatchVadForced correctly on AsrModelSelection', () => {
     expect(

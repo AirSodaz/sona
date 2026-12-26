@@ -157,4 +157,28 @@ class LocalModelCatalogGroupingTest {
         val visible = collapsible.visibleModels(expanded = false, pinnedIds = setOf("m-5"))
         assertEquals(listOf("m-1", "m-2", "m-3", "m-5"), visible.map { it.id })
     }
+
+    @Test
+    fun `language search avoids substring false positives and non-asr models return no brand icon`() {
+        val french = catalogModel(
+            id = "m-fr",
+            displayName = "Model FR",
+            languages = listOf("fr"),
+        )
+        val english = catalogModel(
+            id = "m-en",
+            displayName = "Model EN",
+            languages = listOf("en"),
+        )
+        val matches = filterLocalCatalogModels(
+            models = listOf(french, english),
+            criteria = LocalModelFilterCriteria(query = "en"),
+            locale = java.util.Locale.ENGLISH,
+        )
+        assertEquals(listOf("m-en"), matches.map { it.id })
+
+        assertEquals(null, resolveModelBrandDrawable("firered-vad", "vad"))
+        assertEquals(null, resolveModelBrandDrawable("firered-punc-q8w", "punctuation"))
+        assertEquals("ONNX Runtime", engineDisplayLabel("ort"))
+    }
 }

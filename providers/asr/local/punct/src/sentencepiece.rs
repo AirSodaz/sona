@@ -4,6 +4,9 @@
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use std::collections::HashMap;
 use std::path::Path;
+use unicode_normalization::UnicodeNormalization;
+
+const MAX_SP_MODEL_BYTES: u64 = 64 * 1024 * 1024;
 
 /// `SentencePiece.Type` enum values from `sentencepiece_model.proto`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +67,25 @@ pub(crate) struct SentencePieceModel {
 
 impl SentencePieceModel {
     pub fn load(path: &Path) -> Result<Self, AsrPortError> {
+        let meta = std::fs::metadata(path).map_err(|err| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Failed to stat SentencePiece model {}: {err}",
+                    path.display()
+                ),
+            )
+        })?;
+        if meta.len() > MAX_SP_MODEL_BYTES {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "SentencePiece model {} exceeds max size ({} bytes)",
+                    path.display(),
+                    MAX_SP_MODEL_BYTES
+                ),
+            ));
+        }
         let bytes = std::fs::read(path).map_err(|err| {
             AsrPortError::new(
                 AsrPortErrorKind::Model,
@@ -166,7 +188,9 @@ impl SentencePieceModel {
                         ),
                     ));
                 }
-                byte_fallback = spec_byte_fallback;
+                if let Some(bf) = spec_byte_fallback {
+                    byte_fallback = bf;
+                }
             } else {
                 idx = skip_field(bytes, idx, wire_type)?;
             }
@@ -233,7 +257,7 @@ impl SentencePieceModel {
 
         let mut normalized = String::with_capacity(trimmed.len() + 8);
         let mut is_boundary: Vec<bool> = Vec::with_capacity(trimmed.len() + 8);
-        for ch in trimmed.chars() {
+        for ch in trimmed.nfkc() {
             if ch.is_whitespace() {
                 if !is_boundary.last().copied().unwrap_or(false) {
                     normalized.push('\u{2581}');
@@ -282,12 +306,10 @@ impl SentencePieceModel {
             let max_l = self.max_piece_len.min(n - i);
             for len in 1..=max_l {
                 // Never match a literal user `▁` as a synthetic word-boundary marker.
-                let has_literal_marker = normalized[offsets[i]..offsets[i + len]]
-                    .char_indices()
-                    .enumerate()
-                    .any(|(rel, (_, c))| c == '\u{2581}' && !is_boundary[i + rel]);
-                if has_literal_marker {
-                    continue;
+                let last_idx = i + len - 1;
+                let last_char = &normalized[offsets[last_idx]..offsets[last_idx + 1]];
+                if last_char == "\u{2581}" && !is_boundary[last_idx] {
+                    break;
                 }
                 let sub = &normalized[offsets[i]..offsets[i + len]];
                 if let Some(&token_id) = self.piece_to_id.get(sub) {
@@ -323,6 +345,7 @@ impl SentencePieceModel {
         raw_spans.reverse();
 
         let mut tokens: Vec<EncodedPiece> = Vec::new();
+        let mut pending_unk_space = false;
         for (start, end, token_id) in raw_spans {
             let slice = &normalized[offsets[start]..offsets[end]];
             let starts_with_space = is_boundary[start];
@@ -339,6 +362,7 @@ impl SentencePieceModel {
                         .bytes()
                         .all(|b| self.byte_pieces[usize::from(b)].is_some())
                 {
+                    pending_unk_space = false;
                     let mut pending_space = starts_with_space;
                     for ch in bare_slice.chars() {
                         let mut buf = [0u8; 4];
@@ -366,13 +390,22 @@ impl SentencePieceModel {
                     && last.id == self.unk_id
                     && !last.is_byte_continuation
                 {
-                    if starts_with_space && !bare_slice.is_empty() {
+                    if starts_with_space && !last.text.is_empty() {
+                        if !bare_slice.is_empty() {
+                            last.text.push(' ');
+                            pending_unk_space = false;
+                        } else {
+                            pending_unk_space = true;
+                        }
+                    } else if pending_unk_space && !bare_slice.is_empty() {
                         last.text.push(' ');
+                        pending_unk_space = false;
                     }
                     last.text.push_str(bare_slice);
                     continue;
                 }
 
+                pending_unk_space = false;
                 tokens.push(EncodedPiece {
                     id: self.unk_id,
                     text: bare_slice.to_string(),
@@ -380,6 +413,7 @@ impl SentencePieceModel {
                     is_byte_continuation: false,
                 });
             } else {
+                pending_unk_space = false;
                 let raw_piece = self
                     .pieces
                     .get(token_id as usize)
@@ -413,10 +447,10 @@ fn parse_byte_piece(piece: &str) -> Option<u8> {
     u8::from_str_radix(hex, 16).ok()
 }
 
-fn parse_trainer_spec(bytes: &[u8]) -> Result<(Option<u64>, bool), AsrPortError> {
+fn parse_trainer_spec(bytes: &[u8]) -> Result<(Option<u64>, Option<bool>), AsrPortError> {
     let mut idx = 0;
     let mut model_type = None;
-    let mut byte_fallback = false;
+    let mut byte_fallback = None;
     while idx < bytes.len() {
         let (tag, new_idx) = read_varint(bytes, idx)?;
         idx = new_idx;
@@ -431,7 +465,7 @@ fn parse_trainer_spec(bytes: &[u8]) -> Result<(Option<u64>, bool), AsrPortError>
             (35, 0) => {
                 let (val, new_idx) = read_varint(bytes, idx)?;
                 idx = new_idx;
-                byte_fallback = val != 0;
+                byte_fallback = Some(val != 0);
             }
             _ => {
                 idx = skip_field(bytes, idx, wire_type)?;
@@ -727,5 +761,40 @@ mod tests {
         let model = SentencePieceModel::from_bytes(&proto).unwrap();
         let encoded = model.encode_with_pieces("ok");
         assert_eq!(encoded, vec![(3, "\u{2581}ok".to_string())]);
+    }
+
+    #[test]
+    fn preserves_space_between_consecutive_oov_words_and_merges_split_trainer_specs() {
+        let mut proto = Vec::new();
+        push_piece(&mut proto, "<unk>", -1.0, PieceType::Unknown as u64);
+        push_piece(&mut proto, "<s>", 0.0, PieceType::Control as u64);
+        push_piece(&mut proto, "</s>", 0.0, PieceType::Control as u64);
+        // No standalone `▁` piece and byte_fallback disabled
+        let model = SentencePieceModel::from_bytes(&proto).unwrap();
+        let pieces = model.encode_pieces("x y");
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].text, "x y");
+        assert!(pieces[0].starts_with_space);
+
+        // Split TrainerSpec messages: second spec omits field 35 and must not clobber byte_fallback
+        let mut split_proto = Vec::new();
+        push_piece(&mut split_proto, "<unk>", -1.0, PieceType::Unknown as u64);
+        push_piece(&mut split_proto, "<s>", 0.0, PieceType::Control as u64);
+        push_piece(&mut split_proto, "</s>", 0.0, PieceType::Control as u64);
+        push_piece(
+            &mut split_proto,
+            "\u{2581}é",
+            -1.0,
+            PieceType::Normal as u64,
+        );
+        push_trainer_spec(&mut split_proto, Some(1), true);
+        let spec_only_type = [0x18u8, 0x01]; // field 3 = 1, field 35 omitted
+        split_proto.push(0x12);
+        push_varint(&mut split_proto, spec_only_type.len() as u64);
+        split_proto.extend_from_slice(&spec_only_type);
+        let split_model = SentencePieceModel::from_bytes(&split_proto).unwrap();
+        assert!(split_model.byte_fallback);
+        // NFD input "e\u{0301}" normalizes via NFKC to match NFC piece "▁é"
+        assert_eq!(split_model.encode_pieces("e\u{0301}")[0].id, 3);
     }
 }

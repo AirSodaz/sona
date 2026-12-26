@@ -11,8 +11,8 @@ export type ModelMode = 'live' | 'streaming' | 'batch';
 export interface ModelRules {
   requiresVad: boolean;
   requiresPunctuation: boolean;
-  timestampSupportHint?: TimestampSupportHint;
-  initialRefreshRateMs?: number;
+  timestampSupportHint?: TimestampSupportHint | null;
+  initialRefreshRateMs?: number | null;
 }
 
 export interface ModelArtifact {
@@ -75,7 +75,7 @@ export interface ModelInfo {
   isRecommended?: boolean;
   isArchive?: boolean;
   filename?: string;
-  engine: 'sherpa-onnx' | 'llama-cpp' | 'onnx-nmt';
+  engine: 'sherpa-onnx' | 'llama-cpp' | 'onnx-nmt' | 'ort';
   ratings?: ModelRatings;
   labels?: ModelLabel[];
   rules?: ModelRules;

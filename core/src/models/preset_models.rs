@@ -690,6 +690,8 @@ pub enum ModelEngine {
     LlamaCpp,
     #[serde(rename = "onnx-nmt")]
     OnnxNmt,
+    #[serde(rename = "ort")]
+    Ort,
 }
 
 impl ModelEngine {
@@ -698,6 +700,7 @@ impl ModelEngine {
             Self::SherpaOnnx => "sherpa-onnx",
             Self::LlamaCpp => "llama-cpp",
             Self::OnnxNmt => "onnx-nmt",
+            Self::Ort => "ort",
         }
     }
 }
@@ -716,6 +719,7 @@ impl std::str::FromStr for ModelEngine {
             "sherpa-onnx" => Ok(Self::SherpaOnnx),
             "llama-cpp" => Ok(Self::LlamaCpp),
             "onnx-nmt" => Ok(Self::OnnxNmt),
+            "ort" => Ok(Self::Ort),
             _ => Err(format!("Unknown ModelEngine: {s}")),
         }
     }

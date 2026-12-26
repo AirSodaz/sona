@@ -177,6 +177,7 @@ pub struct FireRedVadRunner {
     cache_in_names: Vec<String>,
     cache_out_names: Vec<String>,
     caches: Vec<Vec<f32>>,
+    next_caches: Vec<Vec<f32>>,
     sample_buffer: Vec<f32>,
     window_size: usize,
 }
@@ -278,6 +279,34 @@ impl FireRedVadRunner {
                     ),
                 ));
             }
+            for name in &cache_in_names {
+                if let Some(input) = session_guard.inputs().iter().find(|i| i.name() == name) {
+                    if let Some(elem_type) = input.dtype().tensor_type()
+                        && elem_type != ort::value::TensorElementType::Float32
+                    {
+                        return Err(AsrPortError::new(
+                            AsrPortErrorKind::Model,
+                            format!(
+                                "Unsupported FireRedVAD '{name}' dtype {elem_type:?} (expected Float32)"
+                            ),
+                        ));
+                    }
+                    if let Some(shape) = input.dtype().tensor_shape()
+                        && shape.len() == 3
+                        && ((shape[0] > 0 && shape[0] != 1)
+                            || (shape[1] > 0 && shape[1] != meta.proj_dim as i64)
+                            || (shape[2] > 0 && shape[2] != meta.cache_len as i64))
+                    {
+                        return Err(AsrPortError::new(
+                            AsrPortErrorKind::Model,
+                            format!(
+                                "Unsupported FireRedVAD '{name}' shape {shape:?} (expected [1, {}, {}])",
+                                meta.proj_dim, meta.cache_len
+                            ),
+                        ));
+                    }
+                }
+            }
         }
 
         let cache_elems = meta.proj_dim.checked_mul(meta.cache_len).ok_or_else(|| {
@@ -286,9 +315,10 @@ impl FireRedVadRunner {
                 "FireRedVAD cache size overflows usize",
             )
         })?;
-        let caches = (0..meta.num_blocks)
+        let caches: Vec<Vec<f32>> = (0..meta.num_blocks)
             .map(|_| vec![0.0f32; cache_elems])
             .collect();
+        let next_caches = caches.clone();
 
         Ok(Self {
             session,
@@ -298,6 +328,7 @@ impl FireRedVadRunner {
             cache_in_names,
             cache_out_names,
             caches,
+            next_caches,
             sample_buffer: Vec::with_capacity(1600),
             window_size: FRAME_SHIFT_SAMPLES,
         })
@@ -341,25 +372,39 @@ impl FireRedVadRunner {
 
         let session_handle = Arc::clone(&self.session);
         let mut session = session_handle.lock().unwrap_or_else(|e| e.into_inner());
-        let outputs = session.run(inputs).map_err(|e| {
-            AsrPortError::new(
-                AsrPortErrorKind::Runtime,
-                format!("FireRedVAD inference failed: {e}"),
-            )
-        })?;
+        let outputs = match session.run(inputs) {
+            Ok(out) => out,
+            Err(e) => {
+                self.reset_caches();
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("FireRedVAD inference failed: {e}"),
+                ));
+            }
+        };
 
-        let probs_tensor = outputs.get("probs").ok_or_else(|| {
-            AsrPortError::new(
-                AsrPortErrorKind::Runtime,
-                "Missing 'probs' in FireRedVAD output",
-            )
-        })?;
-        let (probs_shape, probs_data) = probs_tensor.try_extract_tensor::<f32>().map_err(|e| {
-            AsrPortError::new(
-                AsrPortErrorKind::Runtime,
-                format!("Failed to extract FireRedVAD probs: {e}"),
-            )
-        })?;
+        let probs_tensor = match outputs.get("probs") {
+            Some(t) => t,
+            None => {
+                drop(outputs);
+                self.reset_caches();
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    "Missing 'probs' in FireRedVAD output",
+                ));
+            }
+        };
+        let (probs_shape, probs_data) = match probs_tensor.try_extract_tensor::<f32>() {
+            Ok(res) => res,
+            Err(e) => {
+                drop(outputs);
+                self.reset_caches();
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Runtime,
+                    format!("Failed to extract FireRedVAD probs: {e}"),
+                ));
+            }
+        };
         let probs_dims: &[i64] = probs_shape;
         let expected_probs_shape = (probs_dims.len() == 3
             && probs_dims[0] == 1
@@ -372,7 +417,7 @@ impl FireRedVadRunner {
                 probs_data.len()
             );
             drop(outputs);
-            self.reset_state();
+            self.reset_caches();
             return Err(AsrPortError::new(AsrPortErrorKind::Runtime, msg));
         }
 
@@ -394,10 +439,9 @@ impl FireRedVadRunner {
 
         let proj_dim = self.meta.proj_dim;
         let cache_len = self.meta.cache_len;
-        let mut next_caches = Vec::with_capacity(self.meta.num_blocks);
 
         let extract_result: Result<(), String> = (|| {
-            for name in &self.cache_out_names {
+            for (block_idx, name) in self.cache_out_names.iter().enumerate() {
                 let tensor = outputs
                     .get(name.as_str())
                     .ok_or_else(|| format!("Missing '{name}' in FireRedVAD output"))?;
@@ -421,25 +465,40 @@ impl FireRedVadRunner {
                         "FireRedVAD '{name}' output contains non-finite values"
                     ));
                 }
-                let mut next = vec![0.0f32; proj_dim * cache_len];
-                copy_trailing_cache(data, out_len, &mut next, cache_len, proj_dim);
-                next_caches.push(next);
+                copy_trailing_cache(
+                    &self.caches[block_idx],
+                    data,
+                    out_len,
+                    &mut self.next_caches[block_idx],
+                    cache_len,
+                    proj_dim,
+                );
             }
             Ok(())
         })();
 
         drop(outputs);
         if let Err(msg) = extract_result {
-            self.reset_state();
+            self.reset_caches();
             return Err(AsrPortError::new(AsrPortErrorKind::Runtime, msg));
         }
 
-        self.caches = next_caches;
+        std::mem::swap(&mut self.caches, &mut self.next_caches);
         Ok(probs)
+    }
+
+    fn reset_caches(&mut self) {
+        for cache in &mut self.caches {
+            cache.fill(0.0);
+        }
+        for cache in &mut self.next_caches {
+            cache.fill(0.0);
+        }
     }
 }
 
 fn copy_trailing_cache(
+    prev: &[f32],
     src: &[f32],
     src_len: usize,
     dst: &mut [f32],
@@ -455,8 +514,12 @@ fn copy_trailing_cache(
     let dst_skip = dst_len.saturating_sub(copy_len);
     for c in 0..proj_dim {
         let s = c * src_len + src_skip;
-        let d = c * dst_len + dst_skip;
-        dst[d..d + copy_len].copy_from_slice(&src[s..s + copy_len]);
+        let d = c * dst_len;
+        if dst_skip > 0 {
+            let p = c * dst_len + copy_len;
+            dst[d..d + dst_skip].copy_from_slice(&prev[p..p + dst_skip]);
+        }
+        dst[d + dst_skip..d + dst_skip + copy_len].copy_from_slice(&src[s..s + copy_len]);
     }
 }
 
@@ -478,10 +541,13 @@ impl VadModelRunner for FireRedVadRunner {
         self.window_size
     }
 
+    fn frame_delay_samples(&self) -> usize {
+        // First 2 chunks (320 samples) are warmup before the initial 400-sample frame is scored.
+        2 * FRAME_SHIFT_SAMPLES
+    }
+
     fn reset_state(&mut self) {
-        for cache in &mut self.caches {
-            cache.fill(0.0);
-        }
+        self.reset_caches();
         self.sample_buffer.clear();
     }
 
@@ -520,11 +586,14 @@ impl VadModelRunner for FireRedVadRunner {
 
     fn predict_probs_batch(&mut self, samples: &[f32]) -> Result<Vec<f32>, AsrPortError> {
         self.reset_state();
-        if samples.len() < FRAME_LENGTH_SAMPLES {
+        if samples.is_empty() {
             return Ok(Vec::new());
         }
 
-        let num_frames = (samples.len() - FRAME_LENGTH_SAMPLES) / FRAME_SHIFT_SAMPLES + 1;
+        // Zero-pad the trailing partial window so short clips (1..399 samples) and tail speech
+        // are scored through samples.len().
+        let num_frames = samples.len().div_ceil(FRAME_SHIFT_SAMPLES);
+        let mut window_buf = [0.0f32; FRAME_LENGTH_SAMPLES];
         let mut all_probs = Vec::with_capacity(num_frames);
         let mut chunk_feats = Vec::with_capacity(BATCH_CHUNK_FRAMES * NUM_MEL_BINS);
         let mut chunk_silence = Vec::with_capacity(BATCH_CHUNK_FRAMES);
@@ -538,7 +607,14 @@ impl VadModelRunner for FireRedVadRunner {
 
             for i in frame_idx..chunk_end {
                 let start = i * FRAME_SHIFT_SAMPLES;
-                let window = &samples[start..start + FRAME_LENGTH_SAMPLES];
+                let window: &[f32] = if start + FRAME_LENGTH_SAMPLES <= samples.len() {
+                    &samples[start..start + FRAME_LENGTH_SAMPLES]
+                } else {
+                    window_buf.fill(0.0);
+                    let avail = samples.len().saturating_sub(start);
+                    window_buf[..avail].copy_from_slice(&samples[start..start + avail]);
+                    &window_buf
+                };
                 chunk_silence.push(is_digital_silence(window));
                 let mut frame = self.fbank.extract_frame(window);
                 self.cmvn.apply(&mut frame);
@@ -601,20 +677,23 @@ mod tests {
 
     #[test]
     fn copy_trailing_cache_handles_equal_shorter_and_longer_sources() {
+        let prev_eq = vec![0.0; 6];
         let src_eq = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let mut dst = vec![0.0; 6];
-        copy_trailing_cache(&src_eq, 3, &mut dst, 3, 2);
+        copy_trailing_cache(&prev_eq, &src_eq, 3, &mut dst, 3, 2);
         assert_eq!(dst, src_eq);
 
+        let prev_short = vec![0.0; 4];
         let src_long = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
         let mut dst_short = vec![0.0; 4];
-        copy_trailing_cache(&src_long, 4, &mut dst_short, 2, 2);
+        copy_trailing_cache(&prev_short, &src_long, 4, &mut dst_short, 2, 2);
         assert_eq!(dst_short, vec![3.0, 4.0, 7.0, 8.0]);
 
+        let prev_long = vec![10.0, 11.0, 12.0, 20.0, 21.0, 22.0];
         let src_short = vec![9.0, 8.0];
         let mut dst_long = vec![0.0; 6];
-        copy_trailing_cache(&src_short, 1, &mut dst_long, 3, 2);
-        assert_eq!(dst_long, vec![0.0, 0.0, 9.0, 0.0, 0.0, 8.0]);
+        copy_trailing_cache(&prev_long, &src_short, 1, &mut dst_long, 3, 2);
+        assert_eq!(dst_long, vec![11.0, 12.0, 9.0, 21.0, 22.0, 8.0]);
     }
 
     #[test]

@@ -68,11 +68,16 @@ fn parse_normalizer_flags(root: &serde_json::Value) -> (bool, bool) {
 
     let mut lowercase: Option<bool> = None;
     let mut strip: Option<bool> = None;
-    if let Some(normalizer) = root.get("normalizer") {
-        inspect(normalizer, &mut lowercase, &mut strip);
-    }
-    let lc = lowercase.unwrap_or(true);
-    let sa = strip.unwrap_or(lc);
+    let (lc, sa) = match root.get("normalizer") {
+        None => (true, true),
+        Some(serde_json::Value::Null) => (false, false),
+        Some(normalizer) => {
+            inspect(normalizer, &mut lowercase, &mut strip);
+            let lc = lowercase.unwrap_or(false);
+            let sa = strip.unwrap_or(false);
+            (lc, sa)
+        }
+    };
     (lc, sa)
 }
 
@@ -110,8 +115,30 @@ fn is_combining_accent(ch: char) -> bool {
     )
 }
 
+const MAX_TOKENIZER_JSON_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_INPUT_CHARS_PER_WORD_CAP: usize = 512;
+
 impl WordPieceTokenizer {
     pub fn from_file(path: &Path) -> Result<Self, AsrPortError> {
+        let metadata = std::fs::metadata(path).map_err(|err| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Failed to stat WordPiece tokenizer {}: {err}",
+                    path.display()
+                ),
+            )
+        })?;
+        if metadata.len() > MAX_TOKENIZER_JSON_BYTES {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "WordPiece tokenizer {} exceeds max size ({} bytes)",
+                    path.display(),
+                    MAX_TOKENIZER_JSON_BYTES
+                ),
+            ));
+        }
         let content = std::fs::read_to_string(path).map_err(|err| {
             AsrPortError::new(
                 AsrPortErrorKind::Model,
@@ -177,8 +204,9 @@ impl WordPieceTokenizer {
         let max_input_chars_per_word = model
             .get("max_input_chars_per_word")
             .and_then(|v| v.as_u64())
-            .map(|v| usize::try_from(v).unwrap_or(usize::MAX))
-            .unwrap_or(100);
+            .map(|v| usize::try_from(v).unwrap_or(MAX_INPUT_CHARS_PER_WORD_CAP))
+            .unwrap_or(100)
+            .clamp(1, MAX_INPUT_CHARS_PER_WORD_CAP);
         let (lowercase, strip_accents) = parse_normalizer_flags(&root);
 
         let unk_id = vocab.get(unk_token).copied().ok_or_else(|| {
@@ -348,9 +376,10 @@ fn is_ignored_char(ch: char) -> bool {
         return true;
     }
     // Preserve ZWNJ (\u{200C}) and ZWJ (\u{200D}) for Persian/Indic text and emoji sequences.
+    // Note: ZWSP (\u{200B}) is handled as whitespace in pre_tokenize so adjacent words stay split.
     if matches!(
         ch,
-        '\u{FEFF}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{00AD}'
+        '\u{FEFF}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{00AD}'
     ) {
         return true;
     }
@@ -383,7 +412,7 @@ fn pre_tokenize(text: &str) -> Vec<PreToken> {
         if is_ignored_char(ch) {
             continue;
         }
-        if ch.is_whitespace() {
+        if ch.is_whitespace() || ch == '\u{200B}' {
             flush_buf(&mut buf, &mut buf_preceded_by_space, &mut out);
             pending_space = !out.is_empty();
         } else if is_cjk_ideograph_or_kana(ch) {
@@ -555,5 +584,55 @@ mod tests {
         // Emoji ZWJ sequence must survive untouched
         let emoji = "👨\u{200D}👩\u{200D}👧";
         assert_eq!(cased.tokenize(emoji)[0].original, emoji);
+
+        // null normalizer disables lowercasing and accent stripping
+        let null_norm_json = serde_json::json!({
+            "normalizer": null,
+            "model": {
+                "vocab": { "[UNK]": 0, "[CLS]": 1, "Café": 2, "hello": 3, "world": 4 }
+            }
+        })
+        .to_string();
+        let null_norm =
+            WordPieceTokenizer::from_json_str(&null_norm_json, Path::new("t.json")).unwrap();
+        assert_eq!(null_norm.tokenize("Café")[0].id, 2);
+        // Zero-width space splits adjacent words instead of fusing them
+        let zwsp_toks = null_norm.tokenize("hello\u{200B}world");
+        assert_eq!(zwsp_toks.len(), 2);
+        assert_eq!(zwsp_toks[0].id, 3);
+        assert_eq!(zwsp_toks[1].id, 4);
+
+        // StripAccents-only sequence keeps original casing
+        let strip_only_json = serde_json::json!({
+            "normalizer": {
+                "type": "Sequence",
+                "normalizers": [
+                    { "type": "NFD" },
+                    { "type": "StripAccents" }
+                ]
+            },
+            "model": {
+                "vocab": { "[UNK]": 0, "[CLS]": 1, "Cafe": 2, "cafe": 3 }
+            }
+        })
+        .to_string();
+        let strip_only =
+            WordPieceTokenizer::from_json_str(&strip_only_json, Path::new("t.json")).unwrap();
+        assert_eq!(strip_only.tokenize("Café")[0].id, 2);
+
+        // Excessive max_input_chars_per_word is clamped safely
+        let clamped_json = serde_json::json!({
+            "model": {
+                "max_input_chars_per_word": 999999,
+                "vocab": { "[UNK]": 0, "[CLS]": 1 }
+            }
+        })
+        .to_string();
+        let clamped =
+            WordPieceTokenizer::from_json_str(&clamped_json, Path::new("t.json")).unwrap();
+        assert_eq!(
+            clamped.max_input_chars_per_word,
+            MAX_INPUT_CHARS_PER_WORD_CAP
+        );
     }
 }

@@ -40,7 +40,11 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
     let mut onnx_files: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|ext| ext == "onnx"))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
+        })
         .collect();
 
     onnx_files.sort();
@@ -64,10 +68,11 @@ pub fn resolve_model_onnx_path(path: &Path) -> Result<PathBuf, AsrPortError> {
         ]
     };
     for canonical_name in canonical_order {
-        if let Some(canonical) = onnx_files
-            .iter()
-            .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(canonical_name))
-        {
+        if let Some(canonical) = onnx_files.iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(canonical_name))
+        }) {
             return Ok(canonical.clone());
         }
     }
