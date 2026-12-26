@@ -177,10 +177,10 @@ private fun ReleaseNotesSectionView(
                         targetValue = if (isExpanded) 180f else 0f,
                         label = "otherChangesChevron",
                     )
-                    val toggleLabel = if (heading.trim().equals("other changes", ignoreCase = true)) {
+                    val toggleLabel = if (localizedTitle != null) {
                         stringResource(R.string.about_update_other_changes_toggle, section.itemCount)
                     } else {
-                        "${localizedTitle ?: heading} (${section.itemCount})"
+                        "$heading (${section.itemCount})"
                     }
                     Surface(
                         onClick = onToggleOther,

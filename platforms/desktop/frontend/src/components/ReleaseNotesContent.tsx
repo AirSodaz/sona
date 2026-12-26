@@ -544,12 +544,12 @@ export function ReleaseNotesContent({
                         </span>
                       ) : null}
                       <span className="release-notes-heading">
-                        {section.heading.trim().toLowerCase() === 'other changes'
+                        {canonicalLabel !== null
                           ? t('settings.update_other_changes_toggle', {
                               count: section.itemCount,
-                              defaultValue: `${section.heading} (${section.itemCount})`,
+                              defaultValue: `${canonicalLabel} (${section.itemCount})`,
                             })
-                          : `${canonicalLabel ?? section.heading} (${section.itemCount})`}
+                          : `${section.heading} (${section.itemCount})`}
                       </span>
                     </span>
                     <ChevronDown

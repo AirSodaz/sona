@@ -1,6 +1,7 @@
 package com.sona.android.app.feature.settings.sync
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,7 +9,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -251,90 +254,98 @@ internal fun SyncTopBarPill(
                 }
             },
         ) {
-            val tileColor = raisedSonaSurfaceColor()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                SyncMetricTile(
-                    icon = Lucide.Clock,
-                    label = stringResource(R.string.sync_metric_last_sync),
-                    value = formatFriendlySyncTime(status.lastSuccessAtEpochMillis, R.string.sync_never),
-                    containerColor = tileColor,
-                    modifier = Modifier.weight(1f),
-                )
-                SyncMetricTile(
-                    icon = Lucide.ArrowUp,
-                    label = stringResource(R.string.sync_metric_pending),
-                    value = status.pendingOperationCount.toString(),
-                    valueColor = if (status.pendingOperationCount > 0) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    containerColor = tileColor,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (hasConflicts) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                val tileColor = raisedSonaSurfaceColor()
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    SyncMetricTile(
+                        icon = Lucide.Clock,
+                        label = stringResource(R.string.sync_metric_last_sync),
+                        value = formatFriendlySyncTime(status.lastSuccessAtEpochMillis, R.string.sync_never),
+                        containerColor = tileColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SyncMetricTile(
+                        icon = Lucide.ArrowUp,
+                        label = stringResource(R.string.sync_metric_pending),
+                        value = status.pendingOperationCount.toString(),
+                        valueColor = if (status.pendingOperationCount > 0) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        containerColor = tileColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (hasConflicts) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(
-                            imageVector = Lucide.TriangleAlert,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier
-                                .padding(top = 1.dp)
-                                .size(16.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.sync_quick_conflicts_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Lucide.TriangleAlert,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.sync_quick_conflicts_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
-            }
-            if (lastErr != null) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                if (lastErr != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(
-                            imageVector = Lucide.CircleAlert,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier
-                                .padding(top = 1.dp)
-                                .size(16.dp),
-                        )
-                        Text(
-                            text = if (isAuthErr) {
-                                stringResource(R.string.sync_auth_error_repair_hint)
-                            } else if (lastErr.code.equals("rate_limited", ignoreCase = true)) {
-                                stringResource(R.string.sync_rate_limit_hint)
-                            } else {
-                                lastErr.message
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Lucide.CircleAlert,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(16.dp),
+                            )
+                            Text(
+                                text = if (isAuthErr) {
+                                    stringResource(R.string.sync_auth_error_repair_hint)
+                                } else if (lastErr.code.equals("rate_limited", ignoreCase = true)) {
+                                    stringResource(R.string.sync_rate_limit_hint)
+                                } else {
+                                    lastErr.message
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }

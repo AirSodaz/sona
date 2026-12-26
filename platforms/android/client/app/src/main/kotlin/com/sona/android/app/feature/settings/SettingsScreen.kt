@@ -729,9 +729,11 @@ internal fun SettingsRootList(
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val horizontalInset = rememberSonaListHorizontalPadding()
+    var handledScrollToTopToken by remember { mutableIntStateOf(scrollToTopToken) }
 
     LaunchedEffect(scrollToTopToken) {
-        if (scrollToTopToken > 0) {
+        if (scrollToTopToken > handledScrollToTopToken) {
+            handledScrollToTopToken = scrollToTopToken
             val needsScroll = listState.firstVisibleItemIndex > 0 ||
                 listState.firstVisibleItemScrollOffset > 0
             val headerCollapsed = headerCollapseState.collapseOffsetPx > 0.5f

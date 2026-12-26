@@ -108,6 +108,14 @@ describe('ReleaseNotesContent', () => {
 
     rerender(<ReleaseNotesContent body={'### Other Changes\n\n- chore: update workflow'} />);
     expect(screen.getByText('chore: update workflow')).toBeDefined();
+
+    // Canonical "Other" heading uses the same localized toggle formatting as "Other Changes".
+    rerender(
+      <ReleaseNotesContent
+        body={'### Features\n\n- feat: item\n\n### Other\n\n- chore: tidy\n- docs: sync'}
+      />
+    );
+    expect(screen.getByRole('button', { name: /Other Changes \(2\)/ })).toBeDefined();
   });
 
   it('supports balanced parentheses and titles in Markdown links', () => {

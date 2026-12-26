@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -697,44 +697,57 @@ private fun SonaBrandAppIcon(
         ),
         modifier = modifier,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val scale = size.minDimension / 512f
-            val offsetX = (size.width - 512f * scale) * 0.5f
-            val offsetY = (size.height - 512f * scale) * 0.5f
-            fun px(x: Float) = offsetX + x * scale
-            fun py(y: Float) = offsetY + y * scale
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val scale = size.minDimension / 512f
+                    val offsetX = (size.width - 512f * scale) * 0.5f
+                    val offsetY = (size.height - 512f * scale) * 0.5f
+                    fun px(x: Float) = offsetX + x * scale
+                    fun py(y: Float) = offsetY + y * scale
 
-            val wavePath = Path().apply {
-                moveTo(px(320f), py(112f))
-                cubicTo(px(272f), py(112f), px(192f), py(112f), px(192f), py(192f))
-                cubicTo(px(192f), py(272f), px(320f), py(240f), px(320f), py(320f))
-                cubicTo(px(320f), py(400f), px(240f), py(400f), px(192f), py(400f))
-            }
-            drawPath(
-                path = wavePath,
-                color = palette.foreground,
-                style = Stroke(
-                    width = 48f * scale,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                ),
-            )
-            val accentColor = palette.foreground.copy(alpha = 0.6f)
-            drawLine(
-                color = accentColor,
-                start = Offset(px(128f), py(224f)),
-                end = Offset(px(128f), py(288f)),
-                strokeWidth = 32f * scale,
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                color = accentColor,
-                start = Offset(px(384f), py(224f)),
-                end = Offset(px(384f), py(288f)),
-                strokeWidth = 32f * scale,
-                cap = StrokeCap.Round,
-            )
-        }
+                    val wavePath = Path().apply {
+                        moveTo(px(320f), py(112f))
+                        cubicTo(px(272f), py(112f), px(192f), py(112f), px(192f), py(192f))
+                        cubicTo(px(192f), py(272f), px(320f), py(240f), px(320f), py(320f))
+                        cubicTo(px(320f), py(400f), px(240f), py(400f), px(192f), py(400f))
+                    }
+                    val waveStroke = Stroke(
+                        width = 48f * scale,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    )
+                    val accentColor = palette.foreground.copy(alpha = 0.6f)
+                    val accentStrokeWidth = 32f * scale
+                    val leftStart = Offset(px(128f), py(224f))
+                    val leftEnd = Offset(px(128f), py(288f))
+                    val rightStart = Offset(px(384f), py(224f))
+                    val rightEnd = Offset(px(384f), py(288f))
+
+                    onDrawBehind {
+                        drawPath(
+                            path = wavePath,
+                            color = palette.foreground,
+                            style = waveStroke,
+                        )
+                        drawLine(
+                            color = accentColor,
+                            start = leftStart,
+                            end = leftEnd,
+                            strokeWidth = accentStrokeWidth,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = accentColor,
+                            start = rightStart,
+                            end = rightEnd,
+                            strokeWidth = accentStrokeWidth,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                },
+        )
     }
 }
 

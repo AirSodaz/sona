@@ -92,6 +92,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.zxing.qrcode.QRCodeReader
@@ -259,6 +260,7 @@ internal fun ImportPairingCodeDialog(
         title = stringResource(R.string.sync_pairing_modal_title),
         dismissible = !busy,
         footer = { dismissWithAnimation ->
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -267,20 +269,30 @@ internal fun ImportPairingCodeDialog(
                     onClick = dismissWithAnimation,
                     enabled = !busy,
                     shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(stringResource(R.string.action_cancel))
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Button(
                     onClick = submitImport,
                     enabled = !busy && pairingTokenInput.isNotBlank() && (!isEncryptedV3 || pairingSecretInput.isNotBlank()),
                     shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
-                        stringResource(
+                        text = stringResource(
                             if (isEncryptedV3) R.string.sync_pairing_join_action else R.string.sync_action_import,
                         ),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -521,6 +533,7 @@ private fun SyncLiveQrScannerDialog(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                                 scaleType = PreviewView.ScaleType.FILL_CENTER
                             }
                             runCatching {
@@ -917,6 +930,7 @@ internal fun MultiVaultSelectionDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.sync_multi_vault_title),
         footer = { dismissWithAnimation ->
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -924,18 +938,32 @@ internal fun MultiVaultSelectionDialog(
                 OutlinedButton(
                     onClick = dismissWithAnimation,
                     shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(stringResource(R.string.action_cancel))
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Button(
                     onClick = {
                         if (allowCreateNew && isCreatingNew) onCreateNew() else onJoinSelected(selectedVaultToJoin)
                     },
                     shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(stringResource(if (allowCreateNew && isCreatingNew) R.string.sync_create else R.string.sync_join_selected_vault))
+                    Text(
+                        text = stringResource(
+                            if (allowCreateNew && isCreatingNew) R.string.sync_create else R.string.sync_join_selected_vault,
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         },
@@ -1057,6 +1085,7 @@ internal fun JoinPreviewConfirmDialog(
         title = stringResource(R.string.sync_join_preview_title),
         dismissible = !busy,
         footer = { dismissWithAnimation ->
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1065,17 +1094,29 @@ internal fun JoinPreviewConfirmDialog(
                     onClick = dismissWithAnimation,
                     enabled = !busy,
                     shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(stringResource(R.string.action_cancel))
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Button(
                     onClick = onConfirm,
                     enabled = !busy,
                     shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(stringResource(R.string.sync_confirm_merge_join))
+                    Text(
+                        text = stringResource(R.string.sync_confirm_merge_join),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         },
@@ -1274,6 +1315,7 @@ internal fun EditStorageProviderDialog(
         title = stringResource(R.string.sync_edit_storage_title),
         dismissible = !busy,
         footer = { dismissWithAnimation ->
+            val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1282,13 +1324,20 @@ internal fun EditStorageProviderDialog(
                     onClick = dismissWithAnimation,
                     enabled = !busy,
                     shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(stringResource(R.string.action_cancel))
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Button(
                     enabled = !busy,
                     shape = RoundedCornerShape(16.dp),
+                    contentPadding = buttonPadding,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         val urlCheck = validateSyncServerUrl(if (isS3) s3Endpoint else serverUrl)
@@ -1328,7 +1377,12 @@ internal fun EditStorageProviderDialog(
                         onSave(config)
                     },
                 ) {
-                    Text(stringResource(R.string.action_save))
+                    Text(
+                        text = stringResource(R.string.action_save),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         },

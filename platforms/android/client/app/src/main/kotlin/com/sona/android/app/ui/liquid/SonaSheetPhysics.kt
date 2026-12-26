@@ -40,7 +40,6 @@ object SonaSheetSpec {
     /** Tight tactile micro-bounce tokens for non-expandable (< 50%) sheets. */
     const val COMPACT_BOUNCE_EXTENT_DP: Float = 14f
     const val COMPACT_BOUNCE_RESISTANCE: Float = 0.28f
-    const val COMPACT_BOUNCE_MAX_SCALE_Y: Float = 0.018f
 
     /** Floating-to-docked visual geometry tokens. */
     const val FLOAT_INSET_DP: Float = 8f
@@ -87,7 +86,6 @@ internal data class SheetPlacement(
     val bottomFloatGapDp: Float,
     val topCornerDp: Float,
     val bottomCornerDp: Float,
-    val overhangLiftPx: Float,
     val scrimAlpha: Float,
 )
 
@@ -279,9 +277,38 @@ internal object SonaSheetPhysics {
     }
 
     /**
+     * Resolves the next natural content height estimate from a sheet layout pass.
+     *
+     * - Returns [Float.POSITIVE_INFINITY] when [fitsContent] is false.
+     * - When [bodyMaxH] > 0 and [bodyMeasuredHeight] < [bodyMaxH], content did not hit the
+     *   measurement ceiling so [measuredTotalPx] is the exact natural height (captured even while
+     *   dragging or settling so medium 50%–90% sheets converge immediately to their natural height
+     *   without overshooting to 90%).
+     * - When content hits the ceiling ([bodyMaxH] <= 0 or [bodyMeasuredHeight] >= [bodyMaxH]),
+     *   preserves [currentNaturalHeightPx] during drag/settle to prevent mid-gesture stop jitter,
+     *   and resets to [Float.POSITIVE_INFINITY] once idle.
+     */
+    fun resolveNextNaturalContentHeight(
+        currentNaturalHeightPx: Float,
+        fitsContent: Boolean,
+        bodyMaxH: Int,
+        bodyMeasuredHeight: Int,
+        measuredTotalPx: Float,
+        isDraggingOrSettling: Boolean,
+    ): Float {
+        if (!fitsContent) return Float.POSITIVE_INFINITY
+        val fillsRoom = bodyMaxH <= 0 || bodyMeasuredHeight >= bodyMaxH
+        return when {
+            !fillsRoom -> measuredTotalPx
+            isDraggingOrSettling -> currentNaturalHeightPx
+            else -> Float.POSITIVE_INFINITY
+        }
+    }
+
+    /**
      * Tactile upward micro-bounce feedback for non-expandable (< 50%) sheets: keeps the sheet's
-     * layout height strictly locked while providing a bounded elastic lift + subtle vertical
-     * stretch that springs back cleanly on release.
+     * layout height and vertical scale strictly locked (`scaleY = 1f`) while providing a bounded
+     * elastic lift that springs back cleanly on release.
      */
     fun computeCompactUpwardFeedback(
         overshootPx: Float,
@@ -341,8 +368,6 @@ internal object SonaSheetPhysics {
         val rawFloat = (1f - reach) * (1f - keyboardProgress)
         val floatFactor = if (hasRisen) rawFloat else rawFloat * safePresentation
 
-        val overhangLiftPx = 0f
-
         return SheetPlacement(
             reach = reach,
             floatFactor = floatFactor,
@@ -350,7 +375,6 @@ internal object SonaSheetPhysics {
             bottomFloatGapDp = floatInsetDp * floatFactor,
             topCornerDp = maxCornerDp,
             bottomCornerDp = maxCornerDp * floatFactor,
-            overhangLiftPx = overhangLiftPx,
             scrimAlpha = SonaSheetSpec.SCRIM_MAX_ALPHA * safePresentation,
         )
     }

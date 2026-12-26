@@ -355,7 +355,9 @@ private fun SonaSnapSheetViewport(
                             initialVelocity = launch.velocityPxPerSec,
                         )
                     } finally {
-                        isSettling = false
+                        if (settleJob === coroutineContext[Job]) {
+                            isSettling = false
+                        }
                         currentOnDismissRequest()
                     }
                 }
@@ -386,9 +388,50 @@ private fun SonaSnapSheetViewport(
         hasRisen = true
     }
 
-    // Track dynamic content / keyboard / stop adjustments while idle.
+    // Track dynamic content / keyboard / stop adjustments while idle, and tighten an in-flight
+    // upward settle immediately if natural content height is discovered below the 90% detent.
     LaunchedEffect(targetStopHeightPx) {
-        if (!initialized || isDragging || isSettling || isDismissing || targetStopHeightPx <= 0f) {
+        if (!initialized || isDragging || isDismissing || targetStopHeightPx <= 0f) {
+            return@LaunchedEffect
+        }
+        if (isSettling) {
+            if (currentStopIndex > 0 && targetStopHeightPx < heightAnim.targetValue - 1f) {
+                settleJob?.cancel()
+                val carryVelocity = heightAnim.velocity
+                settleJob = scope.launch {
+                    isSettling = true
+                    try {
+                        coroutineScope {
+                            if (overshootAnim.value > 0f) {
+                                launch {
+                                    overshootAnim.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 1f,
+                                            stiffness = SonaSheetSpec.SPRING_STIFFNESS,
+                                            visibilityThreshold = 0.5f,
+                                        ),
+                                    )
+                                }
+                            }
+                            val launchParams = SonaSheetPhysics.computeLaunchSpring(
+                                distancePx = targetStopHeightPx - heightAnim.value,
+                                velocityPxPerSec = carryVelocity,
+                                overshoots = false,
+                            )
+                            heightAnim.animateTo(
+                                targetValue = targetStopHeightPx,
+                                animationSpec = launchParams.toSpringSpec(visibilityThreshold = 0.5f),
+                                initialVelocity = launchParams.velocityPxPerSec,
+                            )
+                        }
+                    } finally {
+                        if (settleJob === coroutineContext[Job]) {
+                            isSettling = false
+                        }
+                    }
+                }
+            }
             return@LaunchedEffect
         }
         if (abs(heightAnim.value - targetStopHeightPx) > 1f) {
@@ -571,7 +614,9 @@ private fun SonaSnapSheetViewport(
                     }
                 }
             } finally {
-                isSettling = false
+                if (settleJob === coroutineContext[Job]) {
+                    isSettling = false
+                }
             }
         }
     }
@@ -981,16 +1026,16 @@ private fun SonaSnapSheetViewport(
 
                         val measuredBodyHeight = max(bodyPlaceable.height, floatingFooterPlaceable.height)
                         val measuredTotal = (chromeHeight + measuredBodyHeight).toFloat()
-                        if (!isDragging && !isSettling) {
-                            val fillsRoom = bodyMaxH > 0 && bodyPlaceable.height >= bodyMaxH
-                            val nextNatural = when {
-                                !fitsContent -> Float.POSITIVE_INFINITY
-                                !fillsRoom -> measuredTotal
-                                else -> Float.POSITIVE_INFINITY
-                            }
-                            if (nextNatural != naturalTotalHeightPx) {
-                                naturalTotalHeightPx = nextNatural
-                            }
+                        val nextNatural = SonaSheetPhysics.resolveNextNaturalContentHeight(
+                            currentNaturalHeightPx = naturalTotalHeightPx,
+                            fitsContent = fitsContent,
+                            bodyMaxH = bodyMaxH,
+                            bodyMeasuredHeight = bodyPlaceable.height,
+                            measuredTotalPx = measuredTotal,
+                            isDraggingOrSettling = isDragging || isSettling,
+                        )
+                        if (nextNatural != naturalTotalHeightPx) {
+                            naturalTotalHeightPx = nextNatural
                         }
 
                         val visualTargetHeight = if (initialized) {
