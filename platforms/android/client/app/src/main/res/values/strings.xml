@@ -1107,6 +1107,23 @@
     <string name="local_model_desc_funasr_nano">Developed by Alibaba FunASR. A large and highly accurate local model, supporting multiple dialects and complex transcription tasks.</string>
     <string name="local_model_desc_x_asr">Developed by SJTU and partners. A bilingual Chinese-English streaming ASR model based on the Zipformer-Transducer architecture with built-in punctuation and low latency.</string>
     <string name="local_model_desc_omnilingual_asr">Developed by Meta AI (FAIR). A massive multilingual ASR model supporting over 1,600 languages based on Wav2Vec 2.0 and CTC architecture for fast offline transcription.</string>
+    <string name="local_model_desc_canary">Developed by NVIDIA. FastConformer multilingual ASR model supporting English, Spanish, German, and French with native punctuation and capitalization.</string>
+    <string name="local_model_desc_firered_asr">Developed by Xiaohongshu (FireRed Team). Fast Chinese and English CTC model with strong mixed-language accuracy and native token timestamps.</string>
+    <string name="local_model_desc_rumble_2_flash">Developed by Reson8. Lightweight 0.5B multilingual ASR model supporting 45 languages with strong robustness for noisy audio and phone calls.</string>
+    <string name="local_model_desc_parakeet_unified">Developed by NVIDIA. True low-latency streaming English FastConformer-Transducer model with selectable 240ms and 1120ms chunk latencies.</string>
+    <string name="local_model_desc_haas_ja">Developed by Third Intelligence. High-accuracy 0.6B Japanese FastConformer-TDT model featuring a Kimi Delta Attention prediction network.</string>
+    <string name="local_model_desc_whisper">Developed by OpenAI. Versatile Whisper model family covering fast 99-language Turbo and AISHELL Chinese fine-tuned variants.</string>
+    <string name="local_model_desc_whisper_turbo">Developed by OpenAI. A streamlined version of Whisper designed for fast and accurate local transcription across 99 languages.</string>
+    <string name="local_model_desc_whisper_medium_aishell">Based on OpenAI Whisper medium, fine-tuned on the AISHELL dataset for improved Chinese speech recognition.</string>
+    <string name="local_model_family_collapse">Show fewer</string>
+    <plurals name="local_model_family_expand_all">
+        <item quantity="one">Show %1$d variant</item>
+        <item quantity="other">Show all %1$d variants</item>
+    </plurals>
+    <plurals name="local_model_family_installed_count">
+        <item quantity="one">%1$d installed</item>
+        <item quantity="other">%1$d installed</item>
+    </plurals>
     <string name="local_model_rating_accuracy">Accuracy</string>
     <string name="local_model_rating_speed">Speed</string>
     <string name="local_model_rating_a11y" tools:ignore="PluralsCandidate">%1$s %2$d out of 5</string>
@@ -1161,6 +1178,7 @@
     <string name="local_model_detail_companion_vad">VAD (Voice Activity Detection)</string>
     <string name="local_model_detail_companion_punct">Punctuation restoration</string>
     <string name="local_model_detail_companion_ready">Installed</string>
+    <string name="local_model_detail_companion_missing">Missing (required)</string>
     <string name="local_model_detail_companion_auto">Auto-downloaded with model</string>
     <string name="local_model_detail_companion_none">Built-in (no extra companion needed)</string>
     <string name="local_model_detail_download_with_size">Download model (%1$s)</string>
@@ -1220,6 +1238,17 @@
     <string name="speaker_sensitivity_label">Separation sensitivity</string>
     <string name="speaker_sensitivity_permissive">Permissive</string>
     <string name="speaker_sensitivity_strict">Strict</string>
+    <string name="companion_settings_header">Companion models</string>
+    <string name="companion_settings_title">VAD &amp; punctuation</string>
+    <string name="companion_settings_hint">Choose the speech detection and punctuation models used for local recognition.</string>
+    <string name="companion_vad_model_label">VAD model</string>
+    <string name="companion_punctuation_model_label">Punctuation model</string>
+    <string name="companion_model_not_installed">Not installed</string>
+    <string name="companion_model_active">In use</string>
+    <string name="companion_model_missing_required">Missing (required)</string>
+    <string name="companion_missing_required_hint">The selected local recognition model requires a companion model before recording or batch transcription can start.</string>
+    <string name="companion_model_delete_title">Delete companion model</string>
+    <string name="companion_model_delete_body">Delete companion model &quot;%1$s&quot; from this device?</string>
     <string name="speaker_settings_header">Speaker recognition</string>
     <string name="speaker_settings_title">Local speaker diarization</string>
     <plurals name="speaker_profiles_manage_count">

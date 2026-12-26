@@ -10,7 +10,6 @@ use crate::batch::{
     OfflineRecognizerCacheKey, OfflineRecognizerUse, acquire_offline_recognizer_for_gpu_plan,
 };
 use crate::gpu::{is_int8_model, resolve_gpu_acceleration_plan};
-use crate::punctuation::{Punctuation, load_punctuation};
 use crate::recognizer::{
     Recognizer, accept_online_samples, build_model_config, create_online_stream,
     create_recognizer_with_gpu_plan, decode_online_ready, is_online_endpoint, online_stream_result,
@@ -24,6 +23,9 @@ use log::{debug, info};
 use sona_core::ports::asr::{
     AsrAudioFrame, AsrPortError, AsrPortErrorKind, AsrRuntimeObserver, AsrStreamBoundaryEvent,
     AsrStreamingSession, LocalSherpaStreamingRequest,
+};
+use sona_core::ports::punctuation::{
+    PunctuationEngineSet, PunctuationModel, load_configured_punctuation,
 };
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet, VadStreamEvent};
 use sona_core::runtime::model_memory::{
@@ -168,7 +170,9 @@ fn streaming_model_entry_id(key: &ModelConfigKey, provider_label: &str) -> Strin
     mix(&key.num_threads.to_le_bytes());
     mix(&[u8::from(key.enable_itn)]);
     mix(key.language.as_bytes());
-    if let Some(hotwords) = key.hotwords.as_deref() {
+    if key.model_type != "parakeet-unified"
+        && let Some(hotwords) = key.hotwords.as_deref()
+    {
         mix(hotwords.as_bytes());
     }
     format!(
@@ -181,8 +185,9 @@ fn streaming_model_entry_id(key: &ModelConfigKey, provider_label: &str) -> Strin
 
 pub async fn resolve_punctuation(
     pool: &RecognizerPool,
+    punct_engines: &PunctuationEngineSet,
     punctuation_model: Option<String>,
-) -> Option<Arc<Punctuation>> {
+) -> Option<Arc<dyn PunctuationModel>> {
     let p_path = punctuation_model?;
     if p_path.is_empty() || !Path::new(&p_path).exists() {
         return None;
@@ -190,16 +195,47 @@ pub async fn resolve_punctuation(
     let canonical_p = Path::new(&p_path)
         .canonicalize()
         .unwrap_or_else(|_| Path::new(&p_path).to_path_buf());
-    let cell = pool.punctuation_cell_for_path(p_path.clone()).await;
+    let canonical_key = canonical_p.to_string_lossy().into_owned();
+    let cell = pool.punctuation_cell_for_path(canonical_key.clone()).await;
     let mut cold_loaded = false;
     let mut window = None;
     let model = cell
         .get_or_try_init(|| async {
             cold_loaded = true;
             window = Some(ModelMemoryRegistry::global().begin_load_window());
-            load_punctuation(Some(p_path.clone()))
-                .map(Arc::new)
-                .ok_or_else(|| "Failed to load punctuation model".to_string())
+            let engines = punct_engines.clone();
+            let path_for_load = canonical_p.clone();
+            let loaded_res = tokio::task::spawn_blocking(move || {
+                crate::ensure_windows_runtime_dlls();
+                load_configured_punctuation(&engines, Some(path_for_load.as_path()))
+            })
+            .await;
+            match loaded_res {
+                Ok(Ok(Some(loaded))) => Ok(loaded),
+                Ok(Ok(None)) => {
+                    log::warn!(
+                        "[Streaming ASR] no registered punctuation engine claimed path: {}",
+                        canonical_p.display()
+                    );
+                    Err("No punctuation engine handled model path".to_string())
+                }
+                Ok(Err(error)) => {
+                    log::warn!(
+                        "[Streaming ASR] failed to load punctuation model {}: {}",
+                        canonical_p.display(),
+                        error
+                    );
+                    Err(error.to_string())
+                }
+                Err(join_error) => {
+                    log::warn!(
+                        "[Streaming ASR] punctuation load task failed for {}: {}",
+                        canonical_p.display(),
+                        join_error
+                    );
+                    Err(join_error.to_string())
+                }
+            }
         })
         .await
         .ok()
@@ -207,7 +243,7 @@ pub async fn resolve_punctuation(
 
     let model_id = format!("punct:{}", canonical_p.display());
     if cold_loaded && let Some(window) = window {
-        let file_size_mb = path_size_mb(Path::new(&p_path));
+        let file_size_mb = path_size_mb(&canonical_p);
         let measured = ModelMemoryRegistry::global().finish_load_window(
             window,
             &ModelMemoryEstimationHint {
@@ -221,12 +257,12 @@ pub async fn resolve_punctuation(
         let guard = ModelMemoryRegistry::global().register_model(RegisteredModelSpec {
             id: model_id,
             family: ModelFamily::Punctuation,
-            display_name: Path::new(&p_path)
+            display_name: canonical_p
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("Punctuation")
                 .to_string(),
-            model_path: p_path.clone(),
+            model_path: canonical_key.clone(),
             execution_provider: "cpu".to_string(),
             uses_mmap: false,
             file_size_mb,
@@ -239,7 +275,7 @@ pub async fn resolve_punctuation(
             lease_counter: Some(LeaseCounter::from_arc_refs(&model)),
             default_leases: 0,
         });
-        pool.register_punctuation_memory_guard(p_path, &cell, guard)
+        pool.register_punctuation_memory_guard(canonical_key, &cell, guard)
             .await;
     } else {
         ModelMemoryRegistry::global().touch_model(&model_id);
@@ -250,26 +286,36 @@ pub async fn resolve_punctuation(
 
 struct LocalStreamingResources {
     recognizer: Arc<Recognizer>,
-    punctuation: Option<Arc<Punctuation>>,
+    punctuation: Option<Arc<dyn PunctuationModel>>,
+}
+
+fn streaming_model_config_key(request: &LocalSherpaStreamingRequest) -> ModelConfigKey {
+    let effective_hotwords = if request.model_type == "parakeet-unified" {
+        None
+    } else {
+        request.hotwords.clone()
+    };
+    ModelConfigKey::new(
+        request.model_path.clone(),
+        request.model_type.clone(),
+        request.num_threads,
+        request.enable_itn,
+        request.language.clone(),
+        effective_hotwords,
+        None,
+    )
 }
 
 async fn load_streaming_resources(
     recognizer_pool: &RecognizerPool,
+    punct_engines: &PunctuationEngineSet,
     request: &LocalSherpaStreamingRequest,
     observer: Option<&dyn AsrRuntimeObserver>,
 ) -> Result<LocalStreamingResources, AsrPortError> {
     let is_int8 = is_int8_model(Path::new(&request.model_path), request.file_config.as_ref());
     let gpu_plan =
         resolve_gpu_acceleration_plan(request.gpu_acceleration.as_deref(), is_int8).await;
-    let config_key = ModelConfigKey::new(
-        request.model_path.clone(),
-        request.model_type.clone(),
-        request.num_threads,
-        request.enable_itn,
-        request.language.clone(),
-        request.hotwords.clone(),
-        None,
-    );
+    let config_key = streaming_model_config_key(request);
     let load_started = Instant::now();
     let registry = ModelMemoryRegistry::global();
     let primary_provider = gpu_plan.provider_options().first().cloned().flatten();
@@ -561,7 +607,12 @@ async fn load_streaming_resources(
         log_model_load_metric(&metric);
     }
 
-    let punctuation = resolve_punctuation(recognizer_pool, request.punctuation_model.clone()).await;
+    let punctuation = resolve_punctuation(
+        recognizer_pool,
+        punct_engines,
+        request.punctuation_model.clone(),
+    )
+    .await;
     if punctuation.is_none() {
         recognizer_pool.prune_idle_punctuations(None).await;
     }
@@ -578,9 +629,11 @@ async fn load_streaming_resources(
 /// streaming inference session.
 pub async fn prepare_streaming_resources(
     recognizer_pool: RecognizerPool,
+    punct_engines: PunctuationEngineSet,
     request: &LocalSherpaStreamingRequest,
 ) -> Result<(), AsrPortError> {
-    let _resources = load_streaming_resources(&recognizer_pool, request, None).await?;
+    let _resources =
+        load_streaming_resources(&recognizer_pool, &punct_engines, request, None).await?;
 
     if let Some(model_path) = request
         .speaker_processing
@@ -598,12 +651,18 @@ pub async fn prepare_streaming_resources(
 pub async fn create_streaming_session(
     recognizer_pool: RecognizerPool,
     vad_engines: VadEngineSet,
+    punct_engines: PunctuationEngineSet,
     request: LocalSherpaStreamingRequest,
     observer: Arc<dyn AsrRuntimeObserver>,
 ) -> Result<Arc<LocalSherpaSession>, AsrPortError> {
     recognizer_pool.set_vad_engines(vad_engines.clone()).await;
-    let resources =
-        load_streaming_resources(&recognizer_pool, &request, Some(observer.as_ref())).await?;
+    let resources = load_streaming_resources(
+        &recognizer_pool,
+        &punct_engines,
+        &request,
+        Some(observer.as_ref()),
+    )
+    .await?;
     let LocalSherpaStreamingRequest {
         instance_id,
         vad_model,
@@ -1476,6 +1535,7 @@ mod tests {
         let result = create_streaming_session(
             RecognizerPool::new(),
             VadEngineSet::empty(),
+            PunctuationEngineSet::empty(),
             LocalSherpaStreamingRequest {
                 instance_id: "test-live".to_string(),
                 model_path: "unused".to_string(),
@@ -1511,17 +1571,97 @@ mod tests {
     #[tokio::test]
     async fn punctuation_resolution_ignores_missing_paths() {
         let pool = RecognizerPool::new();
+        let engines = PunctuationEngineSet::empty();
 
-        assert!(resolve_punctuation(&pool, None).await.is_none());
+        assert!(resolve_punctuation(&pool, &engines, None).await.is_none());
         assert!(
-            resolve_punctuation(&pool, Some("".to_string()))
+            resolve_punctuation(&pool, &engines, Some("".to_string()))
                 .await
                 .is_none()
         );
         assert!(
-            resolve_punctuation(&pool, Some("nonexistent_path_123".to_string()))
+            resolve_punctuation(&pool, &engines, Some("nonexistent_path_123".to_string()))
                 .await
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn punctuation_resolution_uses_injected_engine_set_and_caches_in_pool() {
+        use sona_core::ports::punctuation::{PunctuationEngineKind, PunctuationEnginePort};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FakePunctModel;
+        impl PunctuationModel for FakePunctModel {
+            fn punctuate(&self, text: &str) -> Result<String, AsrPortError> {
+                Ok(format!("{text}."))
+            }
+        }
+
+        struct FakeEngine(AtomicUsize);
+        impl PunctuationEnginePort for FakeEngine {
+            fn engine_kind(&self) -> PunctuationEngineKind {
+                PunctuationEngineKind::FireRedPuncOnnx
+            }
+            fn can_handle(&self, _model_path: &Path) -> bool {
+                true
+            }
+            fn load(
+                &self,
+                _model_path: &Path,
+                _num_threads: i32,
+            ) -> Result<Arc<dyn PunctuationModel>, AsrPortError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Arc::new(FakePunctModel))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path_str = dir.path().to_string_lossy().into_owned();
+        let engine = Arc::new(FakeEngine(AtomicUsize::new(0)));
+        let engines = PunctuationEngineSet::empty().register(engine.clone());
+        let pool = RecognizerPool::new();
+
+        let first = resolve_punctuation(&pool, &engines, Some(path_str.clone()))
+            .await
+            .expect("injected engine should resolve punctuation");
+        let second = resolve_punctuation(&pool, &engines, Some(path_str))
+            .await
+            .expect("cached punctuation should resolve");
+        assert_eq!(engine.0.load(Ordering::SeqCst), 1);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.punctuate("hello").unwrap(), "hello.");
+    }
+
+    #[test]
+    fn parakeet_unified_normalizes_hotwords_out_of_pool_key_and_entry_id() {
+        let make_req = |hotwords: Option<&str>| LocalSherpaStreamingRequest {
+            instance_id: "live".to_string(),
+            model_path: "C:/models/parakeet-unified".to_string(),
+            num_threads: 4,
+            enable_itn: false,
+            language: "en".to_string(),
+            punctuation_model: None,
+            alignment_model: None,
+            vad_model: None,
+            vad_buffer: 0.0,
+            model_type: "parakeet-unified".to_string(),
+            file_config: None,
+            hotwords: hotwords.map(ToString::to_string),
+            speaker_processing: None,
+            normalization_options: TranscriptNormalizationOptions::default(),
+            postprocess_options: TranscriptPostprocessOptions::default(),
+            gpu_acceleration: None,
+            initial_refresh_rate_ms: None,
+            enable_partial_decoding: None,
+        };
+
+        let key_none = streaming_model_config_key(&make_req(None));
+        let key_hw = streaming_model_config_key(&make_req(Some("Sona\nParakeet")));
+        assert_eq!(key_none, key_hw);
+        assert_eq!(
+            streaming_model_entry_id(&key_none, "cpu"),
+            streaming_model_entry_id(&key_hw, "cpu")
         );
     }
 

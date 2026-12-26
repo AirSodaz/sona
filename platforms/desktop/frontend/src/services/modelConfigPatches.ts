@@ -66,6 +66,40 @@ export function buildModelPathConfigPatch(
   }
 }
 
+export function buildEmptyCompanionPathConfigPatch(
+  config: AppConfig,
+  model: ModelInfo,
+  path: string
+): Partial<AppConfig> {
+  const updates: Partial<AppConfig> = {};
+  switch (model.type) {
+    case 'vad':
+      if (!config.liveVadModelPath) updates.liveVadModelPath = path;
+      if (!config.batchVadModelPath) updates.batchVadModelPath = path;
+      return updates;
+    case 'punctuation':
+      if (!config.livePunctuationModelPath) updates.livePunctuationModelPath = path;
+      if (!config.batchPunctuationModelPath) updates.batchPunctuationModelPath = path;
+      return updates;
+    case 'speaker-segmentation':
+      if (!config.liveSpeakerSegmentationModelPath) updates.liveSpeakerSegmentationModelPath = path;
+      if (!config.batchSpeakerSegmentationModelPath) {
+        updates.batchSpeakerSegmentationModelPath = path;
+      }
+      return updates;
+    case 'speaker-embedding':
+      if (!config.liveSpeakerEmbeddingModelPath) updates.liveSpeakerEmbeddingModelPath = path;
+      if (!config.batchSpeakerEmbeddingModelPath) updates.batchSpeakerEmbeddingModelPath = path;
+      return updates;
+    case 'alignment':
+      if (!config.liveAlignmentModelPath) updates.liveAlignmentModelPath = path;
+      if (!config.batchAlignmentModelPath) updates.batchAlignmentModelPath = path;
+      return updates;
+    default:
+      return updates;
+  }
+}
+
 export function buildModelRemovalConfigPatch(
   config: AppConfig,
   deletedPath: string

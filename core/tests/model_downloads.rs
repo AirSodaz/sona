@@ -1,5 +1,5 @@
 use sona_core::models::downloads::{required_companion_models, resolve_model_download};
-use sona_core::models::preset_models::{DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID};
+use sona_core::models::preset_models::{DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID};
 use sona_core::runtime::error::RuntimeValidationError;
 
 #[test]
@@ -20,7 +20,7 @@ fn resolves_model_download_paths_and_required_companions() {
     let companions = required_companion_models(&resolved.model);
     assert_eq!(
         companions.vad_model_id.as_deref(),
-        Some(DEFAULT_SILERO_VAD_MODEL_ID)
+        Some(DEFAULT_VAD_MODEL_ID)
     );
     assert_eq!(
         companions.punctuation_model_id.as_deref(),

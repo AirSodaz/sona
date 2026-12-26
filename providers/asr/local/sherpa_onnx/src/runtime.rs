@@ -1,6 +1,6 @@
-use crate::punctuation::Punctuation;
 use crate::recognizer::{Recognizer, SafeStream};
 use sona_core::ports::asr::TranscriptNormalizationOptions;
+use sona_core::ports::punctuation::PunctuationModel;
 use sona_core::ports::vad::{StreamingVadPort, VadEngineSet};
 use sona_core::runtime::model_memory::LoadedModelGuard;
 use sona_core::transcription::postprocess::TranscriptPostprocessor;
@@ -11,7 +11,7 @@ use std::time::Instant;
 use tokio::sync::{Mutex, OnceCell};
 
 pub type RecognizerCell = Arc<OnceCell<Arc<Recognizer>>>;
-pub type PunctuationCell = Arc<OnceCell<Arc<Punctuation>>>;
+pub type PunctuationCell = Arc<OnceCell<Arc<dyn PunctuationModel>>>;
 
 type FallbackKey = (ModelConfigKey, Option<String>);
 type FallbackProviderMap = HashMap<FallbackKey, (u64, Option<String>)>;
@@ -179,8 +179,14 @@ impl RecognizerPool {
     }
 
     pub async fn prune_idle_punctuations(&self, active_path: Option<&str>) {
+        let canonical_active = active_path.map(|p| {
+            std::path::Path::new(p)
+                .canonicalize()
+                .map(|c| c.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| p.to_string())
+        });
         let mut punctuations = self.punctuations.lock().await;
-        Self::prune_idle_punctuations_locked(&mut punctuations, active_path);
+        Self::prune_idle_punctuations_locked(&mut punctuations, canonical_active.as_deref());
         if let Ok(mut guards) = self.punctuation_guards.lock() {
             guards.retain(|k, _| punctuations.contains_key(k));
         }
@@ -487,7 +493,7 @@ pub struct SherpaInstance {
     recognizer: Option<Arc<Recognizer>>,
     stream: Option<SafeStream>,
     vad: Option<Box<dyn StreamingVadPort>>,
-    punctuation: Option<Arc<Punctuation>>,
+    punctuation: Option<Arc<dyn PunctuationModel>>,
     pub total_samples: usize,
     pub segment_start_time: f64,
     pub offline_state: OfflineState,
@@ -548,11 +554,11 @@ impl SherpaInstance {
         self.recognizer = Some(recognizer);
     }
 
-    pub fn punctuation(&self) -> Option<&Punctuation> {
+    pub fn punctuation(&self) -> Option<&dyn PunctuationModel> {
         self.punctuation.as_deref()
     }
 
-    pub fn punctuation_clone(&self) -> Option<Arc<Punctuation>> {
+    pub fn punctuation_clone(&self) -> Option<Arc<dyn PunctuationModel>> {
         self.punctuation.clone()
     }
 
@@ -560,7 +566,7 @@ impl SherpaInstance {
         self.punctuation.is_some()
     }
 
-    pub fn set_punctuation(&mut self, punctuation: Option<Arc<Punctuation>>) {
+    pub fn set_punctuation(&mut self, punctuation: Option<Arc<dyn PunctuationModel>>) {
         self.punctuation = punctuation;
     }
 
@@ -1234,7 +1240,8 @@ mod tests {
         let path2 = "C:/models/punct2.onnx".to_string();
 
         let cell1 = pool.punctuation_cell_for_path(path1.clone()).await;
-        let punct1 = Arc::new(Punctuation::test_dummy());
+        let punct1: Arc<dyn PunctuationModel> =
+            Arc::new(crate::punctuation::Punctuation::test_dummy());
         assert!(cell1.set(punct1).is_ok());
         assert_eq!(pool.cached_punctuation_count().await, 1);
 
@@ -1243,7 +1250,8 @@ mod tests {
         assert_eq!(pool.cached_punctuation_count().await, 1);
 
         // Actively held punct2
-        let punct2 = Arc::new(Punctuation::test_dummy());
+        let punct2: Arc<dyn PunctuationModel> =
+            Arc::new(crate::punctuation::Punctuation::test_dummy());
         assert!(cell2.set(punct2.clone()).is_ok());
         let active_session_punct = punct2.clone();
         drop(punct2);

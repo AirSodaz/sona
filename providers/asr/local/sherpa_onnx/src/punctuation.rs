@@ -106,6 +106,12 @@ impl Punctuation {
 unsafe impl Send for Punctuation {}
 unsafe impl Sync for Punctuation {}
 
+impl sona_core::ports::punctuation::PunctuationModel for Punctuation {
+    fn punctuate(&self, text: &str) -> Result<String, AsrPortError> {
+        Ok(self.add_punct(text))
+    }
+}
+
 pub fn load_punctuation(punctuation_model: Option<String>) -> Option<Punctuation> {
     let p_path = punctuation_model?;
     if p_path.is_empty() {

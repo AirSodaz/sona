@@ -53,7 +53,14 @@ describe('ModelLogos - resolveModelBrand', () => {
     expect(
       resolveModelBrand({
         id: 'sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26',
-        groupId: 'firered-asr2-aed',
+        groupId: 'firered-asr2',
+      })
+    ).toBe('firered');
+    expect(
+      resolveModelBrand({
+        id: 'sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25',
+        groupId: 'firered-asr2',
+        type: 'fire-red-asr-ctc',
       })
     ).toBe('firered');
   });
@@ -117,11 +124,18 @@ describe('ModelLogos - resolveModelBrand', () => {
     ).toBe('zipformer');
   });
 
-  it('correctly resolves Parakeet TDT (NVIDIA) models', () => {
+  it('correctly resolves Parakeet TDT and Unified (NVIDIA) models', () => {
     expect(
       resolveModelBrand({
         id: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
         groupId: 'parakeet-tdt',
+      })
+    ).toBe('nvidia');
+    expect(
+      resolveModelBrand({
+        id: 'sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms',
+        groupId: 'parakeet-unified',
+        type: 'parakeet-unified',
       })
     ).toBe('nvidia');
   });
@@ -130,11 +144,28 @@ describe('ModelLogos - resolveModelBrand', () => {
     expect(
       resolveModelBrand({
         id: 'sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8',
-        groupId: 'canary-180m-flash',
+        groupId: 'canary',
         type: 'canary',
       })
     ).toBe('nvidia');
     expect(isAsrModel({ type: 'canary' })).toBe(true);
+  });
+
+  it('correctly resolves Rumble-2-Flash (Reson8) and Haas-ja (Third Intelligence) models', () => {
+    expect(
+      resolveModelBrand({
+        id: 'sherpa-onnx-rumble-2-flash-int8-2026-12-04',
+        groupId: 'rumble-2-flash',
+        type: 'qwen3-asr',
+      })
+    ).toBe('rumble');
+    expect(
+      resolveModelBrand({
+        id: 'sherpa-onnx-nemo-haas-ja-v1.0-int8',
+        groupId: 'haas-ja',
+        type: 'parakeet-tdt',
+      })
+    ).toBe('haas');
   });
 
   it('correctly resolves Dolphin models', () => {
@@ -188,12 +219,16 @@ describe('ModelLogos - resolveModelBrand', () => {
     expect(
       resolveModelBrand({ id: 'sherpa-onnx-punct-ct-transformer', type: 'punctuation' })
     ).toBeNull();
+    expect(isAsrModel({ id: 'firered-punc-q8w', name: 'FireRedPunc' })).toBe(false);
+    expect(resolveModelBrand({ id: 'firered-punc-q8w', name: 'FireRedPunc' })).toBeNull();
     expect(
       resolveModelBrand({ id: 'pyannote-segmentation-3-0', type: 'speaker-segmentation' })
     ).toBeNull();
     expect(
       resolveModelBrand({ id: '3dspeaker_speech_campplus', type: 'speaker-embedding' })
     ).toBeNull();
+    expect(isAsrModel({ id: 'opus-mt-en-zh-whisper-like', type: 'onnx-nmt' })).toBe(false);
+    expect(isAsrModel({ id: 'wav2vec2-aligner-asr', type: 'alignment' })).toBe(false);
   });
 });
 
@@ -219,7 +254,16 @@ describe('ModelLogos - Component Rendering', () => {
   });
 
   it('renders representative provider and local-model brands through the dispatcher', () => {
-    const brands = ['whisper', 'r2t2', 'azure', 'gemini', 'gladia', 'fal'] as const;
+    const brands = [
+      'whisper',
+      'r2t2',
+      'rumble',
+      'haas',
+      'azure',
+      'gemini',
+      'gladia',
+      'fal',
+    ] as const;
 
     for (const brand of brands) {
       const { container } = render(<ModelBrandLogo brand={brand} size={28} />);

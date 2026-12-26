@@ -54,7 +54,7 @@ export function LocalModelManagementSection({
   getSectionStatus,
   t,
 }: LocalModelManagementSectionProps): React.JSX.Element {
-  const [engineFilter, setEngineFilter] = useState<'all' | LocalAsrEngine>('all');
+  const [engineFilter, setEngineFilter] = useState<'all' | LocalAsrEngine | 'ort'>('all');
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'installed' | 'not-installed' | 'downloading'
   >('all');
@@ -64,6 +64,7 @@ export function LocalModelManagementSection({
   const engineFilterOptions = [
     { value: 'all', label: t('settings.model_filter_engine_all', { defaultValue: 'All Engines' }) },
     { value: 'sherpa-onnx', label: 'ONNX' },
+    { value: 'ort', label: 'ONNX Runtime' },
     { value: 'llama-cpp', label: 'GGUF' },
   ];
 
@@ -174,9 +175,9 @@ export function LocalModelManagementSection({
               defaultValue: 'Filter by engine',
             })}
             value={engineFilter}
-            onChange={(value) => setEngineFilter(value as 'all' | LocalAsrEngine)}
+            onChange={(value) => setEngineFilter(value as 'all' | LocalAsrEngine | 'ort')}
             options={engineFilterOptions}
-            style={{ width: '130px' }}
+            style={{ width: '164px' }}
           />
           <Dropdown
             id="settings-model-status-filter"

@@ -6,6 +6,7 @@ import elevenlabsImg from '../../assets/models/elevenlabs.png';
 import fireredImg from '../../assets/models/firered.png';
 import funasrImg from '../../assets/models/funasr.png';
 import groqImg from '../../assets/models/groq.png';
+import haasImg from '../../assets/models/haas.png';
 import metaImg from '../../assets/models/meta.png';
 import mistralImg from '../../assets/models/mistral.png';
 import moonshineImg from '../../assets/models/moonshine.png';
@@ -13,6 +14,7 @@ import nvidiaImg from '../../assets/models/nvidia.png';
 import openaiImg from '../../assets/models/openai.png';
 import paraformerImg from '../../assets/models/paraformer.png';
 import r2t2Img from '../../assets/models/r2t2.png';
+import rumbleImg from '../../assets/models/rumble.png';
 import sensevoiceImg from '../../assets/models/sensevoice.png';
 import volcengineImg from '../../assets/models/volcengine.png';
 import whisperImg from '../../assets/models/whisper.png';
@@ -27,6 +29,8 @@ import xaiSvg from '../../assets/providers/xai.svg';
 export type AsrBrand =
   | 'qwen'
   | 'r2t2'
+  | 'rumble'
+  | 'haas'
   | 'sensevoice'
   | 'firered'
   | 'whisper'
@@ -258,6 +262,48 @@ export function R2t2Logo({
   return (
     <img
       src={r2t2Img}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`model-brand-logo ${className}`.trim()}
+      loading="lazy"
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
+/** Rumble-2-Flash Logo: Official Reson8 emblem */
+export function RumbleLogo({
+  size = 32,
+  className = '',
+  alt = 'Reson8 Rumble',
+  ...props
+}: ModelLogoProps): React.JSX.Element {
+  return (
+    <img
+      src={rumbleImg}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`model-brand-logo ${className}`.trim()}
+      loading="lazy"
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
+/** Haas-ja Logo: Official Third Intelligence emblem */
+export function HaasLogo({
+  size = 32,
+  className = '',
+  alt = 'Third Intelligence Haas-ja',
+  ...props
+}: ModelLogoProps): React.JSX.Element {
+  return (
+    <img
+      src={haasImg}
       alt={alt}
       width={size}
       height={size}
@@ -622,10 +668,12 @@ export const ASR_MODEL_TYPES = new Set([
   'whisper',
   'funasr-nano',
   'fire-red-asr',
+  'fire-red-asr-ctc',
   'dolphin',
   'qwen3-asr',
   'confucius4-r2t2',
   'parakeet-tdt',
+  'parakeet-unified',
   'moonshine',
   'omnilingual',
   'volcengine',
@@ -656,6 +704,8 @@ const NON_ASR_MODEL_TYPES = new Set([
   'itn',
   'speaker-segmentation',
   'speaker-embedding',
+  'onnx-nmt',
+  'alignment',
 ]);
 
 /**
@@ -673,10 +723,11 @@ export function isAsrModel(model: {
   if (model.type && NON_ASR_MODEL_TYPES.has(model.type)) {
     return false;
   }
-  const token =
-    `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`.toLowerCase();
+  const token = `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`
+    .trimStart()
+    .toLowerCase();
   if (
-    (token.includes('punct') && !token.includes('asr') && !token.includes('zipformer')) ||
+    (token.includes('punc') && !token.includes('asr') && !token.includes('zipformer')) ||
     token.includes('ct-transformer') ||
     token.includes('vad') ||
     token.includes('silero') ||
@@ -728,7 +779,9 @@ export function isAsrModel(model: {
     token.startsWith('fal-') ||
     token.includes(' fal') ||
     token.includes('r2t2') ||
-    token.includes('canary')
+    token.includes('canary') ||
+    token.includes('rumble') ||
+    token.includes('haas')
   ) {
     return true;
   }
@@ -749,8 +802,9 @@ export function resolveModelBrand(model: {
     return null;
   }
 
-  const token =
-    `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`.toLowerCase();
+  const token = `${model.groupId ?? ''} ${model.id ?? ''} ${model.type ?? ''} ${model.name ?? ''}`
+    .trimStart()
+    .toLowerCase();
 
   if (token.includes('volcengine') || token.includes('doubao')) {
     return 'volcengine';
@@ -799,6 +853,12 @@ export function resolveModelBrand(model: {
   }
   if (token.includes('r2t2')) {
     return 'r2t2';
+  }
+  if (token.includes('rumble')) {
+    return 'rumble';
+  }
+  if (token.includes('haas')) {
+    return 'haas';
   }
   if (token.includes('qwen')) {
     return 'qwen';
@@ -892,6 +952,10 @@ export function ModelBrandLogo({
       return <MoonshineLogo size={size} className={className} {...props} />;
     case 'r2t2':
       return <R2t2Logo size={size} className={className} {...props} />;
+    case 'rumble':
+      return <RumbleLogo size={size} className={className} {...props} />;
+    case 'haas':
+      return <HaasLogo size={size} className={className} {...props} />;
     case 'volcengine':
       return <VolcengineLogo size={size} className={className} {...props} />;
     case 'groq':

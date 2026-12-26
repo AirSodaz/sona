@@ -1022,6 +1022,7 @@ impl BatchTranscriptionJob {
         );
         let samples_clone = Arc::clone(&samples);
         let recognizer_clone = recognizer;
+        let model_path_clone = self.model_path.clone();
         let punctuation_clone = punctuation;
         let vad_engines_clone = self.vad_engines.clone();
         let vad_model_clone = self.vad_model.clone();
@@ -1033,6 +1034,7 @@ impl BatchTranscriptionJob {
             transcribe_samples(
                 &samples_clone,
                 &recognizer_clone,
+                &model_path_clone,
                 punctuation_clone.as_deref(),
                 &vad_engines_clone,
                 vad_model_clone.as_deref(),
@@ -1112,6 +1114,7 @@ impl BatchTranscriptionJob {
 fn transcribe_samples(
     samples: &[f32],
     recognizer: &SafeOfflineRecognizer,
+    model_path: &Path,
     punctuation: Option<&dyn PunctuationModel>,
     vad_engines: &VadEngineSet,
     vad_model: Option<&Path>,
@@ -1120,7 +1123,8 @@ fn transcribe_samples(
     observer: &dyn BatchTranscriptionObserver,
 ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
     let is_funasr_nano = recognizer.model_type() == "funasr-nano";
-    let batch_segmentation_mode = if is_batch_vad_forced_model(recognizer.model_type()) {
+    let batch_segmentation_mode = if is_batch_vad_forced_model(recognizer.model_type(), model_path)
+    {
         BatchSegmentationMode::Vad
     } else {
         batch_segmentation_mode
@@ -1246,7 +1250,25 @@ pub(crate) fn finalize_transcript_text(
     apply_optional_punctuation(punctuation, &result)
 }
 
-fn is_batch_vad_forced_model(model_type: &str) -> bool {
+fn is_rumble_model_path(model_path: &Path) -> bool {
+    let matches_component = |p: &Path| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|s| {
+            s.to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|token| token == "rumble")
+        })
+    };
+    if matches_component(model_path) {
+        return true;
+    }
+    model_path.is_file() && model_path.parent().is_some_and(matches_component)
+}
+
+fn is_batch_vad_forced_model(model_type: &str, model_path: &Path) -> bool {
+    // Rumble-2-Flash reuses the qwen3-asr runtime type, but its catalog rules require VAD.
+    if is_rumble_model_path(model_path) {
+        return true;
+    }
     !matches!(model_type, "qwen3-asr" | "parakeet-tdt")
 }
 
@@ -1656,5 +1678,33 @@ mod tests {
         assert_eq!(first_candidates, vec![Some("cpu".to_string())]);
         assert_eq!(second_candidates, vec![Some("cpu".to_string())]);
         assert_eq!(fallbacks.len(), 2);
+    }
+
+    #[test]
+    fn rumble_2_flash_is_not_exempt_from_batch_vad_despite_qwen3_asr_type() {
+        assert!(!is_batch_vad_forced_model(
+            "qwen3-asr",
+            Path::new("C:/models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25")
+        ));
+        assert!(!is_batch_vad_forced_model(
+            "qwen3-asr",
+            Path::new("C:/Users/grumble/models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25")
+        ));
+        assert!(!is_batch_vad_forced_model(
+            "parakeet-tdt",
+            Path::new("C:/Users/grumble/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
+        ));
+        assert!(is_batch_vad_forced_model(
+            "qwen3-asr",
+            Path::new("C:/models/sherpa-onnx-rumble-2-flash-int8-2026-12-04")
+        ));
+        assert!(!is_batch_vad_forced_model(
+            "qwen3-asr",
+            Path::new("C:/models/grumble-qwen3-asr-0.6B-int8")
+        ));
+        assert!(is_batch_vad_forced_model(
+            "sensevoice",
+            Path::new("C:/models/sherpa-onnx-sense-voice")
+        ));
     }
 }

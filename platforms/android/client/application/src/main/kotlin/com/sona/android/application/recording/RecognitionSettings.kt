@@ -29,6 +29,7 @@ data class LocalAsrModel(
     val supportedModes: Set<AsrMode> = setOf(AsrMode.STREAMING, AsrMode.BATCH),
     val sizeBytes: Long = 0,
     val source: LocalAsrModelSource = LocalAsrModelSource.IMPORTED,
+    val rules: LocalAsrModelRules = LocalAsrModelRules(),
 ) {
     fun supports(mode: AsrMode): Boolean = mode in supportedModes
 }
@@ -88,6 +89,7 @@ data class LocalAsrCatalogModel(
     ),
     val versionLabel: String? = null,
     val groupId: String? = null,
+    val familyName: String? = null,
     val engine: String = "sherpa-onnx",
     val descriptionKey: String = "",
     val fallbackDescription: String? = null,

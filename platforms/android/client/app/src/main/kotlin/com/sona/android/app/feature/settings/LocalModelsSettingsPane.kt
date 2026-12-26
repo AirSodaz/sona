@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,15 +59,22 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -78,6 +86,7 @@ import com.sona.android.app.feature.settings.localmodels.CompactMetaTag
 import com.sona.android.app.feature.settings.localmodels.LanguageIsoBadges
 import com.sona.android.app.feature.settings.localmodels.LocalModelDetailSheet
 import com.sona.android.app.feature.settings.localmodels.LocalModelDownloadQueueSheet
+import com.sona.android.app.feature.settings.localmodels.LocalModelFamilyGroup
 import com.sona.android.app.feature.settings.localmodels.LocalModelFilterCriteria
 import com.sona.android.app.feature.settings.localmodels.LocalModelFilterSheet
 import com.sona.android.app.feature.settings.localmodels.LocalModelTagFilter
@@ -90,9 +99,12 @@ import com.sona.android.app.feature.settings.localmodels.filterLocalCatalogModel
 import com.sona.android.app.feature.settings.localmodels.formatEtaLabel
 import com.sona.android.app.feature.settings.localmodels.formatLocalModelBytes
 import com.sona.android.app.feature.settings.localmodels.formatTransferSpeed
+import com.sona.android.app.feature.settings.localmodels.formatVariantRowLabel
+import com.sona.android.app.feature.settings.localmodels.groupLocalCatalogModels
 import com.sona.android.app.feature.settings.localmodels.modelLabelStringRes
 import com.sona.android.app.feature.settings.localmodels.resolveDownloadErrorText
 import com.sona.android.app.feature.settings.localmodels.resolveDownloadStageText
+import com.sona.android.app.feature.settings.localmodels.resolveLocalizedFamilyDescription
 import com.sona.android.app.notification.SonaNotificationChannels
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
@@ -106,6 +118,8 @@ import com.sona.android.app.ui.liquid.liquidPressFeedback
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.CompanionModelKind
+import com.sona.android.application.recording.CompanionScenario
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDownloadStage
@@ -113,6 +127,8 @@ import com.sona.android.application.recording.LocalAsrModel
 import com.sona.android.application.speaker.SpeakerDiarizationSensitivity
 import com.sona.android.application.speaker.SpeakerModelKind
 import com.sona.android.application.speaker.SpeakerScenario
+import com.composables.icons.lucide.ChevronDown
+import com.composables.icons.lucide.ChevronUp
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.Lucide
@@ -166,6 +182,9 @@ internal fun LocalModelsSettingsPane(
     onValidateSpeakerModel: (String) -> Unit = {},
     onDeleteSpeakerModel: (String) -> Unit = {},
     onSelectSpeakerSensitivity: (SpeakerDiarizationSensitivity) -> Unit = {},
+    onSelectCompanionModel: (CompanionScenario, CompanionModelKind, String) -> Unit = { _, _, _ -> },
+    onValidateCompanionModel: (String) -> Unit = {},
+    onDeleteCompanionModel: (String) -> Unit = {},
     onOpenSpeakerProfiles: () -> Unit = {},
     extraBottomPadding: Dp = 0.dp,
 ) {
@@ -178,6 +197,12 @@ internal fun LocalModelsSettingsPane(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var modeFilter by rememberSaveable { mutableStateOf(LocalModelModeFilter.ALL) }
     var tagFilter by rememberSaveable { mutableStateOf(LocalModelTagFilter.ALL) }
+    var expandedFamilyKeys by rememberSaveable(
+        stateSaver = listSaver(
+            save = { it.toList() },
+            restore = { it.toSet() },
+        ),
+    ) { mutableStateOf(emptySet<String>()) }
     val filterCriteria = LocalModelFilterCriteria(
         query = searchQuery,
         mode = modeFilter,
@@ -185,8 +210,8 @@ internal fun LocalModelsSettingsPane(
     )
 
     val context = LocalContext.current
-    var hasRequestedNotificationPermission by remember { mutableStateOf(false) }
-    var pendingDownloadModelId by remember { mutableStateOf<String?>(null) }
+    var hasRequestedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    var pendingDownloadModelId by rememberSaveable { mutableStateOf<String?>(null) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
@@ -214,21 +239,30 @@ internal fun LocalModelsSettingsPane(
     val catalogById = remember(state.catalogModels) {
         state.catalogModels.associateBy { it.id }
     }
-    val downloadCatalogById = remember(state.catalogModels, state.speakerCatalogModels) {
-        catalogById + state.speakerCatalogModels.associate { speaker ->
-            speaker.id to LocalAsrCatalogModel(
-                id = speaker.id,
-                displayName = speaker.name,
-                modelType = speaker.kind.modelType,
-                sizeLabel = speaker.sizeLabel,
-                estimatedSizeBytes = speaker.estimatedSizeBytes,
-                isRecommended = speaker.isRecommended,
-                supportedModes = emptySet(),
-            )
-        }
+    val downloadCatalogById = remember(
+        state.catalogModels,
+        state.companionCatalogModels,
+        state.speakerCatalogModels,
+    ) {
+        catalogById +
+            state.companionCatalogModels.associate { companion ->
+                companion.id to companion.toDownloadCatalogModel()
+            } +
+            state.speakerCatalogModels.associate { speaker ->
+                speaker.id to LocalAsrCatalogModel(
+                    id = speaker.id,
+                    displayName = speaker.name,
+                    modelType = speaker.kind.modelType,
+                    sizeLabel = speaker.sizeLabel,
+                    estimatedSizeBytes = speaker.estimatedSizeBytes,
+                    isRecommended = speaker.isRecommended,
+                    supportedModes = emptySet(),
+                )
+            }
     }
-    val speakerCatalogIds = remember(state.speakerCatalogModels) {
-        state.speakerCatalogModels.mapTo(mutableSetOf()) { it.id }
+    val nonAsrCatalogIds = remember(state.speakerCatalogModels, state.companionCatalogModels) {
+        state.speakerCatalogModels.mapTo(mutableSetOf()) { it.id } +
+            state.companionCatalogModels.mapTo(mutableSetOf()) { it.id }
     }
     val installedById = remember(state.installedModels) {
         state.installedModels.associateBy { it.id }
@@ -238,8 +272,16 @@ internal fun LocalModelsSettingsPane(
             .filterNot { it.id in installedById }
             .sortedByDescending { it.isRecommended }
     }
-    val filteredAvailableModels = remember(availableModels, filterCriteria) {
-        filterLocalCatalogModels(availableModels, filterCriteria)
+    val currentLocale = LocalLocale.current.platformLocale
+    val filteredAvailableModels = remember(availableModels, filterCriteria, currentLocale) {
+        filterLocalCatalogModels(availableModels, filterCriteria, currentLocale)
+    }
+    val groupedAvailableFamilies = remember(filteredAvailableModels, state.installedModels, catalogById) {
+        groupLocalCatalogModels(
+            availableModels = filteredAvailableModels,
+            installedModels = state.installedModels,
+            catalogById = catalogById,
+        )
     }
 
     val deviceSupported = state.deviceCapabilities?.supported != false
@@ -261,6 +303,7 @@ internal fun LocalModelsSettingsPane(
             catalogModel = catalog,
             installedModel = installed,
             installedCompanionIds = state.installedCompanionIds,
+            installedCompanionModels = state.installedCompanionModels,
             isLiveDefault = isLiveDefault,
             isBatchDefault = isBatchDefault,
             validationResult = state.validationByModelId[modelId],
@@ -342,7 +385,7 @@ internal fun LocalModelsSettingsPane(
 
     state.pendingMeteredDownloadModelId?.let { modelId ->
         val modelName = downloadCatalogById[modelId]?.displayName ?: modelId
-        var pendingConfirm by remember { mutableStateOf(false) }
+        var pendingConfirm by remember(modelId) { mutableStateOf(false) }
         SonaSnapSheet(
             onDismissRequest = {
                 if (pendingConfirm) {
@@ -452,7 +495,7 @@ internal fun LocalModelsSettingsPane(
                     downloadManager = state.downloadManager,
                     catalogById = downloadCatalogById,
                     onOpenDetail = { modelId ->
-                        if (modelId !in speakerCatalogIds) {
+                        if (modelId !in nonAsrCatalogIds) {
                             activeDetailModelId = modelId
                         }
                     },
@@ -472,21 +515,52 @@ internal fun LocalModelsSettingsPane(
                     )
                     InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
                         state.installedModels.forEachIndexed { index, model ->
-                            val catalog = catalogById[model.id]
-                            InstalledModelRow(
-                                model = model,
-                                catalogModel = catalog,
-                                isLiveDefault = state.liveSelection == AsrModelSelection.Local(model.id),
-                                isBatchDefault = state.batchSelection == AsrModelSelection.Local(model.id),
-                                validationResult = state.validationByModelId[model.id],
-                                onClick = { activeDetailModelId = model.id },
-                            )
-                            if (index < state.installedModels.lastIndex) {
-                                TwoLineItemDivider(startIndent = 68.dp)
+                            key(model.id) {
+                                val catalog = catalogById[model.id]
+                                InstalledModelRow(
+                                    model = model,
+                                    catalogModel = catalog,
+                                    isLiveDefault = state.liveSelection == AsrModelSelection.Local(model.id),
+                                    isBatchDefault = state.batchSelection == AsrModelSelection.Local(model.id),
+                                    validationResult = state.validationByModelId[model.id],
+                                    onClick = { activeDetailModelId = model.id },
+                                )
+                                if (index < state.installedModels.lastIndex) {
+                                    TwoLineItemDivider(startIndent = 68.dp)
+                                }
                             }
                         }
                     }
                 }
+            }
+
+            if (state.companionCatalogModels.isNotEmpty() || state.installedCompanionModels.isNotEmpty()) {
+                val liveLocalRules = (state.liveSelection as? AsrModelSelection.Local)?.modelId?.let { id ->
+                    installedById[id]?.rules ?: catalogById[id]?.rules
+                }
+                val batchLocalRules = (state.batchSelection as? AsrModelSelection.Local)?.modelId?.let { id ->
+                    installedById[id]?.rules ?: catalogById[id]?.rules
+                }
+                LocalCompanionSettingsSection(
+                    config = state.companionConfig,
+                    catalogModels = state.companionCatalogModels,
+                    installedModels = state.installedCompanionModels,
+                    downloadManager = state.downloadManager,
+                    onSelectCompanionModel = onSelectCompanionModel,
+                    onDownloadCompanionModel = handleDownload,
+                    onPauseDownload = onPauseDownload,
+                    onDeleteCompanionModel = onDeleteCompanionModel,
+                    validationByModelId = state.validationByModelId,
+                    validatingModelIds = state.validatingModelIds,
+                    deletingModelIds = state.deletingModelIds,
+                    onValidateCompanionModel = onValidateCompanionModel,
+                    onDiscardPausedDownload = onDiscardPausedDownload,
+                    onCancelQueuedDownload = onCancelQueuedDownload,
+                    liveModelRequiresVad = liveLocalRules?.requiresVad == true,
+                    liveModelRequiresPunctuation = liveLocalRules?.requiresPunctuation == true,
+                    batchModelRequiresVad = batchLocalRules?.requiresVad == true,
+                    batchModelRequiresPunctuation = batchLocalRules?.requiresPunctuation == true,
+                )
             }
 
             if (state.speakerCatalogModels.isNotEmpty() || state.installedSpeakerModels.isNotEmpty()) {
@@ -615,29 +689,53 @@ internal fun LocalModelsSettingsPane(
                     }
 
                     else -> {
-                        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
-                            filteredAvailableModels.forEachIndexed { index, model ->
-                                val activeDownload = state.downloadManager.activeTask
-                                    ?.takeIf { it.modelId == model.id }
-                                val isQueued = state.downloadManager.isQueued(model.id)
-                                val paused = state.downloadManager.pausedByModelId[model.id]
-                                val failed = state.downloadManager.failedByModelId[model.id]
-                                AvailableModelRow(
-                                    model = model,
-                                    activeDownload = activeDownload,
-                                    isQueued = isQueued,
-                                    pausedDownload = paused,
-                                    failedDownload = failed,
-                                    downloadEnabled = deviceSupported,
-                                    onOpenDetail = { activeDetailModelId = model.id },
-                                    onDownload = { handleDownload(model.id) },
-                                    onPause = { onPauseDownload(model.id) },
-                                    onResume = { onResumeDownload(model.id) },
-                                    onRetry = { onRetryDownload(model.id) },
-                                    onOpenQueue = { queueSheetOpen = true },
-                                )
-                                if (index < filteredAvailableModels.lastIndex) {
-                                    TwoLineItemDivider(startIndent = 68.dp)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            groupedAvailableFamilies.forEach { group ->
+                                key(group.key) {
+                                    if (!group.isMultiVariant) {
+                                        val model = group.leadModel
+                                        InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+                                            AvailableModelRow(
+                                                model = model,
+                                                installedSiblingCount = group.installedSiblingCount,
+                                                activeDownload = state.downloadManager.activeTask
+                                                    ?.takeIf { it.modelId == model.id },
+                                                isQueued = state.downloadManager.isQueued(model.id),
+                                                pausedDownload = state.downloadManager.pausedByModelId[model.id],
+                                                failedDownload = state.downloadManager.failedByModelId[model.id],
+                                                downloadEnabled = deviceSupported,
+                                                onOpenDetail = { activeDetailModelId = model.id },
+                                                onDownload = { handleDownload(model.id) },
+                                                onPause = { onPauseDownload(model.id) },
+                                                onResume = { onResumeDownload(model.id) },
+                                                onRetry = { onRetryDownload(model.id) },
+                                                onOpenQueue = { queueSheetOpen = true },
+                                            )
+                                        }
+                                    } else {
+                                        val isExpanded = group.key in expandedFamilyKeys
+                                        AvailableModelFamilyCard(
+                                            group = group,
+                                            isExpanded = isExpanded,
+                                            downloadManager = state.downloadManager,
+                                            downloadEnabled = deviceSupported,
+                                            onToggleExpanded = {
+                                                expandedFamilyKeys = if (isExpanded) {
+                                                    expandedFamilyKeys - group.key
+                                                } else {
+                                                    expandedFamilyKeys + group.key
+                                                }
+                                            },
+                                            onOpenDetail = { activeDetailModelId = it },
+                                            onDownload = handleDownload,
+                                            onPause = onPauseDownload,
+                                            onResume = onResumeDownload,
+                                            onRetry = onRetryDownload,
+                                            onOpenQueue = { queueSheetOpen = true },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -768,12 +866,14 @@ private fun DownloadTasksGroup(
             var renderedItems = 0
 
             downloadManager.activeTask?.let { active ->
-                ActiveDownloadRow(
-                    active = active,
-                    catalogModel = catalogById[active.modelId],
-                    onOpenDetail = { onOpenDetail(active.modelId) },
-                    onPause = { onPauseDownload(active.modelId) },
-                )
+                key(active.modelId, active.progress?.componentModelId) {
+                    ActiveDownloadRow(
+                        active = active,
+                        catalogModel = catalogById[active.modelId],
+                        onOpenDetail = { onOpenDetail(active.modelId) },
+                        onPause = { onPauseDownload(active.modelId) },
+                    )
+                }
                 renderedItems++
             }
 
@@ -1177,8 +1277,202 @@ private fun InstalledModelRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AvailableModelRow(
+private fun AvailableModelFamilyCard(
+    group: LocalModelFamilyGroup,
+    isExpanded: Boolean,
+    downloadManager: ModelDownloadManagerState,
+    downloadEnabled: Boolean,
+    onToggleExpanded: () -> Unit,
+    onOpenDetail: (String) -> Unit,
+    onDownload: (String) -> Unit,
+    onPause: (String) -> Unit,
+    onResume: (String) -> Unit,
+    onRetry: (String) -> Unit,
+    onOpenQueue: () -> Unit,
+) {
+    val lead = group.leadModel
+    val description = resolveLocalizedFamilyDescription(group)
+    val pinnedVariantIds = remember(
+        group.models,
+        downloadManager.activeTask?.modelId,
+        downloadManager.queuedModels,
+        downloadManager.pausedByModelId.keys,
+        downloadManager.failedByModelId.keys,
+    ) {
+        group.models.mapNotNullTo(hashSetOf()) { variant ->
+            val hasActivity = downloadManager.activeTask?.modelId == variant.id ||
+                downloadManager.isQueued(variant.id) ||
+                variant.id in downloadManager.pausedByModelId ||
+                variant.id in downloadManager.failedByModelId
+            if (hasActivity) variant.id else null
+        }
+    }
+    val visibleVariants = group.visibleModels(isExpanded, pinnedVariantIds)
+    val canToggleCollapse =
+        group.visibleModels(expanded = false, pinnedIds = pinnedVariantIds).size < group.models.size
+
+    InsetGroupedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ModelBrandLogo(
+                    id = lead.id,
+                    modelType = lead.modelType,
+                    groupId = lead.groupId,
+                    displayName = group.familyName,
+                    size = 40.dp,
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = group.familyName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (group.isRecommended) {
+                            CompactMetaTag(
+                                text = stringResource(R.string.local_model_recommended),
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        if (group.installedSiblingCount > 0) {
+                            CompactMetaTag(
+                                text = pluralStringResource(
+                                    R.plurals.local_model_family_installed_count,
+                                    group.installedSiblingCount,
+                                    group.installedSiblingCount,
+                                ),
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ModelCapabilityTags(supportedModes = group.supportedModes)
+                        LanguageIsoBadges(languages = group.languages, maxVisible = 3)
+                        group.labels.forEach { label ->
+                            CompactMetaTag(
+                                text = stringResource(modelLabelStringRes(label)),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!description.isNullOrBlank()) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (!group.hasDistinctVariantRatings) {
+                ModelRatingMeters(
+                    ratings = group.ratings,
+                    compact = true,
+                )
+            }
+        }
+
+        TwoLineItemDivider(startIndent = 14.dp)
+
+        visibleVariants.forEachIndexed { index, variant ->
+            key(variant.id) {
+                AvailableModelVariantRow(
+                    model = variant,
+                    variantLabel = formatVariantRowLabel(variant, group.familyName),
+                    showLanguages = group.hasDistinctVariantLanguages,
+                    showModes = group.hasDistinctVariantModes,
+                    showRatings = group.hasDistinctVariantRatings,
+                    activeDownload = downloadManager.activeTask?.takeIf { it.modelId == variant.id },
+                    isQueued = downloadManager.isQueued(variant.id),
+                    pausedDownload = downloadManager.pausedByModelId[variant.id],
+                    failedDownload = downloadManager.failedByModelId[variant.id],
+                    downloadEnabled = downloadEnabled,
+                    onOpenDetail = { onOpenDetail(variant.id) },
+                    onDownload = { onDownload(variant.id) },
+                    onPause = { onPause(variant.id) },
+                    onResume = { onResume(variant.id) },
+                    onRetry = { onRetry(variant.id) },
+                    onOpenQueue = onOpenQueue,
+                )
+                if (index < visibleVariants.lastIndex || canToggleCollapse) {
+                    TwoLineItemDivider(startIndent = 14.dp)
+                }
+            }
+        }
+
+        if (canToggleCollapse) {
+            val toggleLabel = if (isExpanded) {
+                stringResource(R.string.local_model_family_collapse)
+            } else {
+                pluralStringResource(
+                    R.plurals.local_model_family_expand_all,
+                    group.models.size,
+                    group.models.size,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onToggleExpanded)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = toggleLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = if (isExpanded) Lucide.ChevronUp else Lucide.ChevronDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AvailableModelVariantRow(
     model: LocalAsrCatalogModel,
+    variantLabel: String,
+    showLanguages: Boolean,
+    showModes: Boolean,
+    showRatings: Boolean,
     activeDownload: ActiveModelDownload?,
     isQueued: Boolean,
     pausedDownload: InterruptedLocalAsrDownload?,
@@ -1191,8 +1485,79 @@ private fun AvailableModelRow(
     onRetry: () -> Unit,
     onOpenQueue: () -> Unit,
 ) {
-    val actionInteraction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenDetail)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = variantLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (showLanguages || showModes) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (showModes) {
+                        ModelCapabilityTags(supportedModes = model.supportedModes)
+                    }
+                    if (showLanguages) {
+                        LanguageIsoBadges(languages = model.languages, maxVisible = 3)
+                    }
+                }
+            }
+            if (showRatings && model.ratings != null) {
+                ModelRatingMeters(
+                    ratings = model.ratings,
+                    compact = true,
+                )
+            }
+        }
 
+        AvailableModelActionButton(
+            sizeLabel = model.sizeLabel,
+            activeDownload = activeDownload,
+            isQueued = isQueued,
+            pausedDownload = pausedDownload,
+            failedDownload = failedDownload,
+            downloadEnabled = downloadEnabled,
+            onDownload = onDownload,
+            onPause = onPause,
+            onResume = onResume,
+            onRetry = onRetry,
+            onOpenQueue = onOpenQueue,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AvailableModelRow(
+    model: LocalAsrCatalogModel,
+    installedSiblingCount: Int = 0,
+    activeDownload: ActiveModelDownload?,
+    isQueued: Boolean,
+    pausedDownload: InterruptedLocalAsrDownload?,
+    failedDownload: ModelDownloadFailure?,
+    downloadEnabled: Boolean,
+    onOpenDetail: () -> Unit,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenQueue: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1232,6 +1597,17 @@ private fun AvailableModelRow(
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
+                if (installedSiblingCount > 0) {
+                    CompactMetaTag(
+                        text = pluralStringResource(
+                            R.plurals.local_model_family_installed_count,
+                            installedSiblingCount,
+                            installedSiblingCount,
+                        ),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
             }
 
             FlowRow(
@@ -1240,7 +1616,7 @@ private fun AvailableModelRow(
             ) {
                 ModelCapabilityTags(supportedModes = model.supportedModes)
                 LanguageIsoBadges(languages = model.languages, maxVisible = 3)
-                model.labels.firstOrNull()?.let { label ->
+                model.labels.forEach { label ->
                     CompactMetaTag(
                         text = stringResource(modelLabelStringRes(label)),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -1255,117 +1631,156 @@ private fun AvailableModelRow(
             )
         }
 
-        when {
-            activeDownload != null -> {
-                val prog = activeDownload.progress
-                val pct = prog?.takeIf { it.totalBytes > 0L }?.let {
-                    ((it.downloadedBytes * 100) / it.totalBytes).toInt().coerceIn(0, 100)
-                }
-                FilledTonalButton(
-                    onClick = onPause,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Pause,
-                        contentDescription = stringResource(R.string.local_model_action_pause),
-                        modifier = Modifier.size(15.dp),
-                    )
-                    if (pct != null) {
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "$pct%",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
+        AvailableModelActionButton(
+            sizeLabel = model.sizeLabel,
+            activeDownload = activeDownload,
+            isQueued = isQueued,
+            pausedDownload = pausedDownload,
+            failedDownload = failedDownload,
+            downloadEnabled = downloadEnabled,
+            onDownload = onDownload,
+            onPause = onPause,
+            onResume = onResume,
+            onRetry = onRetry,
+            onOpenQueue = onOpenQueue,
+        )
+    }
+}
 
-            isQueued -> {
-                FilledTonalButton(
-                    onClick = onOpenQueue,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.local_model_status_queued),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-            }
+@Composable
+private fun AvailableModelActionButton(
+    sizeLabel: String,
+    activeDownload: ActiveModelDownload?,
+    isQueued: Boolean,
+    pausedDownload: InterruptedLocalAsrDownload?,
+    failedDownload: ModelDownloadFailure?,
+    downloadEnabled: Boolean,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenQueue: () -> Unit,
+) {
+    val actionInteraction = remember { MutableInteractionSource() }
 
-            failedDownload != null -> {
-                FilledTonalButton(
-                    onClick = onRetry,
-                    enabled = downloadEnabled && failedDownload.canRetry,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Icon(
-                        imageVector = Lucide.RefreshCw,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
+    when {
+        activeDownload != null -> {
+            val prog = activeDownload.progress
+            val pct = prog?.takeIf { it.totalBytes > 0L }?.let {
+                ((it.downloadedBytes * 100) / it.totalBytes).toInt().coerceIn(0, 100)
+            }
+            FilledTonalButton(
+                onClick = onPause,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Pause,
+                    contentDescription = stringResource(R.string.local_model_action_pause),
+                    modifier = Modifier.size(15.dp),
+                )
+                if (pct != null) {
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = stringResource(R.string.local_model_action_retry),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-            }
-
-            pausedDownload != null -> {
-                FilledTonalButton(
-                    onClick = onResume,
-                    enabled = downloadEnabled,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text(
-                        text = pausedDownload.percentage?.let { "$it%" }
-                            ?: stringResource(R.string.local_model_action_resume),
+                        text = "$pct%",
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
+        }
 
-            else -> {
-                FilledTonalButton(
-                    onClick = onDownload,
-                    enabled = downloadEnabled,
+        isQueued -> {
+            FilledTonalButton(
+                onClick = onOpenQueue,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.local_model_status_queued),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+
+        failedDownload != null -> {
+            FilledTonalButton(
+                onClick = onRetry,
+                enabled = downloadEnabled && failedDownload.canRetry,
+                shape = CircleShape,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(
+                    imageVector = Lucide.RefreshCw,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (failedDownload.canRetry) {
+                        stringResource(R.string.local_model_action_retry)
+                    } else {
+                        stringResource(R.string.local_model_status_failed)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+
+        pausedDownload != null -> {
+            FilledTonalButton(
+                onClick = onResume,
+                enabled = downloadEnabled,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = if (pausedDownload.percentage != null) {
+                        stringResource(R.string.local_model_action_resume)
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = pausedDownload.percentage?.let { "$it%" }
+                        ?: stringResource(R.string.local_model_action_resume),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        else -> {
+            FilledTonalButton(
+                onClick = onDownload,
+                enabled = downloadEnabled,
+                interactionSource = actionInteraction,
+                modifier = Modifier.liquidPressFeedback(
                     interactionSource = actionInteraction,
-                    modifier = Modifier.liquidPressFeedback(
-                        interactionSource = actionInteraction,
-                        enabled = downloadEnabled,
-                        pressedScale = 0.94f,
-                    ),
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Icon(
-                        imageVector = Lucide.Download,
-                        contentDescription = stringResource(R.string.action_download_model),
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = model.sizeLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                    enabled = downloadEnabled,
+                    pressedScale = 0.94f,
+                ),
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(
+                    imageVector = Lucide.Download,
+                    contentDescription = stringResource(R.string.action_download_model),
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = sizeLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }

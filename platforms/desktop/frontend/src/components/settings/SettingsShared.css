@@ -1064,7 +1064,8 @@
 .model-ratings {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
 
 .model-rating {
@@ -1137,7 +1138,8 @@
 .model-version-info {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   min-width: 0;
 }
 
@@ -1150,6 +1152,7 @@
 .model-version-check {
   width: 13px;
   height: 13px;
+  flex-shrink: 0;
   color: var(--color-success);
 }
 

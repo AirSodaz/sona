@@ -49,12 +49,14 @@ fun buildRetranscriptionModelOptions(
     localSpeakerReady: Boolean = false,
     defaultLocalSpeakerEnabled: Boolean = false,
     localSpeakerStatusUnavailable: Boolean = false,
+    localModelReady: (String) -> Boolean = { true },
 ): List<RetranscriptionModelOption> {
     val defaultSelection = settings.batchSelection
     val options = mutableListOf<RetranscriptionModelOption>()
 
     for (model in settings.installedModels) {
         if (!model.supports(AsrMode.BATCH)) continue
+        if (!localModelReady(model.id)) continue
         val isDefault = defaultSelection is AsrModelSelection.Local && defaultSelection.modelId == model.id
         val (languages, languageMode) = localModelLanguageInfo(model.id)
         options += RetranscriptionModelOption(

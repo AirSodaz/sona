@@ -127,8 +127,8 @@ pub use mapper::{
     FfiWebviewCacheUsageCategoryV1,
 };
 pub use model_bridge::{
-    FfiDownloadCancelHandle, FfiInstalledSpeakerModel, FfiModelDownloadObserver,
-    FfiModelDownloadProgress, FfiModelDownloadStage,
+    FfiDownloadCancelHandle, FfiInstalledCompanionModel, FfiInstalledSpeakerModel,
+    FfiModelDownloadObserver, FfiModelDownloadProgress, FfiModelDownloadStage,
 };
 pub use sona_context::SonaContext;
 use std::sync::Arc;
@@ -1705,6 +1705,60 @@ pub fn delete_local_asr_model(model_id: String, models_dir: String) -> SonaCoreB
 }
 
 #[uniffi::export]
+pub fn list_installed_companion_models(
+    models_dir: String,
+) -> SonaCoreBindingResult<Vec<FfiInstalledCompanionModel>> {
+    model_bridge::list_installed_companion_models(models_dir)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn download_companion_model_with_cancel(
+    model_id: String,
+    models_dir: String,
+    mirror_preferences: FfiMirrorPreferences,
+    cancel_handle: std::sync::Arc<FfiDownloadCancelHandle>,
+    observer: std::sync::Arc<dyn FfiModelDownloadObserver>,
+) -> SonaCoreBindingResult<FfiInstalledCompanionModel> {
+    model_bridge::download_companion_model_with_cancel(
+        model_id,
+        models_dir,
+        mirror_preferences,
+        cancel_handle,
+        observer,
+    )
+    .await
+}
+
+#[uniffi::export]
+pub fn inspect_interrupted_companion_downloads(
+    models_dir: String,
+    model_ids: Vec<String>,
+) -> SonaCoreBindingResult<Vec<FfiInterruptedDownloadInfo>> {
+    model_bridge::inspect_interrupted_companion_downloads(models_dir, model_ids)
+}
+
+#[uniffi::export]
+pub fn discard_interrupted_companion_download(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    model_bridge::discard_interrupted_companion_download(model_id, models_dir)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn validate_companion_model(
+    model_id: String,
+    models_dir: String,
+) -> SonaCoreBindingResult<bool> {
+    model_bridge::validate_companion_model(model_id, models_dir).await
+}
+
+#[uniffi::export]
+pub fn delete_companion_model(model_id: String, models_dir: String) -> SonaCoreBindingResult<()> {
+    model_bridge::delete_companion_model(model_id, models_dir)
+}
+
+#[uniffi::export]
 pub fn list_installed_speaker_models(
     models_dir: String,
 ) -> SonaCoreBindingResult<Vec<FfiInstalledSpeakerModel>> {
@@ -2465,7 +2519,7 @@ pub fn parse_translate_chunk_v1(
 mod tests {
     use super::*;
     use sona_core::models::preset_models::{
-        DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID, find_preset_model,
+        DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID, find_preset_model,
     };
     use sona_core::ports::asr::VOLCENGINE_DOUBAO_PROVIDER_ID;
 
@@ -2475,13 +2529,10 @@ mod tests {
             runtime_bridge::normalize_export_format("SRT".to_string()).unwrap(),
             "srt"
         );
+        assert_eq!(model_bridge::default_vad_model_id(), DEFAULT_VAD_MODEL_ID);
         assert_eq!(
-            model_bridge::default_vad_model_id(),
-            DEFAULT_SILERO_VAD_MODEL_ID
-        );
-        assert_eq!(
-            model_bridge::preset_model_name(DEFAULT_SILERO_VAD_MODEL_ID.to_string()).as_deref(),
-            find_preset_model(DEFAULT_SILERO_VAD_MODEL_ID).map(|model| model.name.as_str())
+            model_bridge::preset_model_name(DEFAULT_VAD_MODEL_ID.to_string()).as_deref(),
+            find_preset_model(DEFAULT_VAD_MODEL_ID).map(|model| model.name.as_str())
         );
     }
 
@@ -3142,16 +3193,15 @@ mod tests {
 
         let vad = models
             .iter()
-            .find(|model| model.id == DEFAULT_SILERO_VAD_MODEL_ID)
+            .find(|model| model.id == DEFAULT_VAD_MODEL_ID)
             .expect("VAD preset should be exported");
 
         assert_eq!(vad.model_type, "vad");
-        assert_eq!(vad.engine, "sherpa-onnx");
+        assert_eq!(vad.engine, "ort");
         assert!(
-            vad.filename
-                .as_deref()
-                .unwrap_or_default()
-                .ends_with(".onnx")
+            vad.artifacts
+                .iter()
+                .any(|artifact| artifact.filename.ends_with(".onnx"))
         );
         assert!(vad.modes.is_empty());
         assert!(vad.rules.requires_vad);
@@ -3164,7 +3214,7 @@ mod tests {
             "C:/models".to_string(),
             vec![
                 "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17".to_string(),
-                DEFAULT_SILERO_VAD_MODEL_ID.to_string(),
+                DEFAULT_VAD_MODEL_ID.to_string(),
             ],
         );
 
@@ -3239,10 +3289,7 @@ mod tests {
             dependencies.requests[0].config_key,
             FfiModelDependencyConfigKey::VadModelPath
         );
-        assert_eq!(
-            dependencies.requests[0].model_id,
-            DEFAULT_SILERO_VAD_MODEL_ID
-        );
+        assert_eq!(dependencies.requests[0].model_id, DEFAULT_VAD_MODEL_ID);
         assert!(dependencies.requests[0].is_installed);
 
         assert_eq!(
@@ -3254,7 +3301,7 @@ mod tests {
             snapshot
                 .models
                 .iter()
-                .find(|model| model.id == DEFAULT_SILERO_VAD_MODEL_ID)
+                .find(|model| model.id == DEFAULT_VAD_MODEL_ID)
                 .map(|model| model.install_path.clone())
         );
     }
@@ -3401,7 +3448,7 @@ mod tests {
         );
         assert_eq!(
             download.required_companions.vad_model_id.as_deref(),
-            Some(DEFAULT_SILERO_VAD_MODEL_ID)
+            Some(DEFAULT_VAD_MODEL_ID)
         );
         assert_eq!(
             download.required_companions.punctuation_model_id.as_deref(),

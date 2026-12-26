@@ -115,12 +115,42 @@ class UniffiLocalAsrModelCatalogAdapterTest {
         val xAsr = models["sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05"]
         assertEquals("zipformer", xAsr?.modelType)
         assertEquals(setOf("streaming"), xAsr?.modes?.toSet())
-        assertEquals("~134 MB", xAsr?.size)
+        assertEquals("~128 MB", xAsr?.size)
 
         val omnilingual = models["sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05"]
         assertEquals("omnilingual", omnilingual?.modelType)
         assertEquals(setOf("streaming", "batch"), omnilingual?.modes?.toSet())
-        assertEquals("~247 MB", omnilingual?.size)
+        assertEquals("~236 MB", omnilingual?.size)
+
+        val canary180m = models["sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8"]
+        assertEquals("canary", canary180m?.modelType)
+        assertEquals(setOf("streaming", "batch"), canary180m?.modes?.toSet())
+
+        val fireredCtc = models["sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25"]
+        assertEquals("fire-red-asr-ctc", fireredCtc?.modelType)
+
+        val rumble = models["sherpa-onnx-rumble-2-flash-int8-2026-12-04"]
+        assertEquals("qwen3-asr", rumble?.modelType)
+
+        val haasV15 = models["sherpa-onnx-nemo-haas-ja-v1.5-int8"]
+        assertEquals("parakeet-tdt", haasV15?.modelType)
+        assertEquals(listOf("ja"), haasV15?.languages)
+        assertEquals("~866 MB", haasV15?.size)
+
+        val haas = models["sherpa-onnx-nemo-haas-ja-v1.0-int8"]
+        assertEquals("parakeet-tdt", haas?.modelType)
+        assertEquals(listOf("ja"), haas?.languages)
+
+        val parakeetUnified = models["sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms"]
+        assertEquals("parakeet-unified", parakeetUnified?.modelType)
+        assertEquals(setOf("streaming"), parakeetUnified?.modes?.toSet())
+
+        assertTrue("Expected Whisper Large Turbo on Android", models.containsKey("sherpa-onnx-whisper-turbo"))
+        assertFalse(
+            "Whisper Large Turbo intentionally remains non-recommended on Android mobile catalog",
+            models["sherpa-onnx-whisper-turbo"]?.isRecommended ?: true,
+        )
+        assertTrue("Expected Moonshine Base JA on Android", models.containsKey("sherpa-onnx-moonshine-base-ja-quantized-2026-02-27"))
     }
 
     @Test

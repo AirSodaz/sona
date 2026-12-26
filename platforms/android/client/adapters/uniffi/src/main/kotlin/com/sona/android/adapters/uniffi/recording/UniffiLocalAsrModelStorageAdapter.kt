@@ -9,8 +9,10 @@ import com.sona.android.application.recording.LocalAsrDownloadProgress
 import com.sona.android.application.recording.LocalAsrDownloadProgressListener
 import com.sona.android.application.recording.LocalAsrDownloadStage
 import com.sona.android.application.recording.LocalAsrModel
+import com.sona.android.application.recording.LocalAsrModelRules
 import com.sona.android.application.recording.LocalAsrModelSource
 import com.sona.android.application.recording.LocalAsrModelStoragePort
+import com.sona.android.application.recording.LocalAsrTimestampHint
 import com.sona.android.application.recording.LocalSherpaConfig
 import com.sona.android.application.recording.LocalSherpaModelFiles
 import com.sona.android.application.settings.DownloadMirror
@@ -29,6 +31,7 @@ import uniffi.sona_uniffi_bind.FfiMirrorPreferences
 import uniffi.sona_uniffi_bind.FfiModelDownloadObserver
 import uniffi.sona_uniffi_bind.FfiModelDownloadProgress
 import uniffi.sona_uniffi_bind.FfiModelDownloadStage
+import uniffi.sona_uniffi_bind.FfiTimestampSupportHint
 import uniffi.sona_uniffi_bind.SonaCoreBindingException
 import uniffi.sona_uniffi_bind.deleteLocalAsrModel
 import uniffi.sona_uniffi_bind.discardInterruptedLocalAsrDownload
@@ -289,6 +292,17 @@ internal fun FfiInstalledLocalAsrModel.toApplication(
     },
     sizeBytes = sizeBytes.toLongSaturated(),
     source = LocalAsrModelSource.CATALOG,
+    rules = LocalAsrModelRules(
+        requiresVad = rules.requiresVad,
+        requiresPunctuation = rules.requiresPunctuation,
+        timestampSupportHint = rules.timestampSupportHint?.let {
+            when (it) {
+                FfiTimestampSupportHint.TOKEN -> LocalAsrTimestampHint.TOKEN
+                FfiTimestampSupportHint.SEGMENT -> LocalAsrTimestampHint.SEGMENT
+                FfiTimestampSupportHint.UNKNOWN -> LocalAsrTimestampHint.UNKNOWN
+            }
+        },
+    ),
 )
 
 internal fun FfiModelDownloadProgress.toApplication(): LocalAsrDownloadProgress =

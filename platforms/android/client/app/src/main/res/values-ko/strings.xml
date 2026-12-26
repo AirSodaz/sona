@@ -1083,6 +1083,21 @@
     <string name="local_model_desc_funasr_nano">Alibaba FunASR에서 개발한 고정확도 로컬 모델로 다양한 방언과 복잡한 전사 작업을 지원합니다.</string>
     <string name="local_model_desc_x_asr">SJTU 등에서 공동 개발한 Zipformer-Transducer 아키텍처 기반 중·영 이중 언어 스트리밍 음성 인식 모델로 구두점 예측이 내장되어 있습니다.</string>
     <string name="local_model_desc_omnilingual_asr">Meta AI (FAIR)에서 개발한 대규모 다국어 음성 인식 모델로, Wav2Vec 2.0 및 CTC 아키텍처를 기반으로 1,600개 이상의 언어를 지원합니다.</string>
+    <string name="local_model_desc_canary">NVIDIA가 개발한 FastConformer 다국어 음성 인식 모델로 영어·스페인어·독일어·프랑스어를 지원하며 자체 구두점 복원을 제공합니다.</string>
+    <string name="local_model_desc_firered_asr">Xiaohongshu(FireRed 팀)가 개발한 고효율 중·영 음성 인식 모델로 CTC 버전은 빠르고 가벼우며 토큰 타임스탬프를 기본 지원합니다.</string>
+    <string name="local_model_desc_rumble_2_flash">Reson8이 개발한 0.5B 경량 다국어 음성 인식 모델로 45개 언어를 지원하며 소음 환경과 통화 음성에 강합니다.</string>
+    <string name="local_model_desc_parakeet_unified">NVIDIA가 개발한 영어 네이티브 저지연 스트리밍 음성 인식 모델로 240ms 및 1120ms 청크 지연을 선택할 수 있습니다.</string>
+    <string name="local_model_desc_haas_ja">Third Intelligence가 개발한 고정밀 0.6B 일본어 FastConformer-TDT 모델로 Kimi Delta Attention 예측 네트워크를 사용합니다.</string>
+    <string name="local_model_desc_whisper">OpenAI가 개발한 Whisper 음성 인식 모델 패밀리로, 99개 언어를 지원하는 고속 Turbo 버전과 중국어에 파인튜닝된 AISHELL 버전을 제공합니다.</string>
+    <string name="local_model_desc_whisper_turbo">OpenAI가 개발한 경량 고속 Whisper 모델로 99개 언어의 빠르고 정확한 로컬 전사를 지원합니다.</string>
+    <string name="local_model_desc_whisper_medium_aishell">OpenAI Whisper medium을 AISHELL 데이터셋으로 파인튜닝해 중국어 인식 정확도를 높인 모델입니다.</string>
+    <string name="local_model_family_collapse">접기</string>
+    <plurals name="local_model_family_expand_all">
+        <item quantity="other">전체 %1$d개 버전 보기</item>
+    </plurals>
+    <plurals name="local_model_family_installed_count">
+        <item quantity="other">%1$d개 설치됨</item>
+    </plurals>
     <string name="local_model_rating_accuracy">정확도</string>
     <string name="local_model_rating_speed">속도</string>
     <string name="local_model_rating_a11y">%1$s 5점 만점에 %2$d점</string>
@@ -1137,6 +1152,7 @@
     <string name="local_model_detail_companion_vad">VAD (음성 활동 감지)</string>
     <string name="local_model_detail_companion_punct">구두점 복원</string>
     <string name="local_model_detail_companion_ready">설치됨</string>
+    <string name="local_model_detail_companion_missing">없음 (필수)</string>
     <string name="local_model_detail_companion_auto">모델과 함께 자동 다운로드</string>
     <string name="local_model_detail_companion_none">내장 (추가 모델 불필요)</string>
     <string name="local_model_detail_download_with_size">모델 다운로드 (%1$s)</string>
@@ -1196,6 +1212,16 @@
     <string name="speaker_sensitivity_label">분리 민감도</string>
     <string name="speaker_sensitivity_permissive">관대함</string>
     <string name="speaker_sensitivity_strict">엄격함</string>
+    <string name="companion_settings_header">보조 모델</string>
+    <string name="companion_settings_title">VAD 및 구두점 복원</string>
+    <string name="companion_settings_hint">로컬 음성 인식에서 실시간 및 일괄 처리에 사용할 음성 활동 감지와 구두점 복원 모델을 선택합니다.</string>
+    <string name="companion_vad_model_label">VAD 모델</string>
+    <string name="companion_punctuation_model_label">구두점 복원 모델</string>
+    <string name="companion_model_not_installed">설치되지 않음</string>
+    <string name="companion_model_missing_required">없음 (필수)</string>
+    <string name="companion_missing_required_hint">선택한 로컬 인식 모델에 필수 보조 모델이 없습니다. 다운로드한 뒤 녹음이나 일괄 변환을 시작할 수 있습니다.</string>
+    <string name="companion_model_delete_title">보조 모델 삭제</string>
+    <string name="companion_model_delete_body">이 기기에서 보조 모델 &quot;%1$s&quot;을(를) 삭제할까요?</string>
     <string name="speaker_settings_header">화자 인식</string>
     <string name="speaker_settings_title">로컬 화자 분리</string>
     <plurals name="speaker_profiles_manage_count">
@@ -1204,4 +1230,5 @@
     <plurals name="speaker_profiles_samples_summary">
         <item quantity="other">샘플 %1$d개 · 사용 가능 %2$s</item>
     </plurals>
+    <string name="companion_model_active">사용 중</string>
 </resources>

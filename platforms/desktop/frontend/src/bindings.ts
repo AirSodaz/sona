@@ -3303,7 +3303,7 @@ export type ModelCatalogMode = "live" | "streaming" | "batch";
 
 export type ModelCatalogModel = ModelCatalogModel_Serialize | ModelCatalogModel_Deserialize;
 
-export type ModelCatalogModelType = "zipformer" | "sensevoice" | "paraformer" | "punctuation" | "vad" | "itn" | "whisper" | "funasr-nano" | "fire-red-asr" | "dolphin" | "qwen3-asr" | "parakeet-tdt" | "moonshine" | "speaker-segmentation" | "speaker-embedding" | "omnilingual" | "alignment" | "canary" | "onnx-nmt";
+export type ModelCatalogModelType = "zipformer" | "sensevoice" | "paraformer" | "punctuation" | "vad" | "itn" | "whisper" | "funasr-nano" | "fire-red-asr" | "fire-red-asr-ctc" | "dolphin" | "qwen3-asr" | "parakeet-tdt" | "parakeet-unified" | "moonshine" | "speaker-segmentation" | "speaker-embedding" | "omnilingual" | "alignment" | "canary" | "onnx-nmt";
 
 export type ModelCatalogModel_Deserialize = {
 	id: string,
@@ -3473,7 +3473,7 @@ export type ModelDependencyRequest = {
 	isInstalled: boolean,
 };
 
-export type ModelEngine = "sherpa-onnx" | "llama-cpp" | "onnx-nmt";
+export type ModelEngine = "sherpa-onnx" | "llama-cpp" | "onnx-nmt" | "ort";
 
 export type ModelFamily = "asr_streaming" | "asr_batch" | "local_llm" | "onnx_nmt" | "vad" | "punctuation" | "aligner" | "speaker";
 

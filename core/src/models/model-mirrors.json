@@ -1,8 +1,5 @@
 {
   "modelscope": {
-    "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx": {
-      "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx": "https://www.modelscope.cn/models/lijiu09/speaker-embedding-models/resolve/master/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-    },
     "confucius4-r2t2-f16-gguf": {
       "Confucius4-R2T2-f16.gguf": "https://www.modelscope.cn/models/netease-youdao/Confucius4-R2T2-GGUF/resolve/master/Confucius4-R2T2-f16.gguf",
       "mmproj-Confucius4-R2T2-f16.gguf": "https://www.modelscope.cn/models/netease-youdao/Confucius4-R2T2-GGUF/resolve/master/mmproj-Confucius4-R2T2-f16.gguf"
@@ -69,6 +66,10 @@
       "model.int8.onnx": "https://www.modelscope.cn/models/csukuangfj/sherpa-onnx-dolphin-small-ctc-multi-lang-int8-2025-04-02/resolve/master/model.int8.onnx",
       "tokens.txt": "https://www.modelscope.cn/models/csukuangfj/sherpa-onnx-dolphin-small-ctc-multi-lang-int8-2025-04-02/resolve/master/tokens.txt"
     },
+    "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25": {
+      "model.int8.onnx": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8/resolve/master/model.int8.onnx",
+      "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-fire-red-asr2-ctc-zh_en-int8/resolve/master/tokens.txt"
+    },
     "sherpa-onnx-fire-red-asr2-zh_en-2026-02-26": {
       "decoder.onnx": "https://www.modelscope.cn/models/csukuangfj/FireRedASR2-AED-onnx/resolve/master/aed/decoder.onnx",
       "encoder.onnx": "https://www.modelscope.cn/models/csukuangfj/FireRedASR2-AED-onnx/resolve/master/aed/encoder.onnx",
@@ -99,10 +100,35 @@
       "encoder_adaptor.int8.onnx": "https://www.modelscope.cn/models/lu18851615825/fuyuan_sherpa_onnx_funasr_nano_int8_2025_12_30_mirror/resolve/master/encoder_adaptor.int8.onnx",
       "llm.int8.onnx": "https://www.modelscope.cn/models/lu18851615825/fuyuan_sherpa_onnx_funasr_nano_int8_2025_12_30_mirror/resolve/master/llm.int8.onnx"
     },
+    "sherpa-onnx-moonshine-base-ar-quantized-2026-02-27": {
+      "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-ar-quantized/resolve/master/decoder_model_merged.ort",
+      "encoder_model.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-ar-quantized/resolve/master/encoder_model.ort",
+      "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-ar-quantized/resolve/master/tokens.txt"
+    },
     "sherpa-onnx-moonshine-base-en-quantized-2026-02-27": {
       "decoder_model_merged.ort": "https://www.modelscope.cn/models/yuhang0329/sherpa-onnx-moonshine-base-en-quantized/resolve/master/decoder_model_merged.ort",
       "encoder_model.ort": "https://www.modelscope.cn/models/yuhang0329/sherpa-onnx-moonshine-base-en-quantized/resolve/master/encoder_model.ort",
       "tokens.txt": "https://www.modelscope.cn/models/yuhang0329/sherpa-onnx-moonshine-base-en-quantized/resolve/master/tokens.txt"
+    },
+    "sherpa-onnx-moonshine-base-es-quantized-2026-02-27": {
+      "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-es-quantized/resolve/master/decoder_model_merged.ort",
+      "encoder_model.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-es-quantized/resolve/master/encoder_model.ort",
+      "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-es-quantized/resolve/master/tokens.txt"
+    },
+    "sherpa-onnx-moonshine-base-ja-quantized-2026-02-27": {
+      "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-ja-quantized/resolve/master/decoder_model_merged.ort",
+      "encoder_model.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-ja-quantized/resolve/master/encoder_model.ort",
+      "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-ja-quantized/resolve/master/tokens.txt"
+    },
+    "sherpa-onnx-moonshine-base-uk-quantized-2026-02-27": {
+      "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-uk-quantized/resolve/master/decoder_model_merged.ort",
+      "encoder_model.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-uk-quantized/resolve/master/encoder_model.ort",
+      "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-uk-quantized/resolve/master/tokens.txt"
+    },
+    "sherpa-onnx-moonshine-base-vi-quantized-2026-02-27": {
+      "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-vi-quantized/resolve/master/decoder_model_merged.ort",
+      "encoder_model.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-vi-quantized/resolve/master/encoder_model.ort",
+      "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-vi-quantized/resolve/master/tokens.txt"
     },
     "sherpa-onnx-moonshine-base-zh-quantized-2026-02-27": {
       "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-base-zh-quantized/resolve/master/decoder_model_merged.ort",
@@ -113,6 +139,16 @@
       "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-en-quantized/resolve/master/decoder_model_merged.ort",
       "encoder_model.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-en-quantized/resolve/master/encoder_model.ort",
       "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-en-quantized/resolve/master/tokens.txt"
+    },
+    "sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27": {
+      "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-ja-quantized/resolve/master/decoder_model_merged.ort",
+      "encoder_model.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-ja-quantized/resolve/master/encoder_model.ort",
+      "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-ja-quantized/resolve/master/tokens.txt"
+    },
+    "sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27": {
+      "decoder_model_merged.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-ko-quantized/resolve/master/decoder_model_merged.ort",
+      "encoder_model.ort": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-ko-quantized/resolve/master/encoder_model.ort",
+      "tokens.txt": "https://www.modelscope.cn/models/liaowenbin/sherpa-onnx-moonshine-tiny-ko-quantized/resolve/master/tokens.txt"
     },
     "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr": {
       "decoder.onnx": "https://www.modelscope.cn/models/mariolux/sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr/resolve/master/decoder.onnx",
@@ -128,9 +164,6 @@
       "tokens.txt": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/tokens.txt"
     },
     "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8": {
-      "decoder.int8.onnx": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/decoder.int8.onnx",
-      "encoder.int8.onnx": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/encoder.int8.onnx",
-      "joiner.int8.onnx": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/joiner.int8.onnx",
       "tokens.txt": "https://www.modelscope.cn/models/baoguoqiang/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/master/tokens.txt"
     },
     "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12": {

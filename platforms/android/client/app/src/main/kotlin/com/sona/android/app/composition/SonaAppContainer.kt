@@ -38,6 +38,9 @@ import com.sona.android.adapters.uniffi.llm.UniffiLlmAdapter
 import com.sona.android.adapters.uniffi.llm.UniffiLlmCatalogAdapter
 import com.sona.android.adapters.uniffi.llm.UniffiLlmConfigAdapter
 import com.sona.android.adapters.uniffi.logging.UniffiMobileLoggerAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiCompanionModelCatalogAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiCompanionModelStorageAdapter
+import com.sona.android.adapters.uniffi.recording.UniffiCompanionSettingsAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelCatalogAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiLocalAsrModelStorageAdapter
 import com.sona.android.adapters.uniffi.recording.UniffiLocalBatchTranscriptionAdapter
@@ -89,6 +92,9 @@ import com.sona.android.application.media.AudioPlaybackPort
 import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.recording.BatchCredentialResolverPort
 import com.sona.android.application.recording.BatchCredentialSettingsPort
+import com.sona.android.application.recording.CompanionModelCatalogPort
+import com.sona.android.application.recording.CompanionModelStoragePort
+import com.sona.android.application.recording.CompanionSettingsPort
 import com.sona.android.application.recording.LiveRecordingController
 import com.sona.android.application.recording.LiveRecordingCoordinator
 import com.sona.android.application.recording.LiveRecordingState
@@ -191,6 +197,11 @@ class SonaAppContainer(context: Context) {
     private val localAsrModelStorage = UniffiLocalAsrModelStorageAdapter(
         modelsDir = modelsDir,
     )
+    private val companionModelCatalogAdapter = UniffiCompanionModelCatalogAdapter()
+    private val companionModelStorageAdapter = UniffiCompanionModelStorageAdapter(
+        modelsDir = modelsDir,
+    )
+    private val companionSettingsAdapter = UniffiCompanionSettingsAdapter(unifiedConfigRepository)
     private val speakerModelCatalogAdapter = UniffiSpeakerModelCatalogAdapter()
     private val speakerModelStorageAdapter = UniffiSpeakerModelStorageAdapter(
         modelsDir = modelsDir,
@@ -315,6 +326,9 @@ class SonaAppContainer(context: Context) {
     val speakerModelCatalog: SpeakerModelCatalogPort = speakerModelCatalogAdapter
     val speakerModelStorage: SpeakerModelStoragePort = speakerModelStorageAdapter
     val speakerProfiles: SpeakerProfilePort = speakerProfileAdapter
+    val companionSettings: CompanionSettingsPort = companionSettingsAdapter
+    val companionModelCatalog: CompanionModelCatalogPort = companionModelCatalogAdapter
+    val companionModelStorage: CompanionModelStoragePort = companionModelStorageAdapter
     val modelDownloadCoordinator: ModelDownloadCoordinator = ModelDownloadCoordinator(
         settingsPort = recognitionSettingsRepository,
         scope = processScope,
@@ -324,6 +338,7 @@ class SonaAppContainer(context: Context) {
         ),
         serviceController = AndroidModelDownloadServiceController(appContext),
         speakerModelStorage = speakerModelStorageAdapter,
+        companionModelStorage = companionModelStorageAdapter,
         generalSettings = generalSettingsRepository,
         deviceCapabilities = localAsrDeviceCapabilities,
     )
@@ -391,12 +406,16 @@ class SonaAppContainer(context: Context) {
         vocabularyConfig = vocabularyConfigAdapter,
         speakerSettings = speakerConfigAdapter,
         speakerModels = speakerModelStorageAdapter,
+        companionSettings = companionSettingsAdapter,
+        companionModels = companionModelStorageAdapter,
     )
     val scheduleAudioImport = ScheduleAudioImport(
         recognitionSettings = recognitionSettingsRepository,
         batchCredentials = batchCredentialRepository,
         recordingIds = recordingIds,
         jobs = audioImportJobs,
+        companionSettings = companionSettingsAdapter,
+        companionModels = companionModelStorageAdapter,
     )
     val scheduleAudioRetranscription = ScheduleAudioRetranscription(scheduleAudioImport)
     val audioImportJobState = audioImportJobs.state
@@ -451,6 +470,8 @@ class SonaAppContainer(context: Context) {
             vocabularyConfig = vocabularyConfigAdapter,
             speakerSettings = speakerConfigAdapter,
             speakerModels = speakerModelStorageAdapter,
+            companionSettings = companionSettingsAdapter,
+            companionModels = companionModelStorageAdapter,
         )
 
     @SuppressLint("MissingPermission")

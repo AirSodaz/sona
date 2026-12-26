@@ -425,6 +425,10 @@ data class AndroidDeviceDto(
 }
 
 data class LocalModelsDeviceDto(
+    val liveVadModelPath: String = "",
+    val batchVadModelPath: String = "",
+    val livePunctuationModelPath: String = "",
+    val batchPunctuationModelPath: String = "",
     val liveSpeakerSegmentationModelPath: String = "",
     val liveSpeakerEmbeddingModelPath: String = "",
     val liveSpeakerDiarizationEnabled: Boolean = false,
@@ -434,6 +438,10 @@ data class LocalModelsDeviceDto(
     val speakerDiarizationSensitivity: String = "balanced",
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
+        put("liveVadModelPath", liveVadModelPath)
+        put("batchVadModelPath", batchVadModelPath)
+        put("livePunctuationModelPath", livePunctuationModelPath)
+        put("batchPunctuationModelPath", batchPunctuationModelPath)
         put("liveSpeakerSegmentationModelPath", liveSpeakerSegmentationModelPath)
         put("liveSpeakerEmbeddingModelPath", liveSpeakerEmbeddingModelPath)
         put("liveSpeakerDiarizationEnabled", liveSpeakerDiarizationEnabled)
@@ -447,6 +455,10 @@ data class LocalModelsDeviceDto(
         fun fromJsonObject(obj: JsonObject?): LocalModelsDeviceDto {
             if (obj == null) return LocalModelsDeviceDto()
             return LocalModelsDeviceDto(
+                liveVadModelPath = obj["liveVadModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                batchVadModelPath = obj["batchVadModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                livePunctuationModelPath = obj["livePunctuationModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                batchPunctuationModelPath = obj["batchPunctuationModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 liveSpeakerSegmentationModelPath = obj["liveSpeakerSegmentationModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 liveSpeakerEmbeddingModelPath = obj["liveSpeakerEmbeddingModelPath"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 liveSpeakerDiarizationEnabled = obj["liveSpeakerDiarizationEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,

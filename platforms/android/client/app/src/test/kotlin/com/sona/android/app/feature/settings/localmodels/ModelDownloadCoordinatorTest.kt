@@ -27,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -177,6 +178,12 @@ class ModelDownloadCoordinatorTest {
             ),
         )
         assertEquals(
+            DownloadComponentKind.VAD,
+            classifyComponent(
+                LocalAsrDownloadProgress("m1", LocalAsrDownloadStage.DOWNLOADING, 10, 20, "firered-vad"),
+            ),
+        )
+        assertEquals(
             DownloadComponentKind.PUNCTUATION,
             classifyComponent(
                 LocalAsrDownloadProgress(
@@ -188,7 +195,62 @@ class ModelDownloadCoordinatorTest {
                 ),
             ),
         )
+        assertEquals(
+            DownloadComponentKind.PUNCTUATION,
+            classifyComponent(
+                LocalAsrDownloadProgress(
+                    "m1",
+                    LocalAsrDownloadStage.DOWNLOADING,
+                    10,
+                    20,
+                    "firered-punc-q8w",
+                ),
+            ),
+        )
     }
+
+    @Test
+    fun `totalTaskCount deduplicates paused entries that also appear in failed map`() {
+        val paused = InterruptedLocalAsrDownload(
+            modelId = "m1",
+            downloadedBytes = 100,
+            totalBytes = 1_000,
+        )
+        val failed = ModelDownloadFailure(
+            modelId = "m1",
+            displayName = "M1",
+            kind = LocalAsrDownloadErrorKind.NETWORK,
+            message = "offline",
+            canRetry = true,
+        )
+        val state = ModelDownloadManagerState(
+            pausedByModelId = mapOf("m1" to paused, "m2" to paused.copy(modelId = "m2")),
+            failedByModelId = mapOf("m1" to failed),
+        )
+        // m1 is counted once (failed), m2 once (paused)
+        assertEquals(2, state.totalTaskCount)
+    }
+
+    @Test
+    fun `refreshInterruptedDownloads preserves existing paused state when inspect fails`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val port = QueueFakeRecognitionPort(onDownload = { _, _, _ -> error("unused") })
+            val paused = InterruptedLocalAsrDownload("m1", 512, 1_024)
+            port.interruptedById["m1"] = paused
+            val coordinator = ModelDownloadCoordinator(
+                settingsPort = port,
+                scope = backgroundScope,
+            )
+
+            coordinator.refreshInterruptedDownloads(listOf("m1"))
+            runCurrent()
+            assertEquals(setOf("m1"), coordinator.state.value.pausedByModelId.keys)
+
+            port.throwOnInspect = true
+            coordinator.refreshInterruptedDownloads(listOf("m1"))
+            runCurrent()
+            assertEquals(setOf("m1"), coordinator.state.value.pausedByModelId.keys)
+        }
 
     @Test
     fun `speaker model pause uses speaker cancel handle and prechecks storage`() =
@@ -291,6 +353,87 @@ class ModelDownloadCoordinatorTest {
             coordinatorScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
 
+    @Test
+    fun `isDownloadingOrQueued includes active companion component and deduplicates resuming active task`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val finishFirst = CompletableDeferred<Unit>()
+            val port = QueueFakeRecognitionPort(
+                onDownload = { model, _, progress ->
+                    progress.onProgress(
+                        LocalAsrDownloadProgress(
+                            modelId = model.id,
+                            stage = LocalAsrDownloadStage.DOWNLOADING,
+                            downloadedBytes = 100,
+                            totalBytes = 1_000,
+                            componentModelId = "firered-vad",
+                        ),
+                    )
+                    finishFirst.await()
+                    installed(model.id)
+                },
+            )
+            val coordinator = ModelDownloadCoordinator(
+                settingsPort = port,
+                scope = backgroundScope,
+            )
+            val model = catalog("sensevoice")
+            coordinator.enqueue(model)
+            runCurrent()
+
+            assertTrue(coordinator.state.value.isActive("sensevoice"))
+            assertTrue(coordinator.state.value.isActiveComponent("firered-vad"))
+            assertTrue(coordinator.state.value.isDownloadingOrQueued("firered-vad"))
+
+            // Pause while active teardown is still pending, then immediately resume.
+            coordinator.pause("sensevoice")
+            runCurrent()
+            coordinator.enqueue(model)
+            runCurrent()
+
+            // Active task must not be double-counted in queuedModels while still tearing down.
+            assertEquals(1, coordinator.state.value.totalTaskCount)
+            assertTrue(coordinator.state.value.queuedModels.none { it.modelId == "sensevoice" })
+
+            finishFirst.complete(Unit)
+            advanceUntilIdle()
+        }
+
+    @Test
+    fun `discardPaused keeps entry and invokes onError when discard fails`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val port = QueueFakeRecognitionPort(onDownload = { _, _, _ -> error("unused") })
+            port.interruptedById["m1"] = InterruptedLocalAsrDownload("m1", 100, 500)
+            val companionPort = object : com.sona.android.application.recording.CompanionModelStoragePort {
+                override suspend fun listInstalledModels() = emptyList<com.sona.android.application.recording.InstalledCompanionModel>()
+                override suspend fun downloadModel(
+                    modelId: String,
+                    mirrorPreferences: MirrorPreferences,
+                    cancelHandle: LocalAsrDownloadCancelHandle?,
+                    progress: LocalAsrDownloadProgressListener,
+                ) = error("unused")
+                override suspend fun discardInterruptedDownload(modelId: String): Boolean {
+                    throw java.io.IOException("disk error")
+                }
+                override suspend fun validateModel(modelId: String): Boolean = false
+                override suspend fun deleteModel(modelId: String) = Unit
+            }
+            var errorReported = false
+            val coordinator = ModelDownloadCoordinator(
+                settingsPort = port,
+                scope = backgroundScope,
+                companionModelStorage = companionPort,
+            )
+            coordinator.refreshInterruptedDownloads(listOf("m1"))
+            runCurrent()
+            // Simulate companion interrupted entry whose discard throws
+            port.interruptedById.remove("m1")
+            coordinator.discardPaused("m1", onError = { errorReported = true })
+            runCurrent()
+
+            assertTrue(errorReported)
+            assertTrue("m1" in coordinator.state.value.pausedByModelId)
+        }
+
     private fun catalog(id: String) = LocalAsrCatalogModel(
         id = id,
         displayName = id.uppercase(),
@@ -317,6 +460,7 @@ private class QueueFakeRecognitionPort(
 ) : RecognitionSettingsPort {
     private val state = MutableStateFlow(RecognitionSettings())
     val interruptedById = mutableMapOf<String, InterruptedLocalAsrDownload>()
+    var throwOnInspect: Boolean = false
     var lastDiscardedId: String? = null
 
     override val settings: Flow<RecognitionSettings> = state
@@ -337,8 +481,10 @@ private class QueueFakeRecognitionPort(
 
     override suspend fun inspectInterruptedDownloads(
         modelIds: List<String>,
-    ): Map<String, InterruptedLocalAsrDownload> =
-        interruptedById.filterKeys { it in modelIds }
+    ): Map<String, InterruptedLocalAsrDownload> {
+        if (throwOnInspect) throw IllegalStateException("transient I/O error")
+        return interruptedById.filterKeys { it in modelIds }
+    }
 
     override suspend fun discardInterruptedDownload(modelId: String): Boolean {
         lastDiscardedId = modelId

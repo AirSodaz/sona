@@ -9,6 +9,8 @@ import com.sona.android.adapters.uniffi.config.UniffiUnifiedConfigRepository.Com
 import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AsrModelSelection
 import com.sona.android.application.recording.AsrSelectionSlot
+import com.sona.android.application.recording.COMPATIBLE_PUNCTUATION_MODEL_IDS
+import com.sona.android.application.recording.COMPATIBLE_VAD_MODEL_IDS
 import com.sona.android.application.recording.InterruptedLocalAsrDownload
 import com.sona.android.application.recording.LocalAsrCatalogModel
 import com.sona.android.application.recording.LocalAsrDeviceCapabilitiesPort
@@ -23,10 +25,11 @@ import com.sona.android.application.recording.OnlineAsrCatalogPort
 import com.sona.android.application.recording.OnlineAsrProviderIds
 import com.sona.android.application.recording.RecognitionSettings
 import com.sona.android.application.recording.RecognitionSettingsPort
+import com.sona.android.adapters.uniffi.recording.ModelFileMutexRegistry
 import com.sona.android.application.settings.GeneralSettings
 import com.sona.android.application.settings.GeneralSettingsPort
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -44,10 +47,8 @@ class UniffiRecognitionSettingsAdapter(
     private val generalSettings: GeneralSettingsPort? = null,
     private val onlineCatalog: OnlineAsrCatalogPort? = null,
 ) : RecognitionSettingsPort {
-    private val modelMutexById = ConcurrentHashMap<String, Mutex>()
-
     private fun mutexFor(modelId: String): Mutex =
-        modelMutexById.computeIfAbsent(modelId) { Mutex() }
+        ModelFileMutexRegistry.mutexFor(modelId)
 
     override val settings: Flow<RecognitionSettings> = unifiedConfig.deviceFlow
         .map(::toSettings)
@@ -98,10 +99,18 @@ class UniffiRecognitionSettingsAdapter(
                 message = "This device does not support local recognition.",
             )
         }
+        val installedCompanions = runCatching { storage.listInstalledCompanionModelIds() }
+            .getOrDefault(emptySet())
+        val wasPrimaryInstalled = runCatching {
+            storage.listInstalledModels(capabilities.recommendedThreads).any { it.id == model.id }
+        }.getOrDefault(false)
+        val extraCompanionBytes = estimateMissingCompanionBytes(model, installedCompanions)
+        val primaryBytes = if (wasPrimaryInstalled) 0L else model.estimatedSizeBytes.coerceAtLeast(0L)
+        val totalEstimatedBytes = primaryBytes + extraCompanionBytes
         if (
             !hasLocalModelDownloadStorage(
                 capabilities.availableStorageBytes,
-                model.estimatedSizeBytes,
+                totalEstimatedBytes,
             )
         ) {
             throw LocalAsrDownloadException(
@@ -110,15 +119,39 @@ class UniffiRecognitionSettingsAdapter(
             )
         }
         val settings = generalSettings?.load() ?: GeneralSettings()
-        val installed = storage.downloadModel(
-            modelId = model.id,
-            numThreads = capabilities.recommendedThreads,
-            mirrorPreferences = settings.mirrorPreferences,
-            cancelHandle = cancelHandle,
-            progress = progress,
-        )
-        unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
-        installed
+        var succeeded = false
+        try {
+            val installed = storage.downloadModel(
+                modelId = model.id,
+                numThreads = capabilities.recommendedThreads,
+                mirrorPreferences = settings.mirrorPreferences,
+                cancelHandle = cancelHandle,
+                progress = progress,
+            )
+            succeeded = true
+            unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
+            installed
+        } finally {
+            if (!succeeded) {
+                withContext(NonCancellable) {
+                    val nowPrimaryInstalled = if (!wasPrimaryInstalled) {
+                        runCatching {
+                            storage.listInstalledModels(capabilities.recommendedThreads).any { it.id == model.id }
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
+                    val companionsChanged = runCatching {
+                        storage.listInstalledCompanionModelIds() != installedCompanions
+                    }.getOrDefault(false)
+                    if (nowPrimaryInstalled || companionsChanged) {
+                        runCatching {
+                            unifiedConfig.updateDeviceAndroid { it.copy(localModelRevision = it.localModelRevision + 1) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     override suspend fun inspectInterruptedDownloads(
@@ -220,6 +253,8 @@ class UniffiRecognitionSettingsAdapter(
 
     companion object {
         private const val LOCAL_MODEL_STORAGE_MARGIN_BYTES = 128L * 1_024 * 1_024
+        private const val DEFAULT_VAD_ESTIMATED_BYTES = 3L * 1_024 * 1_024
+        private const val DEFAULT_PUNCTUATION_ESTIMATED_BYTES = 156L * 1_024 * 1_024
 
         private val DEFAULT_STREAMING_PROVIDERS = setOf(
             OnlineAsrProviderIds.VOLCENGINE_DOUBAO,
@@ -228,6 +263,23 @@ class UniffiRecognitionSettingsAdapter(
             "assemblyai",
             "elevenlabs",
         )
+
+        internal fun estimateMissingCompanionBytes(
+            model: LocalAsrCatalogModel,
+            installedCompanionIds: Set<String>,
+        ): Long {
+            var extra = 0L
+            if (model.rules.requiresVad && COMPATIBLE_VAD_MODEL_IDS.none { it in installedCompanionIds }) {
+                extra += DEFAULT_VAD_ESTIMATED_BYTES
+            }
+            if (
+                model.rules.requiresPunctuation &&
+                COMPATIBLE_PUNCTUATION_MODEL_IDS.none { it in installedCompanionIds }
+            ) {
+                extra += DEFAULT_PUNCTUATION_ESTIMATED_BYTES
+            }
+            return extra
+        }
 
         internal fun hasLocalModelDownloadStorage(availableBytes: Long, estimatedSizeBytes: Long): Boolean {
             if (estimatedSizeBytes <= 0) return true

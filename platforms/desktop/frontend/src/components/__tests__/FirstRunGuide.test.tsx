@@ -100,10 +100,10 @@ describe('FirstRunGuide', () => {
         language: 'zh,en',
       },
       {
-        id: 'silero-v5-vad',
-        name: 'Silero V5 VAD',
-        description: 'settings.descriptions.silero_v5_vad',
-        size: '629KB',
+        id: 'firered-vad',
+        name: 'FireRedVAD',
+        description: 'settings.descriptions.firered_vad',
+        size: '~2.2 MB',
         language: 'zh,en',
       },
     ] as any);

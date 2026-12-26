@@ -291,3 +291,102 @@ fn real_speech_audio_file_detection_test() {
         }
     }
 }
+
+#[test]
+fn firered_vad_onnx_real_model_smoke_test() {
+    let model_dir = std::env::var_os("SONA_SMOKE_MODELS_DIR")
+        .map(|base| PathBuf::from(base).join("firered-vad"))
+        .unwrap_or_else(|| workspace_model_path("target/test-models/firered-vad"));
+    if !model_dir.join("firered_vad.onnx").is_file() {
+        eprintln!(
+            "Skipping firered_vad_onnx_real_model_smoke_test: model not found at {}",
+            model_dir.display()
+        );
+        return;
+    }
+
+    let engine_set = built_in_engines();
+    let engine = engine_set
+        .resolve(Some(&model_dir))
+        .expect("resolves FireRedVAD engine");
+    assert_eq!(engine.engine_kind(), VadEngineKind::FireRedVadOnnx);
+
+    let opts = VadDetectionOptions::batch_defaults(&model_dir);
+
+    // 1. Pure silence should yield 0 spans
+    let silence = vec![0.0f32; 32_000];
+    let silence_spans = engine
+        .detect(&silence, 16_000, &opts)
+        .expect("detects on silence");
+    assert!(
+        silence_spans.is_empty(),
+        "Expected 0 spans on pure silence, got {silence_spans:?}"
+    );
+
+    // 2. Real speech audio (FireRedVAD intentionally rejects pure tones/music)
+    let wav_path = std::env::var_os("SONA_TEST_SAMPLE_WAV")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let p = workspace_model_path("target/test-models/asr_example.wav");
+            p.is_file().then_some(p)
+        })
+        .or_else(|| {
+            let p = workspace_model_path("platforms/desktop/sample.wav");
+            p.is_file().then_some(p)
+        });
+    let Some(wav_path) = wav_path else {
+        eprintln!(
+            "Skipping FireRedVAD speech segment check: real speech WAV not found (set SONA_TEST_SAMPLE_WAV)"
+        );
+        return;
+    };
+    let mut audio = vec![0.0f32; 16_000];
+    let speech = sona_core::audio::decoder::decode_audio_file(&wav_path, 16_000)
+        .expect("decodes sample wav");
+    audio.extend(speech);
+    audio.extend(vec![0.0f32; 16_000]);
+
+    let spans = engine
+        .detect(&audio, 16_000, &opts)
+        .expect("detects on audio");
+    println!("FireRedVAD batch spans: {spans:?}");
+    assert!(
+        !spans.is_empty(),
+        "Expected FireRedVAD to detect speech spans"
+    );
+    assert!(
+        spans
+            .iter()
+            .all(|s| s.start_sample < s.end_sample && s.end_sample <= audio.len())
+    );
+
+    // 3. Streaming detection
+    let streaming_opts = VadDetectionOptions::streaming_defaults(&model_dir);
+    let mut stream = engine
+        .create_stream_detector(&streaming_opts)
+        .expect("creates FireRedVAD stream");
+    assert!(!stream.is_speech_detected());
+    let silence_events = stream.accept_samples(&[0.0; 16_000]);
+    assert!(silence_events.is_empty());
+    assert!(!stream.is_speech_detected());
+
+    let speech_events = stream.accept_samples(&audio[16_000..audio.len() - 16_000]);
+    let trailing_events = stream.accept_samples(&audio[audio.len() - 16_000..]);
+    let all_events: Vec<_> = speech_events.into_iter().chain(trailing_events).collect();
+    println!("FireRedVAD stream events: {all_events:?}");
+    assert!(
+        all_events
+            .iter()
+            .any(|e| matches!(e, sona_core::ports::vad::VadStreamEvent::SpeechStart { .. })),
+        "Expected SpeechStart event from FireRedVAD streaming"
+    );
+    assert!(
+        all_events
+            .iter()
+            .any(|e| matches!(e, sona_core::ports::vad::VadStreamEvent::SpeechEnd { .. })),
+        "Expected SpeechEnd event after trailing silence"
+    );
+    assert!(!stream.is_speech_detected());
+    stream.reset();
+    assert!(!stream.is_speech_detected());
+}

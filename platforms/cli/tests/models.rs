@@ -554,7 +554,7 @@ fn models_info_text_outputs_full_metadata() {
     assert!(output.stdout.contains("whisper-turbo"));
     assert!(output.stdout.contains("Languages:"));
     assert!(output.stdout.contains("Companions:"));
-    assert!(output.stdout.contains("silero-v5-vad"));
+    assert!(output.stdout.contains("firered-vad"));
     assert!(output.stdout.contains("Artifacts:"));
 }
 

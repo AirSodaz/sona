@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,39 +111,40 @@ internal fun LocalModelDownloadQueueSheet(
                 )
             } else {
                 downloadManager.activeTask?.let { active ->
-                    val progress = active.progress
-                    val fraction = if (progress != null && progress.totalBytes > 0L &&
-                        progress.stage == LocalAsrDownloadStage.DOWNLOADING
-                    ) {
-                        (progress.downloadedBytes.toFloat() / progress.totalBytes).coerceIn(0f, 1f)
-                    } else {
-                        null
-                    }
-                    val animatedFraction by animateFloatAsState(
-                        targetValue = fraction ?: 0f,
-                        animationSpec = SonaLiquidMotion.effectsFast(),
-                        label = "queueSheetActiveProgress",
-                    )
-
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    key(active.modelId, active.progress?.componentModelId) {
+                        val progress = active.progress
+                        val fraction = if (progress != null && progress.totalBytes > 0L &&
+                            progress.stage == LocalAsrDownloadStage.DOWNLOADING
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            (progress.downloadedBytes.toFloat() / progress.totalBytes).coerceIn(0f, 1f)
+                        } else {
+                            null
+                        }
+                        val animatedFraction by animateFloatAsState(
+                            targetValue = fraction ?: 0f,
+                            animationSpec = SonaLiquidMotion.effectsFast(),
+                            label = "queueSheetActiveProgress",
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                val catalog = catalogById[active.modelId]
-                                ModelBrandLogo(
-                                    id = active.modelId,
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    val catalog = catalogById[active.modelId]
+                                    ModelBrandLogo(
+                                        id = active.modelId,
                                     modelType = catalog?.modelType.orEmpty(),
                                     groupId = catalog?.groupId,
                                     displayName = active.displayName,
@@ -210,13 +212,14 @@ internal fun LocalModelDownloadQueueSheet(
                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    if (fraction != null) {
-                                        Text(
-                                            text = "${(fraction * 100).toInt()}%",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
+                                        if (fraction != null) {
+                                            Text(
+                                                text = "${(fraction * 100).toInt()}%",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
                                     }
                                 }
                             }

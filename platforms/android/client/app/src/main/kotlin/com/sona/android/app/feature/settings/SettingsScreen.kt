@@ -941,6 +941,9 @@ private fun SettingsDetailPane(
                         onValidateSpeakerModel = recognitionVm::validateSpeakerModel,
                         onDeleteSpeakerModel = recognitionVm::deleteSpeakerModel,
                         onSelectSpeakerSensitivity = recognitionVm::selectSpeakerSensitivity,
+                        onSelectCompanionModel = recognitionVm::selectCompanionModel,
+                        onValidateCompanionModel = recognitionVm::validateCompanionModel,
+                        onDeleteCompanionModel = recognitionVm::deleteCompanionModel,
                         onOpenSpeakerProfiles = {
                             viewModels.vocabularySettingsViewModel.selectSubTab(VocabularySubTab.SPEAKERS)
                             onOpenModelsSettings(SettingsSection.VOCABULARY)

@@ -68,13 +68,17 @@ internal fun filterLocalCatalogModels(
         if (normalizedQuery.isEmpty()) return@filter true
 
         model.displayName.lowercase(locale).contains(normalizedQuery) ||
+            model.familyName.orEmpty().lowercase(locale).contains(normalizedQuery) ||
             model.modelType.lowercase(locale).contains(normalizedQuery) ||
             model.versionLabel.orEmpty().lowercase(locale).contains(normalizedQuery) ||
             model.languages.any { code ->
-                code.lowercase(Locale.ROOT).contains(normalizedQuery) ||
-                    Locale.forLanguageTag(code).getDisplayLanguage(locale)
-                        .lowercase(locale)
-                        .contains(normalizedQuery)
+                val normalizedCode = code.lowercase(Locale.ROOT)
+                val displayName = Locale.forLanguageTag(code).getDisplayLanguage(locale)
+                    .lowercase(locale)
+                normalizedCode == normalizedQuery ||
+                    (normalizedQuery.length >= 2 && normalizedCode.startsWith(normalizedQuery)) ||
+                    (normalizedQuery.length >= 3 && displayName.contains(normalizedQuery)) ||
+                    displayName.startsWith(normalizedQuery)
             }
     }
 }

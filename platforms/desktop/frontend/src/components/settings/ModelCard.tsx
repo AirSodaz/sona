@@ -12,6 +12,7 @@ const ENGINE_LABEL: Record<ModelInfo['engine'], string> = {
   'sherpa-onnx': 'ONNX',
   'llama-cpp': 'GGUF',
   'onnx-nmt': 'NMT',
+  ort: 'ONNX Runtime',
 };
 
 type ModelStatus =
@@ -146,6 +147,23 @@ export function formatModelModeTag(mode: string): string {
   return mode.charAt(0).toUpperCase() + mode.slice(1);
 }
 
+function formatLocalizedModelModeTag(
+  mode: string,
+  t: (key: string, options?: { defaultValue?: string }) => string
+): string {
+  if (mode === 'streaming' || mode === 'live') {
+    return t('settings.model_mode_live', { defaultValue: 'Live' });
+  }
+  if (mode === 'batch') {
+    return t('settings.model_mode_batch', { defaultValue: 'Batch' });
+  }
+  return formatModelModeTag(mode);
+}
+
+function formatModelAccessibleName(model: ModelInfo): string {
+  return model.versionLabel ? `${model.name} ${model.versionLabel}` : model.name;
+}
+
 export function resolveUniqueModeTags(modes?: ModelInfo['modes']): string[] {
   if (!modes || modes.length === 0) return [];
   const seen = new Set<string>();
@@ -161,14 +179,30 @@ export function resolveUniqueModeTags(modes?: ModelInfo['modes']): string[] {
 }
 
 /** Semantic tag cluster: scenario modes, engine, curated labels, recommendation. */
-function ModelTags({ model, showEngine }: { model: ModelInfo; showEngine: boolean }) {
+function ModelTags({
+  model,
+  showEngine,
+  modesOverride,
+  labelsOverride,
+  isRecommendedOverride,
+}: {
+  model: ModelInfo;
+  showEngine: boolean;
+  modesOverride?: ModelInfo['modes'];
+  labelsOverride?: ReturnType<typeof resolveModelLabels>;
+  isRecommendedOverride?: boolean;
+}) {
   const { t } = useTranslation();
-  const labels = resolveModelLabels(model) ?? [];
-  const hasModes = (model.modes?.length ?? 0) > 0;
-  if (!hasModes && !showEngine && labels.length === 0 && !model.isRecommended) return null;
+  const labels = labelsOverride ?? resolveModelLabels(model) ?? [];
+  const modes = modesOverride ?? model.modes;
+  const isRecommended = isRecommendedOverride ?? model.isRecommended;
+  const modeTags = Array.from(
+    new Set((modes ?? []).map((mode) => formatLocalizedModelModeTag(mode, t)))
+  );
+  if (modeTags.length === 0 && !showEngine && labels.length === 0 && !isRecommended) return null;
   return (
     <div className="model-tags">
-      {resolveUniqueModeTags(model.modes).map((tag) => (
+      {modeTags.map((tag) => (
         <span key={tag} className="model-tag model-tag-mode">
           {tag}
         </span>
@@ -181,7 +215,7 @@ function ModelTags({ model, showEngine }: { model: ModelInfo; showEngine: boolea
           {t(`settings.model_tag_${label}`, { defaultValue: label })}
         </span>
       ))}
-      {model.isRecommended && (
+      {isRecommended && (
         <span className="model-tag model-tag-recommended">{t('common.recommended')}</span>
       )}
     </div>
@@ -244,6 +278,8 @@ function ModelCardActions({
 }: ModelCardActionsProps): React.JSX.Element {
   const { t } = useTranslation();
 
+  const accessibleName = formatModelAccessibleName(model);
+
   if (isInstalled) {
     return (
       <IconButton
@@ -253,7 +289,7 @@ function ModelCardActions({
         icon={<TrashIcon />}
         onClick={() => onDelete(model)}
         disabled={disabled}
-        aria-label={`${t('common.delete')} ${model.name}`}
+        aria-label={`${t('common.delete')} ${accessibleName}`}
         tooltip={t('common.delete')}
       />
     );
@@ -284,7 +320,7 @@ function ModelCardActions({
             defaultValue: `Resume download (${Math.round(pct)}% completed)`,
           })
         : t('settings.resume_download', { defaultValue: 'Resume download' });
-    const downloadAriaLabel = `${t('settings.resume_download', { defaultValue: 'Resume download' })} ${model.name}`;
+    const downloadAriaLabel = `${t('settings.resume_download', { defaultValue: 'Resume download' })} ${accessibleName}`;
 
     return (
       <>
@@ -305,7 +341,7 @@ function ModelCardActions({
             icon={<TrashIcon />}
             onClick={() => onDiscardDownload(model)}
             disabled={disabled}
-            aria-label={`${t('settings.discard_download', { defaultValue: 'Discard incomplete download' })} ${model.name}`}
+            aria-label={`${t('settings.discard_download', { defaultValue: 'Discard incomplete download' })} ${accessibleName}`}
             tooltip={t('settings.discard_download_tooltip', {
               size: downloadedFormatted,
               defaultValue: `Discard incomplete download (${downloadedFormatted})`,
@@ -323,7 +359,7 @@ function ModelCardActions({
       icon={<DownloadIcon />}
       onClick={() => onDownload(model)}
       disabled={disabled}
-      aria-label={`${t('common.download')} ${model.name}`}
+      aria-label={`${t('common.download')} ${accessibleName}`}
       tooltip={t('common.download')}
     />
   );
@@ -347,6 +383,30 @@ export function ModelCard({
   const baseModel = models[0];
   const isMultiVersion = models.length > 1;
   const baseDownload = downloads[baseModel.id];
+  const allLanguages = isMultiVersion
+    ? Array.from(new Set(models.flatMap((model) => model.languages ?? [])))
+    : baseModel.languages;
+  const allModes = isMultiVersion
+    ? Array.from(new Set(models.flatMap((model) => model.modes ?? [])))
+    : baseModel.modes;
+  const allLabels = isMultiVersion
+    ? Array.from(new Set(models.flatMap((model) => resolveModelLabels(model) ?? [])))
+    : resolveModelLabels(baseModel);
+  const anyRecommended = isMultiVersion
+    ? models.some((model) => !!model.isRecommended)
+    : !!baseModel.isRecommended;
+  const hasDistinctVariantRatings =
+    isMultiVersion &&
+    new Set(
+      models.map((model) => {
+        const ratings = resolveModelRatings(model);
+        return `${ratings?.accuracy ?? ''}:${ratings?.speed ?? ''}`;
+      })
+    ).size > 1;
+  const familyDescriptionKey =
+    isMultiVersion && baseModel.groupId === 'whisper'
+      ? 'settings.descriptions.whisper_family'
+      : baseModel.description;
 
   const isAsr = isAsrProp ?? isAsrModel(baseModel);
   const brand = isAsr ? resolveModelBrand(baseModel) : null;
@@ -407,19 +467,25 @@ export function ModelCard({
               {baseModel.name}
               {!isMultiVersion && baseModel.versionLabel ? ` · ${baseModel.versionLabel}` : ''}
             </span>
-            <LanguageBadges languages={baseModel.languages} />
+            <LanguageBadges languages={allLanguages} />
           </div>
         </div>
         <ModelStatusChip status={headerStatus} />
       </div>
-      <div className="model-description">{t(baseModel.description)}</div>
+      <div className="model-description">{t(familyDescriptionKey)}</div>
 
       {isMultiVersion && (
-        /* One family-level rating set, right-aligned on the group tag row —
-           version rows stay rating-free so the family shows it only once. */
+        /* Show one family-level rating set when all variants share ratings;
+           when variants have distinct ratings, render ratings per variant row below. */
         <div className="model-card-tags-row">
-          <ModelTags model={baseModel} showEngine={false} />
-          <RatingMeters model={baseModel} />
+          <ModelTags
+            model={baseModel}
+            showEngine={false}
+            modesOverride={allModes}
+            labelsOverride={allLabels}
+            isRecommendedOverride={anyRecommended}
+          />
+          {!hasDistinctVariantRatings && <RatingMeters model={baseModel} />}
         </div>
       )}
 
@@ -468,6 +534,7 @@ export function ModelCard({
                   <div className="model-version-info">
                     <span className="model-version-label">{model.versionLabel || model.name}</span>
                     <span className="model-tag model-tag-engine">{ENGINE_LABEL[model.engine]}</span>
+                    {hasDistinctVariantRatings && <RatingMeters model={model} />}
                     {isInstalled && <CheckIcon className="model-version-check" />}
                     {!isInstalled && !isDownloading && model.interruptedDownload && (
                       <span className="model-status-chip model-status-interrupted">

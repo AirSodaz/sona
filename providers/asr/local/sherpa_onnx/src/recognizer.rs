@@ -18,6 +18,12 @@ pub enum ModelType {
         tokens: PathBuf,
         hotwords: Option<String>,
     },
+    OnlineParakeetUnified {
+        encoder: PathBuf,
+        decoder: PathBuf,
+        joiner: PathBuf,
+        tokens: PathBuf,
+    },
     OnlineParaformer {
         encoder: PathBuf,
         decoder: PathBuf,
@@ -48,6 +54,10 @@ pub enum ModelType {
     OfflineFireRedAsr {
         encoder: PathBuf,
         decoder: PathBuf,
+        tokens: PathBuf,
+    },
+    OfflineFireRedAsrCtc {
+        model: PathBuf,
         tokens: PathBuf,
     },
     OfflineDolphin {
@@ -93,11 +103,13 @@ impl ModelType {
     pub fn model_type_name(&self) -> &'static str {
         match self {
             ModelType::OnlineTransducer { .. } => "zipformer",
+            ModelType::OnlineParakeetUnified { .. } => "parakeet-unified",
             ModelType::OnlineParaformer { .. } => "paraformer",
             ModelType::OfflineSenseVoice { .. } => "sensevoice",
             ModelType::OfflineWhisper { .. } => "whisper",
             ModelType::OfflineFunASRNano { .. } => "funasr-nano",
             ModelType::OfflineFireRedAsr { .. } => "fire-red-asr",
+            ModelType::OfflineFireRedAsrCtc { .. } => "fire-red-asr-ctc",
             ModelType::OfflineDolphin { .. } => "dolphin",
             ModelType::OfflineQwen3Asr { .. } => "qwen3-asr",
             ModelType::OfflineParakeetTdt { .. } => "parakeet-tdt",
@@ -114,6 +126,7 @@ impl ModelType {
                 | ModelType::OfflineWhisper { .. }
                 | ModelType::OfflineFunASRNano { .. }
                 | ModelType::OfflineFireRedAsr { .. }
+                | ModelType::OfflineFireRedAsrCtc { .. }
                 | ModelType::OfflineDolphin { .. }
                 | ModelType::OfflineQwen3Asr { .. }
                 | ModelType::OfflineParakeetTdt { .. }
@@ -131,6 +144,7 @@ fn is_offline_model_type(model_type: &str) -> bool {
             | "whisper"
             | "funasr-nano"
             | "fire-red-asr"
+            | "fire-red-asr-ctc"
             | "dolphin"
             | "qwen3-asr"
             | "parakeet-tdt"
@@ -179,6 +193,23 @@ pub fn build_model_config(
                 joiner,
                 tokens,
                 hotwords,
+            })
+        }
+        "parakeet-unified" => {
+            if hotwords.is_some_and(|hw| !hw.trim().is_empty()) {
+                debug!(
+                    "Ignoring hotwords for parakeet-unified model (sherpa-onnx only supports greedy_search)"
+                );
+            }
+            let encoder = get_path(&fc.encoder)?;
+            let decoder = get_path(&fc.decoder)?;
+            let joiner = get_path(&fc.joiner)?;
+            let tokens = get_path(&fc.tokens)?;
+            Ok(ModelType::OnlineParakeetUnified {
+                encoder,
+                decoder,
+                joiner,
+                tokens,
             })
         }
         "paraformer" => {
@@ -260,6 +291,11 @@ pub fn build_model_config(
                 decoder,
                 tokens,
             })
+        }
+        "fire-red-asr-ctc" => {
+            let model = get_path(&fc.model)?;
+            let tokens = get_path(&fc.tokens)?;
+            Ok(ModelType::OfflineFireRedAsrCtc { model, tokens })
         }
         "dolphin" => {
             let model = get_path(&fc.model)?;
@@ -584,6 +620,31 @@ impl Recognizer {
                 debug!("Successfully created OnlineRecognizer (OnlineTransducer)");
                 RecognizerInner::Online(SafeOnlineRecognizer(recognizer))
             }
+            ModelType::OnlineParakeetUnified {
+                encoder,
+                decoder,
+                joiner,
+                tokens,
+            } => {
+                info!("[Recognizer::new] branch=OnlineParakeetUnified");
+                let mut config = get_base_online_config(num_threads, &tokens, provider.clone());
+                config.model_config.model_type = None;
+                config.model_config.transducer.encoder =
+                    Some(encoder.to_string_lossy().to_string());
+                config.model_config.transducer.decoder =
+                    Some(decoder.to_string_lossy().to_string());
+                config.model_config.transducer.joiner = Some(joiner.to_string_lossy().to_string());
+                // sherpa-onnx's OnlineRecognizerTransducerNeMoParakeetUnifiedImpl only supports
+                // greedy_search; never switch to modified_beam_search even when hotwords are set.
+                config.decoding_method = Some("greedy_search".to_string());
+
+                debug!("Calling OnlineRecognizer::create from sherpa_onnx (OnlineParakeetUnified)");
+                let recognizer = OnlineRecognizer::create(&config).ok_or_else(|| {
+                    AsrPortError::new(AsrPortErrorKind::Model, "Failed to create OnlineRecognizer")
+                })?;
+                debug!("Successfully created OnlineRecognizer (OnlineParakeetUnified)");
+                RecognizerInner::Online(SafeOnlineRecognizer(recognizer))
+            }
             ModelType::OnlineParaformer {
                 encoder,
                 decoder,
@@ -706,6 +767,23 @@ impl Recognizer {
                     )
                 })?;
                 debug!("Successfully created OfflineRecognizer (OfflineFireRedAsr)");
+                RecognizerInner::Offline(make_safe_offline(recognizer))
+            }
+            ModelType::OfflineFireRedAsrCtc { model, tokens } => {
+                info!("[Recognizer::new] branch=OfflineFireRedAsrCtc");
+                let mut config =
+                    get_base_offline_config(num_threads, Some(&tokens), provider.clone());
+                config.model_config.fire_red_asr_ctc.model =
+                    Some(model.to_string_lossy().to_string());
+
+                debug!("Calling OfflineRecognizer::create from sherpa_onnx (OfflineFireRedAsrCtc)");
+                let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
+                    AsrPortError::new(
+                        AsrPortErrorKind::Model,
+                        "Failed to create OfflineRecognizer",
+                    )
+                })?;
+                debug!("Successfully created OfflineRecognizer (OfflineFireRedAsrCtc)");
                 RecognizerInner::Offline(make_safe_offline(recognizer))
             }
             ModelType::OfflineDolphin { model, tokens } => {

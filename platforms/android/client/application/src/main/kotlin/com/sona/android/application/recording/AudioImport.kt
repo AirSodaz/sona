@@ -200,6 +200,8 @@ class ScheduleAudioImport(
     private val batchCredentials: BatchCredentialSettingsPort,
     private val recordingIds: RecordingIdPort,
     private val jobs: AudioImportJobPort,
+    private val companionSettings: CompanionSettingsPort? = null,
+    private val companionModels: CompanionModelStoragePort? = null,
 ) {
     suspend operator fun invoke(
         source: AudioImportSource,
@@ -254,12 +256,50 @@ class ScheduleAudioImport(
         ScheduleAudioImportOutcome.Failed
     }
 
+    internal data class CompanionReadinessSnapshot(
+        val config: LocalCompanionConfig,
+        val installedCompanions: List<InstalledCompanionModel>,
+    )
+
+    internal suspend fun loadCompanionReadinessSnapshot(): CompanionReadinessSnapshot? {
+        if (companionSettings == null || companionModels == null) return null
+        return CompanionReadinessSnapshot(
+            config = companionSettings.load(),
+            installedCompanions = companionModels.listInstalledModels(),
+        )
+    }
+
+    internal suspend fun isLocalBatchModelReady(
+        modelId: String,
+        settings: RecognitionSettings? = null,
+        companionSnapshot: CompanionReadinessSnapshot? = null,
+    ): Boolean {
+        val resolvedSettings = settings ?: recognitionSettings.load()
+        val model = resolvedSettings.installedModels.firstOrNull {
+            it.id == modelId && it.supports(AsrMode.BATCH)
+        } ?: return false
+        if (companionSettings != null && companionModels != null) {
+            val snapshot = companionSnapshot ?: loadCompanionReadinessSnapshot() ?: return false
+            val resolved = resolveLocalAsrCompanions(
+                model = model,
+                scenario = CompanionScenario.BATCH,
+                config = snapshot.config,
+                installedCompanions = snapshot.installedCompanions,
+            )
+            if (resolved is ResolvedLocalAsrCompanions.Missing) {
+                return false
+            }
+        }
+        return true
+    }
+
     internal suspend fun resolveEngine(): AudioImportEngine? {
         val settings = recognitionSettings.load()
         return when (val selection = settings.batchSelection) {
-            is AsrModelSelection.Local -> settings.installedModels.firstOrNull {
-                it.id == selection.modelId && it.supports(AsrMode.BATCH)
-            }?.let { AudioImportEngine.Local(it.id) }
+            is AsrModelSelection.Local -> {
+                if (!isLocalBatchModelReady(selection.modelId, settings)) return null
+                AudioImportEngine.Local(selection.modelId)
+            }
             is AsrModelSelection.Online -> {
                 val configuration = batchCredentials.configuration.first()
                 if (configuration.statusFor(selection.providerId) != CredentialStatus.CONFIGURED) return null
@@ -297,6 +337,8 @@ class RunAudioImport(
     private val vocabularyConfig: com.sona.android.application.vocabulary.VocabularyConfigPort? = null,
     private val speakerSettings: SpeakerSettingsPort? = null,
     private val speakerModels: SpeakerModelStoragePort? = null,
+    private val companionSettings: CompanionSettingsPort? = null,
+    private val companionModels: CompanionModelStoragePort? = null,
 ) {
     suspend operator fun invoke(
         job: AudioImportJob,
@@ -365,6 +407,10 @@ class RunAudioImport(
             throw error
         } catch (error: AudioImportPortException) {
             if (target is AudioImportTarget.ExistingRecording) return error.toOutcome()
+            if (error.reason == AudioImportFailure.CONFIGURATION && !error.retryable) {
+                cleanupNewImport(job)
+                return error.toOutcome()
+            }
             if (!allowTranscriptionWarning && error.retryable) return error.toOutcome()
             emptyList()
         } catch (_: Exception) {
@@ -537,6 +583,30 @@ class RunAudioImport(
         val model = recognitionSettings.load().installedModels.firstOrNull { it.id == engine.modelId }
             ?.takeIf { it.supports(AsrMode.BATCH) }
             ?: throw AudioImportPortException(AudioImportFailure.CONFIGURATION)
+        val effectiveConfig = if (companionSettings != null && companionModels != null) {
+            val resolvedCompanions = try {
+                resolveLocalAsrCompanions(
+                    model = model,
+                    scenario = CompanionScenario.BATCH,
+                    config = companionSettings.load(),
+                    installedCompanions = companionModels.listInstalledModels(),
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                throw AudioImportPortException(AudioImportFailure.CONFIGURATION, retryable = false, cause = error)
+            }
+            when (resolvedCompanions) {
+                is ResolvedLocalAsrCompanions.Missing ->
+                    throw AudioImportPortException(AudioImportFailure.CONFIGURATION, retryable = false)
+                is ResolvedLocalAsrCompanions.Ready -> model.config.copy(
+                    vadModel = resolvedCompanions.vadModelPath,
+                    punctuationModel = resolvedCompanions.punctuationModelPath,
+                )
+            }
+        } else {
+            model.config
+        }
         val resolvedHotwords = try {
             vocabularyConfig?.resolveTermsForProject(
                 projectId = job.projectId,
@@ -547,7 +617,7 @@ class RunAudioImport(
         } catch (_: Exception) {
             null
         }
-        val mergedHotwords = listOfNotNull(model.config.hotwords, resolvedHotwords)
+        val mergedHotwords = listOfNotNull(effectiveConfig.hotwords, resolvedHotwords)
             .flatMap { it.replace("\r\n", "\n").replace("\r", "\n").split("\n") }
             .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
             .distinct()
@@ -573,7 +643,7 @@ class RunAudioImport(
         return localTranscription.transcribe(
             LocalBatchTranscriptionRequest(
                 audioPath = prepared.normalizedWavPath,
-                config = model.config.copy(hotwords = mergedHotwords),
+                config = effectiveConfig.copy(hotwords = mergedHotwords),
                 language = resolvedLanguage,
                 enableItn = job.options.enableItn,
                 speakerProcessing = speakerProcessing,

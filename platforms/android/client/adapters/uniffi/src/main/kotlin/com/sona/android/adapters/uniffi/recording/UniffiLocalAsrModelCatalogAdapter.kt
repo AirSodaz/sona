@@ -40,9 +40,13 @@ class UniffiLocalAsrModelCatalogAdapter(
 
     private fun FfiPresetModel.toApplication(source: AndroidModelSource? = null): LocalAsrCatalogModel {
         val resolvedSizeLabel = size.ifBlank { source?.size.orEmpty() }
-        val exactBytes = artifacts.mapNotNull { artifact ->
-            artifact.sizeBytes?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong()
-        }.takeIf { it.isNotEmpty() }?.sum()
+        val exactBytes = if (artifacts.isNotEmpty() && artifacts.all { it.sizeBytes != null }) {
+            artifacts.sumOf { artifact ->
+                artifact.sizeBytes!!.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+            }
+        } else {
+            null
+        }
         val resolvedLanguages = if (languages.isNotEmpty()) {
             languages
         } else {
@@ -75,6 +79,7 @@ class UniffiLocalAsrModelCatalogAdapter(
             ),
             versionLabel = versionLabel,
             groupId = groupId,
+            familyName = name.ifBlank { null },
             engine = engine.ifBlank { "sherpa-onnx" },
             descriptionKey = description,
             fallbackDescription = source?.description,

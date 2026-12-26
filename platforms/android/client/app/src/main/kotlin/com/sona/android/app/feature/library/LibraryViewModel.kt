@@ -53,6 +53,7 @@ import com.sona.android.application.llm.currentUtcIsoTimestamp
 import com.sona.android.application.media.AudioPlaybackPort
 import com.sona.android.application.media.AudioPlaybackState
 import com.sona.android.application.media.AudioPlaybackStatus
+import com.sona.android.application.recording.AsrMode
 import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.recording.AudioImportFailure
 import com.sona.android.application.recording.AudioImportJobPort
@@ -561,6 +562,7 @@ class LibraryViewModel(
                     }
                     val localSpeakerReady = speakerConfig != null &&
                         isLocalBatchSpeakerReady(speakerConfig, installedSpeakers)
+                    val readyLocalModelIds = scheduler.readyLocalBatchModelIds(settings)
                     buildRetranscriptionModelOptions(
                         settings = settings,
                         credentials = credentials,
@@ -573,6 +575,7 @@ class LibraryViewModel(
                         localSpeakerReady = localSpeakerReady,
                         defaultLocalSpeakerEnabled = localSpeakerReady && (speakerConfig?.batchEnabled == true),
                         localSpeakerStatusUnavailable = localSpeakerStatusUnavailable,
+                        localModelReady = { it in readyLocalModelIds },
                     )
                 } else {
                     emptyList()

@@ -1083,6 +1083,21 @@
     <string name="local_model_desc_funasr_nano">由阿里巴巴 FunASR 开发。大型且高度准确的本地模型，支持多种方言和复杂的转写任务。</string>
     <string name="local_model_desc_x_asr">由上海交通大学等联合开发。基于 Zipformer-Transducer 架构的中英双语流式语音识别模型，内置标点预测，具备超低延迟。</string>
     <string name="local_model_desc_omnilingual_asr">由 Meta AI (FAIR) 开发。覆盖 1,600 多种语言的大规模多语种语音识别模型，基于 Wav2Vec 2.0 与 CTC 架构，具备极速离线转写能力。</string>
+    <string name="local_model_desc_canary">由 NVIDIA 开发。基于 FastConformer 架构的多语言语音识别模型，支持英语、西班牙语、德语和法语，内置标点与大小写恢复。</string>
+    <string name="local_model_desc_firered_asr">由小红书（FireRed 团队）开发。高效的中英双语语音识别模型，CTC 版本速度快、体积轻且原生支持词级时间戳。</string>
+    <string name="local_model_desc_rumble_2_flash">由 Reson8 开发。0.5B 轻量级多语言语音识别模型，支持 45 种语言，对嘈杂环境和电话录音具备出色抗噪能力。</string>
+    <string name="local_model_desc_parakeet_unified">由 NVIDIA 开发。英语原生低延迟流式语音识别模型，提供 240ms 极速与 1120ms 高精度双档位。</string>
+    <string name="local_model_desc_haas_ja">由 Third Intelligence 开发。高精度 0.6B 日语 FastConformer-TDT 模型，采用 Kimi Delta Attention 预测网络。</string>
+    <string name="local_model_desc_whisper">由 OpenAI 开发。Whisper 语音识别模型家族，包含覆盖 99 种语言的精简高速 Turbo 版与针对中文微调的 AISHELL 版。</string>
+    <string name="local_model_desc_whisper_turbo">由 OpenAI 开发。Whisper 的精简高速版本，支持 99 种语言的本地快速准确转写。</string>
+    <string name="local_model_desc_whisper_medium_aishell">基于 OpenAI Whisper medium 并在 AISHELL 数据集上微调，显著提升中文识别准确率。</string>
+    <string name="local_model_family_collapse">收起</string>
+    <plurals name="local_model_family_expand_all">
+        <item quantity="other">展开全部 %1$d 个版本</item>
+    </plurals>
+    <plurals name="local_model_family_installed_count">
+        <item quantity="other">已装 %1$d 个</item>
+    </plurals>
     <string name="local_model_rating_accuracy">准确度</string>
     <string name="local_model_rating_speed">速度</string>
     <string name="local_model_rating_a11y">%1$s %2$d / 5 分</string>
@@ -1137,6 +1152,7 @@
     <string name="local_model_detail_companion_vad">VAD 语音活动检测</string>
     <string name="local_model_detail_companion_punct">标点恢复模型</string>
     <string name="local_model_detail_companion_ready">已就绪</string>
+    <string name="local_model_detail_companion_missing">缺失（必需）</string>
     <string name="local_model_detail_companion_auto">随模型自动下载</string>
     <string name="local_model_detail_companion_none">内置（无需额外伴随模型）</string>
     <string name="local_model_detail_download_with_size">下载模型（%1$s）</string>
@@ -1196,6 +1212,16 @@
     <string name="speaker_sensitivity_label">分离灵敏度</string>
     <string name="speaker_sensitivity_permissive">宽松</string>
     <string name="speaker_sensitivity_strict">严格</string>
+    <string name="companion_settings_header">伴随模型</string>
+    <string name="companion_settings_title">VAD 与标点恢复</string>
+    <string name="companion_settings_hint">为本地识别选择实时与批量场景使用的语音活动检测和标点恢复模型。</string>
+    <string name="companion_vad_model_label">VAD 模型</string>
+    <string name="companion_punctuation_model_label">标点恢复模型</string>
+    <string name="companion_model_not_installed">未安装</string>
+    <string name="companion_model_missing_required">缺失（必需）</string>
+    <string name="companion_missing_required_hint">当前选中的本地识别模型缺少必需的伴随模型，下载后才能开始录音或批量转写。</string>
+    <string name="companion_model_delete_title">删除伴随模型</string>
+    <string name="companion_model_delete_body">确定要从此设备删除伴随模型「%1$s」吗？</string>
     <string name="speaker_settings_header">说话人识别</string>
     <string name="speaker_settings_title">本地说话人分离</string>
     <plurals name="speaker_profiles_manage_count">
@@ -1204,4 +1230,5 @@
     <plurals name="speaker_profiles_samples_summary">
         <item quantity="other">%1$d 条样本 · 可用 %2$s</item>
     </plurals>
+    <string name="companion_model_active">使用中</string>
 </resources>

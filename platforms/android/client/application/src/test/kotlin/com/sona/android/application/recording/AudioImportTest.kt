@@ -422,7 +422,102 @@ class AudioImportTest {
         assertEquals("project-42", saved.projectId)
     }
 
-    private class Fixture {
+    @Test
+    fun `schedule and run batch import enforce custom companions and intercept missing required companions`() = runTest {
+        val model = LocalAsrModel(
+            id = "paraformer",
+            displayName = "Paraformer",
+            config = LocalSherpaConfig(modelPath = "/models/paraformer", numThreads = 2, modelType = "paraformer"),
+            rules = LocalAsrModelRules(requiresVad = true, requiresPunctuation = true),
+        )
+        val settings = FakeRecognitionSettings(
+            RecognitionSettings(
+                batchSelection = AsrModelSelection.Local(model.id),
+                installedModels = listOf(model),
+            ),
+        )
+        val companionConfig = MutableStateFlow(
+            LocalCompanionConfig(
+                batchVadModelPath = "silero-v5-vad",
+                batchPunctuationModelPath = "punct-pcs-47lang-int8",
+            ),
+        )
+        val companionSettings = object : CompanionSettingsPort {
+            override val settings: Flow<LocalCompanionConfig> = companionConfig
+            override suspend fun load(): LocalCompanionConfig = companionConfig.value
+            override suspend fun update(transform: (LocalCompanionConfig) -> LocalCompanionConfig): LocalCompanionConfig {
+                companionConfig.value = transform(companionConfig.value)
+                return companionConfig.value
+            }
+        }
+        val installedCompanions = mutableListOf(
+            InstalledCompanionModel("silero-v5-vad", "Silero v5", CompanionModelKind.VAD, "/models/silero_vad_v5.onnx", 2048L),
+        )
+        val companionStorage = object : CompanionModelStoragePort {
+            override suspend fun listInstalledModels() = installedCompanions.toList()
+            override suspend fun downloadModel(
+                modelId: String,
+                mirrorPreferences: com.sona.android.application.settings.MirrorPreferences,
+                cancelHandle: LocalAsrDownloadCancelHandle?,
+                progress: LocalAsrDownloadProgressListener,
+            ) = error("unused")
+            override suspend fun validateModel(modelId: String) = true
+            override suspend fun deleteModel(modelId: String) = Unit
+        }
+
+        // Missing required punctuation -> ScheduleAudioImport returns NeedsConfiguration
+        val scheduler = ScheduleAudioImport(
+            recognitionSettings = settings,
+            batchCredentials = FakeBatchSettings(),
+            recordingIds = RecordingIdPort { "import-comp" },
+            jobs = FakeJobs(),
+            companionSettings = companionSettings,
+            companionModels = companionStorage,
+        )
+        assertEquals(
+            ScheduleAudioImportOutcome.NeedsConfiguration,
+            scheduler(AudioImportSource("content://audio/one")),
+        )
+
+        // Missing required punctuation at execution time -> TerminalFailure(CONFIGURATION)
+        val fixture = Fixture(
+            modelOverride = model,
+            companionSettings = companionSettings,
+            companionModels = companionStorage,
+        )
+        assertEquals(
+            RunAudioImportOutcome.TerminalFailure(AudioImportFailure.CONFIGURATION),
+            fixture.run(newJob(AudioImportEngine.Local("paraformer")), allowWarning = true),
+        )
+        assertTrue(fixture.localRequests.isEmpty())
+
+        // Install custom punctuation -> scheduling and execution succeed with configured paths
+        installedCompanions += InstalledCompanionModel(
+            "punct-pcs-47lang-int8",
+            "PunctCapSeg",
+            CompanionModelKind.PUNCTUATION,
+            "/models/punct-pcs-47lang-int8",
+            57_000_000L,
+        )
+        assertEquals(
+            ScheduleAudioImportOutcome.Scheduled("import-comp"),
+            scheduler(AudioImportSource("content://audio/one")),
+        )
+        fixture.localResult = listOf(segment("punctuated"))
+        assertEquals(
+            RunAudioImportOutcome.Completed("import-1", false),
+            fixture.run(newJob(AudioImportEngine.Local("paraformer")), allowWarning = false),
+        )
+        val sentConfig = fixture.localRequests.single().config
+        assertEquals("/models/silero_vad_v5.onnx", sentConfig.vadModel)
+        assertEquals("/models/punct-pcs-47lang-int8", sentConfig.punctuationModel)
+    }
+
+    private class Fixture(
+        modelOverride: LocalAsrModel? = null,
+        private val companionSettings: CompanionSettingsPort? = null,
+        private val companionModels: CompanionModelStoragePort? = null,
+    ) {
         val transcoder = FakeTranscoder()
         val history = FakeHistory()
         val localRequests = mutableListOf<LocalBatchTranscriptionRequest>()
@@ -431,7 +526,7 @@ class AudioImportTest {
         val onlineRequests = mutableListOf<OnlineBatchTranscriptionRequest>()
         var onlineResult = emptyList<TranscriptSegment>()
         var onlineFailure: Throwable? = null
-        private val model = localModel("model-a")
+        private val model = modelOverride ?: localModel("model-a")
 
         suspend fun run(job: AudioImportJob, allowWarning: Boolean): RunAudioImportOutcome =
             RunAudioImport(
@@ -458,6 +553,8 @@ class AudioImportTest {
                     OnlineBatchTranscriptionResult(onlineResult, 1_000.0, 0u, "complete")
                 },
                 history = history,
+                companionSettings = companionSettings,
+                companionModels = companionModels,
             )(job, AudioImportProgressListener { _, _ -> }, allowWarning)
     }
 

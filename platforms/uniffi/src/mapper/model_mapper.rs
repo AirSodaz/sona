@@ -281,6 +281,7 @@ pub struct FfiInstalledLocalAsrModel {
     pub num_threads: u32,
     pub vad_model_path: Option<String>,
     pub punctuation_model_path: Option<String>,
+    pub rules: FfiModelRules,
     pub files: FfiModelFileConfig,
 }
 

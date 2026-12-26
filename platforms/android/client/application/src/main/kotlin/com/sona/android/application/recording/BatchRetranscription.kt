@@ -30,6 +30,26 @@ class ScheduleAudioRetranscription(private val scheduler: ScheduleAudioImport) {
         return RetranscriptionPlan(engine, targets, ids.size - targets.size)
     }
 
+    suspend fun isLocalModelReady(modelId: String): Boolean =
+        scheduler.isLocalBatchModelReady(modelId)
+
+    suspend fun readyLocalBatchModelIds(settings: RecognitionSettings): Set<String> {
+        val companionSnapshot = try {
+            scheduler.loadCompanionReadinessSnapshot()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Isolate companion storage failures to local model readiness so online options stay visible.
+            return emptySet()
+        }
+        return settings.installedModels
+            .filter {
+                it.supports(AsrMode.BATCH) &&
+                    scheduler.isLocalBatchModelReady(it.id, settings, companionSnapshot)
+            }
+            .mapTo(mutableSetOf()) { it.id }
+    }
+
     suspend fun submit(
         plan: RetranscriptionPlan,
         loadItem: suspend (String) -> HistoryItem?,
@@ -39,6 +59,13 @@ class ScheduleAudioRetranscription(private val scheduler: ScheduleAudioImport) {
         options: AudioTranscriptionOptions = AudioTranscriptionOptions(),
     ): RetranscriptionResult {
         val engine = checkNotNull(selectedEngine) { "No transcription engine selected." }
+        if (engine is AudioImportEngine.Local && !scheduler.isLocalBatchModelReady(engine.modelId)) {
+            return RetranscriptionResult(
+                queued = 0,
+                skipped = plan.skipped,
+                failed = plan.targets.count { it.historyId !in excluded },
+            )
+        }
         var queued = 0
         var skipped = plan.skipped
         var failed = 0

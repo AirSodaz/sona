@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use sona_core::export::ExportFormat;
 use sona_core::models::preset_models::PresetModel;
-use sona_core::models::preset_models::{DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID};
+use sona_core::models::preset_models::{DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID};
 use sona_core::runtime::config::{TranscribeConfigSection, TranscribeLiveConfigSection};
 use sona_core::runtime::error::RuntimeValidationError;
 use sona_core::transcription::runtime::{
@@ -181,7 +181,7 @@ fn installed_whisper_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     fs::write(&input_path, "").unwrap();
     fs::create_dir_all(models_dir.join("sherpa-onnx-whisper-turbo")).unwrap();
     fs::write(models_dir.join("silero_vad.onnx"), "").unwrap();
-    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    fs::create_dir_all(models_dir.join(DEFAULT_VAD_MODEL_ID)).unwrap();
     (dir, input_path, models_dir)
 }
 
@@ -191,7 +191,7 @@ fn installed_funasr_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let models_dir = dir.path().join("models");
     fs::write(&input_path, "").unwrap();
     fs::create_dir_all(models_dir.join("sherpa-onnx-funasr-nano-int8-2025-12-30")).unwrap();
-    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    fs::create_dir_all(models_dir.join(DEFAULT_VAD_MODEL_ID)).unwrap();
     fs::create_dir_all(models_dir.join(DEFAULT_PUNCTUATION_MODEL_ID)).unwrap();
     (dir, input_path, models_dir)
 }
@@ -202,7 +202,7 @@ fn installed_firered_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let models_dir = dir.path().join("models");
     fs::write(&input_path, "").unwrap();
     fs::create_dir_all(models_dir.join("sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26")).unwrap();
-    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    fs::create_dir_all(models_dir.join(DEFAULT_VAD_MODEL_ID)).unwrap();
     fs::create_dir_all(models_dir.join(DEFAULT_PUNCTUATION_MODEL_ID)).unwrap();
     (dir, input_path, models_dir)
 }
@@ -213,7 +213,7 @@ fn installed_llama_qwen_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let models_dir = dir.path().join("models");
     fs::write(&input_path, "").unwrap();
     fs::create_dir_all(models_dir.join("qwen3-asr-0.6b-q8-gguf")).unwrap();
-    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    fs::create_dir_all(models_dir.join(DEFAULT_VAD_MODEL_ID)).unwrap();
     (dir, input_path, models_dir)
 }
 
@@ -226,7 +226,7 @@ fn installed_omnilingual_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
         models_dir.join("sherpa-onnx-omnilingual-asr-1600-languages-1B-ctc-v2-int8-2026-02-05"),
     )
     .unwrap();
-    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    fs::create_dir_all(models_dir.join(DEFAULT_VAD_MODEL_ID)).unwrap();
     fs::create_dir_all(models_dir.join(DEFAULT_PUNCTUATION_MODEL_ID)).unwrap();
     (dir, input_path, models_dir)
 }
@@ -510,7 +510,7 @@ fn batch_plan_defaults_required_companions_when_omitted() {
         resolved.vad_model.as_deref(),
         Some(
             models_dir
-                .join("silero_vad_v5.onnx")
+                .join(DEFAULT_VAD_MODEL_ID)
                 .to_string_lossy()
                 .as_ref()
         )
@@ -551,7 +551,7 @@ fn batch_plan_config_can_override_required_companion_default() {
             .message
             .contains("Unknown companion model id: custom-vad")
     );
-    assert!(!error.message.contains(DEFAULT_SILERO_VAD_MODEL_ID));
+    assert!(!error.message.contains(DEFAULT_VAD_MODEL_ID));
 }
 
 #[test]
@@ -577,6 +577,59 @@ fn batch_plan_config_gpu_and_hotwords_are_used_when_cli_omits_them() {
 
     assert_eq!(resolved.gpu_acceleration.as_deref(), Some("cpu"));
     assert_eq!(resolved.hotwords.as_deref(), Some("config-hotword"));
+}
+
+#[test]
+fn batch_plan_falls_back_to_installed_legacy_companions_when_omitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let input_path = dir.path().join("sample.wav");
+    let models_dir = dir.path().join("models");
+    fs::write(&input_path, "").unwrap();
+    fs::create_dir_all(models_dir.join("sherpa-onnx-funasr-nano-int8-2025-12-30")).unwrap();
+    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    let legacy_punct_id = "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12";
+    fs::create_dir_all(models_dir.join(legacy_punct_id)).unwrap();
+
+    let mut cli = temp_transcribe_options();
+    cli.input = input_path;
+    cli.model_id = Some("sherpa-onnx-funasr-nano-int8-2025-12-30".to_string());
+    cli.models_dir = Some(models_dir.clone());
+
+    let resolved =
+        resolve_batch_transcribe_plan_with_install_checker(cli, None, test_model_exists).unwrap();
+    assert_eq!(
+        resolved.vad_model.as_deref(),
+        Some(
+            models_dir
+                .join("silero_vad_v5.onnx")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+    assert_eq!(
+        resolved.punctuation_model.as_deref(),
+        Some(models_dir.join(legacy_punct_id).to_string_lossy().as_ref())
+    );
+}
+
+#[test]
+fn batch_plan_does_not_fall_back_to_english_only_online_punctuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let input_path = dir.path().join("sample.wav");
+    let models_dir = dir.path().join("models");
+    fs::write(&input_path, "").unwrap();
+    fs::create_dir_all(models_dir.join("sherpa-onnx-funasr-nano-int8-2025-12-30")).unwrap();
+    fs::write(models_dir.join("silero_vad_v5.onnx"), "").unwrap();
+    fs::create_dir_all(models_dir.join("sherpa-onnx-online-punct-en-2024-08-06")).unwrap();
+
+    let mut cli = temp_transcribe_options();
+    cli.input = input_path;
+    cli.model_id = Some("sherpa-onnx-funasr-nano-int8-2025-12-30".to_string());
+    cli.models_dir = Some(models_dir);
+
+    let err = resolve_batch_transcribe_plan_with_install_checker(cli, None, test_model_exists)
+        .unwrap_err();
+    assert!(err.message.contains(DEFAULT_PUNCTUATION_MODEL_ID));
 }
 
 #[test]

@@ -312,4 +312,145 @@ describe('ModelCard interrupted download', () => {
     fireEvent.click(cancelBtn);
     expect(onCancelDownload).toHaveBeenCalledWith(mockModel.id);
   });
+
+  it('aggregates unique language badges across all variants in a multi-version family card', () => {
+    const moonshineZh: ModelInfo = {
+      ...mockModel,
+      id: 'sherpa-onnx-moonshine-base-zh-quantized-2026-02-27',
+      name: 'Moonshine',
+      type: 'moonshine',
+      groupId: 'moonshine-v2',
+      versionLabel: 'Base ZH Quantized',
+      languages: ['en', 'zh'],
+    };
+    const moonshineJa: ModelInfo = {
+      ...moonshineZh,
+      id: 'sherpa-onnx-moonshine-base-ja-quantized-2026-02-27',
+      versionLabel: 'Base JA Quantized',
+      languages: ['ja'],
+    };
+    const moonshineKo: ModelInfo = {
+      ...moonshineZh,
+      id: 'sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27',
+      versionLabel: 'Tiny KO Quantized',
+      languages: ['ko'],
+    };
+
+    render(
+      <ModelCard
+        models={[moonshineZh, moonshineJa, moonshineKo]}
+        installedModels={new Set()}
+        downloads={{}}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('EN')).toBeTruthy();
+    expect(screen.getByText('ZH')).toBeTruthy();
+    expect(screen.getByText('JA')).toBeTruthy();
+    expect(screen.getByText('KO')).toBeTruthy();
+  });
+
+  it('aggregates modes, labels, and recommendation in multi-version header and includes versionLabel in aria-label', () => {
+    const v1: ModelInfo = {
+      ...mockModel,
+      id: 'family-v1',
+      name: 'Family',
+      groupId: 'family',
+      versionLabel: 'V1 Int8',
+      modes: ['streaming'],
+      labels: ['lite'],
+      isRecommended: false,
+    };
+    const v2: ModelInfo = {
+      ...mockModel,
+      id: 'family-v2',
+      name: 'Family',
+      groupId: 'family',
+      versionLabel: 'V2 Fp32',
+      modes: ['batch'],
+      labels: ['accurate'],
+      isRecommended: true,
+    };
+
+    render(
+      <ModelCard
+        models={[v1, v2]}
+        installedModels={new Set()}
+        downloads={{}}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Live')).toBeTruthy();
+    expect(screen.getByText('Batch')).toBeTruthy();
+    expect(screen.getByText('lite')).toBeTruthy();
+    expect(screen.getByText('accurate')).toBeTruthy();
+    expect(screen.getByText('common.recommended')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'common.download Family V1 Int8' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'common.download Family V2 Fp32' })).toBeTruthy();
+  });
+
+  it('renders ONNX Runtime label for ort engine models', () => {
+    const ortModel: ModelInfo = {
+      ...mockModel,
+      id: 'firered-vad',
+      name: 'FireRedVAD',
+      type: 'vad',
+      engine: 'ort',
+      versionLabel: undefined,
+    };
+
+    render(
+      <ModelCard
+        models={[ortModel]}
+        installedModels={new Set()}
+        downloads={{}}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('ONNX Runtime')).toBeTruthy();
+  });
+
+  it('uses family description for multi-version whisper card and shows per-variant ratings when ratings differ', () => {
+    const turbo: ModelInfo = {
+      ...mockModel,
+      id: 'sherpa-onnx-whisper-turbo',
+      name: 'Whisper',
+      type: 'whisper',
+      groupId: 'whisper',
+      description: 'settings.descriptions.whisper_turbo',
+      versionLabel: 'Large Turbo',
+      ratings: { accuracy: 4, speed: 4 },
+    };
+    const large: ModelInfo = {
+      ...turbo,
+      id: 'sherpa-onnx-whisper-large-v3',
+      description: 'settings.descriptions.whisper_large',
+      versionLabel: 'Large-v3',
+      ratings: { accuracy: 5, speed: 2 },
+    };
+
+    const { container } = render(
+      <ModelCard
+        models={[turbo, large]}
+        installedModels={new Set()}
+        downloads={{}}
+        onDelete={vi.fn()}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('settings.descriptions.whisper_family')).toBeTruthy();
+    expect(container.querySelector('.model-card-tags-row .model-ratings')).toBeNull();
+    expect(container.querySelectorAll('.model-version-row .model-ratings')).toHaveLength(2);
+  });
 });

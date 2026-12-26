@@ -15,9 +15,27 @@ pub const DEFAULT_SENSEVOICE_FP32_MODEL_ID: &str =
     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
 pub const DEFAULT_WHISPER_TURBO_MODEL_ID: &str = "sherpa-onnx-whisper-turbo";
 
-pub const DEFAULT_SILERO_VAD_MODEL_ID: &str = "silero-v5-vad";
-pub const DEFAULT_PUNCTUATION_MODEL_ID: &str =
-    "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12";
+pub const DEFAULT_VAD_MODEL_ID: &str = "firered-vad";
+pub const DEFAULT_PUNCTUATION_MODEL_ID: &str = "firered-punc-q8w";
+
+/// Compatible VAD preset IDs in default fallback priority order.
+pub const COMPATIBLE_VAD_MODEL_IDS: &[&str] = &[
+    DEFAULT_VAD_MODEL_ID,
+    "silero-v5-vad",
+    "silero-v6-vad",
+    "fsmn-vad",
+    "silero-vad",
+];
+
+/// Compatible punctuation preset IDs in default fallback priority order.
+/// Excludes language-specific models (such as `sherpa-onnx-online-punct-en-2024-08-06`)
+/// so automatic fallback never binds an English-only punctuator to non-English ASR models.
+pub const COMPATIBLE_PUNCTUATION_MODEL_IDS: &[&str] = &[
+    DEFAULT_PUNCTUATION_MODEL_ID,
+    "punct-pcs-47lang-int8",
+    "punct-xlm-roberta-47lang-int8",
+    "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
+];
 
 /// Default model rules used when a preset omits explicit requirements.
 pub const DEFAULT_MODEL_RULES: ModelRules = ModelRules {
@@ -190,6 +208,91 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
         "sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26",
     ),
     ("firered-fp32", "sherpa-onnx-fire-red-asr2-zh_en-2026-02-26"),
+    (
+        "firered-ctc",
+        "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
+    ),
+    (
+        "firered-ctc-int8",
+        "sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25",
+    ),
+    (
+        "firered-ctc-fp32",
+        "sherpa-onnx-fire-red-asr2-ctc-zh_en-2026-02-25",
+    ),
+    ("rumble", "sherpa-onnx-rumble-2-flash-int8-2026-12-04"),
+    (
+        "rumble-2-flash",
+        "sherpa-onnx-rumble-2-flash-int8-2026-12-04",
+    ),
+    (
+        "rumble-2-flash-int8",
+        "sherpa-onnx-rumble-2-flash-int8-2026-12-04",
+    ),
+    (
+        "rumble-2-flash-fp32",
+        "sherpa-onnx-rumble-2-flash-2026-12-04",
+    ),
+    (
+        "parakeet-ultra",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+    ),
+    (
+        "parakeet-ultra-int8",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+    ),
+    (
+        "parakeet-ultra-fp32",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra",
+    ),
+    (
+        "parakeet-redux",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
+    ),
+    (
+        "parakeet-redux-int8",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux-int8",
+    ),
+    (
+        "parakeet-redux-fp32",
+        "sherpa-onnx-nemo-parakeet-tdt-0.6b-redux",
+    ),
+    (
+        "parakeet-unified",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
+    ),
+    (
+        "parakeet-unified-240ms",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
+    ),
+    (
+        "parakeet-unified-240ms-int8",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-240ms",
+    ),
+    (
+        "parakeet-unified-240ms-fp32",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-240ms",
+    ),
+    (
+        "parakeet-unified-1120ms",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms",
+    ),
+    (
+        "parakeet-unified-1120ms-int8",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-1120ms",
+    ),
+    (
+        "parakeet-unified-1120ms-fp32",
+        "sherpa-onnx-nemo-parakeet-unified-en-0.6b-streaming-1120ms",
+    ),
+    ("haas-ja", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
+    ("haas-ja-v1.5", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
+    ("haas-ja-v1.5-int8", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
+    ("haas-ja-v1.0", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
+    ("haas-ja-v1.0-int8", "sherpa-onnx-nemo-haas-ja-v1.0-int8"),
+    ("haas-ja-int8", "sherpa-onnx-nemo-haas-ja-v1.5-int8"),
+    ("haas-ja-v1.0-fp32", "sherpa-onnx-nemo-haas-ja-v1.0"),
+    ("haas-ja-fp32", "sherpa-onnx-nemo-haas-ja-v1.0"),
     ("funasr-nano", "sherpa-onnx-funasr-nano-int8-2025-12-30"),
     (
         "funasr-nano-int8",
@@ -217,6 +320,34 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
         "sherpa-onnx-moonshine-base-zh-quantized-2026-02-27",
     ),
     (
+        "moonshine-base-ja",
+        "sherpa-onnx-moonshine-base-ja-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-tiny-ja",
+        "sherpa-onnx-moonshine-tiny-ja-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-tiny-ko",
+        "sherpa-onnx-moonshine-tiny-ko-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-es",
+        "sherpa-onnx-moonshine-base-es-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-ar",
+        "sherpa-onnx-moonshine-base-ar-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-vi",
+        "sherpa-onnx-moonshine-base-vi-quantized-2026-02-27",
+    ),
+    (
+        "moonshine-base-uk",
+        "sherpa-onnx-moonshine-base-uk-quantized-2026-02-27",
+    ),
+    (
         "canary",
         "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8",
     ),
@@ -239,6 +370,20 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
     ),
     ("canary-1b-fp16", "sherpa-onnx-nemo-canary-1b-en-es-de-fr"),
     ("canary-1b-fp32", "sherpa-onnx-nemo-canary-1b-en-es-de-fr"),
+    ("firered-punc", "firered-punc-q8w"),
+    ("fireredpunc", "firered-punc-q8w"),
+    (
+        "ct-transformer",
+        "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
+    ),
+    (
+        "punct-ct-transformer",
+        "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12",
+    ),
+    ("punct-47lang", "punct-pcs-47lang-int8"),
+    ("pcs-47lang", "punct-pcs-47lang-int8"),
+    ("punct-xlm-roberta", "punct-xlm-roberta-47lang-int8"),
+    ("xlm-roberta-punct", "punct-xlm-roberta-47lang-int8"),
     ("online-punct", "sherpa-onnx-online-punct-en-2024-08-06"),
     (
         "online-punctuation",
@@ -246,8 +391,10 @@ pub const PRESET_MODEL_ALIASES: &[(&str, &str)] = &[
     ),
     ("punctuation", DEFAULT_PUNCTUATION_MODEL_ID),
     ("punct", DEFAULT_PUNCTUATION_MODEL_ID),
-    ("vad", DEFAULT_SILERO_VAD_MODEL_ID),
-    ("ten-vad", DEFAULT_SILERO_VAD_MODEL_ID),
+    ("firered-vad", "firered-vad"),
+    ("fireredvad", "firered-vad"),
+    ("vad", DEFAULT_VAD_MODEL_ID),
+    ("ten-vad", DEFAULT_VAD_MODEL_ID),
 ];
 
 /// Resolves an alias or canonical model identifier to its canonical preset model ID.
@@ -419,9 +566,11 @@ pub enum ModelCatalogModelType {
     Whisper,
     FunasrNano,
     FireRedAsr,
+    FireRedAsrCtc,
     Dolphin,
     Qwen3Asr,
     ParakeetTdt,
+    ParakeetUnified,
     Moonshine,
     SpeakerSegmentation,
     SpeakerEmbedding,
@@ -443,9 +592,11 @@ impl ModelCatalogModelType {
             Self::Whisper => "whisper",
             Self::FunasrNano => "funasr-nano",
             Self::FireRedAsr => "fire-red-asr",
+            Self::FireRedAsrCtc => "fire-red-asr-ctc",
             Self::Dolphin => "dolphin",
             Self::Qwen3Asr => "qwen3-asr",
             Self::ParakeetTdt => "parakeet-tdt",
+            Self::ParakeetUnified => "parakeet-unified",
             Self::Moonshine => "moonshine",
             Self::SpeakerSegmentation => "speaker-segmentation",
             Self::SpeakerEmbedding => "speaker-embedding",
@@ -477,9 +628,11 @@ impl std::str::FromStr for ModelCatalogModelType {
             "whisper" => Ok(Self::Whisper),
             "funasr-nano" => Ok(Self::FunasrNano),
             "fire-red-asr" => Ok(Self::FireRedAsr),
+            "fire-red-asr-ctc" => Ok(Self::FireRedAsrCtc),
             "dolphin" => Ok(Self::Dolphin),
             "qwen3-asr" => Ok(Self::Qwen3Asr),
             "parakeet-tdt" => Ok(Self::ParakeetTdt),
+            "parakeet-unified" => Ok(Self::ParakeetUnified),
             "moonshine" => Ok(Self::Moonshine),
             "speaker-segmentation" => Ok(Self::SpeakerSegmentation),
             "speaker-embedding" => Ok(Self::SpeakerEmbedding),
@@ -556,6 +709,8 @@ pub enum ModelEngine {
     LlamaCpp,
     #[serde(rename = "onnx-nmt")]
     OnnxNmt,
+    #[serde(rename = "ort")]
+    Ort,
 }
 
 impl ModelEngine {
@@ -564,6 +719,7 @@ impl ModelEngine {
             Self::SherpaOnnx => "sherpa-onnx",
             Self::LlamaCpp => "llama-cpp",
             Self::OnnxNmt => "onnx-nmt",
+            Self::Ort => "ort",
         }
     }
 }
@@ -582,6 +738,7 @@ impl std::str::FromStr for ModelEngine {
             "sherpa-onnx" => Ok(Self::SherpaOnnx),
             "llama-cpp" => Ok(Self::LlamaCpp),
             "onnx-nmt" => Ok(Self::OnnxNmt),
+            "ort" => Ok(Self::Ort),
             _ => Err(format!("Unknown ModelEngine: {s}")),
         }
     }
@@ -1069,6 +1226,28 @@ fn build_path_match_tokens(models: &[ModelCatalogModel]) -> Vec<ModelCatalogPath
         .collect()
 }
 
+fn resolve_installed_companion_model<'a>(
+    models_by_id: &HashMap<&str, &'a ModelCatalogModel>,
+    preferred_ids: &[&str],
+    model_type: ModelCatalogModelType,
+) -> Option<&'a ModelCatalogModel> {
+    for candidate_id in preferred_ids {
+        if let Some(model) = models_by_id.get(candidate_id)
+            && model.is_installed
+        {
+            return Some(*model);
+        }
+    }
+    if model_type == ModelCatalogModelType::Punctuation {
+        return None;
+    }
+    models_by_id
+        .values()
+        .copied()
+        .filter(|model| model.model_type == model_type && model.is_installed)
+        .min_by(|a, b| a.id.cmp(&b.id))
+}
+
 fn build_dependency_requests_by_model_id(
     models: &[ModelCatalogModel],
 ) -> HashMap<String, Vec<ModelDependencyRequest>> {
@@ -1083,7 +1262,9 @@ fn build_dependency_requests_by_model_id(
         if model.rules.requires_vad
             && let Some(request) = build_dependency_request(
                 &models_by_id,
-                DEFAULT_SILERO_VAD_MODEL_ID,
+                DEFAULT_VAD_MODEL_ID,
+                COMPATIBLE_VAD_MODEL_IDS,
+                ModelCatalogModelType::Vad,
                 ModelDependencyConfigKey::VadModelPath,
             )
         {
@@ -1093,6 +1274,8 @@ fn build_dependency_requests_by_model_id(
             && let Some(request) = build_dependency_request(
                 &models_by_id,
                 DEFAULT_PUNCTUATION_MODEL_ID,
+                COMPATIBLE_PUNCTUATION_MODEL_IDS,
+                ModelCatalogModelType::Punctuation,
                 ModelDependencyConfigKey::PunctuationModelPath,
             )
         {
@@ -1109,10 +1292,13 @@ fn build_dependency_requests_by_model_id(
 
 fn build_dependency_request(
     models_by_id: &HashMap<&str, &ModelCatalogModel>,
-    model_id: &str,
+    default_model_id: &str,
+    compatible_ids: &[&str],
+    model_type: ModelCatalogModelType,
     config_key: ModelDependencyConfigKey,
 ) -> Option<ModelDependencyRequest> {
-    let model = models_by_id.get(model_id)?;
+    let model = resolve_installed_companion_model(models_by_id, compatible_ids, model_type)
+        .or_else(|| models_by_id.get(default_model_id).copied())?;
     Some(ModelDependencyRequest {
         model_id: model.id.clone(),
         config_key,
@@ -1136,10 +1322,12 @@ fn build_restore_defaults(models: &[ModelCatalogModel]) -> ModelCatalogRestoreDe
                 .filter(|model| model.is_installed)
         })
         .map(|model| model.install_path.clone());
-    let vad_model_path = models_by_id
-        .get(DEFAULT_SILERO_VAD_MODEL_ID)
-        .filter(|model| model.is_installed)
-        .map(|model| model.install_path.clone());
+    let vad_model_path = resolve_installed_companion_model(
+        &models_by_id,
+        COMPATIBLE_VAD_MODEL_IDS,
+        ModelCatalogModelType::Vad,
+    )
+    .map(|model| model.install_path.clone());
 
     ModelCatalogRestoreDefaults {
         streaming_model_path: fallback_asr_path.clone(),

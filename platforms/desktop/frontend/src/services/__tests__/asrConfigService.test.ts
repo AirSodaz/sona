@@ -365,6 +365,36 @@ describe('asrConfigService', () => {
     expect(isBatchVadExemptModel({ path: 'C:/models/Confucius4_R2T2_Q8_0.gguf' })).toBe(true);
     expect(isBatchVadExemptModel({ path: 'C:/models/confucius4_r2t2.gguf' })).toBe(true);
     expect(isBatchVadExemptModel({ path: '/models/confucius4_r2t2/model.gguf' })).toBe(true);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        id: 'sherpa-onnx-rumble-2-flash-int8-2026-12-04',
+      })
+    ).toBe(false);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        path: '/models/sherpa-onnx-rumble-2-flash-int8-2026-12-04',
+      })
+    ).toBe(false);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        path: 'C:/Users/grumble/models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25',
+      })
+    ).toBe(true);
+    expect(
+      isBatchVadExemptModel({
+        type: 'parakeet-tdt',
+        path: 'C:/Users/grumble/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
+      })
+    ).toBe(true);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        path: 'C:/models/rumble-2-flash/encoder.int8.onnx',
+      })
+    ).toBe(false);
   });
   it('evaluates isBatchVadForced correctly on AsrModelSelection', () => {
     expect(
@@ -958,5 +988,26 @@ projects:
       customTerms: ['ProjectHotword', 'legacy -> ReplacementTerm'],
     });
     expect(words).toBe('ProjectHotword,ReplacementTerm');
+  });
+
+  it('uses token boundary when detecting rumble models for batch VAD exemption', () => {
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        id: 'sherpa-onnx-rumble-2-flash-int8-2026-12-04',
+      })
+    ).toBe(false);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        path: 'C:/models/grumble/model.gguf',
+      })
+    ).toBe(true);
+    expect(
+      isBatchVadExemptModel({
+        type: 'qwen3-asr',
+        id: 'grumble-qwen3-asr-0.6B-int8',
+      })
+    ).toBe(true);
   });
 });

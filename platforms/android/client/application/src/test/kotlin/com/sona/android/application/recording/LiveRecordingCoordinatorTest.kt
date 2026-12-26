@@ -79,6 +79,89 @@ class LiveRecordingCoordinatorTest {
         }
 
     @Test
+    fun `local engine intercepts missing required companions and applies custom live companions`() = runTest {
+        val fakes = RecordingFakes()
+        val baseConfig = LocalSherpaConfig(
+            modelPath = "/data/models/paraformer",
+            numThreads = 2,
+            modelType = "paraformer",
+        )
+        val model = LocalAsrModel(
+            id = "paraformer",
+            displayName = "Paraformer",
+            config = baseConfig,
+            rules = LocalAsrModelRules(requiresVad = true, requiresPunctuation = true),
+        )
+        val companionConfig = kotlinx.coroutines.flow.MutableStateFlow(
+            LocalCompanionConfig(
+                liveVadModelPath = "silero-v5-vad",
+                livePunctuationModelPath = "punct-pcs-47lang-int8",
+            ),
+        )
+        val companionSettings = object : CompanionSettingsPort {
+            override val settings = companionConfig
+            override suspend fun load() = companionConfig.value
+            override suspend fun update(transform: (LocalCompanionConfig) -> LocalCompanionConfig): LocalCompanionConfig {
+                companionConfig.value = transform(companionConfig.value)
+                return companionConfig.value
+            }
+        }
+        val installedCompanions = mutableListOf(
+            InstalledCompanionModel("silero-v5-vad", "Silero v5", CompanionModelKind.VAD, "/data/models/silero_vad_v5.onnx", 2048L),
+        )
+        val companionStorage = object : CompanionModelStoragePort {
+            override suspend fun listInstalledModels() = installedCompanions.toList()
+            override suspend fun downloadModel(
+                modelId: String,
+                mirrorPreferences: com.sona.android.application.settings.MirrorPreferences,
+                cancelHandle: LocalAsrDownloadCancelHandle?,
+                progress: LocalAsrDownloadProgressListener,
+            ) = error("unused")
+            override suspend fun validateModel(modelId: String) = true
+            override suspend fun deleteModel(modelId: String) = Unit
+        }
+        val coordinator = LiveRecordingCoordinator(
+            credentialResolver = fakes.credentialResolver,
+            providerCatalog = fakes.providerCatalog,
+            microphoneCapture = fakes.microphone,
+            streamingTranscription = fakes.transcription,
+            history = fakes.history,
+            monotonicClock = fakes.monotonicClock,
+            recordingIds = fakes.recordingIds,
+            scope = backgroundScope,
+            recognitionSettings = {
+                RecognitionSettings(
+                    liveSelection = AsrModelSelection.Local("paraformer"),
+                    installedModels = listOf(model),
+                )
+            },
+            companionSettings = companionSettings,
+            companionModels = companionStorage,
+        )
+
+        // Missing punctuation intercepts before opening draft or microphone
+        coordinator.start()
+        val failed = coordinator.state.value as LiveRecordingState.Failed
+        assertEquals(RecordingFailureCategory.INVALID_CONFIGURATION, failed.failure.category)
+        assertTrue(failed.failure.message.contains("punctuation", ignoreCase = true))
+        assertTrue(fakes.calls.isEmpty())
+
+        // Install punctuation -> starts with custom live paths
+        installedCompanions += InstalledCompanionModel(
+            "punct-pcs-47lang-int8",
+            "PunctCapSeg",
+            CompanionModelKind.PUNCTUATION,
+            "/data/models/punct-pcs-47lang-int8",
+            57_000_000L,
+        )
+        coordinator.start()
+        val engine = fakes.transcription.openedRequests.single().engine as StreamingEngineConfig.LocalSherpa
+        assertEquals("/data/models/silero_vad_v5.onnx", engine.config.vadModel)
+        assertEquals("/data/models/punct-pcs-47lang-int8", engine.config.punctuationModel)
+        coordinator.stop()
+    }
+
+    @Test
     fun `transcript buffered before microphone start appears in initial recording state`() = runTest {
         val fakes = RecordingFakes()
         fakes.transcription.emit(transcriptEvent(id = "early", text = "already here"))

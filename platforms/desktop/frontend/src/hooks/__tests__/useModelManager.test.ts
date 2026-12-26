@@ -990,4 +990,140 @@ describe('useModelManager download lifecycle and errors (H1-H8)', () => {
       expect(useModelDownloadStore.getState().downloads[SILERO_VAD_ID]?.status).toBe('completed');
     });
   });
+
+  it('background companion download only fills empty scenario paths without overwriting existing selections', async () => {
+    setTestConfig({
+      liveVadModelPath: '/models/custom-live-vad',
+      batchVadModelPath: '',
+    });
+    const vadCatalogModel = {
+      ...catalogModel,
+      id: SILERO_VAD_ID,
+      type: 'vad',
+      modes: [],
+      installPath: `/models/${SILERO_VAD_ID}`,
+      isInstalled: false,
+    };
+    vi.mocked(modelService.getModelCatalogSnapshot).mockResolvedValue({
+      ...modelCatalogSnapshot,
+      models: [catalogModel, vadCatalogModel],
+    });
+    vi.mocked(modelService.downloadModel).mockResolvedValue(`/models/${SILERO_VAD_ID}`);
+
+    const { result } = renderHook(() => useModelManager(true));
+    await waitFor(() => {
+      expect(result.current.catalogLoadState).toBe('ready');
+    });
+
+    await act(async () => {
+      document.dispatchEvent(
+        new CustomEvent('download-background-model', {
+          detail: { modelId: SILERO_VAD_ID, skipMeteredConfirm: true },
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(useConfigStore.getState().config.batchVadModelPath).toBe(`/models/${SILERO_VAD_ID}`);
+    });
+    expect(useConfigStore.getState().config.liveVadModelPath).toBe('/models/custom-live-vad');
+  });
+
+  it('handleDownload uses latest config store state when applying downloaded model path', async () => {
+    const streamingOnlyModel = { ...catalogModel, modes: ['streaming'] };
+    let finishDownload!: (value: string) => void;
+    vi.mocked(modelService.getModelCatalogSnapshot).mockResolvedValue({
+      ...modelCatalogSnapshot,
+      models: [streamingOnlyModel],
+    });
+    vi.mocked(modelService.checkHardware).mockResolvedValue({ compatible: true, reason: '' });
+    vi.mocked(modelService.downloadModel).mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          finishDownload = resolve;
+        })
+    );
+    setTestConfig({
+      liveVadModelPath: '/models/initial-vad',
+      batchVadModelPath: '',
+      asr: {
+        selections: {
+          live: {
+            engine: 'local',
+            mode: 'streaming',
+            modelId: 'other-live',
+            modelPath: '/models/other-live',
+          },
+          batch: {
+            engine: 'local',
+            mode: 'batch',
+            modelId: 'other-batch',
+            modelPath: '/models/other-batch',
+          },
+          caption: {
+            engine: 'local',
+            mode: 'streaming',
+            modelId: 'other-live',
+            modelPath: '/models/other-live',
+          },
+          voiceTyping: {
+            engine: 'local',
+            mode: 'streaming',
+            modelId: 'other-live',
+            modelPath: '/models/other-live',
+          },
+        },
+      },
+    });
+
+    const { result } = renderHook(() => useModelManager(true));
+    await waitFor(() => {
+      expect(result.current.catalogLoadState).toBe('ready');
+    });
+
+    let downloadPromise!: Promise<void>;
+    act(() => {
+      downloadPromise = result.current.handleDownload(streamingOnlyModel);
+    });
+    await waitFor(() => {
+      expect(vi.mocked(modelService.downloadModel)).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate a concurrent batch config update while the streaming download is still running.
+    act(() => {
+      const latest = useConfigStore.getState().config;
+      const latestSelections = latest.asr?.selections ?? {
+        live: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+        batch: { engine: 'local', mode: 'batch', modelId: null, modelPath: '' },
+        caption: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+        voiceTyping: { engine: 'local', mode: 'streaming', modelId: null, modelPath: '' },
+      };
+      setTestConfig({
+        asr: {
+          ...latest.asr,
+          selections: {
+            ...latestSelections,
+            batch: {
+              engine: 'local',
+              mode: 'batch',
+              modelId: 'concurrent-batch',
+              modelPath: '/models/concurrent-batch',
+            },
+          },
+        },
+      });
+    });
+
+    await act(async () => {
+      finishDownload('/models/downloaded-model');
+      await downloadPromise;
+    });
+
+    expect(useConfigStore.getState().config.asr?.selections.batch?.modelId).toBe(
+      'concurrent-batch'
+    );
+    expect(useConfigStore.getState().config.asr?.selections.live?.modelId).toBe(
+      streamingOnlyModel.id
+    );
+  });
 });

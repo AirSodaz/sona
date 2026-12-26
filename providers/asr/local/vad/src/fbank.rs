@@ -268,6 +268,104 @@ impl CmvnParams {
 
         Ok(Self { shifts, rescales })
     }
+
+    /// Loads CMVN parameters from a FireRedVAD `cmvn.json` file containing
+    /// `means` and `inv_stddevs` 80-dim vectors (`(x - mean) * inv_stddev`).
+    pub fn load_firered_json(path: &Path) -> Result<Self, AsrPortError> {
+        let content = std::fs::read_to_string(path).map_err(|err| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Failed to read FireRed CMVN JSON at {}: {err}",
+                    path.display()
+                ),
+            )
+        })?;
+        Self::from_firered_json_str(&content, path)
+    }
+
+    pub fn from_firered_json_str(content: &str, source: &Path) -> Result<Self, AsrPortError> {
+        let value: serde_json::Value = serde_json::from_str(content).map_err(|err| {
+            AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Failed to parse FireRed CMVN JSON at {}: {err}",
+                    source.display()
+                ),
+            )
+        })?;
+        if let Some(dim) = value.get("dim") {
+            let dim_val = dim.as_u64().ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Invalid 'dim' field in {}", source.display()),
+                )
+            })?;
+            if dim_val != NUM_MEL_BINS as u64 {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!(
+                        "Invalid FireRed CMVN dim {dim_val} in {} (expected {NUM_MEL_BINS})",
+                        source.display()
+                    ),
+                ));
+            }
+        }
+        let means = value
+            .get("means")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Missing 'means' array in {}", source.display()),
+                )
+            })?;
+        let inv_stddevs = value
+            .get("inv_stddevs")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Missing 'inv_stddevs' array in {}", source.display()),
+                )
+            })?;
+        if means.len() != NUM_MEL_BINS || inv_stddevs.len() != NUM_MEL_BINS {
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Model,
+                format!(
+                    "Invalid FireRed CMVN dimension in {}: expected {NUM_MEL_BINS}, got means={} inv_stddevs={}",
+                    source.display(),
+                    means.len(),
+                    inv_stddevs.len()
+                ),
+            ));
+        }
+        let mut shifts = [0.0f32; NUM_MEL_BINS];
+        let mut rescales = [1.0f32; NUM_MEL_BINS];
+        for i in 0..NUM_MEL_BINS {
+            let m = means[i].as_f64().ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Non-numeric means[{i}] in {}", source.display()),
+                )
+            })? as f32;
+            let s = inv_stddevs[i].as_f64().ok_or_else(|| {
+                AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Non-numeric inv_stddevs[{i}] in {}", source.display()),
+                )
+            })? as f32;
+            if !m.is_finite() || !s.is_finite() || s < 0.0 {
+                return Err(AsrPortError::new(
+                    AsrPortErrorKind::Model,
+                    format!("Invalid CMVN value at index {i} in {}", source.display()),
+                ));
+            }
+            shifts[i] = -m;
+            rescales[i] = s;
+        }
+        Ok(Self { shifts, rescales })
+    }
 }
 
 fn parse_kaldi_vector_multiline(
@@ -378,12 +476,22 @@ impl Default for FbankExtractor {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowKind {
+    Hamming,
+    Povey,
+}
+
 impl FbankTables {
-    fn new() -> Self {
-        // 1. Precompute Hamming window
+    fn new(kind: WindowKind) -> Self {
+        // 1. Precompute window (Hamming for FunASR FSMN-VAD, Povey for Kaldi/FireRedVAD)
         let mut window = [0.0f32; FRAME_LENGTH_SAMPLES];
         for (n, w) in window.iter_mut().enumerate() {
-            *w = 0.54 - 0.46 * (2.0 * PI * n as f32 / (FRAME_LENGTH_SAMPLES as f32 - 1.0)).cos();
+            let angle = 2.0 * PI * n as f32 / (FRAME_LENGTH_SAMPLES as f32 - 1.0);
+            *w = match kind {
+                WindowKind::Hamming => 0.54 - 0.46 * angle.cos(),
+                WindowKind::Povey => (0.5 - 0.5 * angle.cos()).powf(0.85),
+            };
         }
 
         // 2. Precompute triangular Mel filterbanks matching Kaldi mel-computations
@@ -466,7 +574,15 @@ impl FbankExtractor {
     pub fn new() -> Self {
         // Frame size, sample rate and filter definitions are fixed for FSMN.
         static TABLES: std::sync::LazyLock<FbankTables> =
-            std::sync::LazyLock::new(FbankTables::new);
+            std::sync::LazyLock::new(|| FbankTables::new(WindowKind::Hamming));
+        Self { tables: &TABLES }
+    }
+
+    /// Creates an 80-dim Kaldi log-mel filterbank extractor with a Povey window
+    /// (matching `kaldi_native_fbank` defaults used by FireRedVAD).
+    pub fn new_povey() -> Self {
+        static TABLES: std::sync::LazyLock<FbankTables> =
+            std::sync::LazyLock::new(|| FbankTables::new(WindowKind::Povey));
         Self { tables: &TABLES }
     }
 
@@ -510,6 +626,9 @@ impl FbankExtractor {
     }
 
     /// Extracts 80 log-mel filterbank energies from a single 400-sample (25ms) frame.
+    ///
+    /// # Panics
+    /// Panics if `window_samples.len() != 400`.
     pub fn extract_frame(&self, window_samples: &[f32]) -> [f32; NUM_MEL_BINS] {
         self.frame_with_fft(window_samples, |re, im| self.fft(re, im))
     }
@@ -540,7 +659,7 @@ impl FbankExtractor {
         // Follows Kaldi spec: (*waveform)(0) -= preemph_coeff * (*waveform)(0) (feat/feature-window.cc)
         buf[0] -= PREEMPHASIS * buf[0];
 
-        // 3. Apply Hamming window
+        // 3. Apply window function (Hamming for FSMN, Povey for FireRedVAD)
         for (i, slot) in buf[..FRAME_LENGTH_SAMPLES].iter_mut().enumerate() {
             *slot *= self.tables.window[i];
         }
@@ -567,8 +686,17 @@ impl FbankExtractor {
             for (w_idx, &weight) in filter.weights.iter().enumerate() {
                 energy += weight * power[filter.offset + w_idx];
             }
-            // Log energy with float epsilon floor matching Kaldi
-            out[bin_idx] = energy.max(f32::EPSILON).ln();
+            // Log energy with float epsilon floor matching Kaldi; propagate non-finite values
+            // (+Inf/NaN) so callers' finiteness guards treat overflowed frames as silence.
+            out[bin_idx] = if !energy.is_finite() {
+                if energy.is_nan() {
+                    f32::NAN
+                } else {
+                    f32::INFINITY
+                }
+            } else {
+                energy.max(f32::EPSILON).ln()
+            };
         }
 
         out
@@ -591,6 +719,7 @@ impl FbankExtractor {
 
     /// Produce the ONNX input directly, without retaining a second timeline of
     /// raw or normalized 80-bin frames.
+    #[cfg(test)]
     pub(crate) fn fsmn_features(&self, samples: &[f32], cmvn: &CmvnParams) -> Vec<[f32; 400]> {
         stack_normalized_frames(self.frames(samples), cmvn, 1)
     }
@@ -994,5 +1123,76 @@ mod tests {
         assert_eq!(loaded.rescales.len(), 80);
         assert!((loaded.shifts[0] - (-3.5)).abs() < 1e-5);
         assert!((loaded.rescales[0] - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn povey_window_properties_and_frame_extraction() {
+        let povey = FbankExtractor::new_povey();
+        let hamming = FbankExtractor::new();
+        assert_eq!(povey.tables.window[0], 0.0);
+        assert_eq!(povey.tables.window[FRAME_LENGTH_SAMPLES - 1], 0.0);
+        let mid = FRAME_LENGTH_SAMPLES / 2;
+        assert!((povey.tables.window[mid] - 1.0).abs() < 1e-3);
+        assert!(
+            (povey.tables.window[1] - povey.tables.window[FRAME_LENGTH_SAMPLES - 2]).abs() < 1e-6
+        );
+        assert!((povey.tables.window[0] - hamming.tables.window[0]).abs() > 0.05);
+
+        let sine: Vec<f32> = (0..FRAME_LENGTH_SAMPLES)
+            .map(|i| 0.2 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let feat = povey.extract_frame(&sine);
+        assert_eq!(feat.len(), NUM_MEL_BINS);
+        assert!(feat.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn firered_cmvn_json_validates_schema_and_values() {
+        let means = vec![1.0; NUM_MEL_BINS];
+        let inv_stddevs = vec![0.5; NUM_MEL_BINS];
+        let valid = serde_json::json!({
+            "dim": NUM_MEL_BINS,
+            "means": means,
+            "inv_stddevs": inv_stddevs,
+        })
+        .to_string();
+        let cmvn = CmvnParams::from_firered_json_str(&valid, Path::new("cmvn.json")).unwrap();
+        assert!((cmvn.shifts[0] - (-1.0)).abs() < 1e-6);
+        assert!((cmvn.rescales[0] - 0.5).abs() < 1e-6);
+
+        let mut bad_inv = vec![0.5; NUM_MEL_BINS];
+        bad_inv[3] = -0.1;
+        for bad in [
+            "not-json".to_string(),
+            serde_json::json!({ "dim": 40, "means": means, "inv_stddevs": inv_stddevs })
+                .to_string(),
+            serde_json::json!({ "means": [1.0], "inv_stddevs": inv_stddevs }).to_string(),
+            serde_json::json!({ "means": means, "inv_stddevs": bad_inv }).to_string(),
+            serde_json::json!({ "means": means }).to_string(),
+        ] {
+            assert!(
+                CmvnParams::from_firered_json_str(&bad, Path::new("cmvn.json")).is_err(),
+                "expected error for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_frame_propagates_nan_instead_of_masking_as_floor() {
+        let povey = FbankExtractor::new_povey();
+        let mut samples = vec![0.0f32; FRAME_LENGTH_SAMPLES];
+        samples[10] = f32::NAN;
+        let feat = povey.extract_frame(&samples);
+        assert!(feat.iter().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn extract_frame_propagates_inf_on_power_overflow() {
+        let povey = FbankExtractor::new_povey();
+        let samples: Vec<f32> = (0..FRAME_LENGTH_SAMPLES)
+            .map(|i| if i % 2 == 0 { 1e20f32 } else { -1e20f32 })
+            .collect();
+        let feat = povey.extract_frame(&samples);
+        assert!(feat.iter().any(|v| v.is_infinite() && v.is_sign_positive()));
     }
 }

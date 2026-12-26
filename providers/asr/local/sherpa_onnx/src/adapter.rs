@@ -80,6 +80,7 @@ impl LocalAsrAdapter for SherpaOnnxAdapter {
         Some(Arc::new(SherpaOnnxStreamingFactory {
             recognizer_pool: self.recognizer_pool.clone(),
             vad_engines: self.vad_engines.clone(),
+            punct_engines: self.punct_engines.clone(),
         }))
     }
 
@@ -97,6 +98,7 @@ impl LocalAsrAdapter for SherpaOnnxAdapter {
 struct SherpaOnnxStreamingFactory {
     recognizer_pool: RecognizerPool,
     vad_engines: VadEngineSet,
+    punct_engines: PunctuationEngineSet,
 }
 
 #[async_trait]
@@ -117,7 +119,12 @@ impl StreamingAsrFactoryPort for SherpaOnnxStreamingFactory {
                 &sona_core::ports::vad::VadDetectionOptions::streaming_defaults(vad_path),
             );
         }
-        prepare_streaming_resources(self.recognizer_pool.clone(), &request).await
+        prepare_streaming_resources(
+            self.recognizer_pool.clone(),
+            self.punct_engines.clone(),
+            &request,
+        )
+        .await
     }
 
     async fn create(
@@ -134,6 +141,7 @@ impl StreamingAsrFactoryPort for SherpaOnnxStreamingFactory {
         create_streaming_session(
             self.recognizer_pool.clone(),
             self.vad_engines.clone(),
+            self.punct_engines.clone(),
             request,
             observer,
         )

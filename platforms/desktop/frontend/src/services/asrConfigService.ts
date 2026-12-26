@@ -86,11 +86,49 @@ const BATCH_VAD_EXEMPT_PATTERNS = [
   /(?:[-_]|\b)r2t2(?:[-_]|\b)/i,
 ];
 
+const FILE_LIKE_EXT_PATTERN = /\.(onnx|gguf|bin|ort|safetensors|pt|pth)$/i;
+
+function extractPathBasename(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/').replace(/\/+$/, '');
+  const idx = normalized.lastIndexOf('/');
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+const RUMBLE_TOKEN_PATTERN = /(?:^|[^a-z0-9])rumble(?:[^a-z0-9]|$)/i;
+
+function isRumbleModelIdentifier(id?: string | null, path?: string | null): boolean {
+  if (id && RUMBLE_TOKEN_PATTERN.test(id)) {
+    return true;
+  }
+  if (!path) {
+    return false;
+  }
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = extractPathBasename(normalized);
+  if (RUMBLE_TOKEN_PATTERN.test(base)) {
+    return true;
+  }
+  if (FILE_LIKE_EXT_PATTERN.test(base)) {
+    const slashIdx = normalized.lastIndexOf('/');
+    if (slashIdx > 0) {
+      const parent = extractPathBasename(normalized.slice(0, slashIdx));
+      if (RUMBLE_TOKEN_PATTERN.test(parent)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function isBatchVadExemptModel(model: {
   type?: string | null;
   id?: string | null;
   path?: string | null;
 }): boolean {
+  // Rumble-2-Flash reuses the qwen3-asr runtime type, but its catalog rules require VAD.
+  if (isRumbleModelIdentifier(model.id, model.path)) {
+    return false;
+  }
   if (model.type && BATCH_VAD_EXEMPT_TYPES[model.type.toLowerCase()]) {
     return true;
   }

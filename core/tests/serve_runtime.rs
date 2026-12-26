@@ -1,7 +1,7 @@
 use std::fs;
 
 use serde_json::json;
-use sona_core::models::preset_models::{DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID};
+use sona_core::models::preset_models::{DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID};
 use sona_core::runtime::config::ServeConfigSection;
 use sona_core::runtime::serve::{
     DEFAULT_SERVE_HOST, DEFAULT_SERVE_IP_WHITELIST, DEFAULT_SERVE_PORT, ServeRuntimeArgs,
@@ -43,7 +43,7 @@ fn resolve_serve_runtime_options_merges_args_config_and_defaults() {
     );
     assert_eq!(
         resolved.transcription_defaults.vad_model_id.as_deref(),
-        Some(DEFAULT_SILERO_VAD_MODEL_ID)
+        Some(DEFAULT_VAD_MODEL_ID)
     );
     assert_eq!(
         resolved

@@ -4,7 +4,7 @@ use specta::Type;
 use std::path::{Path, PathBuf};
 
 use crate::models::preset_models::{
-    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID, PresetModel, find_preset_model,
+    DEFAULT_PUNCTUATION_MODEL_ID, DEFAULT_VAD_MODEL_ID, PresetModel, find_preset_model,
 };
 use crate::runtime::error::RuntimeValidationError;
 
@@ -462,9 +462,7 @@ fn validate_artifact_filename(
 pub fn required_companion_models(model: &PresetModel) -> RequiredCompanionModels {
     let rules = model.resolved_rules();
     RequiredCompanionModels {
-        vad_model_id: rules
-            .requires_vad
-            .then(|| DEFAULT_SILERO_VAD_MODEL_ID.to_string()),
+        vad_model_id: rules.requires_vad.then(|| DEFAULT_VAD_MODEL_ID.to_string()),
         punctuation_model_id: rules
             .requires_punctuation
             .then(|| DEFAULT_PUNCTUATION_MODEL_ID.to_string()),

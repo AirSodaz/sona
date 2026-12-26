@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  buildEmptyCompanionPathConfigPatch,
   buildModelPathConfigPatch,
   buildModelRemovalConfigPatch,
   buildRestoreDefaultModelConfigPatch,
@@ -297,12 +298,12 @@ export function useModelManager(isOpen: boolean) {
 
   const setModelPath = useCallback(
     (model: ModelInfo, path: string) => {
-      const updates = buildModelPathConfigPatch(config, model, path);
+      const updates = buildModelPathConfigPatch(useConfigStore.getState().config, model, path);
       if (Object.keys(updates).length > 0) {
         updateConfig(updates);
       }
     },
-    [config, updateConfig]
+    [updateConfig]
   );
 
   // Listen for background download requests from components (companion VAD/punctuation models)
@@ -322,7 +323,9 @@ export function useModelManager(isOpen: boolean) {
                 return;
               }
             }
-            const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
+            const mirrorPrefs = resolveMirrorPreferencesFromConfig(
+              useConfigStore.getState().config
+            );
             const path = await modelDownloadCoordinator.downloadModel({
               modelId,
               modelName: model.name,
@@ -331,7 +334,14 @@ export function useModelManager(isOpen: boolean) {
             });
             lastSeenCatalogRevisionRef.current = useModelDownloadStore.getState().catalogRevision;
             await refreshModelCatalogSnapshot();
-            setModelPath(model, path);
+            const updates = buildEmptyCompanionPathConfigPatch(
+              useConfigStore.getState().config,
+              model,
+              path
+            );
+            if (Object.keys(updates).length > 0) {
+              updateConfig(updates);
+            }
           } catch (e) {
             const errorMsg = extractErrorMessage(e);
             if (errorMsg !== 'Download cancelled') {
@@ -346,7 +356,7 @@ export function useModelManager(isOpen: boolean) {
     return () => {
       document.removeEventListener('download-background-model', handleBackgroundDownload);
     };
-  }, [getCatalogModel, refreshModelCatalogSnapshot, setModelPath, config]);
+  }, [getCatalogModel, refreshModelCatalogSnapshot, updateConfig]);
 
   async function executeDownload(
     model: ModelInfo,
@@ -356,7 +366,7 @@ export function useModelManager(isOpen: boolean) {
 
     const catalogModel = getCatalogModel(model.id);
     const modelName = catalogModel?.name ?? model.name ?? model.id;
-    const mirrorPrefs = resolveMirrorPreferencesFromConfig(config);
+    const mirrorPrefs = resolveMirrorPreferencesFromConfig(useConfigStore.getState().config);
 
     let downloadedPath: string;
     try {
@@ -512,7 +522,7 @@ export function useModelManager(isOpen: boolean) {
       const deletedPath = await getModelInstallPath(model);
       await modelService.deleteModel(model.id);
       await refreshModelCatalogSnapshot();
-      updateConfig(buildModelRemovalConfigPatch(config, deletedPath));
+      updateConfig(buildModelRemovalConfigPatch(useConfigStore.getState().config, deletedPath));
     } catch (error) {
       await showError({
         code: 'model.delete_failed',
