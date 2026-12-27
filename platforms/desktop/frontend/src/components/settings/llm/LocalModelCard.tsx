@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type React from 'react';
+import { useId } from 'react';
 import type { LocalLlmModelCard as LocalLlmModelCardType } from '../../../bindings';
 import { formatBytes } from '../../../hooks/notifications/modelDownloadAdapter';
 import { DownloadIcon, StopIcon, TrashIcon } from '../../Icons';
@@ -69,10 +70,82 @@ export function resolveFamilyName(card: LocalLlmModelCardType): string {
   if (card.groupId === 'qwen3.5') return 'Qwen3.5';
   if (card.groupId === 'gemma-4') return 'Gemma 4';
   if (card.groupId === 'qwen3') return 'Qwen3';
+  if (card.groupId === 'minicpm5') return 'MiniCPM5';
   if (card.name.includes('(')) {
     return card.name.split('(')[0].trim();
   }
   return card.name;
+}
+
+function renderLocalModelLogo(
+  card: LocalLlmModelCardType,
+  label: string,
+  grouped: boolean,
+  gemmaGradientId: string
+): React.JSX.Element {
+  const idLower = card.id.toLowerCase();
+  const labelLower = label.toLowerCase();
+  if (idLower.includes('qwen') || labelLower.includes('qwen')) {
+    return <ModelBrandLogo brand="qwen" size={36} />;
+  }
+  if (idLower.includes('gemma') || labelLower.includes('gemma')) {
+    return (
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z"
+          fill={`url(#${gemmaGradientId})`}
+        />
+        <defs>
+          <linearGradient
+            id={gemmaGradientId}
+            x1="2"
+            y1="2"
+            x2="22"
+            y2="22"
+            gradientUnits="userSpaceOnUse"
+          >
+            <stop stopColor="#4285F4" />
+            <stop offset="0.5" stopColor="#9B72CB" />
+            <stop offset="1" stopColor="#EA4335" />
+          </linearGradient>
+        </defs>
+      </svg>
+    );
+  }
+  if (
+    card.groupId === 'minicpm5' ||
+    idLower.includes('minicpm') ||
+    labelLower.includes('minicpm')
+  ) {
+    return <ModelBrandLogo brand="minicpm" size={36} />;
+  }
+  if (
+    card.groupId === 'hunyuan-mt' ||
+    idLower.includes('hy-mt') ||
+    idLower.includes('hunyuan-mt') ||
+    labelLower.includes('hunyuan-mt')
+  ) {
+    return <ModelBrandLogo brand="hunyuan" size={36} />;
+  }
+  if (
+    card.groupId === 'index-translate' ||
+    idLower.includes('index-translate') ||
+    labelLower.includes('index-translate')
+  ) {
+    return <ModelBrandLogo brand="index-translate" size={36} />;
+  }
+  const isTranslation =
+    card.groupId === 'opus-mt' ||
+    card.backend === 'onnx-nmt' ||
+    (card.capabilities?.length === 1 && card.capabilities[0] === 'translate');
+  if (isTranslation) {
+    return grouped ? (
+      <Languages size={20} className="text-secondary" />
+    ) : (
+      <Languages size={24} color="var(--color-primary)" />
+    );
+  }
+  return <Cpu size={20} className="text-secondary" />;
 }
 
 export type SupportedModality = 'text' | 'image' | 'audio' | 'video';
@@ -169,15 +242,21 @@ export function LocalModelCard({
   onDiscardDownload,
   t,
 }: LocalModelCardProps): React.JSX.Element | null {
+  const gemmaGradientId = useId();
   const models = cardsProp && cardsProp.length > 0 ? cardsProp : cardProp ? [cardProp] : [];
   if (models.length === 0) return null;
 
   const isMultiVersion = models.length > 1;
 
   if (isMultiVersion) {
-    const baseModel = models[0];
+    const baseModel = models.find((m) => m.isRecommended) ?? models[0];
     const familyName = resolveFamilyName(baseModel);
     const allLanguages = Array.from(new Set(models.flatMap((m) => m.languages ?? [])));
+    const allModalities = Array.from(new Set(models.flatMap((m) => resolveModelModalities(m))));
+    const supportsReasoning = models.some((m) => m.capabilities?.includes('reasoning'));
+    const sharedContextWindow = models.every((m) => m.contextWindow === models[0].contextWindow)
+      ? models[0].contextWindow
+      : null;
 
     const activelyDownloadingModel = models.find(
       (m) => downloads?.[m.id] && !downloads[m.id].queued
@@ -188,17 +267,6 @@ export function LocalModelCard({
     const installedCount = models.filter((m) => m.isInstalled).length;
     const interruptedModel = models.find((m) => !m.isInstalled && m.interruptedDownload);
 
-    const isQwen =
-      baseModel.id.toLowerCase().includes('qwen') || familyName.toLowerCase().includes('qwen');
-    const isGemma =
-      baseModel.id.toLowerCase().includes('gemma') || familyName.toLowerCase().includes('gemma');
-    const isTranslation =
-      baseModel.groupId === 'opus-mt' ||
-      baseModel.groupId === 'index-translate' ||
-      baseModel.groupId === 'hunyuan-mt' ||
-      baseModel.backend === 'onnx-nmt' ||
-      (baseModel.capabilities?.length === 1 && baseModel.capabilities[0] === 'translate');
-
     return (
       <div
         className={`local-model-card model-card${installedCount === models.length ? ' is-installed' : ''}`}
@@ -207,37 +275,29 @@ export function LocalModelCard({
         <div className="model-card-header local-model-card-header">
           <div className="model-card-identity local-model-card-identity">
             <div className="model-card-logo-badge">
-              {isQwen ? (
-                <ModelBrandLogo brand="qwen" size={36} />
-              ) : isGemma ? (
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path
-                    d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z"
-                    fill="url(#gemma-gradient)"
-                  />
-                  <defs>
-                    <linearGradient
-                      id="gemma-gradient"
-                      x1="2"
-                      y1="2"
-                      x2="22"
-                      y2="22"
-                      gradientUnits="userSpaceOnUse"
-                    >
-                      <stop stopColor="#4285F4" />
-                      <stop offset="0.5" stopColor="#9B72CB" />
-                      <stop offset="1" stopColor="#EA4335" />
-                    </linearGradient>
-                  </defs>
-                </svg>
-              ) : isTranslation ? (
-                <Languages size={20} className="text-secondary" />
-              ) : (
-                <Cpu size={20} className="text-secondary" />
-              )}
+              {renderLocalModelLogo(baseModel, familyName, true, gemmaGradientId)}
             </div>
             <div className="model-card-title">
               <span className="model-name local-model-name">{familyName}</span>
+              <span className="local-model-modality-tags">
+                {allModalities.map((modality) => {
+                  const config = MODALITY_CONFIG[modality];
+                  return (
+                    <Tooltip
+                      key={modality}
+                      content={t(config.tooltipKey, { defaultValue: config.label })}
+                      placement="top"
+                    >
+                      <span
+                        className={`model-tag model-tag-modality model-tag-modality-${modality}`}
+                      >
+                        {config.icon}
+                        <span>{t(config.labelKey, { defaultValue: config.label })}</span>
+                      </span>
+                    </Tooltip>
+                  );
+                })}
+              </span>
               <LanguageBadges languages={allLanguages} />
             </div>
           </div>
@@ -298,6 +358,22 @@ export function LocalModelCard({
           {t(baseModel.description, { defaultValue: baseModel.description })}
         </div>
 
+        {(supportsReasoning || sharedContextWindow !== null) && (
+          <div className="model-tags">
+            {sharedContextWindow !== null && (
+              <span className="model-tag model-tag-quant">
+                {Math.round(sharedContextWindow / 1024)}K
+              </span>
+            )}
+            {supportsReasoning && (
+              <span className="model-tag model-tag-cap">
+                <BrainCircuit size={11} />
+                <span>{t('settings.llm.capability_reasoning', { defaultValue: 'Reasoning' })}</span>
+              </span>
+            )}
+          </div>
+        )}
+
         <div className="model-versions">
           {models.map((model) => {
             const isModelInstalled = model.isInstalled;
@@ -330,6 +406,11 @@ export function LocalModelCard({
                     <span className="model-tag model-tag-engine">
                       {model.backend === 'onnx-nmt' ? 'ONNX' : 'GGUF'}
                     </span>
+                    {model.isRecommended && (
+                      <span className="model-tag model-tag-recommended">
+                        {t('settings.llm.recommended_model_tag', { defaultValue: 'Recommended' })}
+                      </span>
+                    )}
                     {isModelInstalled && <Check className="model-version-check" size={14} />}
                     {!isModelInstalled && !isModelDownloading && model.interruptedDownload && (
                       <span className="model-status-chip model-status-interrupted">
@@ -523,16 +604,6 @@ export function LocalModelCard({
           ? `✕ ${testState.error || t('settings.llm.connection_failed', { defaultValue: 'Test failed' })}`
           : t('settings.llm.test_model', { defaultValue: 'Test Connection' });
 
-  const isQwen = card.id.toLowerCase().includes('qwen') || card.name.toLowerCase().includes('qwen');
-  const isGemma =
-    card.id.toLowerCase().includes('gemma') || card.name.toLowerCase().includes('gemma');
-  const isTranslation =
-    card.groupId === 'opus-mt' ||
-    card.groupId === 'index-translate' ||
-    card.groupId === 'hunyuan-mt' ||
-    card.backend === 'onnx-nmt' ||
-    (card.capabilities?.length === 1 && card.capabilities[0] === 'translate');
-
   return (
     <div
       className={`local-model-card model-card${isInstalled ? ' is-installed' : ''}`}
@@ -541,34 +612,7 @@ export function LocalModelCard({
       <div className="model-card-header local-model-card-header">
         <div className="model-card-identity local-model-card-identity">
           <div className="model-card-logo-badge">
-            {isQwen ? (
-              <ModelBrandLogo brand="qwen" size={36} />
-            ) : isGemma ? (
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path
-                  d="M12 2L14.4 9.6L22 12L14.4 14.4L12 22L9.6 14.4L2 12L9.6 9.6L12 2Z"
-                  fill="url(#gemma-gradient)"
-                />
-                <defs>
-                  <linearGradient
-                    id="gemma-gradient"
-                    x1="2"
-                    y1="2"
-                    x2="22"
-                    y2="22"
-                    gradientUnits="userSpaceOnUse"
-                  >
-                    <stop stopColor="#4285F4" />
-                    <stop offset="0.5" stopColor="#9B72CB" />
-                    <stop offset="1" stopColor="#EA4335" />
-                  </linearGradient>
-                </defs>
-              </svg>
-            ) : isTranslation ? (
-              <Languages size={24} color="var(--color-primary)" />
-            ) : (
-              <Cpu size={20} className="text-secondary" />
-            )}
+            {renderLocalModelLogo(card, card.name, false, gemmaGradientId)}
           </div>
           <div className="model-card-title">
             <span className="model-name local-model-name">{card.name}</span>

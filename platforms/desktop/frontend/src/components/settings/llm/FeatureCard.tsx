@@ -257,6 +257,7 @@ export function FeatureCard({
       core.includes('qwq') ||
       core.includes('qwen3') ||
       core.includes('qwen-3') ||
+      core.includes('minicpm5') ||
       core.includes('thinking') ||
       core.includes('reasoner')
     );

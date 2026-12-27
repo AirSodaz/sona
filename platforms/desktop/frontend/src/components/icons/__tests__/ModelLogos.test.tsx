@@ -263,6 +263,9 @@ describe('ModelLogos - Component Rendering', () => {
       'gemini',
       'gladia',
       'fal',
+      'minicpm',
+      'hunyuan',
+      'index-translate',
     ] as const;
 
     for (const brand of brands) {

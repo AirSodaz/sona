@@ -610,6 +610,33 @@ fn find_model_in_dir(dir: &Path, target: &str) -> Option<PathBuf> {
         }
     }
 
+    let target_lower = target.to_ascii_lowercase();
+    let is_legacy_hy_mt1_5_1_8b = target_lower.contains("hy-mt1.5-1.8b");
+    let is_legacy_hy_mt2_7b = target_lower.contains("hy-mt2-7b");
+
+    if is_legacy_hy_mt1_5_1_8b || is_legacy_hy_mt2_7b {
+        let legacy_candidates = if is_legacy_hy_mt1_5_1_8b {
+            [
+                dir.join("HY-MT1.5-1.8B-Q4_K_M.gguf"),
+                dir.join("HY-MT1.5-1.8B.gguf"),
+                dir.join("hy-mt1.5-1.8b").join("HY-MT1.5-1.8B-Q4_K_M.gguf"),
+                dir.join("hy-mt1.5-1.8b").join("HY-MT1.5-1.8B.gguf"),
+            ]
+        } else {
+            [
+                dir.join("Hy-MT2-7B-Q4_K_M.gguf"),
+                dir.join("Hy-MT2-7B.gguf"),
+                dir.join("hy-mt2-7b").join("Hy-MT2-7B-Q4_K_M.gguf"),
+                dir.join("hy-mt2-7b").join("Hy-MT2-7B.gguf"),
+            ]
+        };
+        for c in legacy_candidates {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+    }
+
     // 4. Subdirectory matching bare name or preset id
     let mut subdirs = vec![dir.join(bare_name.to_lowercase())];
     if let Some(preset) = matched_preset {
@@ -649,6 +676,9 @@ fn find_model_in_dir(dir: &Path, target: &str) -> Option<PathBuf> {
                     if stem.eq_ignore_ascii_case(bare_name)
                         || (is_qwen3_5_4b && stem.to_ascii_lowercase().contains("qwen3.5-4b"))
                         || (is_qwen3_1_7b && stem.to_ascii_lowercase().contains("qwen3-1.7b"))
+                        || (is_legacy_hy_mt1_5_1_8b
+                            && stem.to_ascii_lowercase().contains("hy-mt1.5-1.8b"))
+                        || (is_legacy_hy_mt2_7b && stem.to_ascii_lowercase().contains("hy-mt2-7b"))
                     {
                         return Some(p);
                     }
@@ -1717,5 +1747,37 @@ mod tests {
         let invalid_engine = LlamaCppLlmEngine::new().with_gpu_acceleration("invalid_accel");
         let err = invalid_engine.resolve_n_gpu_layers().unwrap_err();
         assert_eq!(err.kind, LlmPortErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn find_model_in_dir_resolves_legacy_hy_mt_presets() {
+        let dir = std::env::temp_dir().join(format!("sona_legacy_hymt_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let legacy_1_8b = dir.join("HY-MT1.5-1.8B-Q4_K_M.gguf");
+        std::fs::write(&legacy_1_8b, b"stub").unwrap();
+        assert_eq!(
+            find_model_in_dir(&dir, "hy-mt1.5-1.8b"),
+            Some(legacy_1_8b.clone())
+        );
+        assert_eq!(
+            find_model_in_dir(&dir, "tencent/HY-MT1.5-1.8B"),
+            Some(legacy_1_8b)
+        );
+
+        let sub_7b_dir = dir.join("hy-mt2-7b");
+        std::fs::create_dir_all(&sub_7b_dir).unwrap();
+        let legacy_7b = sub_7b_dir.join("Hy-MT2-7B-Q4_K_M.gguf");
+        std::fs::write(&legacy_7b, b"stub").unwrap();
+        assert_eq!(
+            find_model_in_dir(&dir, "hy-mt2-7b"),
+            Some(legacy_7b.clone())
+        );
+        assert_eq!(
+            find_model_in_dir(&dir, "tencent/Hy-MT2-7B"),
+            Some(legacy_7b)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

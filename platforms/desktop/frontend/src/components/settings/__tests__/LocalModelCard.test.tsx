@@ -598,5 +598,147 @@ describe('LocalModelCard', () => {
     const testBtn = screen.getByRole('button', { name: /Test Connection Index-Translate 9B/i });
     fireEvent.click(testBtn);
     expect(onTest).toHaveBeenCalledWith(mockIndex9b);
+
+    // Renders official Index-Translate logo
+    expect(screen.getByAltText('Index-Translate')).toBeTruthy();
+  });
+
+  it('renders official brand logos for MiniCPM5 and Hunyuan-MT (Hy-MT3)', () => {
+    const mockMiniCpm: LocalLlmModelCardType = {
+      ...mockCard,
+      id: 'minicpm5-2b',
+      name: 'MiniCPM5 2B',
+      model: 'openbmb/MiniCPM5-2B',
+      filename: 'MiniCPM5-2B-Q4_K_M.gguf',
+      groupId: 'minicpm5',
+      versionLabel: '2B Q4_K_M',
+      modalities: ['text'],
+      isRecommended: false,
+    };
+
+    const { rerender } = render(
+      <LocalModelCard
+        card={mockMiniCpm}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.getByAltText('MiniCPM')).toBeTruthy();
+
+    const mockHyMt3_1_8b: LocalLlmModelCardType = {
+      ...mockCard,
+      id: 'hy-mt3-1.8b',
+      name: 'Hy-MT3 1.8B',
+      model: 'tencent/Hy-MT3-1.8B',
+      filename: 'Hy-MT3-1.8B-Q4_K_M.gguf',
+      description: 'settings.descriptions.hy_mt3_1_8b',
+      groupId: 'hunyuan-mt',
+      versionLabel: '1.8B Q4_K_M (Hy-MT3)',
+      capabilities: ['translate'],
+      modalities: ['text'],
+      contextWindow: 8192,
+      isRecommended: true,
+    };
+    const mockHyMt3_7b: LocalLlmModelCardType = {
+      ...mockHyMt3_1_8b,
+      id: 'hy-mt3-7b',
+      name: 'Hy-MT3 7B',
+      model: 'tencent/Hy-MT3-7B',
+      filename: 'Hy-MT3-7B-Q4_K_M.gguf',
+      description: 'settings.descriptions.hy_mt3_7b',
+      versionLabel: '7B Q4_K_M (Hy-MT3)',
+      isRecommended: false,
+    };
+
+    rerender(
+      <LocalModelCard
+        cards={[mockHyMt3_1_8b, mockHyMt3_7b]}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.getByText('Hunyuan-MT')).toBeTruthy();
+    expect(screen.getByAltText('Hunyuan-MT')).toBeTruthy();
+    // Grouped card preserves recommended badge, shared context window, and recommended description
+    expect(screen.getByText('Recommended')).toBeTruthy();
+    expect(screen.getByText('8K')).toBeTruthy();
+    expect(screen.getByText('settings.descriptions.hy_mt3_1_8b')).toBeTruthy();
+
+    // Grouped family picks recommended model's description even when it is not models[0]
+    rerender(
+      <LocalModelCard
+        cards={[
+          {
+            ...mockCard,
+            id: 'qwen3.5-2b',
+            name: 'Qwen3.5 2B',
+            description: 'settings.descriptions.qwen3_5_2b',
+            groupId: 'qwen3.5',
+            versionLabel: '2B Q4_K_M',
+            isRecommended: false,
+          },
+          {
+            ...mockCard,
+            id: 'qwen3.5-4b',
+            name: 'Qwen3.5 4B',
+            description: 'settings.descriptions.qwen3_5_4b',
+            groupId: 'qwen3.5',
+            versionLabel: '4B Q4_K_M',
+            isRecommended: true,
+          },
+        ]}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.getByText('settings.descriptions.qwen3_5_4b')).toBeTruthy();
+    expect(screen.getByText('Recommended')).toBeTruthy();
+
+    // Opus-MT falls back to generic translation icon
+    rerender(
+      <LocalModelCard
+        card={{
+          ...mockCard,
+          id: 'opus-mt-en-zh',
+          name: 'Opus-MT (EN -> ZH)',
+          groupId: 'opus-mt',
+          backend: 'onnx-nmt',
+          capabilities: ['translate'],
+        }}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.queryByRole('img')).toBeNull();
+
+    // Custom GGUF falls back to Cpu icon (no brand img)
+    rerender(
+      <LocalModelCard
+        card={{
+          ...mockCard,
+          id: 'custom-my-local-model',
+          name: 'my-local-model',
+          model: 'my-local-model',
+          filename: 'my-local-model.gguf',
+          groupId: null,
+          backend: 'llama.cpp',
+          capabilities: ['chat', 'polish', 'summary', 'translate'],
+          isRecommended: false,
+        }}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.queryByRole('img')).toBeNull();
   });
 });
