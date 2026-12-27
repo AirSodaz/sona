@@ -609,6 +609,7 @@ mod tests {
                 enable_partial_decoding: None,
                 ffmpeg_enabled: None,
                 ffmpeg_path: None,
+                stream_input_options: None,
             },
         }
     }

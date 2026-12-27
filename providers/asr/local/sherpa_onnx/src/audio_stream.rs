@@ -11,6 +11,8 @@ pub struct AudioStreamSourceConfig<'a> {
     pub ffmpeg_enabled: bool,
     pub custom_ffmpeg_path: Option<&'a Path>,
     pub save_to_path: Option<PathBuf>,
+    pub audio_stream_index: Option<u32>,
+    pub user_agent: Option<&'a str>,
 }
 
 const MAX_IN_MEMORY_STREAM_BYTES: usize = 100 * 1024 * 1024;
@@ -30,6 +32,7 @@ pub enum AudioStreamReader {
         stderr_task: Option<tokio::task::JoinHandle<String>>,
         wav_writer: Option<BackgroundWavWriter>,
         carryover_byte: Option<u8>,
+        audio_mapping: String,
     },
     InMemory {
         samples: Vec<f32>,
@@ -64,7 +67,11 @@ impl Drop for AudioStreamReader {
     }
 }
 
-pub(crate) fn configure_ffmpeg_input_args(command: &mut tokio::process::Command, url: &str) {
+pub(crate) fn configure_ffmpeg_input_args_with_options(
+    command: &mut tokio::process::Command,
+    url: &str,
+    user_agent: Option<&str>,
+) {
     let trimmed_url = url.trim();
     let is_http = trimmed_url
         .get(..7)
@@ -73,6 +80,9 @@ pub(crate) fn configure_ffmpeg_input_args(command: &mut tokio::process::Command,
             .get(..8)
             .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
     if is_http {
+        if let Some(ua) = user_agent.map(str::trim).filter(|s| !s.is_empty()) {
+            command.arg("-user_agent").arg(ua);
+        }
         command
             .arg("-reconnect")
             .arg("1")
@@ -100,6 +110,24 @@ pub(crate) fn configure_ffmpeg_input_args(command: &mut tokio::process::Command,
         || is_rtsp
     {
         command.arg("-rw_timeout").arg("15000000");
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn configure_ffmpeg_input_args(command: &mut tokio::process::Command, url: &str) {
+    configure_ffmpeg_input_args_with_options(command, url, None);
+}
+
+pub(crate) fn configure_ffmpeg_audio_map_args(
+    command: &mut tokio::process::Command,
+    audio_stream_index: Option<u32>,
+) -> String {
+    if let Some(idx) = audio_stream_index {
+        let map = format!("0:a:{idx}");
+        command.arg("-map").arg(&map);
+        map
+    } else {
+        "default".to_string()
     }
 }
 
@@ -132,7 +160,10 @@ impl AudioStreamReader {
     pub async fn log_end_state(&mut self, diagnostic_id: &str) {
         match self {
             Self::Ffmpeg {
-                child, stderr_task, ..
+                child,
+                stderr_task,
+                audio_mapping,
+                ..
             } => {
                 let status = match child.try_wait() {
                     Ok(Some(status)) => status.to_string(),
@@ -140,7 +171,7 @@ impl AudioStreamReader {
                     Err(_) => "wait_failed".to_string(),
                 };
                 log::info!(
-                    "[BatchStream] decoder_end instance_id={diagnostic_id} decoder=ffmpeg status={status} audio_mapping=default"
+                    "[BatchStream] decoder_end instance_id={diagnostic_id} decoder=ffmpeg status={status} audio_mapping={audio_mapping}"
                 );
                 if let Some(mut task) = stderr_task.take() {
                     match tokio::time::timeout(std::time::Duration::from_millis(500), &mut task)
@@ -209,11 +240,11 @@ impl AudioStreamReader {
             command.arg("-nostdin");
             command.arg("-loglevel").arg("error");
             let trimmed_url = config.url.trim();
-            configure_ffmpeg_input_args(&mut command, trimmed_url);
+            configure_ffmpeg_input_args_with_options(&mut command, trimmed_url, config.user_agent);
+            command.arg("-i").arg(trimmed_url).arg("-vn");
+            let audio_mapping =
+                configure_ffmpeg_audio_map_args(&mut command, config.audio_stream_index);
             command
-                .arg("-i")
-                .arg(trimmed_url)
-                .arg("-vn")
                 .arg("-f")
                 .arg("s16le")
                 .arg("-acodec")
@@ -267,6 +298,7 @@ impl AudioStreamReader {
                 stderr_task,
                 wav_writer,
                 carryover_byte: None,
+                audio_mapping,
             })
         } else {
             let trimmed_url = config.url.trim();
@@ -385,6 +417,7 @@ impl AudioStreamReader {
                 stderr_task,
                 wav_writer,
                 carryover_byte,
+                ..
             } => {
                 let mut buf = vec![0u8; chunk_size * 2];
                 let mut offset = 0;
@@ -698,5 +731,34 @@ mod tests {
                 .any(|w| w[0] == "-rw_timeout" && w[1] == "15000000")
         );
         assert!(!args.iter().any(|a| a == "-rtsp_transport"));
+    }
+
+    #[test]
+    fn test_ffmpeg_http_user_agent_and_audio_map_arguments() {
+        let mut command = tokio::process::Command::new("ffmpeg");
+        configure_ffmpeg_input_args_with_options(
+            &mut command,
+            "https://cdn.example.com/signed-media?token=abc",
+            Some("Sona-Desktop/1.0"),
+        );
+        command
+            .arg("-i")
+            .arg("https://cdn.example.com/signed-media?token=abc")
+            .arg("-vn");
+        let mapping = configure_ffmpeg_audio_map_args(&mut command, Some(2));
+        assert_eq!(mapping, "0:a:2");
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
+        let ua_pos = args.iter().position(|a| a == "-user_agent").unwrap();
+        let i_pos = args.iter().position(|a| a == "-i").unwrap();
+        let vn_pos = args.iter().position(|a| a == "-vn").unwrap();
+        let map_pos = args.iter().position(|a| a == "-map").unwrap();
+        assert_eq!(args[ua_pos + 1], "Sona-Desktop/1.0");
+        assert!(ua_pos < i_pos);
+        assert!(map_pos > vn_pos);
+        assert_eq!(args[map_pos + 1], "0:a:2");
     }
 }

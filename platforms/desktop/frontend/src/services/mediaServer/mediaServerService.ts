@@ -8,6 +8,7 @@ import type {
   MediaServerProfile,
   MediaServerSubtitleUploadPayload,
   MediaServerToolOverrides,
+  ResolvedMediaServerAudioSource,
 } from '../../types/mediaServer';
 import type { TranscriptSegment } from '../../types/transcript';
 import { TauriCommand } from '../tauri/commands';
@@ -154,6 +155,19 @@ export async function downloadMediaServerAudio(
     serverId,
     filename,
   });
+}
+
+export async function resolveMediaServerAudioSource(params: {
+  serverId?: string;
+  itemId: string;
+  streamIndex?: number;
+  mediaSourceId?: string;
+  container?: string;
+  ffmpegEnabled?: boolean;
+  ffmpegPath?: string;
+  forOnlineAsr?: boolean;
+}): Promise<ResolvedMediaServerAudioSource> {
+  return invokeTauri(TauriCommand.mediaServer.resolveAudioSource, params);
 }
 
 export async function uploadMediaServerSubtitle(

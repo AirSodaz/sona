@@ -151,6 +151,7 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
             quiet: true,
             ffmpeg_enabled: request.ffmpeg_enabled,
             ffmpeg_path: request.ffmpeg_path,
+            stream_input_options: request.stream_input_options,
         };
         let transcriber =
             sona_application::local_asr::LocalBatchTranscriberRouter::new(state.registry.clone());

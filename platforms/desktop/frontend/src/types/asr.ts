@@ -32,6 +32,11 @@ export type AsrTranscriptionRequestBase = {
   speakerProcessing?: SpeakerProcessingConfig | null;
 };
 
+export type StreamInputOptions = {
+  audioStreamIndex?: number | null;
+  userAgent?: string | null;
+};
+
 export type LocalAsrRequest = AsrTranscriptionRequestBase & {
   engine: 'local';
   localEngine?: LocalAsrEngine;
@@ -50,6 +55,7 @@ export type LocalAsrRequest = AsrTranscriptionRequestBase & {
   ffmpegEnabled?: boolean | null;
   ffmpegPath?: string | null;
   enablePartialDecoding?: boolean | null;
+  streamInputOptions?: StreamInputOptions | null;
 };
 
 export type OnlineAsrRequest = AsrTranscriptionRequestBase & {

@@ -379,6 +379,18 @@ pub trait AsrStreamingSession: Send + Sync {
     async fn feed_audio_frame(&self, frame: AsrAudioFrame) -> Result<(), AsrPortError>;
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "specta", derive(Type))]
+pub struct StreamInputOptions {
+    /// 0-based ordinal index among embedded (non-external) audio streams for FFmpeg `-map 0:a:<index>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_stream_index: Option<u32>,
+    /// Explicit HTTP User-Agent to forward to FFmpeg (e.g., to match a 302 redirect probe).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct BatchTranscriptionRequest {
     pub instance_id: Option<String>,
@@ -403,6 +415,7 @@ pub struct BatchTranscriptionRequest {
     pub engine: LocalAsrEngine,
     pub ffmpeg_enabled: bool,
     pub ffmpeg_path: Option<String>,
+    pub stream_input_options: Option<StreamInputOptions>,
 }
 
 impl BatchTranscriptionRequest {
@@ -438,6 +451,7 @@ impl BatchTranscriptionRequest {
                 gpu_acceleration,
                 ffmpeg_enabled,
                 ffmpeg_path,
+                stream_input_options,
                 ..
             } => Ok(Self {
                 instance_id,
@@ -464,6 +478,7 @@ impl BatchTranscriptionRequest {
                 ffmpeg_enabled: ffmpeg_enabled
                     .unwrap_or_else(|| ffmpeg_path.as_ref().is_some_and(|p| !p.trim().is_empty())),
                 ffmpeg_path,
+                stream_input_options,
             }),
             _ => Err(AsrPortError::invalid_request(
                 "Expected local ASR engine config",
@@ -646,6 +661,8 @@ pub enum AsrEngineConfig {
         ffmpeg_enabled: Option<bool>,
         #[serde(default)]
         ffmpeg_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_input_options: Option<StreamInputOptions>,
     },
     #[serde(rename = "online", rename_all = "camelCase")]
     Online {
@@ -712,6 +729,7 @@ impl AsrTranscriptionRequest {
                 enable_partial_decoding: None,
                 ffmpeg_enabled: None,
                 ffmpeg_path: None,
+                stream_input_options: None,
             },
         }
     }

@@ -299,6 +299,7 @@ async fn handle_streaming_socket(
                 batch_segmentation_mode: sona_core::ports::asr::BatchSegmentationMode::default(),
                 ffmpeg_enabled: None,
                 ffmpeg_path: None,
+                stream_input_options: None,
                 model_type: preset.model_type.clone(),
                 file_config: Box::new(preset.file_config.clone()),
                 gpu_acceleration: live_gpu_acceleration,

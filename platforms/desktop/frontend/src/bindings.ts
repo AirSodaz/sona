@@ -515,7 +515,7 @@ export type AsrEngineConfig_Deserialize =
 	sourceSpm?: string | null,
 	targetSpm?: string | null,
 	vocab?: string | null,
-} | null; gpuAcceleration?: string | null; initialRefreshRateMs?: number | null; enablePartialDecoding?: boolean | null; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null } |
+} | null; gpuAcceleration?: string | null; initialRefreshRateMs?: number | null; enablePartialDecoding?: boolean | null; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null; streamInputOptions?: StreamInputOptions_Deserialize | null } |
 /**
  *  Local offline transcription through a provider-crate engine.
  *
@@ -541,7 +541,7 @@ export type AsrEngineConfig_Deserialize =
 	sourceSpm?: string | null,
 	targetSpm?: string | null,
 	vocab?: string | null,
-} | null; gpuAcceleration?: string | null; initialRefreshRateMs?: number | null; enablePartialDecoding?: boolean | null; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null } | { engine: "online"; onlineProvider: OnlineAsrProviderRequest_Deserialize; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null };
+} | null; gpuAcceleration?: string | null; initialRefreshRateMs?: number | null; enablePartialDecoding?: boolean | null; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null; streamInputOptions?: StreamInputOptions_Deserialize | null } | { engine: "online"; onlineProvider: OnlineAsrProviderRequest_Deserialize; ffmpegEnabled?: boolean | null; ffmpegPath?: string | null };
 
 export type AsrEngineConfig_Serialize =
 /**
@@ -569,7 +569,7 @@ export type AsrEngineConfig_Serialize =
 	sourceSpm: string | null,
 	targetSpm: string | null,
 	vocab: string | null,
-} | null; gpuAcceleration: string | null; initialRefreshRateMs: number | null; enablePartialDecoding: boolean | null; ffmpegEnabled: boolean | null; ffmpegPath: string | null } | { engine: "online"; onlineProvider: OnlineAsrProviderRequest_Serialize; ffmpegEnabled: boolean | null; ffmpegPath: string | null };
+} | null; gpuAcceleration: string | null; initialRefreshRateMs: number | null; enablePartialDecoding: boolean | null; ffmpegEnabled: boolean | null; ffmpegPath: string | null; streamInputOptions?: StreamInputOptions_Serialize } | { engine: "online"; onlineProvider: OnlineAsrProviderRequest_Serialize; ffmpegEnabled: boolean | null; ffmpegPath: string | null };
 
 export type AsrEngine_Deserialize =
 /**  Local offline transcription. */
@@ -3186,6 +3186,7 @@ export type MediaServerMetadata_Deserialize = {
 	username?: string | null,
 	adminUserId?: string | null,
 	allowInvalidCerts?: boolean,
+	streamMode?: MediaServerStreamMode,
 	createdAt?: number,
 	updatedAt?: number,
 };
@@ -3202,6 +3203,7 @@ export type MediaServerMetadata_Serialize = {
 	username?: string,
 	adminUserId?: string,
 	allowInvalidCerts: boolean,
+	streamMode: MediaServerStreamMode,
 	createdAt: number,
 	updatedAt: number,
 };
@@ -3217,6 +3219,7 @@ export type MediaServerProfile_Deserialize = {
 	username?: string | null,
 	adminUserId?: string | null,
 	allowInvalidCerts?: boolean,
+	streamMode?: MediaServerStreamMode,
 	createdAt?: number,
 	updatedAt?: number,
 };
@@ -3230,9 +3233,12 @@ export type MediaServerProfile_Serialize = {
 	username?: string,
 	adminUserId?: string,
 	allowInvalidCerts: boolean,
+	streamMode: MediaServerStreamMode,
 	createdAt: number,
 	updatedAt: number,
 };
+
+export type MediaServerStreamMode = "auto" | "audio_stream" | "direct_stream";
 
 export type MediaServerType = "emby" | "jellyfin";
 
@@ -4685,6 +4691,22 @@ export type StorageUsageSnapshot_Serialize = {
 	generatedAt: string,
 	totalBytes: number,
 	categories: StorageUsageCategories_Serialize,
+};
+
+export type StreamInputOptions = StreamInputOptions_Serialize | StreamInputOptions_Deserialize;
+
+export type StreamInputOptions_Deserialize = {
+	/**  0-based ordinal index among embedded (non-external) audio streams for FFmpeg `-map 0:a:<index>`. */
+	audioStreamIndex?: number | null,
+	/**  Explicit HTTP User-Agent to forward to FFmpeg (e.g., to match a 302 redirect probe). */
+	userAgent?: string | null,
+};
+
+export type StreamInputOptions_Serialize = {
+	/**  0-based ordinal index among embedded (non-external) audio streams for FFmpeg `-map 0:a:<index>`. */
+	audioStreamIndex?: number,
+	/**  Explicit HTTP User-Agent to forward to FFmpeg (e.g., to match a 302 redirect probe). */
+	userAgent?: string,
 };
 
 export type SummarizeTranscriptRequest = SummarizeTranscriptRequest_Serialize | SummarizeTranscriptRequest_Deserialize;

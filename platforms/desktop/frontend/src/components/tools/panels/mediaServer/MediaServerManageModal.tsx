@@ -26,6 +26,7 @@ import {
 import type {
   MediaServerInfo,
   MediaServerProfile,
+  MediaServerStreamMode,
   MediaServerType,
 } from '../../../../types/mediaServer';
 import { Modal } from '../../../Modal';
@@ -65,6 +66,7 @@ export function MediaServerManageModal({
   const [apiKey, setApiKey] = useState<string>('');
   const [adminUserId, setAdminUserId] = useState<string>('');
   const [allowInvalidCerts, setAllowInvalidCerts] = useState<boolean>(false);
+  const [streamMode, setStreamMode] = useState<MediaServerStreamMode>('auto');
 
   // Operation status states
   const [isTesting, setIsTesting] = useState<boolean>(false);
@@ -87,6 +89,7 @@ export function MediaServerManageModal({
     setApiKey('');
     setAdminUserId('');
     setAllowInvalidCerts(false);
+    setStreamMode('auto');
     setFormError(null);
     setTestResult(null);
   }, []);
@@ -116,6 +119,7 @@ export function MediaServerManageModal({
     setUsername(profile.username || '');
     setAdminUserId(profile.adminUserId || '');
     setAllowInvalidCerts(profile.allowInvalidCerts ?? false);
+    setStreamMode(profile.streamMode ?? 'auto');
     setAuthMethod(profile.username ? 'login' : 'apikey');
     setPassword('');
     setFormError(null);
@@ -204,6 +208,7 @@ export function MediaServerManageModal({
           username: result.userName || username.trim(),
           adminUserId: result.userId,
           allowInvalidCerts,
+          streamMode,
           createdAt: Date.now(),
           updatedAt: Date.now(),
         });
@@ -245,6 +250,7 @@ export function MediaServerManageModal({
         username: username.trim() || undefined,
         adminUserId: adminUserId.trim() || undefined,
         allowInvalidCerts,
+        streamMode,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
@@ -282,6 +288,7 @@ export function MediaServerManageModal({
       username: username.trim() || undefined,
       adminUserId: adminUserId.trim() || undefined,
       allowInvalidCerts,
+      streamMode,
       createdAt:
         editingId && profiles.find((p) => p.id === editingId)
           ? (profiles.find((p) => p.id === editingId)?.createdAt ?? Date.now())
@@ -797,6 +804,66 @@ export function MediaServerManageModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
+            </div>
+
+            {/* Stream Fetch Mode */}
+            <div className="emby-form-field">
+              <span className="emby-form-label">
+                {t('media_server.stream_mode', { defaultValue: 'Stream Fetch Mode' })}
+              </span>
+              <div
+                className="media-server-segmented-group"
+                role="radiogroup"
+                aria-label={t('media_server.stream_mode', { defaultValue: 'Stream Fetch Mode' })}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={streamMode === 'auto'}
+                  className={`media-server-segmented-btn ${streamMode === 'auto' ? 'active' : ''}`}
+                  onClick={() => setStreamMode('auto')}
+                >
+                  <span>{t('media_server.stream_mode_auto', { defaultValue: 'Auto (302)' })}</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={streamMode === 'audio_stream'}
+                  className={`media-server-segmented-btn ${streamMode === 'audio_stream' ? 'active' : ''}`}
+                  onClick={() => setStreamMode('audio_stream')}
+                >
+                  <span>
+                    {t('media_server.stream_mode_audio', { defaultValue: 'Audio Stream' })}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={streamMode === 'direct_stream'}
+                  className={`media-server-segmented-btn ${streamMode === 'direct_stream' ? 'active' : ''}`}
+                  onClick={() => setStreamMode('direct_stream')}
+                >
+                  <span>
+                    {t('media_server.stream_mode_direct', { defaultValue: 'Direct Stream' })}
+                  </span>
+                </button>
+              </div>
+              <span className="media-server-field-desc">
+                {streamMode === 'auto'
+                  ? t('media_server.stream_mode_auto_hint', {
+                      defaultValue:
+                        'Probes for cross-origin 302 cloud drive redirects and streams directly when FFmpeg is enabled; otherwise falls back to the transcoded audio stream.',
+                    })
+                  : streamMode === 'audio_stream'
+                    ? t('media_server.stream_mode_audio_hint', {
+                        defaultValue:
+                          'Always pulls the server-transcoded MP3 audio stream. Best for local NAS servers without 302 redirects.',
+                      })
+                    : t('media_server.stream_mode_direct_hint', {
+                        defaultValue:
+                          'Always uses the direct video stream URL to avoid server transcoding. Requires FFmpeg to be enabled in settings.',
+                      })}
+              </span>
             </div>
           </div>
         )}

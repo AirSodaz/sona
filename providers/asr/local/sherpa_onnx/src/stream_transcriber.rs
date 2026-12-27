@@ -46,6 +46,7 @@ pub struct StreamTranscriptionJob {
     pub aligner_engines: AlignerEngineSet,
     pub ffmpeg_enabled: bool,
     pub ffmpeg_path: Option<PathBuf>,
+    pub stream_input_options: Option<sona_core::ports::asr::StreamInputOptions>,
 }
 
 async fn process_speech_slice(
@@ -231,6 +232,14 @@ impl StreamTranscriptionJob {
             ffmpeg_enabled: self.ffmpeg_enabled,
             custom_ffmpeg_path: self.ffmpeg_path.as_deref(),
             save_to_path: self.save_to_path.clone(),
+            audio_stream_index: self
+                .stream_input_options
+                .as_ref()
+                .and_then(|opts| opts.audio_stream_index),
+            user_agent: self
+                .stream_input_options
+                .as_ref()
+                .and_then(|opts| opts.user_agent.as_deref()),
         };
         let mut reader = tokio::select! {
             result = AudioStreamReader::open(stream_config) => result?,

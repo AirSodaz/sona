@@ -1,3 +1,4 @@
+import type { StreamInputOptions } from '../../types/asr';
 import type { AppConfig, AsrSelectionSlot } from '../../types/config';
 import {
   type AsrTranscriptionRequest,
@@ -28,6 +29,7 @@ interface BatchRequestOptions {
   instanceId?: string;
   projectId?: string | null;
   enableSpeakerDiarization?: boolean;
+  streamInputOptions?: StreamInputOptions | null;
 }
 
 interface ResolvedBatchTranscriptionRequest {
@@ -100,6 +102,7 @@ export function buildBatchTranscriptionRequest({
   instanceId,
   projectId,
   enableSpeakerDiarization,
+  streamInputOptions,
 }: BatchRequestOptions): ResolvedBatchTranscriptionRequest {
   const resolvedBatchRequest = resolveAsrTranscriptionRequest(appConfig, 'batch', {
     language,
@@ -151,7 +154,9 @@ export function buildBatchTranscriptionRequest({
         });
 
   const resolvedAsrRequest: AsrTranscriptionRequest = {
-    ...asrRequest,
+    ...(asrRequest.engine === 'local' && streamInputOptions
+      ? { ...asrRequest, streamInputOptions }
+      : asrRequest),
     speakerProcessing,
   };
 

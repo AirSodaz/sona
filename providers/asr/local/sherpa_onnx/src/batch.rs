@@ -858,6 +858,7 @@ pub(crate) struct BatchTranscriptionJob {
     aligner_engines: AlignerEngineSet,
     ffmpeg_enabled: bool,
     ffmpeg_path: Option<PathBuf>,
+    stream_input_options: Option<sona_core::ports::asr::StreamInputOptions>,
 }
 
 impl BatchTranscriptionJob {
@@ -906,6 +907,7 @@ impl BatchTranscriptionJob {
             aligner_engines: aligner_engines.clone(),
             ffmpeg_enabled: plan.ffmpeg_enabled,
             ffmpeg_path: plan.ffmpeg_path.map(PathBuf::from),
+            stream_input_options: plan.stream_input_options,
         })
     }
 
@@ -1340,6 +1342,7 @@ impl From<BatchTranscriptionJob> for crate::stream_transcriber::StreamTranscript
             aligner_engines: job.aligner_engines,
             ffmpeg_enabled: job.ffmpeg_enabled,
             ffmpeg_path: job.ffmpeg_path,
+            stream_input_options: job.stream_input_options,
         }
     }
 }
@@ -1376,6 +1379,7 @@ mod tests {
             quiet: true,
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
         };
 
         let error = LocalBatchAsrAdapter::default()
@@ -1414,6 +1418,7 @@ mod tests {
             quiet: true,
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
         };
 
         let vad_engines = VadEngineSet::default();
@@ -1453,6 +1458,7 @@ mod tests {
             export_format: ExportFormat::Json,
             output_target: OutputTarget::Stdout,
             quiet: true,
+            stream_input_options: None,
         };
         plan.engine = sona_core::ports::asr::LocalAsrEngine::LlamaCpp;
 

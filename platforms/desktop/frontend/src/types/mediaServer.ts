@@ -1,5 +1,7 @@
 export type MediaServerType = 'emby' | 'jellyfin';
 
+export type MediaServerStreamMode = 'auto' | 'audio_stream' | 'direct_stream';
+
 export type MediaServerSubtitleMode = 'pure_translation' | 'bilingual' | 'separate_tracks';
 
 export interface MediaServerAsrSelection {
@@ -20,6 +22,7 @@ export interface MediaServerProfile {
   username?: string;
   adminUserId?: string;
   allowInvalidCerts: boolean;
+  streamMode?: MediaServerStreamMode;
   createdAt: number;
   updatedAt: number;
 }
@@ -94,6 +97,22 @@ export interface MediaServerSubtitleUploadPayload {
   isForced: boolean;
   content: string;
 }
+
+export type ResolvedMediaServerAudioSource =
+  | {
+      kind: 'audioFile';
+      path: string;
+      sourceMode: string;
+      fallbackReason?: string;
+    }
+  | {
+      kind: 'directStream';
+      url: string;
+      audioStreamOrdinal?: number;
+      userAgent: string;
+      redirected: boolean;
+      allowAudioFallback: boolean;
+    };
 
 export interface MediaServerToolOverrides {
   asrSelection?: MediaServerAsrSelection | null;

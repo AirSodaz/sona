@@ -75,7 +75,7 @@ fn sync_legacy_emby_to_registry(
             .cloned()
     });
 
-    let (profile_id, profile_name, created_at) = match active_emby {
+    let (profile_id, profile_name, created_at, stream_mode) = match active_emby {
         Some(existing)
             if existing.id == "default-emby"
                 || urls_match(&existing.server_url, &normalized_target_url) =>
@@ -88,7 +88,7 @@ fn sync_legacy_emby_to_registry(
             } else {
                 existing.name
             };
-            (existing.id, name, existing.created_at)
+            (existing.id, name, existing.created_at, existing.stream_mode)
         }
         _ => match url_matched_emby {
             Some(existing) => {
@@ -99,7 +99,7 @@ fn sync_legacy_emby_to_registry(
                 } else {
                     existing.name
                 };
-                (existing.id, name, existing.created_at)
+                (existing.id, name, existing.created_at, existing.stream_mode)
             }
             None => {
                 let now = chrono::Utc::now().timestamp_millis();
@@ -107,11 +107,20 @@ fn sync_legacy_emby_to_registry(
                     .as_ref()
                     .map(|p| p.created_at)
                     .unwrap_or(now);
+                let fallback_mode = existing_default
+                    .as_ref()
+                    .map(|p| p.stream_mode)
+                    .unwrap_or_default();
                 let name = trimmed_server_name
                     .map(str::to_string)
                     .or_else(|| existing_default.as_ref().map(|p| p.name.clone()))
                     .unwrap_or_else(|| "Emby Server".to_string());
-                ("default-emby".to_string(), name, fallback_created)
+                (
+                    "default-emby".to_string(),
+                    name,
+                    fallback_created,
+                    fallback_mode,
+                )
             }
         },
     };
@@ -125,6 +134,7 @@ fn sync_legacy_emby_to_registry(
         username: config.username.clone(),
         admin_user_id: config.admin_user_id.clone(),
         allow_invalid_certs: config.allow_invalid_certs,
+        stream_mode,
         created_at,
         updated_at: chrono::Utc::now().timestamp_millis(),
     };
@@ -1002,6 +1012,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };
@@ -1067,6 +1078,7 @@ mod tests {
             username: Some("work-user".to_string()),
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };

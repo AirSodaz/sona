@@ -97,6 +97,14 @@ export function normalizeAsrRequest(request: AsrTranscriptionRequest): CoreAsrTr
     enablePartialDecoding: request.enablePartialDecoding ?? null,
     ffmpegEnabled: request.ffmpegEnabled ?? null,
     ffmpegPath: request.ffmpegPath ?? null,
+    ...(request.streamInputOptions
+      ? {
+          streamInputOptions: {
+            audioStreamIndex: request.streamInputOptions.audioStreamIndex ?? null,
+            userAgent: request.streamInputOptions.userAgent ?? null,
+          },
+        }
+      : {}),
   };
 }
 

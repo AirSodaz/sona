@@ -4334,6 +4334,7 @@ fn clearing_optional_portable_fields_records_and_applies_sync_clears_without_see
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 0,
             updated_at: 0,
         });
@@ -4764,6 +4765,7 @@ fn change_preset_between_standard_and_full_seeds_and_excludes_media_servers() {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 0,
             updated_at: 0,
         });

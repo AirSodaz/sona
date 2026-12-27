@@ -566,6 +566,7 @@ async fn test_funasr_nano_decode_not_empty_with_auto_language() {
         quiet: false,
         ffmpeg_enabled: false,
         ffmpeg_path: None,
+        stream_input_options: None,
     };
 
     let segments = sona_sherpa_onnx::batch::LocalBatchAsrAdapter::default()
@@ -641,6 +642,7 @@ async fn test_funasr_nano_user_history_audio() {
         quiet: false,
         ffmpeg_enabled: false,
         ffmpeg_path: None,
+        stream_input_options: None,
     };
 
     let segments = sona_sherpa_onnx::batch::LocalBatchAsrAdapter::default()

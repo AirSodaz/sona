@@ -126,6 +126,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };

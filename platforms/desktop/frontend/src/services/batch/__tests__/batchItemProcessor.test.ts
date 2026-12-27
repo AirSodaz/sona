@@ -33,6 +33,7 @@ vi.mock('../../tauri/platform/fs', async (importOriginal) => {
 });
 vi.mock('../../mediaServer/mediaServerService', () => ({
   downloadMediaServerAudio: vi.fn().mockResolvedValue('/tmp/downloaded_emby.mp3'),
+  resolveMediaServerAudioSource: vi.fn(),
   syncMediaServerSubtitles: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -113,6 +114,7 @@ describe('BatchItemProcessor', () => {
           segments: [{ id: 'seg-1', start: 0, end: 10, text: 'Polished transcription' }],
         }),
       } as unknown as BatchItemProcessorPorts['pipelineExecutionEngine'],
+      downloadMediaServerAudio,
     };
 
     processor = new BatchItemProcessor(mockPorts);
@@ -1826,5 +1828,345 @@ describe('BatchItemProcessor', () => {
     closeWriter();
     await expect(processing).rejects.toThrow('Task cancelled.');
     expect(events).toEqual(['writer closed', 'discarded']);
+  });
+
+  it('uses resolved 302 direct stream options without persisting ephemeral CDN URL to history', async () => {
+    const resolveMock = vi.fn().mockResolvedValue({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/signed?token=ephemeral123',
+      audioStreamOrdinal: 1,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: true,
+    });
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      asrConfigService: {
+        resolveAsrTranscriptionRequest: vi.fn().mockReturnValue({
+          engine: 'local',
+          mode: 'batch',
+          modelPath: '/models/whisper',
+        }),
+        isAsrRequestConfigured: vi.fn().mockReturnValue(true),
+      } as unknown as BatchItemProcessorPorts['asrConfigService'],
+      downloadMediaServerAudio: vi.fn(),
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302',
+      filename: 'Episode 01',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep1/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep1',
+        itemName: 'Episode 01',
+        audioStreamIndex: 2,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+        mediaSourceId: 'ms-1',
+        container: 'mkv',
+      },
+    };
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      },
+    });
+    expect(resolveMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serverId: 'srv-302',
+        itemId: 'ep1',
+        streamIndex: 2,
+        ffmpegEnabled: true,
+        forOnlineAsr: false,
+      })
+    );
+    expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledWith(
+      'https://cdn.cloud.example/signed?token=ephemeral123',
+      expect.any(Function),
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Object),
+      expect.any(Function),
+      null,
+      expect.any(Function),
+      {
+        streamInputOptions: {
+          audioStreamIndex: 1,
+          userAgent: 'Sona-Desktop/1.0',
+        },
+      }
+    );
+    expect(mockPorts.historyService.saveImportedFileToProject).toHaveBeenCalledWith(
+      'http://emby.local:8096/Videos/ep1/stream.mkv?Static=true',
+      expect.any(Array),
+      expect.any(Number),
+      undefined,
+      null,
+      'item-302',
+      expect.any(Object)
+    );
+  });
+
+  it('auto-falls back to audio stream once when direct stream transcription fails', async () => {
+    const resolveMock = vi.fn().mockResolvedValue({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/expired',
+      audioStreamOrdinal: 0,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: true,
+    });
+    const dlMock = vi.fn().mockResolvedValue('/tmp/fallback_audio.mp3');
+    vi.mocked(mockPorts.transcriptionService.transcribeFile)
+      .mockRejectedValueOnce(new Error('HTTP 403 Forbidden'))
+      .mockResolvedValueOnce([
+        { id: 'seg-fb', start: 0, end: 3, text: 'Recovered', isFinal: true },
+      ]);
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-fb',
+      filename: 'Episode 02',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep2/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep2',
+        itemName: 'Episode 02',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      },
+    });
+    expect(dlMock).toHaveBeenCalledWith('ep2', 1, 'srv-302');
+    expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(mockPorts.transcriptionService.transcribeFile).mock.calls[1]?.[0]).toBe(
+      '/tmp/fallback_audio.mp3'
+    );
+  });
+
+  it('does not fall back to audio stream when allowAudioFallback is false', async () => {
+    const resolveMock = vi.fn().mockResolvedValue({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/forbidden',
+      audioStreamOrdinal: 0,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: false,
+    });
+    const dlMock = vi.fn();
+    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockRejectedValueOnce(
+      new Error('HTTP 403 Forbidden')
+    );
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-nofb',
+      filename: 'Episode 03',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep3/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep3',
+        itemName: 'Episode 03',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+    await expect(
+      localProcessor.processBatchQueueItem({
+        item,
+        config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+        callbacks: {
+          updateStatus: vi.fn(),
+          updateSegments: vi.fn(),
+          onHistorySaved: vi.fn(),
+          onExportComplete: vi.fn(),
+          isActiveItem: () => true,
+          isCancelRequested: () => false,
+          onInstanceIdAssigned: vi.fn(),
+        },
+      })
+    ).rejects.toThrow('HTTP 403 Forbidden');
+    expect(dlMock).not.toHaveBeenCalled();
+  });
+
+  it('aborts runtime fallback if cancelled during fallback audio download', async () => {
+    const resolveMock = vi.fn().mockResolvedValue({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/expired',
+      audioStreamOrdinal: 0,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: true,
+    });
+    let cancelled = false;
+    const dlMock = vi.fn().mockImplementation(async () => {
+      cancelled = true;
+      return '/tmp/fallback_audio.mp3';
+    });
+    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockRejectedValueOnce(
+      new Error('HTTP 403 Forbidden')
+    );
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-cancel-fb',
+      filename: 'Episode 04',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep4/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep4',
+        itemName: 'Episode 04',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+    await expect(
+      localProcessor.processBatchQueueItem({
+        item,
+        config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+        callbacks: {
+          updateStatus: vi.fn(),
+          updateSegments: vi.fn(),
+          onHistorySaved: vi.fn(),
+          onExportComplete: vi.fn(),
+          isActiveItem: () => true,
+          isCancelRequested: () => cancelled,
+          onInstanceIdAssigned: vi.fn(),
+        },
+      })
+    ).rejects.toThrow(/cancel/i);
+    expect(dlMock).toHaveBeenCalledTimes(1);
+    expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears partial segments from scheduler/UI before retrying fallback audio download', async () => {
+    const resolveMock = vi.fn().mockResolvedValue({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/partial',
+      audioStreamOrdinal: 0,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: true,
+    });
+    const dlMock = vi.fn().mockResolvedValue('/tmp/recovered_audio.mp3');
+    const updateSegments = vi.fn();
+    const onInstanceIdAssigned = vi.fn();
+    vi.mocked(mockPorts.transcriptionService.transcribeFile)
+      .mockImplementationOnce(async (_src, _onProg, onSeg) => {
+        onSeg?.({ id: 'stale-1', start: 0, end: 2, text: 'Partial stale', isFinal: true });
+        throw new Error('Stream dropped');
+      })
+      .mockResolvedValueOnce([{ id: 'fresh-1', start: 0, end: 4, text: 'Fresh', isFinal: true }]);
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-clear',
+      filename: 'Episode 05',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep5/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep5',
+        itemName: 'Episode 05',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments,
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned,
+      },
+    });
+    expect(updateSegments).toHaveBeenCalledWith([]);
+    expect(onInstanceIdAssigned).toHaveBeenCalledWith(null);
+    const segCalls = updateSegments.mock.calls.map((c) =>
+      (c[0] as TranscriptSegment[]).map((s) => s.id)
+    );
+    expect(segCalls).toEqual([['stale-1'], [], ['fresh-1'], ['seg-1']]);
   });
 });

@@ -276,6 +276,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::media_server::media_server_get_libraries,
         crate::commands::media_server::media_server_get_items,
         crate::commands::media_server::media_server_download_audio,
+        crate::commands::media_server::media_server_resolve_audio_source,
         crate::commands::media_server::media_server_upload_subtitle,
         crate::commands::media_server::media_server_get_processing_settings,
         crate::commands::media_server::media_server_save_processing_settings,

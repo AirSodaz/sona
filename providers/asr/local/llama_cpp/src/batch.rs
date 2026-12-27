@@ -224,6 +224,7 @@ struct LlamaBatchTranscriptionJob {
     punct_engines: PunctuationEngineSet,
     ffmpeg_enabled: bool,
     ffmpeg_path: Option<PathBuf>,
+    stream_input_options: Option<sona_core::ports::asr::StreamInputOptions>,
 }
 
 impl LlamaBatchTranscriptionJob {
@@ -292,6 +293,7 @@ impl LlamaBatchTranscriptionJob {
             punct_engines: punct_engines.clone(),
             ffmpeg_enabled: plan.ffmpeg_enabled,
             ffmpeg_path: plan.ffmpeg_path.map(PathBuf::from),
+            stream_input_options: plan.stream_input_options,
         })
     }
 
@@ -324,6 +326,7 @@ impl LlamaBatchTranscriptionJob {
             sample_rate,
             self.ffmpeg_enabled,
             self.ffmpeg_path.as_deref(),
+            self.stream_input_options.as_ref(),
             Some(observer.as_ref()),
         )?;
         let samples = Arc::new(samples);
@@ -799,6 +802,7 @@ fn configure_ffmpeg_decode_command(
     path: &Path,
     sample_rate: u32,
     is_url: bool,
+    stream_input_options: Option<&sona_core::ports::asr::StreamInputOptions>,
 ) {
     command.arg("-loglevel").arg("error");
     if is_url {
@@ -807,6 +811,13 @@ fn configure_ffmpeg_decode_command(
         let lower = trimmed.to_ascii_lowercase();
         command.arg("-nostdin");
         if lower.starts_with("http://") || lower.starts_with("https://") {
+            if let Some(ua) = stream_input_options
+                .and_then(|opts| opts.user_agent.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                command.arg("-user_agent").arg(ua);
+            }
             command
                 .arg("-reconnect")
                 .arg("1")
@@ -830,6 +841,9 @@ fn configure_ffmpeg_decode_command(
             command.arg("-rw_timeout").arg("15000000");
         }
         command.arg("-i").arg(trimmed).arg("-vn");
+        if let Some(idx) = stream_input_options.and_then(|opts| opts.audio_stream_index) {
+            command.arg("-map").arg(format!("0:a:{idx}"));
+        }
     } else {
         command.arg("-i").arg(path);
     }
@@ -1005,6 +1019,7 @@ fn decode_audio_input(
     sample_rate: u32,
     ffmpeg_enabled: bool,
     custom_ffmpeg_path: Option<&Path>,
+    stream_input_options: Option<&sona_core::ports::asr::StreamInputOptions>,
     observer: Option<&dyn BatchTranscriptionObserver>,
 ) -> Result<Vec<f32>, AsrPortError> {
     if observer.is_some_and(|obs| obs.is_cancelled()) {
@@ -1061,7 +1076,13 @@ fn decode_audio_input(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        configure_ffmpeg_decode_command(&mut command, path, sample_rate, is_url);
+        configure_ffmpeg_decode_command(
+            &mut command,
+            path,
+            sample_rate,
+            is_url,
+            stream_input_options,
+        );
 
         let child = command.spawn().map_err(|error| {
             AsrPortError::new(
@@ -2050,6 +2071,7 @@ mod tests {
             output_target: OutputTarget::Stdout,
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
             quiet: true,
         }
     }
@@ -2468,7 +2490,7 @@ mod tests {
         write_minimal_test_wav(&wav_path, 16000, 1600);
 
         let missing_path = std::path::Path::new("C:/nonexistent/ffmpeg.exe");
-        let result = decode_audio_input(&wav_path, 16000, true, Some(missing_path), None);
+        let result = decode_audio_input(&wav_path, 16000, true, Some(missing_path), None, None);
         let error = result.unwrap_err();
         assert_eq!(error.kind, AsrPortErrorKind::InvalidRequest);
         assert!(
@@ -2487,7 +2509,7 @@ mod tests {
             std::env::temp_dir().join(format!("llama-test-invalid-{}.xyz", uuid::Uuid::new_v4()));
         std::fs::write(&invalid_path, b"not a valid audio file").unwrap();
 
-        let result = decode_audio_input(&invalid_path, 16000, false, None, None);
+        let result = decode_audio_input(&invalid_path, 16000, false, None, None, None);
         let error = result.unwrap_err();
         assert_eq!(error.kind, AsrPortErrorKind::InvalidRequest);
         assert!(
@@ -2506,7 +2528,7 @@ mod tests {
             std::env::temp_dir().join(format!("llama-test-builtin-{}.wav", uuid::Uuid::new_v4()));
         write_minimal_test_wav(&wav_path, 16000, 1600);
 
-        let result = decode_audio_input(&wav_path, 16000, false, None, None);
+        let result = decode_audio_input(&wav_path, 16000, false, None, None, None);
         assert!(result.is_ok());
         let samples = result.unwrap();
         assert_eq!(samples.len(), 1600);
@@ -2519,7 +2541,7 @@ mod tests {
         use super::decode_audio_input;
         let stream_url =
             std::path::Path::new("https://user:secret@example.com/audio/stream.mp3?api_key=abc");
-        let error = decode_audio_input(stream_url, 16000, false, None, None).unwrap_err();
+        let error = decode_audio_input(stream_url, 16000, false, None, None, None).unwrap_err();
         assert_eq!(error.kind, AsrPortErrorKind::InvalidRequest);
         assert!(
             error.message.contains("requires FFmpeg"),
@@ -2540,6 +2562,7 @@ mod tests {
             Path::new("  rtsp://127.0.0.1:554/live  "),
             16000,
             true,
+            None,
         );
         let rtsp_args: Vec<String> = rtsp_cmd
             .get_args()
@@ -2565,6 +2588,31 @@ mod tests {
         let vn_pos = rtsp_args.iter().position(|a| a == "-vn").unwrap();
         assert_eq!(rtsp_args[i_pos + 1], "rtsp://127.0.0.1:554/live");
         assert!(vn_pos > i_pos);
+
+        let mut http_cmd = std::process::Command::new("ffmpeg");
+        let stream_opts = sona_core::ports::asr::StreamInputOptions {
+            audio_stream_index: Some(1),
+            user_agent: Some("Sona-Desktop/1.0".to_string()),
+        };
+        configure_ffmpeg_decode_command(
+            &mut http_cmd,
+            Path::new("https://cdn.example.com/media?sig=1"),
+            16000,
+            true,
+            Some(&stream_opts),
+        );
+        let http_args: Vec<String> = http_cmd
+            .get_args()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
+        let ua_pos = http_args.iter().position(|a| a == "-user_agent").unwrap();
+        let http_i_pos = http_args.iter().position(|a| a == "-i").unwrap();
+        let http_vn_pos = http_args.iter().position(|a| a == "-vn").unwrap();
+        let map_pos = http_args.iter().position(|a| a == "-map").unwrap();
+        assert_eq!(http_args[ua_pos + 1], "Sona-Desktop/1.0");
+        assert!(ua_pos < http_i_pos);
+        assert!(map_pos > http_vn_pos);
+        assert_eq!(http_args[map_pos + 1], "0:a:1");
     }
 
     #[test]
@@ -2582,7 +2630,8 @@ mod tests {
 
         let observer = CancelledObserver;
         let stream_url = std::path::Path::new("https://example.com/audio/stream.mp3");
-        let error = decode_audio_input(stream_url, 16000, true, None, Some(&observer)).unwrap_err();
+        let error =
+            decode_audio_input(stream_url, 16000, true, None, None, Some(&observer)).unwrap_err();
         assert_eq!(error.kind, AsrPortErrorKind::Runtime);
         assert!(error.message.contains("Task cancelled"));
     }
@@ -2682,6 +2731,7 @@ mod tests {
             punct_engines: empty_punct_engines(),
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
         };
 
         let samples = vec![0.1_f32; 24_000];

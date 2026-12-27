@@ -299,6 +299,7 @@ export const TauriCommand = {
     getLibraries: 'media_server_get_libraries',
     getItems: 'media_server_get_items',
     downloadAudio: 'media_server_download_audio',
+    resolveAudioSource: 'media_server_resolve_audio_source',
     uploadSubtitle: 'media_server_upload_subtitle',
     getProcessingSettings: 'media_server_get_processing_settings',
     saveProcessingSettings: 'media_server_save_processing_settings',

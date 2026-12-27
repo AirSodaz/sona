@@ -230,6 +230,7 @@ pub(crate) fn build_local_batch_plan(
         quiet: true,
         ffmpeg_enabled: false,
         ffmpeg_path: None,
+        stream_input_options: None,
     })
 }
 

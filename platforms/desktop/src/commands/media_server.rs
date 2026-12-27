@@ -197,6 +197,7 @@ pub(crate) fn hydrate_media_server_registry(
                 username,
                 admin_user_id,
                 allow_invalid_certs,
+                stream_mode: Default::default(),
                 created_at: now,
                 updated_at: now,
             };
@@ -756,6 +757,297 @@ pub async fn media_server_download_audio(
     Ok(target_path.to_string_lossy().to_string())
 }
 
+fn prepare_audio_download_path(
+    clean_id: &str,
+    stream_index: Option<i32>,
+    filename: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join("sona").join("media_server_audio");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create download directory: {e}"))?;
+    let file_name = match filename {
+        Some(raw) => validate_download_filename(raw)?,
+        None => format!(
+            "media_server_{}_{}_{}.mp3",
+            clean_id,
+            stream_index.unwrap_or(0),
+            uuid::Uuid::new_v4()
+        ),
+    };
+    Ok(dir.join(file_name))
+}
+
+fn resolve_usable_ffmpeg(
+    ffmpeg_enabled: bool,
+    ffmpeg_path: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    if !ffmpeg_enabled {
+        return Err("FFmpeg is disabled in settings".to_string());
+    }
+    let custom = ffmpeg_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::Path::new);
+    match sona_core::ports::asr::resolve_ffmpeg_path(custom) {
+        Ok(p) if p.is_file() => Ok(p),
+        Ok(p) => Err(format!("FFmpeg executable not found: {}", p.display())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+async fn download_audio_fallback(
+    client: &dyn crate::integrations::media_server::MediaServerClient,
+    clean_id: &str,
+    stream_index: Option<i32>,
+    api_key: &str,
+    source_mode: &str,
+    fallback_reason: Option<String>,
+) -> Result<crate::integrations::media_server::ResolvedMediaServerAudioSource, String> {
+    let target_path = prepare_audio_download_path(clean_id, stream_index, None)?;
+    client
+        .download_audio_stream(clean_id, stream_index, &target_path)
+        .await
+        .map_err(|e| sanitize_media_server_error(e, Some(api_key)))?;
+    Ok(
+        crate::integrations::media_server::ResolvedMediaServerAudioSource::AudioFile {
+            path: target_path.to_string_lossy().to_string(),
+            source_mode: source_mode.to_string(),
+            fallback_reason,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(rename_all = "camelCase")]
+pub async fn media_server_resolve_audio_source(
+    registry: State<'_, MediaServerRegistry>,
+    server_id: Option<String>,
+    item_id: String,
+    stream_index: Option<i32>,
+    media_source_id: Option<String>,
+    container: Option<String>,
+    ffmpeg_enabled: Option<bool>,
+    ffmpeg_path: Option<String>,
+    for_online_asr: Option<bool>,
+) -> Result<crate::integrations::media_server::ResolvedMediaServerAudioSource, String> {
+    use crate::integrations::media_server::{
+        DirectStreamProbeResult, MEDIA_SERVER_USER_AGENT, MediaServerStreamMode,
+        ResolvedMediaServerAudioSource, build_video_stream_url, extract_audio_from_direct_url,
+        probe_direct_stream_redirect, resolve_audio_stream_ordinal,
+    };
+
+    let clean_id = item_id.trim();
+    if clean_id.is_empty()
+        || !clean_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid item ID format".to_string());
+    }
+    if let Some(idx) = stream_index
+        && idx < 0
+    {
+        return Err("Stream index cannot be negative".to_string());
+    }
+
+    let client = registry
+        .get(server_id.as_deref())
+        .map_err(|e| e.to_string())?;
+    let profile = client.profile().clone();
+    let api_key = profile.api_key.clone();
+    let stream_mode = profile.stream_mode;
+    let for_online_asr = for_online_asr.unwrap_or(false);
+    let ffmpeg_enabled = ffmpeg_enabled.unwrap_or(false);
+
+    if stream_mode == MediaServerStreamMode::AudioStream {
+        return download_audio_fallback(
+            client.as_ref(),
+            clean_id,
+            stream_index,
+            &api_key,
+            "audio_stream",
+            None,
+        )
+        .await;
+    }
+
+    let ffmpeg_res = resolve_usable_ffmpeg(ffmpeg_enabled, ffmpeg_path.as_deref());
+    let ffmpeg_bin = match ffmpeg_res {
+        Ok(path) => path,
+        Err(reason) => {
+            if stream_mode == MediaServerStreamMode::DirectStream {
+                return Err(format!(
+                    "Direct stream mode requires FFmpeg to be enabled and available: {reason}"
+                ));
+            }
+            log::info!(
+                "[MediaAudio] auto_fallback item_id={clean_id} reason=ffmpeg_unavailable detail={reason}"
+            );
+            return download_audio_fallback(
+                client.as_ref(),
+                clean_id,
+                stream_index,
+                &api_key,
+                "audio_stream",
+                Some("ffmpeg_unavailable".to_string()),
+            )
+            .await;
+        }
+    };
+
+    let direct_url = build_video_stream_url(
+        &profile.server_url,
+        &api_key,
+        clean_id,
+        media_source_id.as_deref(),
+        container.as_deref(),
+        stream_index,
+    )
+    .map_err(|e| sanitize_media_server_error(e, Some(&api_key)))?;
+
+    let probe =
+        probe_direct_stream_redirect(profile.allow_invalid_certs, &direct_url, &api_key).await;
+
+    let (resolved_url, redirected) = match probe {
+        DirectStreamProbeResult::Redirected { final_url, .. } => (final_url, true),
+        DirectStreamProbeResult::DirectSameOrigin { final_url } => {
+            if stream_mode == MediaServerStreamMode::Auto {
+                log::info!(
+                    "[MediaAudio] auto_fallback item_id={clean_id} reason=no_cross_origin_redirect"
+                );
+                return download_audio_fallback(
+                    client.as_ref(),
+                    clean_id,
+                    stream_index,
+                    &api_key,
+                    "audio_stream",
+                    Some("no_cross_origin_redirect".to_string()),
+                )
+                .await;
+            }
+            (final_url, false)
+        }
+        DirectStreamProbeResult::Unavailable { reason } => {
+            if stream_mode == MediaServerStreamMode::Auto {
+                log::info!(
+                    "[MediaAudio] auto_fallback item_id={clean_id} reason=probe_unavailable detail={}",
+                    sanitize_media_server_error(&reason, Some(&api_key))
+                );
+                return download_audio_fallback(
+                    client.as_ref(),
+                    clean_id,
+                    stream_index,
+                    &api_key,
+                    "audio_stream",
+                    Some("probe_unavailable".to_string()),
+                )
+                .await;
+            }
+            log::warn!(
+                "[MediaAudio] direct_probe_failed item_id={clean_id} detail={}; attempting original direct URL",
+                sanitize_media_server_error(&reason, Some(&api_key))
+            );
+            (direct_url, false)
+        }
+    };
+
+    let audio_stream_ordinal = if stream_index.is_some() {
+        match client.get_item_streams(clean_id).await {
+            Ok(streams) => match resolve_audio_stream_ordinal(&streams, stream_index) {
+                Some(ordinal) => Some(ordinal),
+                None => {
+                    if stream_mode == MediaServerStreamMode::Auto {
+                        log::warn!(
+                            "[MediaAudio] audio_ordinal_unavailable_auto_fallback item_id={clean_id} stream_index={stream_index:?}"
+                        );
+                        return download_audio_fallback(
+                            client.as_ref(),
+                            clean_id,
+                            stream_index,
+                            &api_key,
+                            "audio_stream",
+                            Some("audio_ordinal_unavailable".to_string()),
+                        )
+                        .await;
+                    }
+                    return Err(format!(
+                        "Selected audio track ({stream_index:?}) could not be mapped to an embedded stream for direct playback"
+                    ));
+                }
+            },
+            Err(e) => {
+                let sanitized = sanitize_media_server_error(e, Some(&api_key));
+                if stream_mode == MediaServerStreamMode::Auto {
+                    log::warn!(
+                        "[MediaAudio] failed_to_fetch_streams_auto_fallback item_id={clean_id} err={sanitized}"
+                    );
+                    return download_audio_fallback(
+                        client.as_ref(),
+                        clean_id,
+                        stream_index,
+                        &api_key,
+                        "audio_stream",
+                        Some("audio_ordinal_unavailable".to_string()),
+                    )
+                    .await;
+                }
+                return Err(format!(
+                    "Failed to inspect media streams to map selected audio track: {sanitized}"
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
+    if for_online_asr {
+        let target_path = prepare_audio_download_path(clean_id, stream_index, None)?;
+        match extract_audio_from_direct_url(
+            &ffmpeg_bin,
+            &resolved_url,
+            MEDIA_SERVER_USER_AGENT,
+            audio_stream_ordinal,
+            &target_path,
+        )
+        .await
+        {
+            Ok(_) => {
+                return Ok(ResolvedMediaServerAudioSource::AudioFile {
+                    path: target_path.to_string_lossy().to_string(),
+                    source_mode: "direct_extracted".to_string(),
+                    fallback_reason: None,
+                });
+            }
+            Err(e) => {
+                let sanitized = sanitize_media_server_error(e, Some(&api_key));
+                if stream_mode == MediaServerStreamMode::Auto {
+                    log::warn!(
+                        "[MediaAudio] extract_failed_auto_fallback item_id={clean_id} err={sanitized}"
+                    );
+                    return download_audio_fallback(
+                        client.as_ref(),
+                        clean_id,
+                        stream_index,
+                        &api_key,
+                        "audio_stream",
+                        Some("direct_extract_failed".to_string()),
+                    )
+                    .await;
+                }
+                return Err(sanitized);
+            }
+        }
+    }
+
+    Ok(ResolvedMediaServerAudioSource::DirectStream {
+        url: resolved_url,
+        audio_stream_ordinal,
+        user_agent: MEDIA_SERVER_USER_AGENT.to_string(),
+        redirected,
+        allow_audio_fallback: stream_mode == MediaServerStreamMode::Auto,
+    })
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn media_server_upload_subtitle(
     registry: State<'_, MediaServerRegistry>,
@@ -1035,6 +1327,7 @@ mod tests {
             username: Some("user1".to_string()),
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };
@@ -1048,6 +1341,7 @@ mod tests {
             username: Some("user2".to_string()),
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };
@@ -1167,6 +1461,7 @@ mod tests {
                 username: None,
                 admin_user_id: None,
                 allow_invalid_certs: false,
+                stream_mode: Default::default(),
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -1230,6 +1525,7 @@ mod tests {
                 username: None,
                 admin_user_id: None,
                 allow_invalid_certs: false,
+                stream_mode: Default::default(),
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -1294,6 +1590,7 @@ mod tests {
                 username: None,
                 admin_user_id: None,
                 allow_invalid_certs: false,
+                stream_mode: Default::default(),
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -1369,6 +1666,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 2000,
             updated_at: 2000,
         };
@@ -1506,6 +1804,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         }
@@ -1695,6 +1994,7 @@ mod tests {
             username: Some("new-admin".to_string()),
             admin_user_id: Some("uid-99".to_string()),
             allow_invalid_certs: true,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 2000,
         };
@@ -1750,6 +2050,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };

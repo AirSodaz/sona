@@ -3,6 +3,7 @@ import { useHistoryStore } from '../../stores/historyStore';
 import { useMediaServerHistoryStore } from '../../stores/mediaServerHistoryStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTaskLedgerStore } from '../../stores/taskLedgerStore';
+import type { StreamInputOptions } from '../../types/asr';
 import type { BatchQueueItem, BatchQueueItemStatus } from '../../types/batchQueue';
 import type { AppConfig, TextReplacementRuleSet } from '../../types/config';
 import type { HistoryItem } from '../../types/history';
@@ -21,6 +22,7 @@ import { historyService } from '../historyService';
 import { getFeatureLlmConfig, isFeatureLlmConfigComplete } from '../llm/configUtils';
 import {
   downloadMediaServerAudio,
+  resolveMediaServerAudioSource,
   syncMediaServerSubtitles,
 } from '../mediaServer/mediaServerService';
 import { pipelineExecutionEngine } from '../pipeline/pipelineExecutionEngine';
@@ -75,6 +77,7 @@ export interface BatchItemProcessorPorts {
   pipelineExecutionEngine?: typeof pipelineExecutionEngine;
   subscribeToTasks?: (listener: () => void) => () => void;
   downloadMediaServerAudio?: typeof downloadMediaServerAudio;
+  resolveMediaServerAudioSource?: typeof resolveMediaServerAudioSource;
   syncMediaServerSubtitles?: typeof syncMediaServerSubtitles;
 }
 
@@ -212,6 +215,11 @@ export class BatchItemProcessor {
       callbacks.updateAudioSaveError?.(error);
     };
     let downloadedEmbyPath: string | undefined;
+    let directStreamOverride: {
+      url: string;
+      streamInputOptions?: StreamInputOptions;
+      allowAudioFallback: boolean;
+    } | null = null;
     let savedHistoryId: string | null = item.historyId || null;
     let milestonesRecorded = false;
 
@@ -252,7 +260,8 @@ export class BatchItemProcessor {
       const duration = this.calculateDuration(currentSegments);
       const isStream =
         !downloadedEmbyPath &&
-        (item.sourceType === 'url_stream' ||
+        (Boolean(directStreamOverride) ||
+          item.sourceType === 'url_stream' ||
           /^(https?|rtmp|rtsp):\/\//i.test(item.streamUrl || item.filePath));
       const isEmbyItem = Boolean(mediaContext || downloadedEmbyPath);
       const audio: HistoryImportedAudio = !retainAudio
@@ -478,23 +487,68 @@ export class BatchItemProcessor {
       this.ports.transcriptionService.setEnableITN(config.enableITN ?? false);
 
       const downloadFn = this.ports.downloadMediaServerAudio ?? downloadMediaServerAudio;
+      const resolveFn =
+        this.ports.resolveMediaServerAudioSource ??
+        (this.ports.downloadMediaServerAudio ? undefined : resolveMediaServerAudioSource);
       if (mediaContext && !downloadedEmbyPath && !item.filePath?.trim()) {
         callbacks.updateStatus('processing', 0);
         logger.info('[BatchQueue] audio_download_start', diagnosticContext);
         try {
-          const downloadedPath = await downloadFn(
-            mediaContext.itemId,
-            mediaContext.audioStreamIndex,
-            mediaContext.serverId
-          );
-          downloadedEmbyPath = downloadedPath;
-          logger.info('[BatchQueue] audio_download_complete', {
-            ...diagnosticContext,
-            downloadFile: downloadedPath.split(/[/\\]/).pop(),
-          });
-          item.filePath = downloadedPath;
-          callbacks.updateFilePath?.(downloadedPath);
+          if (resolveFn) {
+            const resolved = await resolveFn({
+              serverId: mediaContext.serverId,
+              itemId: mediaContext.itemId,
+              streamIndex: mediaContext.audioStreamIndex,
+              mediaSourceId: mediaContext.mediaSourceId,
+              container: mediaContext.container,
+              ffmpegEnabled: config.ffmpegEnabled ?? false,
+              ffmpegPath: config.ffmpegPath || undefined,
+              forOnlineAsr: batchAsr.engine === 'online',
+            });
+            if (resolved.kind === 'audioFile') {
+              downloadedEmbyPath = resolved.path;
+              logger.info('[BatchQueue] audio_download_complete', {
+                ...diagnosticContext,
+                sourceMode: resolved.sourceMode,
+                fallbackReason: resolved.fallbackReason,
+                downloadFile: resolved.path.split(/[/\\]/).pop(),
+              });
+              item.filePath = resolved.path;
+              callbacks.updateFilePath?.(resolved.path);
+            } else {
+              directStreamOverride = {
+                url: resolved.url,
+                streamInputOptions: {
+                  audioStreamIndex: resolved.audioStreamOrdinal ?? null,
+                  userAgent: resolved.userAgent,
+                },
+                allowAudioFallback: resolved.allowAudioFallback,
+              };
+              logger.info('[BatchQueue] media_direct_stream_selected', {
+                ...diagnosticContext,
+                redirected: resolved.redirected,
+                audioStreamOrdinal: resolved.audioStreamOrdinal,
+                allowAudioFallback: resolved.allowAudioFallback,
+              });
+            }
+          } else {
+            const downloadedPath = await downloadFn(
+              mediaContext.itemId,
+              mediaContext.audioStreamIndex,
+              mediaContext.serverId
+            );
+            downloadedEmbyPath = downloadedPath;
+            logger.info('[BatchQueue] audio_download_complete', {
+              ...diagnosticContext,
+              downloadFile: downloadedPath.split(/[/\\]/).pop(),
+            });
+            item.filePath = downloadedPath;
+            callbacks.updateFilePath?.(downloadedPath);
+          }
         } catch (downloadErr) {
+          if (resolveFn) {
+            throw downloadErr;
+          }
           if (item.streamUrl) {
             const audioTrackSelectionMayBeIgnored =
               typeof mediaContext.audioStreamIndex === 'number' &&
@@ -514,7 +568,8 @@ export class BatchItemProcessor {
 
       const isStream =
         !downloadedEmbyPath &&
-        (item.sourceType === 'url_stream' ||
+        (Boolean(directStreamOverride) ||
+          item.sourceType === 'url_stream' ||
           /^(https?|rtmp|rtsp):\/\//i.test(item.streamUrl || item.filePath));
       retainAudio = !isStream || Boolean(item.retainAudio);
       updateAudioSaveError();
@@ -528,12 +583,24 @@ export class BatchItemProcessor {
       }
       this.throwIfCancelRequested(callbacks);
 
-      const inputSource = downloadedEmbyPath || item.streamUrl || item.filePath;
-      let segments: TranscriptSegment[];
-      let stoppedStream = false;
-      try {
-        segments = await this.ports.transcriptionService.transcribeFile(
-          inputSource,
+      const inputSource =
+        downloadedEmbyPath || directStreamOverride?.url || item.streamUrl || item.filePath;
+      const runTranscribeAttempt = async (
+        source: string,
+        streamOpts?: StreamInputOptions | null
+      ): Promise<TranscriptSegment[]> => {
+        const onRemoveCb = (ids: string[]) => {
+          if (callbacks.isCancelRequested()) return;
+          scheduler.remove(ids);
+          for (const id of ids) {
+            segmentBuffer.delete(id);
+            rawSegmentsById.delete(id);
+          }
+          const removed = new Set(ids);
+          setCurrentSegments(currentSegments.filter((segment) => !removed.has(segment.id)));
+        };
+        const baseArgs: Parameters<typeof this.ports.transcriptionService.transcribeFile> = [
+          source,
           (progress) => {
             callbacks.updateStatus('processing', progress);
           },
@@ -574,17 +641,75 @@ export class BatchItemProcessor {
             callbacks.onInstanceIdAssigned(instanceId);
           },
           item.projectId,
-          (ids) => {
-            if (callbacks.isCancelRequested()) return;
-            scheduler.remove(ids);
-            for (const id of ids) {
-              segmentBuffer.delete(id);
-              rawSegmentsById.delete(id);
+          onRemoveCb,
+        ];
+        return streamOpts
+          ? this.ports.transcriptionService.transcribeFile(
+              baseArgs[0],
+              baseArgs[1],
+              baseArgs[2],
+              baseArgs[3],
+              baseArgs[4],
+              baseArgs[5],
+              baseArgs[6],
+              baseArgs[7],
+              baseArgs[8],
+              { streamInputOptions: streamOpts }
+            )
+          : this.ports.transcriptionService.transcribeFile(...baseArgs);
+      };
+      let segments: TranscriptSegment[];
+      let stoppedStream = false;
+      try {
+        try {
+          segments = await runTranscribeAttempt(
+            inputSource,
+            directStreamOverride?.streamInputOptions
+          );
+        } catch (firstErr) {
+          const isExplicitCancel = callbacks.isCancelRequested();
+          const isTaskCancelError = extractErrorMessage(firstErr).includes('Task cancelled');
+          if (
+            mediaContext &&
+            directStreamOverride?.allowAudioFallback &&
+            !isExplicitCancel &&
+            !isTaskCancelError
+          ) {
+            logger.warn('[BatchQueue] direct_stream_failed_fallback_to_audio', {
+              ...diagnosticContext,
+              error: firstErr,
+            });
+            const staleIds = [
+              ...new Set([
+                ...rawSegmentsById.keys(),
+                ...segmentBuffer.keys(),
+                ...currentSegments.map((segment) => segment.id),
+              ]),
+            ];
+            if (staleIds.length > 0) {
+              scheduler.remove(staleIds);
             }
-            const removed = new Set(ids);
-            setCurrentSegments(currentSegments.filter((segment) => !removed.has(segment.id)));
+            segmentBuffer.clear();
+            rawSegmentsById.clear();
+            lastUpdateTime = 0;
+            setCurrentSegments([]);
+            callbacks.onInstanceIdAssigned(null);
+            callbacks.updateStatus('processing', 0);
+            const fallbackPath = await downloadFn(
+              mediaContext.itemId,
+              mediaContext.audioStreamIndex,
+              mediaContext.serverId
+            );
+            this.throwIfCancelRequested(callbacks);
+            downloadedEmbyPath = fallbackPath;
+            item.filePath = fallbackPath;
+            callbacks.updateFilePath?.(fallbackPath);
+            directStreamOverride = null;
+            segments = await runTranscribeAttempt(fallbackPath, null);
+          } else {
+            throw firstErr;
           }
-        );
+        }
       } catch (transcribeError) {
         flushSegmentBuffer();
         const isStream =
@@ -805,7 +930,8 @@ export class BatchItemProcessor {
       await historyCommit.catch(() => {});
       const isStream =
         !downloadedEmbyPath &&
-        (item.sourceType === 'url_stream' ||
+        (Boolean(directStreamOverride) ||
+          item.sourceType === 'url_stream' ||
           /^(https?|rtmp|rtsp):\/\//i.test(item.streamUrl || item.filePath));
       const isExplicitCancel = callbacks.isCancelRequested();
       const isTaskCancelError = extractErrorMessage(error).includes('Task cancelled');
@@ -968,6 +1094,7 @@ export const batchItemProcessor = createBatchItemProcessor({
   pipelineExecutionEngine,
   subscribeToTasks: useTaskLedgerStore.subscribe,
   downloadMediaServerAudio,
+  resolveMediaServerAudioSource,
   syncMediaServerSubtitles,
 });
 
