@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.InsetGroupedCard
 import com.sona.android.app.ui.component.SettingsCategoryHeader
@@ -127,6 +131,22 @@ internal fun AppearanceSettingsPane(
     var paletteStyleDialogVisible by rememberSaveable { mutableStateOf(false) }
     var contrastDialogVisible by rememberSaveable { mutableStateOf(false) }
     val resolvedDark = resolveDarkTheme(state.themeMode, isSystemInDarkTheme())
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var launcherIcon by remember(context) {
+        mutableStateOf(AppLauncherIconController.current(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                launcherIcon = AppLauncherIconController.current(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val horizontalInset = rememberSonaListHorizontalPadding()
     Box(modifier = modifier.fillMaxSize()) {
@@ -181,6 +201,39 @@ internal fun AppearanceSettingsPane(
                         onCheckedChange = onPureBlackDarkChanged,
                         enabled = controlsEnabled,
                     )
+
+                    TwoLineItemDivider()
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = SonaCardDefaults.RowHorizontalPadding, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.appearance_launcher_icon_label),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        LiquidSegmentedControl(
+                            items = AppLauncherIcon.entries,
+                            selectedItem = launcherIcon,
+                            onItemSelected = { selected ->
+                                if (selected != launcherIcon) {
+                                    launcherIcon = selected
+                                    AppLauncherIconController.apply(context, selected)
+                                }
+                            },
+                            labelProvider = { stringResource(it.labelRes) },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = controlsEnabled,
+                        )
+                        Text(
+                            text = stringResource(R.string.appearance_launcher_icon_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 

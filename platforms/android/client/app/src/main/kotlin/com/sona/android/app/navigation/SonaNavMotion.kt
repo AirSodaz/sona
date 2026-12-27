@@ -70,18 +70,23 @@ internal enum class PeerTabTransitionStyle {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal object SonaNavMotion {
-    const val ENTER_OFFSET_FRACTION = 0.22f
+    const val ENTER_OFFSET_FRACTION = 0.30f
     const val EXIT_OFFSET_FRACTION = 0.08f
+    const val PREDICTIVE_BACK_SHIFT_FRACTION = 0.05f
+    const val PREDICTIVE_BACK_EDGE_GAP_DP = 8f
     const val PEER_TAB_OFFSET_FRACTION = 0.28f
     const val PEER_TAB_VERTICAL_ENTER_FRACTION = 0.03f
     const val PEER_TAB_VERTICAL_EXIT_FRACTION = 0.02f
     const val DETAIL_TAB_OFFSET_FRACTION = 0.14f
     const val PREDICTIVE_BACK_EXIT_SCALE = 0.90f
-    const val PREDICTIVE_BACK_UNDERLYING_SCALE = 0.94f
-    const val PREDICTIVE_BACK_CORNER_RADIUS_DP = 28f
-    const val PREDICTIVE_BACK_ELEVATION_DP = 8f
-    const val PARENT_SCRIM_ALPHA = 0.22f
-    const val PREDICTIVE_FADE_DURATION_MS = 420
+    const val PREDICTIVE_BACK_UNDERLYING_SCALE = 0.96f
+    const val PREDICTIVE_BACK_CORNER_RADIUS_DP = 24f
+    const val PREDICTIVE_BACK_ELEVATION_DP = 10f
+    const val PARENT_SCRIM_ALPHA = 0.14f
+    const val PREDICTIVE_FADE_DURATION_MS = 320
+    const val PREDICTIVE_FADE_DELAY_MS = 200
+    const val PREDICTIVE_FADE_START_PROGRESS = 0.70f
+    const val SUB_PAGE_ENTER_OPAQUE_PROGRESS = 0.35f
     const val RECORDING_PULSE_DURATION_MS = 680
     const val DIRTY_BACK_MAX_SCALE_LOSS = 0.025f
     const val DIRTY_BACK_MAX_SHIFT_DP = 14f
@@ -95,7 +100,7 @@ internal object SonaNavMotion {
         SonaDestination.SETTINGS.route,
     )
 
-    private val PredictiveFadeEasing = CubicBezierEasing(0.75f, 0.0f, 1.0f, 1.0f)
+    private val PredictiveFadeEasing = CubicBezierEasing(0.90f, 0.0f, 1.0f, 1.0f)
 
     /**
      * Static expressive motion scheme matching [com.sona.android.app.ui.theme.SonaTheme] for
@@ -126,12 +131,23 @@ internal object SonaNavMotion {
      * corners and elevation remain legible, fading out smoothly during the second half.
      */
     fun predictivePopFadeOutSpec(): FiniteAnimationSpec<Float> = tween(
-        durationMillis = PREDICTIVE_FADE_DURATION_MS,
+        durationMillis = PREDICTIVE_FADE_DURATION_MS - PREDICTIVE_FADE_DELAY_MS,
+        delayMillis = PREDICTIVE_FADE_DELAY_MS,
         easing = PredictiveFadeEasing,
     )
 
-    fun evaluatePredictiveFadeOutAlpha(progress: Float): Float =
-        1f - PredictiveFadeEasing.transform(progress.coerceIn(0f, 1f))
+    fun evaluatePredictiveFadeOutAlpha(progress: Float): Float {
+        val clamped = progress.coerceIn(0f, 1f)
+        if (clamped <= PREDICTIVE_FADE_START_PROGRESS) return 1f
+        val tail = (clamped - PREDICTIVE_FADE_START_PROGRESS) / (1f - PREDICTIVE_FADE_START_PROGRESS)
+        return (1f - tail * tail).coerceIn(0f, 1f)
+    }
+
+    fun evaluateSubPageEnterAlpha(progress: Float): Float =
+        (progress.coerceIn(0f, 1f) / SUB_PAGE_ENTER_OPAQUE_PROGRESS).coerceIn(0f, 1f)
+
+    fun predictiveBackScrubProgress(rawProgress: Float): Float =
+        rawProgress.coerceIn(0f, 1f)
 
     fun predictiveBackCancelSpringSpec(): FiniteAnimationSpec<Float> = spring(
         dampingRatio = 0.85f,
@@ -229,10 +245,17 @@ internal object SonaNavMotion {
 
     fun resolvePredictiveBackTransformOrigin(swipeEdge: Int): TransformOrigin =
         if (swipeEdge == SWIPE_EDGE_RIGHT) {
-            TransformOrigin(0.25f, 0.5f)
+            TransformOrigin(0.45f, 0.5f)
         } else {
-            TransformOrigin(0.75f, 0.5f)
+            TransformOrigin(0.55f, 0.5f)
         }
+
+    /**
+     * Computes the official Android predictive back horizontal shift: `(width / 20) - 8dp`,
+     * leaving an 8dp gap on the edge opposite the swipe while scaling to 90%.
+     */
+    fun computePredictiveBackShiftPx(widthPx: Float, edgeGapPx: Float): Float =
+        (widthPx * PREDICTIVE_BACK_SHIFT_FRACTION - edgeGapPx).coerceAtLeast(0f)
 
     fun resolveEffectiveSettingsSectionArg(
         route: String?,
@@ -343,7 +366,7 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.isPeerTabTransiti
 }
 
 /**
- * Shared Axis X forward enter for sub-pages (M3 Expressive spatial + effects springs).
+ * MD3 Expressive forward enter for sub-pages: crisp lateral card slide with fast opaque ramp.
  */
 internal fun sonaSubPageEnterFromRight(isRtl: Boolean = false): EnterTransition =
     slideInHorizontally(
@@ -353,11 +376,11 @@ internal fun sonaSubPageEnterFromRight(isRtl: Boolean = false): EnterTransition 
         },
         animationSpec = SonaNavMotion.spatialSpringSpec(),
     ) + fadeIn(
-        animationSpec = SonaNavMotion.effectsSpringSpec(),
+        animationSpec = SonaNavMotion.fastEffectsSpringSpec(),
     )
 
 /**
- * Shared Axis X pop enter for underlying parent pages (gentle recession recovery + scale).
+ * MD3 Expressive pop enter for underlying parent pages: opaque parallax & subtle scale recovery.
  */
 internal fun sonaSubPageEnterFromLeft(
     offsetFraction: Float = -SonaNavMotion.EXIT_OFFSET_FRACTION,
@@ -368,12 +391,10 @@ internal fun sonaSubPageEnterFromLeft(
     ) + scaleIn(
         initialScale = SonaNavMotion.PREDICTIVE_BACK_UNDERLYING_SCALE,
         animationSpec = SonaNavMotion.spatialSpringSpec(),
-    ) + fadeIn(
-        animationSpec = SonaNavMotion.effectsSpringSpec(),
     )
 
 /**
- * Shared Axis X forward exit for underlying parent pages (recedes slightly with subtle scale).
+ * MD3 Expressive forward exit for underlying parent pages: opaque recession with subtle scale.
  */
 internal fun sonaSubPageExitToLeft(isRtl: Boolean = false): ExitTransition =
     slideOutHorizontally(
@@ -385,21 +406,20 @@ internal fun sonaSubPageExitToLeft(isRtl: Boolean = false): ExitTransition =
     ) + scaleOut(
         targetScale = SonaNavMotion.PREDICTIVE_BACK_UNDERLYING_SCALE,
         animationSpec = SonaNavMotion.spatialSpringSpec(),
-    ) + fadeOut(
-        animationSpec = SonaNavMotion.fastEffectsSpringSpec(),
     )
 
 /**
- * Shared Axis X + Predictive Back style exit for sub-pages.
+ * MD3 Expressive scaling rounded-card exit for sub-pages & predictive back gestures.
  */
 internal fun sonaSubPageExitToRight(
     directionSign: Float = 1f,
-    transformOrigin: TransformOrigin = TransformOrigin(0.75f, 0.5f),
-    fadeSpec: FiniteAnimationSpec<Float> = SonaNavMotion.effectsSpringSpec(),
+    offsetFraction: Float = SonaNavMotion.ENTER_OFFSET_FRACTION,
+    transformOrigin: TransformOrigin = TransformOrigin(0.55f, 0.5f),
+    fadeSpec: FiniteAnimationSpec<Float> = SonaNavMotion.predictivePopFadeOutSpec(),
 ): ExitTransition =
     slideOutHorizontally(
         targetOffsetX = { fullWidth ->
-            (fullWidth * SonaNavMotion.ENTER_OFFSET_FRACTION * directionSign).toInt()
+            (fullWidth * offsetFraction * directionSign).toInt()
         },
         animationSpec = SonaNavMotion.spatialSpringSpec(),
     ) + scaleOut(
@@ -594,7 +614,7 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaExitTransitio
         return peerTabExitTransition(peerDirection, useRailNavigation = useRailNavigation, isRtl = isRtl)
     }
     val exitRightSign = if (isRtl) -1f else 1f
-    val exitOrigin = TransformOrigin(if (isRtl) 0.25f else 0.75f, 0.5f)
+    val exitOrigin = TransformOrigin(if (isRtl) 0.45f else 0.55f, 0.5f)
     return when (resolveMotionDirection(isPop = false, sectionArgResolver = sectionArgResolver)) {
         NavMotionDirection.FORWARD -> sonaSubPageExitToLeft(isRtl = isRtl)
         NavMotionDirection.BACKWARD -> sonaSubPageExitToRight(
@@ -648,7 +668,7 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPopExitTransi
         return peerTabExitTransition(peerDirection, useRailNavigation = useRailNavigation, isRtl = isRtl)
     }
     val exitRightSign = if (isRtl) -1f else 1f
-    val exitOrigin = TransformOrigin(if (isRtl) 0.25f else 0.75f, 0.5f)
+    val exitOrigin = TransformOrigin(if (isRtl) 0.45f else 0.55f, 0.5f)
     return when (resolveMotionDirection(isPop = true, sectionArgResolver = sectionArgResolver)) {
         NavMotionDirection.BACKWARD,
         NavMotionDirection.FORWARD,
@@ -714,6 +734,7 @@ internal fun AnimatedContentTransitionScope<NavBackStackEntry>.sonaPredictivePop
         NavMotionDirection.FORWARD,
             -> sonaSubPageExitToRight(
             directionSign = sign,
+            offsetFraction = SonaNavMotion.PREDICTIVE_BACK_SHIFT_FRACTION,
             transformOrigin = origin,
             fadeSpec = SonaNavMotion.predictivePopFadeOutSpec(),
         )

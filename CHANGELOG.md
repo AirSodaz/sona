@@ -20,6 +20,7 @@ User-facing changes for Sona. Entries are drafted from Conventional Commits via 
 
 ### Fixes
 
+- **android:** add manual light/dark app icon switcher, `SonaSnapSheet` predictive back, and 90% sub-page back scale (#629)
 - **backup:** use POSIX USTAR tar headers so long initial snapshot paths export cleanly (#624)
 - **desktop:** unify modal backdrop ownership, radius, and z-index tokens (#620)
 - **desktop:** disable edge overscroll bounce and tab fade animations (#619)
