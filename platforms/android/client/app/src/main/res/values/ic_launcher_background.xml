@@ -2,4 +2,6 @@
 <resources>
     <color name="ic_launcher_background">#F9F5F0</color>
     <color name="ic_launcher_foreground">#5C4D43</color>
+    <color name="ic_launcher_background_dark">#202020</color>
+    <color name="ic_launcher_foreground_dark">#D9C2B2</color>
 </resources>

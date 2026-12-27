@@ -263,7 +263,7 @@ internal fun SettingsScreen(
         val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val enterLeftOffset = if (isRtl) SonaNavMotion.EXIT_OFFSET_FRACTION else -SonaNavMotion.EXIT_OFFSET_FRACTION
         val exitRightSign = if (isRtl) -1f else 1f
-        val exitOrigin = TransformOrigin(if (isRtl) 0.25f else 0.75f, 0.5f)
+        val exitOrigin = TransformOrigin(if (isRtl) 0.45f else 0.55f, 0.5f)
         NavigableListDetailPaneScaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -326,6 +326,7 @@ internal fun SettingsScreen(
         val density = LocalDensity.current
         val maxCornerRadius = SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp
         val maxElevationPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_ELEVATION_DP.dp.toPx() }
+        val predictiveEdgeGapPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_EDGE_GAP_DP.dp.toPx() }
         var renderedDetailStack by remember { mutableStateOf(parsedDetailStack) }
         val stackDepthProgress = remember { Animatable(parsedDetailStack.size.toFloat()) }
         var predictiveBackCommitting by remember { mutableStateOf(false) }
@@ -440,14 +441,14 @@ internal fun SettingsScreen(
             try {
                 progress.collect { backEvent ->
                     popSwipeEdge = backEvent.swipeEdge
-                    val damped = SonaNavMotion.dampedRubberBandProgress(backEvent.progress)
-                    stackDepthProgress.snapTo((startDepth - damped).coerceAtLeast(targetDepth.toFloat()))
+                    val scrub = SonaNavMotion.predictiveBackScrubProgress(backEvent.progress)
+                    stackDepthProgress.snapTo((startDepth - scrub).coerceAtLeast(targetDepth.toFloat()))
                 }
                 predictiveBackCommitting = true
                 currentConsumeCloudFocus()
                 stackDepthProgress.animateTo(
                     targetValue = targetDepth.toFloat(),
-                    animationSpec = SonaLiquidMotion.spatialExpressive(),
+                    animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
                 )
                 val updatedStack = SettingsSinglePaneStackPolicy.pop(currentParsedStack)
                 updatedStack.lastOrNull()?.let { selectedSectionRoute = it.route }
@@ -574,15 +575,24 @@ internal fun SettingsScreen(
                                     translationX = -size.width * SonaNavMotion.EXIT_OFFSET_FRACTION * detailSign * coverP
                                 } else if (enterP < 0.999f) {
                                     val exitP = 1f - enterP
-                                    translationX = size.width * SonaNavMotion.ENTER_OFFSET_FRACTION * detailSign * exitP
                                     if (isPopAnimation) {
                                         val s = lerp(SonaNavMotion.PREDICTIVE_BACK_EXIT_SCALE, 1f, enterP)
                                         scaleX = s
                                         scaleY = s
+                                        val shiftPx = if (isPredictiveScrubbing) {
+                                            SonaNavMotion.computePredictiveBackShiftPx(
+                                                widthPx = size.width,
+                                                edgeGapPx = predictiveEdgeGapPx,
+                                            )
+                                        } else {
+                                            size.width * SonaNavMotion.ENTER_OFFSET_FRACTION
+                                        }
+                                        translationX = shiftPx * detailSign * exitP
                                         transformOrigin = SonaNavMotion.resolvePredictiveBackTransformOrigin(popSwipeEdge)
                                         alpha = SonaNavMotion.evaluatePredictiveFadeOutAlpha(exitP)
                                     } else {
-                                        alpha = enterP
+                                        translationX = size.width * SonaNavMotion.ENTER_OFFSET_FRACTION * detailSign * exitP
+                                        alpha = SonaNavMotion.evaluateSubPageEnterAlpha(enterP)
                                     }
                                     shape = cornerShape
                                     clip = true
@@ -1196,7 +1206,7 @@ internal fun resolveSettingsDetailSectionTransition(
 ): ContentTransform {
     val enterLeftOffset = if (isRtl) SonaNavMotion.EXIT_OFFSET_FRACTION else -SonaNavMotion.EXIT_OFFSET_FRACTION
     val exitRightSign = if (isRtl) -1f else 1f
-    val exitOrigin = TransformOrigin(if (isRtl) 0.25f else 0.75f, 0.5f)
+    val exitOrigin = TransformOrigin(if (isRtl) 0.45f else 0.55f, 0.5f)
     return when {
         isTwoPane -> sonaTwoPaneSectionTransition()
         allowSinglePaneSectionTransition && direction == NavMotionDirection.BACKWARD ->

@@ -168,6 +168,10 @@
     <string name="theme_mode_light">ライト</string>
     <string name="theme_mode_dark">ダーク</string>
     <string name="appearance_pure_black_title">ピュアブラック (OLED)</string>
+    <string name="appearance_launcher_icon_label">アプリアイコン</string>
+    <string name="appearance_launcher_icon_light">ライト</string>
+    <string name="appearance_launcher_icon_dark">ダーク</string>
+    <string name="appearance_launcher_icon_hint">切り替えると、一部のランチャーで一時的な再読み込みやアイコン位置のリセットが発生する場合があります。</string>
     <string name="appearance_color_heading">配色</string>
     <string name="color_source_system_dynamic">システム</string>
     <string name="color_source_custom">カスタム</string>

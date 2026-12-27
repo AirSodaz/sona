@@ -243,17 +243,19 @@ class SonaNavMotionTest {
         )
         assertEquals(1f, SonaNavMotion.resolvePredictiveBackSign(2), 0.0001f)
         assertEquals(
-            TransformOrigin(0.75f, 0.5f),
+            TransformOrigin(0.55f, 0.5f),
             SonaNavMotion.resolvePredictiveBackTransformOrigin(0),
         )
         assertEquals(
-            TransformOrigin(0.25f, 0.5f),
+            TransformOrigin(0.45f, 0.5f),
             SonaNavMotion.resolvePredictiveBackTransformOrigin(SonaNavMotion.SWIPE_EDGE_RIGHT),
         )
         assertEquals(
-            TransformOrigin(0.75f, 0.5f),
+            TransformOrigin(0.55f, 0.5f),
             SonaNavMotion.resolvePredictiveBackTransformOrigin(2),
         )
+        assertEquals(56f, SonaNavMotion.computePredictiveBackShiftPx(1280f, 8f), 0.0001f)
+        assertEquals(0f, SonaNavMotion.computePredictiveBackShiftPx(100f, 8f), 0.0001f)
     }
 
     @Test
@@ -352,9 +354,21 @@ class SonaNavMotionTest {
         assertEquals(1f, SonaNavMotion.evaluatePredictiveFadeOutAlpha(0f), 0.0001f)
         assertEquals(0f, SonaNavMotion.evaluatePredictiveFadeOutAlpha(1f), 0.0001f)
         val quarter = SonaNavMotion.evaluatePredictiveFadeOutAlpha(0.25f)
-        val threeQuarters = SonaNavMotion.evaluatePredictiveFadeOutAlpha(0.75f)
-        assertTrue(quarter > 0.9f)
-        assertTrue(threeQuarters in 0.0f..0.8f)
+        val half = SonaNavMotion.evaluatePredictiveFadeOutAlpha(0.5f)
+        val tail = SonaNavMotion.evaluatePredictiveFadeOutAlpha(0.9f)
+        assertTrue(quarter > 0.98f)
+        assertTrue(half > 0.95f)
+        assertTrue(tail in 0.0f..0.85f)
+    }
+
+    @Test
+    fun `sub-page enter alpha reaches opaque rapidly and scrub progress stays linear`() {
+        assertEquals(0f, SonaNavMotion.evaluateSubPageEnterAlpha(0f), 0.0001f)
+        assertEquals(1f, SonaNavMotion.evaluateSubPageEnterAlpha(0.35f), 0.0001f)
+        assertEquals(1f, SonaNavMotion.evaluateSubPageEnterAlpha(1f), 0.0001f)
+        assertEquals(0f, SonaNavMotion.predictiveBackScrubProgress(-0.2f), 0.0001f)
+        assertEquals(0.45f, SonaNavMotion.predictiveBackScrubProgress(0.45f), 0.0001f)
+        assertEquals(1f, SonaNavMotion.predictiveBackScrubProgress(1.4f), 0.0001f)
     }
 
     @Test

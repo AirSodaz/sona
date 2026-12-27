@@ -168,6 +168,10 @@
     <string name="theme_mode_light">浅色</string>
     <string name="theme_mode_dark">深色</string>
     <string name="appearance_pure_black_title">纯黑深色 (OLED)</string>
+    <string name="appearance_launcher_icon_label">应用图标</string>
+    <string name="appearance_launcher_icon_light">浅色</string>
+    <string name="appearance_launcher_icon_dark">深色</string>
+    <string name="appearance_launcher_icon_hint">切换后，部分桌面可能会短暂重载或重置图标位置。</string>
     <string name="appearance_color_heading">配色</string>
     <string name="color_source_system_dynamic">系统取色</string>
     <string name="color_source_custom">自定义</string>

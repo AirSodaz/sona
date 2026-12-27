@@ -3,7 +3,7 @@ package com.sona.android.app.ui.liquid
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.view.WindowManager
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -61,6 +61,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -94,11 +95,13 @@ import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.sona.android.app.R
+import com.sona.android.app.navigation.SonaNavMotion
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.theme.LocalSonaDarkTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -684,9 +687,37 @@ private fun SonaSnapSheetViewport(
         }
     }
 
-    BackHandler(enabled = true) {
-        if (currentDismissible) {
-            dismissSimple()
+    val predictiveBackProgress = remember { Animatable(0f) }
+
+    PredictiveBackHandler(enabled = true) { progress ->
+        if (isDismissing) {
+            progress.collect { }
+            return@PredictiveBackHandler
+        }
+        try {
+            progress.collect { backEvent ->
+                val damped = SonaNavMotion.dampedRubberBandProgress(backEvent.progress)
+                val target = if (currentDismissible) damped else damped * 0.25f
+                predictiveBackProgress.snapTo(target.coerceIn(0f, 1f))
+            }
+            if (currentDismissible) {
+                dismissSimple()
+            } else {
+                scope.launch {
+                    predictiveBackProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                    )
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            scope.launch {
+                predictiveBackProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                )
+            }
+            throw cancelled
         }
     }
 
@@ -749,11 +780,17 @@ private fun SonaSnapSheetViewport(
             .onSizeChanged { windowHeightPx = it.height.toFloat() },
         contentAlignment = Alignment.BottomCenter,
     ) {
-        // Animated modal scrim synchronized with sheet presentation.
+        // Animated modal scrim synchronized with sheet presentation and predictive back progress.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = placement.scrimAlpha))
+                .drawBehind {
+                    val backP = predictiveBackProgress.value.coerceIn(0f, 1f)
+                    val effectiveAlpha = placement.scrimAlpha * (1f - backP * 0.45f)
+                    if (effectiveAlpha > 0.001f) {
+                        drawRect(color = Color.Black.copy(alpha = effectiveAlpha))
+                    }
+                }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -803,8 +840,12 @@ private fun SonaSnapSheetViewport(
                         bottom = externalBottomPaddingDp,
                     )
                     .graphicsLayer {
-                        translationY = slideTranslationY + compactFeedback.translationYPx
-                        scaleY = compactFeedback.scaleY
+                        val backP = predictiveBackProgress.value.coerceIn(0f, 1f)
+                        val backScale = 1f - backP * 0.06f
+                        val backDropPx = size.height * 0.08f * backP
+                        translationY = slideTranslationY + compactFeedback.translationYPx + backDropPx
+                        scaleX = backScale
+                        scaleY = compactFeedback.scaleY * backScale
                         transformOrigin = TransformOrigin(0.5f, 1f)
                         alpha = if (initialized) 1f else 0f
                     }
