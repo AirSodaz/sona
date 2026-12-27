@@ -633,10 +633,12 @@ describe('LocalModelCard', () => {
       name: 'Hy-MT3 1.8B',
       model: 'tencent/Hy-MT3-1.8B',
       filename: 'Hy-MT3-1.8B-Q4_K_M.gguf',
+      description: 'settings.descriptions.hy_mt3_1_8b',
       groupId: 'hunyuan-mt',
       versionLabel: '1.8B Q4_K_M (Hy-MT3)',
       capabilities: ['translate'],
       modalities: ['text'],
+      contextWindow: 8192,
       isRecommended: true,
     };
     const mockHyMt3_7b: LocalLlmModelCardType = {
@@ -645,6 +647,7 @@ describe('LocalModelCard', () => {
       name: 'Hy-MT3 7B',
       model: 'tencent/Hy-MT3-7B',
       filename: 'Hy-MT3-7B-Q4_K_M.gguf',
+      description: 'settings.descriptions.hy_mt3_7b',
       versionLabel: '7B Q4_K_M (Hy-MT3)',
       isRecommended: false,
     };
@@ -660,8 +663,44 @@ describe('LocalModelCard', () => {
     );
     expect(screen.getByText('Hunyuan-MT')).toBeTruthy();
     expect(screen.getByAltText('Hunyuan-MT')).toBeTruthy();
+    // Grouped card preserves recommended badge, shared context window, and recommended description
+    expect(screen.getByText('Recommended')).toBeTruthy();
+    expect(screen.getByText('8K')).toBeTruthy();
+    expect(screen.getByText('settings.descriptions.hy_mt3_1_8b')).toBeTruthy();
 
-    // Opus-MT falls back to generic translation icon, custom GGUF falls back to Cpu icon
+    // Grouped family picks recommended model's description even when it is not models[0]
+    rerender(
+      <LocalModelCard
+        cards={[
+          {
+            ...mockCard,
+            id: 'qwen3.5-2b',
+            name: 'Qwen3.5 2B',
+            description: 'settings.descriptions.qwen3_5_2b',
+            groupId: 'qwen3.5',
+            versionLabel: '2B Q4_K_M',
+            isRecommended: false,
+          },
+          {
+            ...mockCard,
+            id: 'qwen3.5-4b',
+            name: 'Qwen3.5 4B',
+            description: 'settings.descriptions.qwen3_5_4b',
+            groupId: 'qwen3.5',
+            versionLabel: '4B Q4_K_M',
+            isRecommended: true,
+          },
+        ]}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.getByText('settings.descriptions.qwen3_5_4b')).toBeTruthy();
+    expect(screen.getByText('Recommended')).toBeTruthy();
+
+    // Opus-MT falls back to generic translation icon
     rerender(
       <LocalModelCard
         card={{
@@ -671,6 +710,28 @@ describe('LocalModelCard', () => {
           groupId: 'opus-mt',
           backend: 'onnx-nmt',
           capabilities: ['translate'],
+        }}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.queryByRole('img')).toBeNull();
+
+    // Custom GGUF falls back to Cpu icon (no brand img)
+    rerender(
+      <LocalModelCard
+        card={{
+          ...mockCard,
+          id: 'custom-my-local-model',
+          name: 'my-local-model',
+          model: 'my-local-model',
+          filename: 'my-local-model.gguf',
+          groupId: null,
+          backend: 'llama.cpp',
+          capabilities: ['chat', 'polish', 'summary', 'translate'],
+          isRecommended: false,
         }}
         onDownload={vi.fn()}
         onCancelDownload={vi.fn()}

@@ -470,9 +470,13 @@ export function LocalProviderAccordionItem({
         speed = Math.round((chars / durationSec) * 10) / 10;
       } else {
         const isTranslationSpecialist = isTranslationCard(card);
-        const input = isTranslationSpecialist
-          ? 'Translate the following text into Chinese:\nHello, world!'
-          : '你好，请用一句话做自我介绍。';
+        const isHyMt3 =
+          card.id.toLowerCase().includes('hy-mt3') || card.model.toLowerCase().includes('hy-mt3');
+        const input = isHyMt3
+          ? '将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\nHello, world!'
+          : isTranslationSpecialist
+            ? 'Translate the following text into Chinese:\nHello, world!'
+            : '你好，请用一句话做自我介绍。';
         const res = await completeLlm({
           config: {
             provider: 'local',

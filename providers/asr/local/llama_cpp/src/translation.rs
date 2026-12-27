@@ -153,7 +153,7 @@ pub fn resolve_language_name(code: &str, in_chinese: bool) -> Option<&'static st
         ("vi" | "vietnamese" | "vie", true) => "越南语",
         ("vi" | "vietnamese" | "vie", false) => "Vietnamese",
         ("th" | "thai" | "tha", true) => "泰语",
-        ("th" | "thai", false) => "Thai",
+        ("th" | "thai" | "tha", false) => "Thai",
         ("ar" | "arabic" | "ara", true) => "阿拉伯语",
         ("ar" | "arabic" | "ara", false) => "Arabic",
         ("yue" | "cantonese", true) => "粤语",
@@ -181,6 +181,22 @@ fn is_chinese_lang(lang: &str) -> bool {
         || s == "chinese"
         || s == "中文"
         || s == "cmn"
+        || s == "zho"
+        || s == "chi"
+}
+
+fn generic_translation_prompt(
+    text: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+) -> (Option<String>, String) {
+    let system_prompt = format!(
+        "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
+    );
+    (
+        Some(system_prompt),
+        format!("<text_to_translate>\n{text}\n</text_to_translate>"),
+    )
 }
 
 pub fn build_specialized_translation_prompt(
@@ -207,13 +223,7 @@ pub fn build_specialized_translation_prompt(
                 format!("Translate the following text into {target_name}:\n{text}"),
             )
         } else {
-            let system_prompt = format!(
-                "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
-            );
-            (
-                Some(system_prompt),
-                format!("<text_to_translate>\n{text}\n</text_to_translate>"),
-            )
+            generic_translation_prompt(text, src_lang, tgt_lang)
         }
     } else if lower_name.contains("hy-mt3") {
         if is_chinese_lang(src_lang) || is_chinese_lang(tgt_lang) {
@@ -232,13 +242,7 @@ pub fn build_specialized_translation_prompt(
                     ),
                 )
             } else {
-                let system_prompt = format!(
-                    "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
-                );
-                (
-                    Some(system_prompt),
-                    format!("<text_to_translate>\n{text}\n</text_to_translate>"),
-                )
+                generic_translation_prompt(text, src_lang, tgt_lang)
             }
         } else if let Some(target_name) = resolve_language_name(tgt_lang, false) {
             (
@@ -248,13 +252,7 @@ pub fn build_specialized_translation_prompt(
                 ),
             )
         } else {
-            let system_prompt = format!(
-                "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
-            );
-            (
-                Some(system_prompt),
-                format!("<text_to_translate>\n{text}\n</text_to_translate>"),
-            )
+            generic_translation_prompt(text, src_lang, tgt_lang)
         }
     } else if lower_name.contains("hy-mt") || lower_name.contains("hunyuan-mt") {
         if is_chinese_lang(src_lang) || is_chinese_lang(tgt_lang) {
@@ -263,13 +261,7 @@ pub fn build_specialized_translation_prompt(
             } else if let Some(target_name) = resolve_language_name(tgt_lang, true) {
                 (None, format!("把下面的文本翻译成{target_name}：\n{text}"))
             } else {
-                let system_prompt = format!(
-                    "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
-                );
-                (
-                    Some(system_prompt),
-                    format!("<text_to_translate>\n{text}\n</text_to_translate>"),
-                )
+                generic_translation_prompt(text, src_lang, tgt_lang)
             }
         } else if let Some(target_name) = resolve_language_name(tgt_lang, false) {
             (
@@ -277,22 +269,10 @@ pub fn build_specialized_translation_prompt(
                 format!("Translate the following text into {target_name}:\n{text}"),
             )
         } else {
-            let system_prompt = format!(
-                "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
-            );
-            (
-                Some(system_prompt),
-                format!("<text_to_translate>\n{text}\n</text_to_translate>"),
-            )
+            generic_translation_prompt(text, src_lang, tgt_lang)
         }
     } else {
-        let system_prompt = format!(
-            "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
-        );
-        (
-            Some(system_prompt),
-            format!("<text_to_translate>\n{text}\n</text_to_translate>"),
-        )
+        generic_translation_prompt(text, src_lang, tgt_lang)
     }
 }
 #[cfg(test)]
@@ -441,6 +421,23 @@ mod tests {
         assert_eq!(
             input,
             "Translate the following text into French. Note that you should only output the translated result without any additional explanation:\nHello world"
+        );
+
+        // ISO 639-3 Chinese source (zho -> ja) and Thai target (en -> tha)
+        let (sys, input) =
+            build_specialized_translation_prompt("hy-mt3-7b", "你好世界", "zho", "ja");
+        assert!(sys.is_none());
+        assert_eq!(
+            input,
+            "将以下文本翻译为日语，注意只需要输出翻译后的结果，不要额外解释：\n你好世界"
+        );
+
+        let (sys, input) =
+            build_specialized_translation_prompt("hy-mt3-1.8b", "Hello", "en", "tha");
+        assert!(sys.is_none());
+        assert_eq!(
+            input,
+            "Translate the following text into Thai. Note that you should only output the translated result without any additional explanation:\nHello"
         );
 
         // Unmapped target language falls back cleanly

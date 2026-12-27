@@ -2471,7 +2471,7 @@
       "opus_mt_zh_ja": "ONNX Runtime 上でローカル動作する Helsinki-NLP Opus-MT 中国語→日本語ニューラル機械翻訳モデル。",
       "index_translate_2b": "Bilibili IndexTeamが開発した軽量2B翻訳モデル。中国語、英語、日本語、韓国語に最適化され、高速なオンデバイス翻訳を実現します。",
       "index_translate_9b": "Bilibili IndexTeamが開発した高精度9B翻訳モデル。多言語翻訳に特化し、自然で高品質な翻訳を提供します。",
-      "hy_mt3_1_8b": "Tencent Hunyuan チーム開発の Hy-MT3 1.8B 軽量翻訳モデル。102 言語に対応し、低リソース環境でも高精度で簡潔な翻訳を出力します。",
+      "hy_mt3_1_8b": "Tencent Hunyuan チーム開発の Hy-MT3 1.8B 軽量翻訳モデル。102 言語に対応し、低リソース環境でも訳抜けを抑えた高精度で簡潔な翻訳を出力します。",
       "hy_mt3_7b": "Tencent Hunyuan チーム開発の Hy-MT3 7B 主力翻訳モデル。102 言語に対応し、専門用語や長文、複雑な文脈でも高い精度と自然さを実現します。",
       "volc_bigasr_auc_turbo": "高速同期レスポンス、音声ファイルの一括インポートに最適。",
       "volc_seedasr_sauc_duration": "双方向リアルタイムストリーミング対応、高ノイズ耐性でマイク録音に最適。",

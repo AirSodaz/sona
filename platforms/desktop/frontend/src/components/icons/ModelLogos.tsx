@@ -8,7 +8,7 @@ import funasrImg from '../../assets/models/funasr.png';
 import groqImg from '../../assets/models/groq.png';
 import haasImg from '../../assets/models/haas.png';
 import hunyuanImg from '../../assets/models/hunyuan.png';
-import indexTranslateImg from '../../assets/models/index-translate.png';
+import indexTranslateSvg from '../../assets/models/index-translate.svg';
 import metaImg from '../../assets/models/meta.png';
 import minicpmImg from '../../assets/models/minicpm.png';
 import mistralImg from '../../assets/models/mistral.png';
@@ -29,6 +29,9 @@ import gladiaSvg from '../../assets/providers/gladia.svg';
 import revaiSvg from '../../assets/providers/revai.svg';
 import xaiSvg from '../../assets/providers/xai.svg';
 
+/**
+ * Supported brand identifiers for ASR, LLM, and translation model logos.
+ */
 export type AsrBrand =
   | 'qwen'
   | 'r2t2'
@@ -164,69 +167,6 @@ export function MetaLogo({
   return (
     <img
       src={metaImg}
-      alt={alt}
-      width={size}
-      height={size}
-      className={`model-brand-logo ${className}`.trim()}
-      loading="lazy"
-      decoding="async"
-      {...props}
-    />
-  );
-}
-
-/** MiniCPM (OpenBMB) Logo: Official OpenBMB organization avatar */
-export function MiniCpmLogo({
-  size = 32,
-  className = '',
-  alt = 'MiniCPM',
-  ...props
-}: ModelLogoProps): React.JSX.Element {
-  return (
-    <img
-      src={minicpmImg}
-      alt={alt}
-      width={size}
-      height={size}
-      className={`model-brand-logo ${className}`.trim()}
-      loading="lazy"
-      decoding="async"
-      {...props}
-    />
-  );
-}
-
-/** Hunyuan-MT (Tencent Hunyuan) Logo: Official Tencent-Hunyuan organization avatar */
-export function HunyuanLogo({
-  size = 32,
-  className = '',
-  alt = 'Hunyuan-MT',
-  ...props
-}: ModelLogoProps): React.JSX.Element {
-  return (
-    <img
-      src={hunyuanImg}
-      alt={alt}
-      width={size}
-      height={size}
-      className={`model-brand-logo ${className}`.trim()}
-      loading="lazy"
-      decoding="async"
-      {...props}
-    />
-  );
-}
-
-/** Index-Translate (Bilibili IndexTeam) Logo: Official Bilibili organization avatar */
-export function IndexTranslateLogo({
-  size = 32,
-  className = '',
-  alt = 'Index-Translate',
-  ...props
-}: ModelLogoProps): React.JSX.Element {
-  return (
-    <img
-      src={indexTranslateImg}
       alt={alt}
       width={size}
       height={size}
@@ -979,10 +919,77 @@ export interface ModelBrandLogoProps extends React.HTMLAttributes<HTMLElement> {
   alt?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Local LLM & Translation Model Brand Logos
+// ---------------------------------------------------------------------------
+
+/** MiniCPM (OpenBMB) Logo: Official OpenBMB organization avatar */
+export function MiniCpmLogo({
+  size = 32,
+  className = '',
+  alt = 'MiniCPM',
+  ...props
+}: ModelLogoProps): React.JSX.Element {
+  return (
+    <img
+      src={minicpmImg}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`model-brand-logo ${className}`.trim()}
+      loading="lazy"
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
+/** Hunyuan-MT (Tencent Hunyuan) Logo: Official Tencent-Hunyuan organization avatar */
+export function HunyuanLogo({
+  size = 32,
+  className = '',
+  alt = 'Hunyuan-MT',
+  ...props
+}: ModelLogoProps): React.JSX.Element {
+  return (
+    <img
+      src={hunyuanImg}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`model-brand-logo ${className}`.trim()}
+      loading="lazy"
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
+/** Index-Translate (Bilibili IndexTeam) Logo: Official Bilibili vector TV icon */
+export function IndexTranslateLogo({
+  size = 32,
+  className = '',
+  alt = 'Index-Translate',
+  ...props
+}: ModelLogoProps): React.JSX.Element {
+  return (
+    <img
+      src={indexTranslateSvg}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`model-brand-logo ${className}`.trim()}
+      loading="lazy"
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
 /**
- * Unified Model Brand Logo component for ASR models.
+ * Unified Model Brand Logo component for ASR, local LLM, and translation models.
  * Pass either `brand` or the `model` metadata object directly.
- * Non-ASR models render null.
+ * Unrecognized non-ASR models render null.
  */
 export function ModelBrandLogo({
   brand,

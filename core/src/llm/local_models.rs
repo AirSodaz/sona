@@ -409,6 +409,10 @@ pub fn discover_local_llm_cards(models_dir: &Path) -> LocalLlmCardsResponse {
                 if is_non_llm_model_file(stem) {
                     continue;
                 }
+                let stem_lower = stem.to_lowercase();
+                let is_legacy_translation_specialist = stem_lower.contains("hy-mt1.5")
+                    || stem_lower.contains("hy-mt2")
+                    || stem_lower.contains("index-translate");
                 let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                 let formatted_size =
                     format!("{:.1} GB", file_size as f64 / (1024.0 * 1024.0 * 1024.0));
@@ -420,7 +424,11 @@ pub fn discover_local_llm_cards(models_dir: &Path) -> LocalLlmCardsResponse {
                     filename: file_name.to_string(),
                     description: "settings.descriptions.custom_local_model".to_string(),
                     backend: "llama.cpp".to_string(),
-                    context_window: 131072,
+                    context_window: if is_legacy_translation_specialist {
+                        32768
+                    } else {
+                        131072
+                    },
                     max_output_tokens: 4096,
                     size: formatted_size,
                     parameters: None,
@@ -429,7 +437,9 @@ pub fn discover_local_llm_cards(models_dir: &Path) -> LocalLlmCardsResponse {
                     version_label: quant,
                     modalities: vec!["text".to_string()],
                     languages: vec!["auto".to_string()],
-                    capabilities: {
+                    capabilities: if is_legacy_translation_specialist {
+                        vec!["translate".to_string()]
+                    } else {
                         let mut caps = vec![
                             "chat".to_string(),
                             "polish".to_string(),
@@ -758,6 +768,18 @@ mod tests {
         assert_eq!(card.group_id, None);
         assert_eq!(card.version_label, Some("Q4_K_M".to_string()));
         assert!(card.is_installed);
+
+        // Fake legacy HY-MT1.5 / Hy-MT2 files remain recognized as translation-only custom GGUFs
+        let legacy_file = path.join("HY-MT1.5-1.8B-Q4_K_M.gguf");
+        std::fs::write(&legacy_file, b"legacy mt").unwrap();
+        let legacy_response = discover_local_llm_cards(path);
+        let legacy_card = legacy_response
+            .cards
+            .iter()
+            .find(|c| c.filename == "HY-MT1.5-1.8B-Q4_K_M.gguf")
+            .unwrap();
+        assert_eq!(legacy_card.capabilities, vec!["translate".to_string()]);
+        assert_eq!(legacy_card.context_window, 32768);
 
         let whisper_card = response
             .cards
