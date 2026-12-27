@@ -10,6 +10,7 @@ import { NotificationCenter } from './components/NotificationCenter';
 import { ProjectSelectorDropdown } from './components/ProjectSelectorDropdown';
 import { ProjectsView } from './components/ProjectsView';
 import { SyncHeaderPill } from './components/SyncHeaderPill';
+import type { ModelScenario } from './components/settings/SettingsModelsTab';
 import { preloadAllSettingsTabs, preloadSettingsTab } from './components/settings/settingsLoaders';
 import { TabNavigation } from './components/TabNavigation';
 import { TranscriptionOptions } from './components/TranscriptionOptions';
@@ -95,6 +96,10 @@ function App(): React.JSX.Element | null {
   const [diagnosticsScanTrigger, setDiagnosticsScanTrigger] = useState(0);
   const [isRecoveryCenterOpen, setIsRecoveryCenterOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('general');
+  const [settingsInitialModelScenario, setSettingsInitialModelScenario] = useState<
+    ModelScenario | undefined
+  >(undefined);
+  const [settingsSubTabRequestId, setSettingsSubTabRequestId] = useState<number>(0);
   const [activePanelModal, setActivePanelModal] = useState<ActivePanelModal>(null);
   const mode = useTranscriptRuntimeStore((state) => state.mode);
   const setMode = useTranscriptRuntimeStore((state) => state.setMode);
@@ -181,14 +186,21 @@ function App(): React.JSX.Element | null {
     markSettingsPerf('settings.open.default.click', { tab: 'general', source: 'header' });
     preloadSettings('general');
     setSettingsInitialTab('general');
+    setSettingsInitialModelScenario(undefined);
     setIsSettingsOpen(true);
   };
 
-  const openSettingsTab = (tab: SettingsTab) => {
+  const openSettingsTab = (tab: SettingsTab, options?: { modelScenario?: ModelScenario }) => {
     markSettingsPerf('settings.open.tab.click', { tab });
     preloadSettings(tab);
     setActivePanelModal((current) => (current?.origin === 'settings' ? null : current));
     setSettingsInitialTab(tab);
+    if (tab === 'models' && options?.modelScenario) {
+      setSettingsInitialModelScenario(options.modelScenario);
+      setSettingsSubTabRequestId((prev) => prev + 1);
+    } else {
+      setSettingsInitialModelScenario(undefined);
+    }
     setIsSettingsOpen(true);
   };
 
@@ -197,8 +209,13 @@ function App(): React.JSX.Element | null {
 
   useEffect(() => {
     const handleOpenSettingsTab = (event: Event) => {
-      const tab = (event as CustomEvent<{ tab?: SettingsTab }>).detail?.tab ?? 'models';
-      openSettingsTabRef.current(tab);
+      const detail = (event as CustomEvent<{ tab?: SettingsTab; subTab?: string }>).detail;
+      const tab = detail?.tab ?? 'models';
+      const modelScenario =
+        tab === 'models' && (detail?.subTab === 'live' || detail?.subTab === 'batch')
+          ? detail.subTab
+          : undefined;
+      openSettingsTabRef.current(tab, modelScenario ? { modelScenario } : undefined);
     };
     window.addEventListener('sona:open-settings-tab', handleOpenSettingsTab);
     return () => window.removeEventListener('sona:open-settings-tab', handleOpenSettingsTab);
@@ -424,8 +441,11 @@ function App(): React.JSX.Element | null {
             onClose={() => {
               setIsSettingsOpen(false);
               setDiagnosticsReturnPending(false);
+              setSettingsInitialModelScenario(undefined);
             }}
             initialTab={isSettingsOpen ? settingsInitialTab : 'general'}
+            initialModelScenario={isSettingsOpen ? settingsInitialModelScenario : undefined}
+            initialSubTabRequestId={settingsSubTabRequestId}
             onOpenDiagnostics={openDiagnostics}
             onOpenLlmProviderDetails={openProviderDetailsFromSettings}
             showDiagnosticsReturnBar={diagnosticsReturnPending}

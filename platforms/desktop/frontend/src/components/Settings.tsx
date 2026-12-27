@@ -89,6 +89,8 @@ interface SettingsProps {
   prewarm?: boolean;
   onClose: () => void;
   initialTab?: SettingsTabInput;
+  initialModelScenario?: ModelScenario;
+  initialSubTabRequestId?: number;
   onOpenDiagnostics?: () => void;
   onOpenLlmProviderDetails?: (provider: LlmProvider) => void;
   showDiagnosticsReturnBar?: boolean;
@@ -324,6 +326,8 @@ export function Settings({
   prewarm = false,
   onClose,
   initialTab,
+  initialModelScenario,
+  initialSubTabRequestId,
   onOpenDiagnostics,
   onOpenLlmProviderDetails,
   showDiagnosticsReturnBar = false,
@@ -364,6 +368,7 @@ export function Settings({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchSectionRef = useRef<SettingsSearchSectionHandle>(null);
   const navRequestIdRef = useRef(0);
+  const lastHandledModelNavKeyRef = useRef<string | null>(null);
   const [pendingSubTab, setPendingSubTab] = useState<SettingsPendingSubTab>(null);
   const isMac =
     typeof navigator !== 'undefined' &&
@@ -453,8 +458,21 @@ export function Settings({
         scrollRafRef.current = null;
       }
       clearHighlight();
+      return;
     }
-  }, [clearHighlight, isOpen]);
+    if (initialTab === 'models' && initialModelScenario && initialSubTabRequestId !== undefined) {
+      const navKey = `${initialModelScenario}:${initialSubTabRequestId}`;
+      if (lastHandledModelNavKeyRef.current !== navKey) {
+        lastHandledModelNavKeyRef.current = navKey;
+        navRequestIdRef.current += 1;
+        setPendingSubTab({
+          tab: 'models',
+          subTab: initialModelScenario,
+          requestId: navRequestIdRef.current,
+        });
+      }
+    }
+  }, [clearHighlight, isOpen, initialTab, initialModelScenario, initialSubTabRequestId]);
 
   const handleSelectResult = useCallback(
     (hit: SettingsSearchHit) => {
