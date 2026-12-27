@@ -936,6 +936,101 @@ pub fn check_plugin_response_body_helper(body_text: &str) -> Result<(), MediaSer
     Ok(())
 }
 
+pub fn parse_item_streams_response(raw: &Value) -> Vec<MediaServerStreamInfo> {
+    let streams_val = raw.get("MediaStreams").or_else(|| {
+        raw.get("Items")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("MediaStreams"))
+    });
+    if let Some(val) = streams_val {
+        let (streams, _, _) = parse_media_streams(val);
+        streams
+    } else {
+        Vec::new()
+    }
+}
+
+/// Fetches `MediaStreams` for a single item across Emby and Jellyfin servers.
+/// Emby does not expose `GET /Items/{id}` directly (returns 404), so we query
+/// `/Items?Ids={id}` first, then fall back to `/Users/{userId}/Items/{id}` and `/Items/{id}`.
+pub async fn fetch_item_streams_common(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    item_id: &str,
+    user_id: Option<&str>,
+    auth_header: Option<&str>,
+) -> Result<Vec<MediaServerStreamInfo>, MediaServerError> {
+    let clean_id = validate_item_id(item_id)?;
+    let clean_base = base_url.trim_end_matches('/');
+
+    let mut candidates: Vec<(String, Vec<(&str, &str)>)> = vec![(
+        format!("{clean_base}/Items"),
+        vec![
+            ("Ids", clean_id),
+            ("Fields", "MediaStreams"),
+            ("api_key", api_key),
+        ],
+    )];
+    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(clean_uid) = validate_item_id(uid)
+    {
+        candidates.push((
+            format!("{clean_base}/Users/{clean_uid}/Items/{clean_id}"),
+            vec![("Fields", "MediaStreams"), ("api_key", api_key)],
+        ));
+    }
+    candidates.push((
+        format!("{clean_base}/Items/{clean_id}"),
+        vec![("Fields", "MediaStreams"), ("api_key", api_key)],
+    ));
+
+    let mut last_status = None;
+    for (url, query) in candidates {
+        let mut req = client
+            .get(&url)
+            .header("X-Emby-Token", api_key)
+            .query(&query);
+        if let Some(header) = auth_header {
+            req = req
+                .header("X-MediaBrowser-Token", api_key)
+                .header("Authorization", header);
+        }
+
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(MediaServerError::Unauthorized);
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            last_status = Some(status);
+            continue;
+        }
+        if !status.is_success() {
+            return Err(MediaServerError::ServerError(format!(
+                "Failed to get item details: HTTP {status}"
+            )));
+        }
+
+        let raw: Value = resp
+            .json()
+            .await
+            .map_err(|e| MediaServerError::ServerError(format!("Invalid item JSON: {e}")))?;
+        return Ok(parse_item_streams_response(&raw));
+    }
+
+    Err(MediaServerError::ServerError(format!(
+        "Failed to get item details: HTTP {}",
+        last_status.unwrap_or(reqwest::StatusCode::NOT_FOUND)
+    )))
+}
+
 pub async fn download_audio_stream_common(
     client: &reqwest::Client,
     base_url: &str,
@@ -1009,6 +1104,20 @@ pub async fn download_audio_stream_common(
                     return Err(MediaServerError::ServerError(format!(
                         "Audio download failed: HTTP {}",
                         resp.status()
+                    )));
+                }
+                if let Some(content_type) = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    && content_type.starts_with("video/")
+                {
+                    log::warn!(
+                        "[MediaAudio] download_aborted_video_response item_id={clean_id} content_type={content_type} expected_bytes={expected_bytes:?}"
+                    );
+                    return Err(MediaServerError::ServerError(format!(
+                        "Server returned a video stream ({content_type}) instead of audio. Enable FFmpeg in settings and use direct stream mode."
                     )));
                 }
 
@@ -1348,5 +1457,39 @@ mod tests {
         let origin_https = reqwest::Url::parse("https://emby.example.com/Videos/1").unwrap();
         let target_http = reqwest::Url::parse("http://emby.example.com/Videos/1").unwrap();
         assert!(is_same_host_https_downgrade(&origin_https, &target_http));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_item_streams_common_uses_items_ids_query_and_handles_emby_404() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"Items":[{"Id":"131121","MediaStreams":[{"Index":0,"Type":"Video"},{"Index":1,"Type":"Audio","Language":"eng"}]}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            req
+        });
+
+        let client = reqwest::Client::new();
+        let streams =
+            fetch_item_streams_common(&client, &base_url, "tok", "131121", Some("user1"), None)
+                .await
+                .unwrap();
+        let req_text = server.await.unwrap();
+        assert!(req_text.starts_with("GET /Items?Ids=131121&Fields=MediaStreams"));
+        assert_eq!(streams.len(), 2);
+        assert_eq!(resolve_audio_stream_ordinal(&streams, Some(1)), Some(0));
     }
 }

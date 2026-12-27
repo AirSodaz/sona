@@ -1,11 +1,10 @@
-use sherpa_onnx::VoiceActivityDetector;
 use sona_core::models::config::ModelFileConfig;
 use sona_core::ports::aligner::AlignerEngineSet;
 use sona_core::ports::asr::{
     AsrPortError, AsrPortErrorKind, BatchSegmentationMode, BatchTranscriptionObserver,
 };
 use sona_core::ports::punctuation::{PunctuationEngineSet, PunctuationModel};
-use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
+use sona_core::ports::vad::{StreamingVadPort, VadDetectionOptions, VadEngineSet, VadStreamEvent};
 use sona_core::runtime::logging::diagnostic_label;
 use sona_core::transcription::runtime::BatchTranscribePlan;
 use sona_core::transcription::transcript::{
@@ -15,7 +14,6 @@ use sona_core::transcription::transcript::{
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::audio::{VadDetectorOptions, create_vad_config};
 use crate::audio_stream::{AudioStreamReader, AudioStreamSourceConfig, sanitize_stream_diagnostic};
 use crate::batch::{
     OfflineRecognizerCacheKey, OfflineRecognizerUse, acquire_offline_recognizer_for_gpu_plan,
@@ -270,9 +268,14 @@ impl StreamTranscriptionJob {
             );
         }
 
-        let mut vad_detector = if self.batch_segmentation_mode == BatchSegmentationMode::Vad {
+        let mut vad_detector: Option<Box<dyn StreamingVadPort>> = if self.batch_segmentation_mode
+            == BatchSegmentationMode::Vad
+        {
             if let Some(vad_path) = self.vad_model.as_deref() {
-                let vad_batch = VadDetectionOptions::batch_defaults(vad_path);
+                let mut vad_batch = VadDetectionOptions::batch_defaults(vad_path);
+                if self.vad_buffer > 0.0 {
+                    vad_batch.buffer_seconds = self.vad_buffer;
+                }
                 log::info!(
                     "[BatchStream] vad_options instance_id={diagnostic_id} threshold={} min_silence_s={} min_speech_s={} max_speech_s={} escalation_s={} buffer_s={}",
                     vad_batch.threshold,
@@ -280,26 +283,10 @@ impl StreamTranscriptionJob {
                     vad_batch.min_speech_duration,
                     vad_batch.max_speech_duration,
                     vad_batch.threshold_escalation_duration,
-                    self.vad_buffer
+                    vad_batch.buffer_seconds,
                 );
-                let options = VadDetectorOptions {
-                    threshold: vad_batch.threshold,
-                    min_silence_duration: vad_batch.min_silence_duration,
-                    min_speech_duration: vad_batch.min_speech_duration,
-                    max_speech_duration: vad_batch.threshold_escalation_duration,
-                    window_size: 512,
-                    sample_rate: 16000,
-                    num_threads: 1,
-                };
-                let buffer_size = (vad_batch.max_speech_duration
-                    + if self.vad_buffer > 0.0 {
-                        self.vad_buffer
-                    } else {
-                        vad_batch.buffer_seconds
-                    })
-                .max(30.0);
-                match create_vad_config(vad_path, options) {
-                    Ok(config) => VoiceActivityDetector::create(&config, buffer_size),
+                match self.vad_engines.create_stream_detector(&vad_batch) {
+                    Ok(detector) => Some(detector),
                     Err(err) => {
                         log::warn!(
                             "Failed to create stream VAD detector: {err}; falling back to fixed chunks"
@@ -313,6 +300,8 @@ impl StreamTranscriptionJob {
         } else {
             None
         };
+
+        let mut vad_ring = StreamVadBuffer::new(16_000 * 2);
 
         struct SpeechSliceTask {
             samples: Vec<f32>,
@@ -406,29 +395,24 @@ impl StreamTranscriptionJob {
                     }
 
                     if let Some(detector) = vad_detector.as_mut() {
-                        detector.accept_waveform(&frame);
+                        let events = vad_ring.push_and_detect(detector.as_mut(), &frame);
                         let mut channel_closed = false;
-                        while !detector.is_empty() {
-                            if let Some(speech_segment) = detector.front() {
-                                let seg_samples = speech_segment.samples().to_vec();
-                                let start_sample = speech_segment.start().max(0);
-                                let start_time = start_sample as f64 / 16000.0;
-                                let duration = seg_samples.len() as f64 / 16000.0;
-                                slice_count += 1;
-                                if slice_tx
-                                    .send(SpeechSliceTask {
-                                        samples: seg_samples,
-                                        start_time,
-                                        duration,
-                                    })
-                                    .await
-                                    .is_err()
-                                {
-                                    channel_closed = true;
-                                    break;
-                                }
+                        for (start_sample, seg_samples) in events {
+                            let start_time = start_sample as f64 / 16000.0;
+                            let duration = seg_samples.len() as f64 / 16000.0;
+                            slice_count += 1;
+                            if slice_tx
+                                .send(SpeechSliceTask {
+                                    samples: seg_samples,
+                                    start_time,
+                                    duration,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                channel_closed = true;
+                                break;
                             }
-                            detector.pop();
                         }
                         if channel_closed {
                             break;
@@ -504,8 +488,7 @@ impl StreamTranscriptionJob {
 
         // Flush remaining audio in detector or chunk buffer
         if let Some(detector) = vad_detector.as_mut() {
-            detector.flush();
-            while !detector.is_empty() {
+            if let Some((start_sample, seg_samples)) = vad_ring.flush(detector.as_mut()) {
                 if observer.is_cancelled() {
                     worker_handle.abort();
                     reader.finish().await;
@@ -513,26 +496,16 @@ impl StreamTranscriptionJob {
                         AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED")
                     );
                 }
-                if let Some(speech_segment) = detector.front() {
-                    let seg_samples = speech_segment.samples().to_vec();
-                    let start_sample = speech_segment.start().max(0);
-                    let start_time = start_sample as f64 / 16000.0;
-                    let duration = seg_samples.len() as f64 / 16000.0;
-                    slice_count += 1;
-
-                    if slice_tx
-                        .send(SpeechSliceTask {
-                            samples: seg_samples,
-                            start_time,
-                            duration,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                detector.pop();
+                let start_time = start_sample as f64 / 16000.0;
+                let duration = seg_samples.len() as f64 / 16000.0;
+                slice_count += 1;
+                let _ = slice_tx
+                    .send(SpeechSliceTask {
+                        samples: seg_samples,
+                        start_time,
+                        duration,
+                    })
+                    .await;
             }
         } else if !chunk_buffer.is_empty() {
             if observer.is_cancelled() {
@@ -609,6 +582,92 @@ impl StreamTranscriptionJob {
         }
         observer.on_progress(100.0);
         Ok(results)
+    }
+}
+
+pub(crate) struct StreamVadBuffer {
+    samples: Vec<f32>,
+    origin_sample: usize,
+    active_speech_start: Option<usize>,
+    idle_preroll_samples: usize,
+}
+
+impl StreamVadBuffer {
+    pub(crate) fn new(idle_preroll_samples: usize) -> Self {
+        Self {
+            samples: Vec::new(),
+            origin_sample: 0,
+            active_speech_start: None,
+            idle_preroll_samples,
+        }
+    }
+
+    pub(crate) fn push_and_detect(
+        &mut self,
+        detector: &mut dyn StreamingVadPort,
+        frame: &[f32],
+    ) -> Vec<(usize, Vec<f32>)> {
+        self.samples.extend_from_slice(frame);
+        let events = detector.accept_samples(frame);
+        let mut completed = Vec::new();
+        for event in events {
+            match event {
+                VadStreamEvent::SpeechStart { start_sample } => {
+                    self.active_speech_start = Some(start_sample);
+                }
+                VadStreamEvent::SpeechEnd {
+                    start_sample,
+                    end_sample,
+                } => {
+                    let slice = self.take_slice(start_sample, end_sample);
+                    self.active_speech_start = None;
+                    if !slice.is_empty() {
+                        completed.push((start_sample, slice));
+                    }
+                    self.trim_up_to(end_sample);
+                }
+            }
+        }
+        if self.active_speech_start.is_none() && !detector.is_speech_detected() {
+            let total = self.origin_sample + self.samples.len();
+            if let Some(keep_from) = total.checked_sub(self.idle_preroll_samples) {
+                self.trim_up_to(keep_from);
+            }
+        }
+        completed
+    }
+
+    pub(crate) fn flush(
+        &mut self,
+        detector: &mut dyn StreamingVadPort,
+    ) -> Option<(usize, Vec<f32>)> {
+        let start_sample = self.active_speech_start.take()?;
+        let end_sample = self.origin_sample + self.samples.len();
+        detector.reset();
+        let slice = self.take_slice(start_sample, end_sample);
+        self.samples.clear();
+        self.origin_sample = end_sample;
+        (!slice.is_empty()).then_some((start_sample, slice))
+    }
+
+    fn take_slice(&self, start_sample: usize, end_sample: usize) -> Vec<f32> {
+        let start_idx = start_sample
+            .saturating_sub(self.origin_sample)
+            .min(self.samples.len());
+        let end_idx = end_sample
+            .saturating_sub(self.origin_sample)
+            .clamp(start_idx, self.samples.len());
+        self.samples[start_idx..end_idx].to_vec()
+    }
+
+    fn trim_up_to(&mut self, sample_pos: usize) {
+        let drop_count = sample_pos
+            .saturating_sub(self.origin_sample)
+            .min(self.samples.len());
+        if drop_count > 0 {
+            self.samples.drain(0..drop_count);
+            self.origin_sample += drop_count;
+        }
     }
 }
 
@@ -724,5 +783,56 @@ mod tests {
         let err = finalize_stream_result(partial, Some(AsrPortError::runtime("stream dropped")))
             .expect_err("mid-stream error must not succeed with partial segments");
         assert!(err.to_string().contains("stream dropped"));
+    }
+
+    #[test]
+    fn stream_vad_buffer_slices_events_and_flushes_active_speech() {
+        struct FakeVad(Vec<Vec<VadStreamEvent>>, bool);
+        impl StreamingVadPort for FakeVad {
+            fn accept_samples(&mut self, _: &[f32]) -> Vec<VadStreamEvent> {
+                let events = self.0.remove(0);
+                for e in &events {
+                    match e {
+                        VadStreamEvent::SpeechStart { .. } => self.1 = true,
+                        VadStreamEvent::SpeechEnd { .. } => self.1 = false,
+                    }
+                }
+                events
+            }
+            fn is_speech_detected(&self) -> bool {
+                self.1
+            }
+            fn reset(&mut self) {
+                self.1 = false;
+            }
+        }
+
+        let mut vad = FakeVad(
+            vec![
+                vec![VadStreamEvent::SpeechStart { start_sample: 2 }],
+                vec![VadStreamEvent::SpeechEnd {
+                    start_sample: 2,
+                    end_sample: 7,
+                }],
+                vec![VadStreamEvent::SpeechStart { start_sample: 10 }],
+            ],
+            false,
+        );
+        let mut buf = StreamVadBuffer::new(4);
+        assert!(
+            buf.push_and_detect(&mut vad, &[0.0, 1.0, 2.0, 3.0])
+                .is_empty()
+        );
+        let done = buf.push_and_detect(&mut vad, &[4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].0, 2);
+        assert_eq!(done[0].1, vec![2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert!(
+            buf.push_and_detect(&mut vad, &[8.0, 9.0, 10.0, 11.0])
+                .is_empty()
+        );
+        let flushed = buf.flush(&mut vad).unwrap();
+        assert_eq!(flushed.0, 10);
+        assert_eq!(flushed.1, vec![10.0, 11.0]);
     }
 }
