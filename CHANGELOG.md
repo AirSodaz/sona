@@ -6,6 +6,7 @@ User-facing changes for Sona. Entries are drafted from Conventional Commits via 
 
 ### Features
 
+- **models:** add Hy-MT3 1.8B/7B, Qwen3.5 2B/9B, and MiniCPM5 2B local presets with mirrors, brand icons, and grouped card metadata (#630)
 - **models:** add native ORT FireRedVAD, FireRedPunc, and 47-lang punctuation engines, expand sherpa-onnx 2.0.4 ASR catalog (FireRedASR2 CTC, Rumble-2-Flash, Parakeet Ultra/Redux/Unified, Haas-ja v1.5, Moonshine variants), merge Canary family, and add Android catalog grouping with custom VAD/punctuation management (#628)
 - **ui:** polish release notes (localized headings and scope badges), Android sync/settings bottom sheets, About brand icon, tab reselect scroll-to-top, and tactile haptics across desktop and android (#627)
 - **history:** render Markdown summaries (with GFM tables and edit toggle) and redesign version snapshots as post-action milestones across desktop and android (#626)
