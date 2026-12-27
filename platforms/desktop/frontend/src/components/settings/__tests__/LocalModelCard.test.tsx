@@ -598,5 +598,86 @@ describe('LocalModelCard', () => {
     const testBtn = screen.getByRole('button', { name: /Test Connection Index-Translate 9B/i });
     fireEvent.click(testBtn);
     expect(onTest).toHaveBeenCalledWith(mockIndex9b);
+
+    // Renders official Index-Translate logo
+    expect(screen.getByAltText('Index-Translate')).toBeTruthy();
+  });
+
+  it('renders official brand logos for MiniCPM5 and Hunyuan-MT (Hy-MT3)', () => {
+    const mockMiniCpm: LocalLlmModelCardType = {
+      ...mockCard,
+      id: 'minicpm5-2b',
+      name: 'MiniCPM5 2B',
+      model: 'openbmb/MiniCPM5-2B',
+      filename: 'MiniCPM5-2B-Q4_K_M.gguf',
+      groupId: 'minicpm5',
+      versionLabel: '2B Q4_K_M',
+      modalities: ['text'],
+      isRecommended: false,
+    };
+
+    const { rerender } = render(
+      <LocalModelCard
+        card={mockMiniCpm}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.getByAltText('MiniCPM')).toBeTruthy();
+
+    const mockHyMt3_1_8b: LocalLlmModelCardType = {
+      ...mockCard,
+      id: 'hy-mt3-1.8b',
+      name: 'Hy-MT3 1.8B',
+      model: 'tencent/Hy-MT3-1.8B',
+      filename: 'Hy-MT3-1.8B-Q4_K_M.gguf',
+      groupId: 'hunyuan-mt',
+      versionLabel: '1.8B Q4_K_M (Hy-MT3)',
+      capabilities: ['translate'],
+      modalities: ['text'],
+      isRecommended: true,
+    };
+    const mockHyMt3_7b: LocalLlmModelCardType = {
+      ...mockHyMt3_1_8b,
+      id: 'hy-mt3-7b',
+      name: 'Hy-MT3 7B',
+      model: 'tencent/Hy-MT3-7B',
+      filename: 'Hy-MT3-7B-Q4_K_M.gguf',
+      versionLabel: '7B Q4_K_M (Hy-MT3)',
+      isRecommended: false,
+    };
+
+    rerender(
+      <LocalModelCard
+        cards={[mockHyMt3_1_8b, mockHyMt3_7b]}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.getByText('Hunyuan-MT')).toBeTruthy();
+    expect(screen.getByAltText('Hunyuan-MT')).toBeTruthy();
+
+    // Opus-MT falls back to generic translation icon, custom GGUF falls back to Cpu icon
+    rerender(
+      <LocalModelCard
+        card={{
+          ...mockCard,
+          id: 'opus-mt-en-zh',
+          name: 'Opus-MT (EN -> ZH)',
+          groupId: 'opus-mt',
+          backend: 'onnx-nmt',
+          capabilities: ['translate'],
+        }}
+        onDownload={vi.fn()}
+        onCancelDownload={vi.fn()}
+        onDelete={vi.fn()}
+        t={defaultT}
+      />
+    );
+    expect(screen.queryByRole('img')).toBeNull();
   });
 });

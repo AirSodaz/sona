@@ -8,17 +8,20 @@
       "Confucius4-R2T2-Q8_0.gguf": "https://www.modelscope.cn/models/netease-youdao/Confucius4-R2T2-GGUF/resolve/master/Confucius4-R2T2-Q8_0.gguf",
       "mmproj-Confucius4-R2T2-Q8_0.gguf": "https://www.modelscope.cn/models/netease-youdao/Confucius4-R2T2-GGUF/resolve/master/mmproj-Confucius4-R2T2-Q8_0.gguf"
     },
-    "hy-mt1.5-1.8b": {
-      "HY-MT1.5-1.8B-Q4_K_M.gguf": "https://www.modelscope.cn/models/Tencent-Hunyuan/HY-MT1.5-1.8B-GGUF/resolve/master/HY-MT1.5-1.8B-Q4_K_M.gguf"
+    "hy-mt3-1.8b": {
+      "Hy-MT3-1.8B-Q4_K_M.gguf": "https://www.modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-1.8B-GGUF/resolve/master/Hy-MT3-1.8B-Q4_K_M.gguf"
     },
-    "hy-mt2-7b": {
-      "Hy-MT2-7B-Q4_K_M.gguf": "https://www.modelscope.cn/models/Tencent-Hunyuan/Hy-MT2-7B-GGUF/resolve/master/Hy-MT2-7B-Q4_K_M.gguf"
+    "hy-mt3-7b": {
+      "Hy-MT3-7B-Q4_K_M.gguf": "https://www.modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-7B-GGUF/resolve/master/Hy-MT3-7B-Q4_K_M.gguf"
     },
     "index-translate-2b": {
       "Index-Translate-2B.Q4_K_M.gguf": "https://www.modelscope.cn/models/IndexTeam/Index-Translate-2B-GGUF/resolve/master/Index-Translate-2B.Q4_K_M.gguf"
     },
     "index-translate-9b": {
       "Index-Translate-9B.Q4_K_M.gguf": "https://www.modelscope.cn/models/IndexTeam/Index-Translate-9B-GGUF/resolve/master/Index-Translate-9B.Q4_K_M.gguf"
+    },
+    "minicpm5-2b": {
+      "MiniCPM5-2B-Q4_K_M.gguf": "https://www.modelscope.cn/models/OpenBMB/MiniCPM5-2B-GGUF/resolve/master/MiniCPM5-2B-Q4_K_M.gguf"
     },
     "opus-mt-en-zh": {
       "decoder_model.onnx": "https://www.modelscope.cn/models/onnx-community/opus-mt-en-zh/resolve/master/onnx/decoder_model.onnx",
@@ -55,8 +58,14 @@
       "Qwen3-ASR-1.7B-Q8_0.gguf": "https://www.modelscope.cn/models/42ailab/Qwen3-ASR-1.7B-GGUF/resolve/master/Qwen3-ASR-1.7B-Q8_0.gguf",
       "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf": "https://www.modelscope.cn/models/42ailab/Qwen3-ASR-1.7B-GGUF/resolve/master/mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"
     },
+    "qwen3.5-2b": {
+      "Qwen3.5-2B-Q4_K_M.gguf": "https://www.modelscope.cn/models/unsloth/Qwen3.5-2B-GGUF/resolve/master/Qwen3.5-2B-Q4_K_M.gguf"
+    },
     "qwen3.5-4b": {
       "Qwen3.5-4B-Q4_K_M.gguf": "https://www.modelscope.cn/models/unsloth/Qwen3.5-4B-GGUF/resolve/master/Qwen3.5-4B-Q4_K_M.gguf"
+    },
+    "qwen3.5-9b": {
+      "Qwen3.5-9B-Q4_K_M.gguf": "https://www.modelscope.cn/models/unsloth/Qwen3.5-9B-GGUF/resolve/master/Qwen3.5-9B-Q4_K_M.gguf"
     },
     "sherpa-onnx-dolphin-small-ctc-multi-lang-2025-04-02": {
       "model.onnx": "https://www.modelscope.cn/models/csukuangfj/sherpa-onnx-dolphin-small-ctc-multi-lang-2025-04-02/resolve/master/model.onnx",

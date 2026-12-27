@@ -215,6 +215,47 @@ pub fn build_specialized_translation_prompt(
                 format!("<text_to_translate>\n{text}\n</text_to_translate>"),
             )
         }
+    } else if lower_name.contains("hy-mt3") {
+        if is_chinese_lang(src_lang) || is_chinese_lang(tgt_lang) {
+            if is_chinese_lang(tgt_lang) {
+                (
+                    None,
+                    format!(
+                        "将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n{text}"
+                    ),
+                )
+            } else if let Some(target_name) = resolve_language_name(tgt_lang, true) {
+                (
+                    None,
+                    format!(
+                        "将以下文本翻译为{target_name}，注意只需要输出翻译后的结果，不要额外解释：\n{text}"
+                    ),
+                )
+            } else {
+                let system_prompt = format!(
+                    "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
+                );
+                (
+                    Some(system_prompt),
+                    format!("<text_to_translate>\n{text}\n</text_to_translate>"),
+                )
+            }
+        } else if let Some(target_name) = resolve_language_name(tgt_lang, false) {
+            (
+                None,
+                format!(
+                    "Translate the following text into {target_name}. Note that you should only output the translated result without any additional explanation:\n{text}"
+                ),
+            )
+        } else {
+            let system_prompt = format!(
+                "You are a professional real-time translator. Translate the text inside <text_to_translate> from {src_lang} to {tgt_lang}. Output only the translation without any explanation, markdown formatting, or commentary."
+            );
+            (
+                Some(system_prompt),
+                format!("<text_to_translate>\n{text}\n</text_to_translate>"),
+            )
+        }
     } else if lower_name.contains("hy-mt") || lower_name.contains("hunyuan-mt") {
         if is_chinese_lang(src_lang) || is_chinese_lang(tgt_lang) {
             if is_chinese_lang(tgt_lang) {
@@ -366,6 +407,49 @@ mod tests {
         assert_eq!(
             input,
             "Translate the following text into French:\nHello world"
+        );
+    }
+
+    #[test]
+    fn test_build_specialized_translation_prompt_hy_mt3() {
+        // Target zh
+        let (sys, input) = build_specialized_translation_prompt(
+            "Hy-MT3-1.8B-Q4_K_M.gguf",
+            "Hello world",
+            "en",
+            "zh",
+        );
+        assert!(sys.is_none());
+        assert_eq!(
+            input,
+            "将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\nHello world"
+        );
+
+        // Source zh, target ja
+        let (sys, input) =
+            build_specialized_translation_prompt("tencent/Hy-MT3-7B", "你好世界", "zh", "ja");
+        assert!(sys.is_none());
+        assert_eq!(
+            input,
+            "将以下文本翻译为日语，注意只需要输出翻译后的结果，不要额外解释：\n你好世界"
+        );
+
+        // Non-Chinese pair (en -> fr)
+        let (sys, input) =
+            build_specialized_translation_prompt("hy-mt3-7b", "Hello world", "en", "fr");
+        assert!(sys.is_none());
+        assert_eq!(
+            input,
+            "Translate the following text into French. Note that you should only output the translated result without any additional explanation:\nHello world"
+        );
+
+        // Unmapped target language falls back cleanly
+        let (sys, input) =
+            build_specialized_translation_prompt("hy-mt3-1.8b", "Hello world", "en", "xyz");
+        assert!(sys.is_some());
+        assert_eq!(
+            input,
+            "<text_to_translate>\nHello world\n</text_to_translate>"
         );
     }
 

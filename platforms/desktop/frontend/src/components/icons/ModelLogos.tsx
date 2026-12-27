@@ -7,7 +7,10 @@ import fireredImg from '../../assets/models/firered.png';
 import funasrImg from '../../assets/models/funasr.png';
 import groqImg from '../../assets/models/groq.png';
 import haasImg from '../../assets/models/haas.png';
+import hunyuanImg from '../../assets/models/hunyuan.png';
+import indexTranslateImg from '../../assets/models/index-translate.png';
 import metaImg from '../../assets/models/meta.png';
+import minicpmImg from '../../assets/models/minicpm.png';
 import mistralImg from '../../assets/models/mistral.png';
 import moonshineImg from '../../assets/models/moonshine.png';
 import nvidiaImg from '../../assets/models/nvidia.png';
@@ -54,6 +57,9 @@ export type AsrBrand =
   | 'gladia'
   | 'revai'
   | 'fal'
+  | 'minicpm'
+  | 'hunyuan'
+  | 'index-translate'
   | 'generic';
 
 export interface ModelLogoProps extends React.ImgHTMLAttributes<HTMLImageElement> {
@@ -158,6 +164,69 @@ export function MetaLogo({
   return (
     <img
       src={metaImg}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`model-brand-logo ${className}`.trim()}
+      loading="lazy"
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
+/** MiniCPM (OpenBMB) Logo: Official OpenBMB organization avatar */
+export function MiniCpmLogo({
+  size = 32,
+  className = '',
+  alt = 'MiniCPM',
+  ...props
+}: ModelLogoProps): React.JSX.Element {
+  return (
+    <img
+      src={minicpmImg}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`model-brand-logo ${className}`.trim()}
+      loading="lazy"
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
+/** Hunyuan-MT (Tencent Hunyuan) Logo: Official Tencent-Hunyuan organization avatar */
+export function HunyuanLogo({
+  size = 32,
+  className = '',
+  alt = 'Hunyuan-MT',
+  ...props
+}: ModelLogoProps): React.JSX.Element {
+  return (
+    <img
+      src={hunyuanImg}
+      alt={alt}
+      width={size}
+      height={size}
+      className={`model-brand-logo ${className}`.trim()}
+      loading="lazy"
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
+/** Index-Translate (Bilibili IndexTeam) Logo: Official Bilibili organization avatar */
+export function IndexTranslateLogo({
+  size = 32,
+  className = '',
+  alt = 'Index-Translate',
+  ...props
+}: ModelLogoProps): React.JSX.Element {
+  return (
+    <img
+      src={indexTranslateImg}
       alt={alt}
       width={size}
       height={size}
@@ -982,6 +1051,12 @@ export function ModelBrandLogo({
       return <RevAiLogo size={size} className={className} {...props} />;
     case 'fal':
       return <FalLogo size={size} className={className} {...props} />;
+    case 'minicpm':
+      return <MiniCpmLogo size={size} className={className} {...props} />;
+    case 'hunyuan':
+      return <HunyuanLogo size={size} className={className} {...props} />;
+    case 'index-translate':
+      return <IndexTranslateLogo size={size} className={className} {...props} />;
     case 'generic':
       return <GenericModelLogo size={size} className={className} />;
     default:

@@ -852,4 +852,61 @@ mod tests {
         let reimport = import_local_llm_file(&models_dir, &imported_path).unwrap();
         assert_eq!(reimport, imported_path);
     }
+
+    #[test]
+    fn new_presets_present_and_legacy_hunyuan_removed() {
+        let models = local_llm_models();
+        let mut ids = HashSet::new();
+        for model in models {
+            assert!(
+                ids.insert(model.id.as_str()),
+                "duplicate local LLM preset id: {}",
+                model.id
+            );
+            assert!(model.download.is_some(), "{} missing download", model.id);
+        }
+
+        // Legacy HY-MT1.5 / Hy-MT2 presets removed
+        assert!(find_local_llm_model("hy-mt1.5-1.8b").is_none());
+        assert!(find_local_llm_model("hy-mt2-7b").is_none());
+
+        // Legacy filenames still pass LLM discovery check
+        assert!(!is_non_llm_model_file("HY-MT1.5-1.8B-Q4_K_M.gguf"));
+        assert!(!is_non_llm_model_file("Hy-MT2-7B-Q4_K_M.gguf"));
+
+        // New presets present with expected metadata
+        let qwen2b = find_local_llm_model("qwen3.5-2b").unwrap();
+        assert_eq!(qwen2b.group_id.as_deref(), Some("qwen3.5"));
+        assert_eq!(qwen2b.context_window, 262144);
+        assert!(!qwen2b.is_recommended);
+
+        let qwen4b = find_local_llm_model("qwen3.5-4b").unwrap();
+        assert!(qwen4b.is_recommended);
+
+        let qwen9b = find_local_llm_model("qwen3.5-9b").unwrap();
+        assert_eq!(qwen9b.group_id.as_deref(), Some("qwen3.5"));
+        assert_eq!(qwen9b.context_window, 262144);
+        assert!(!qwen9b.is_recommended);
+
+        let minicpm = find_local_llm_model("minicpm5-2b").unwrap();
+        assert_eq!(minicpm.group_id.as_deref(), Some("minicpm5"));
+        assert_eq!(minicpm.context_window, 131072);
+        assert_eq!(minicpm.to_model_summary().supports_reasoning, Some(true));
+
+        let hymt18 = find_local_llm_model("hy-mt3-1.8b").unwrap();
+        assert_eq!(hymt18.group_id.as_deref(), Some("hunyuan-mt"));
+        assert_eq!(hymt18.context_window, 8192);
+        assert!(hymt18.is_recommended);
+
+        let hymt7 = find_local_llm_model("hy-mt3-7b").unwrap();
+        assert_eq!(hymt7.group_id.as_deref(), Some("hunyuan-mt"));
+        assert_eq!(hymt7.context_window, 8192);
+        assert!(!hymt7.is_recommended);
+
+        assert!(
+            find_local_llm_model("index-translate-2b")
+                .unwrap()
+                .is_recommended
+        );
+    }
 }
