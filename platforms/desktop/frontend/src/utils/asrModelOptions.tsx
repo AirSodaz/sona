@@ -1,3 +1,4 @@
+import type React from 'react';
 import type { DropdownOption } from '../components/Dropdown';
 import { OnlineIcon } from '../components/Icons';
 import { ModelBrandLogo } from '../components/icons/ModelLogos';
@@ -9,6 +10,54 @@ import {
 } from '../services/onlineAsrProviders';
 import type { AsrSelectionSlot, ModelConfig } from '../types/config';
 import type { ModelCatalogSnapshot, ModelSelectionOption } from '../types/modelCatalog';
+
+export interface ModelDropdownOptionContentParams {
+  logoId: string;
+  logoName: string;
+  label: React.ReactNode;
+  isOnline?: boolean;
+  trailingBadge?: React.ReactNode;
+}
+
+/**
+ * Renders an ASR model dropdown option matching Model Settings styling:
+ * brand icon on the left, truncated label, optional trailing badge, and cloud icon on the right for online models.
+ */
+export function renderModelDropdownOptionContent({
+  logoId,
+  logoName,
+  label,
+  isOnline = false,
+  trailingBadge,
+}: ModelDropdownOptionContentParams): React.JSX.Element {
+  return (
+    <span className="model-dropdown-option">
+      <span className="model-dropdown-option-icon">
+        <ModelBrandLogo
+          model={{ id: logoId, name: logoName }}
+          size={16}
+          alt=""
+          aria-hidden="true"
+        />
+      </span>
+      <span className="model-dropdown-option-label">{label}</span>
+      {trailingBadge}
+      {isOnline && <OnlineIcon className="model-dropdown-cloud-icon" width={14} height={14} />}
+    </span>
+  );
+}
+
+/** Metadata returned alongside dropdown options so callers can re-render labels (e.g. badges) without nesting wrappers. */
+export interface AsrModelDropdownOptionMeta {
+  logoId: string;
+  logoName: string;
+  textLabel: string;
+  isOnline: boolean;
+}
+
+export interface AsrModelDropdownOption extends DropdownOption {
+  meta?: AsrModelDropdownOptionMeta;
+}
 
 function resolveSelectedModelIdFromPath(
   snapshot: Pick<ModelCatalogSnapshot, 'modelIdByNormalizedPath' | 'pathMatchTokens'>,
@@ -86,27 +135,25 @@ export function toDropdownOptions(
   options: ModelSelectionOption[],
   selectedId: string,
   withIcon = false
-): DropdownOption[] {
+): AsrModelDropdownOption[] {
   return options
     .filter((option) => option.isInstalled || option.id === selectedId)
     .map((option) => ({
       value: option.id,
       ariaLabel: option.label,
-      label: withIcon ? (
-        <span className="model-dropdown-option">
-          <span className="model-dropdown-option-icon">
-            <ModelBrandLogo
-              model={{ id: option.id, name: option.label }}
-              size={16}
-              alt=""
-              aria-hidden="true"
-            />
-          </span>
-          <span className="model-dropdown-option-label">{option.label}</span>
-        </span>
-      ) : (
-        option.label
-      ),
+      meta: {
+        logoId: option.id,
+        logoName: option.label,
+        textLabel: option.label,
+        isOnline: false,
+      },
+      label: withIcon
+        ? renderModelDropdownOptionContent({
+            logoId: option.id,
+            logoName: option.label,
+            label: option.label,
+          })
+        : option.label,
     }));
 }
 
@@ -127,7 +174,7 @@ export function buildAsrModelDropdownOptions({
   selectedModelId,
   modelConfig,
   t,
-}: BuildAsrModelDropdownOptionsParams): DropdownOption[] {
+}: BuildAsrModelDropdownOptionsParams): AsrModelDropdownOption[] {
   const isBatch = slot === 'batch';
   const mode = isBatch ? 'batch' : 'streaming';
 
@@ -137,7 +184,7 @@ export function buildAsrModelDropdownOptions({
 
   const localOptions = toDropdownOptions(rawLocalOptions, selectedModelId, true);
 
-  const cloudOptions: DropdownOption[] = [];
+  const cloudOptions: AsrModelDropdownOption[] = [];
 
   for (const provider of ONLINE_ASR_PROVIDER_DEFINITIONS) {
     if (isBatch) {
@@ -179,20 +226,18 @@ export function buildAsrModelDropdownOptions({
         cloudOptions.push({
           value: provider.id,
           ariaLabel: providerLabel,
-          label: (
-            <span className="model-dropdown-option">
-              <span className="model-dropdown-option-icon">
-                <ModelBrandLogo
-                  model={{ id: provider.id, name: providerLabel }}
-                  size={16}
-                  alt=""
-                  aria-hidden="true"
-                />
-              </span>
-              <span className="model-dropdown-option-label">{providerLabel}</span>
-              <OnlineIcon className="model-dropdown-cloud-icon" width={14} height={14} />
-            </span>
-          ),
+          meta: {
+            logoId: provider.id,
+            logoName: providerLabel,
+            textLabel: providerLabel,
+            isOnline: true,
+          },
+          label: renderModelDropdownOptionContent({
+            logoId: provider.id,
+            logoName: providerLabel,
+            label: providerLabel,
+            isOnline: true,
+          }),
         });
       }
     } else {
@@ -202,20 +247,18 @@ export function buildAsrModelDropdownOptions({
         cloudOptions.push({
           value: optionValue,
           ariaLabel: optionLabel,
-          label: (
-            <span className="model-dropdown-option">
-              <span className="model-dropdown-option-icon">
-                <ModelBrandLogo
-                  model={{ id: provider.id, name: providerLabel }}
-                  size={16}
-                  alt=""
-                  aria-hidden="true"
-                />
-              </span>
-              <span className="model-dropdown-option-label">{optionLabel}</span>
-              <OnlineIcon className="model-dropdown-cloud-icon" width={14} height={14} />
-            </span>
-          ),
+          meta: {
+            logoId: provider.id,
+            logoName: providerLabel,
+            textLabel: optionLabel,
+            isOnline: true,
+          },
+          label: renderModelDropdownOptionContent({
+            logoId: provider.id,
+            logoName: providerLabel,
+            label: optionLabel,
+            isOnline: true,
+          }),
         });
       }
     }

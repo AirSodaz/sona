@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Settings2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, RotateCcw, Settings2 } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -11,15 +11,21 @@ import {
   isOnlineAsrProviderId,
 } from '../../services/onlineAsrProviders';
 import {
+  buildRetranscribeConfigOverride,
   getRetranscribeModelCapabilities,
   isRetranscribeSelectionConfigured,
   type RetranscribeOptions,
   resolveDefaultRetranscribeOptions,
   resolveDefaultSpeakerDiarization,
 } from '../../services/retranscribeConfig';
+import { speakerService } from '../../services/speakerService';
 import { useEffectiveConfigStore } from '../../stores/effectiveConfigStore';
 import type { ModelCatalogSnapshot } from '../../types/modelCatalog';
-import { buildAsrModelDropdownOptions } from '../../utils/asrModelOptions';
+import {
+  type AsrModelDropdownOption,
+  buildAsrModelDropdownOptions,
+  renderModelDropdownOptionContent,
+} from '../../utils/asrModelOptions';
 import { buildLanguagePickerOptions, coerceLanguage } from '../../utils/languages';
 import { Dropdown, type DropdownOption } from '../Dropdown';
 import { FormField } from '../FormField';
@@ -43,7 +49,11 @@ export interface RetranscribeModalProps {
 
 export function dispatchOpenModelSettings(): void {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('sona:open-settings-tab', { detail: { tab: 'models' } }));
+    window.dispatchEvent(
+      new CustomEvent('sona:open-settings-tab', {
+        detail: { tab: 'models', subTab: 'batch' },
+      })
+    );
   }
 }
 
@@ -63,7 +73,9 @@ export function RetranscribeModal({
   const [catalog, setCatalog] = useState<ModelCatalogSnapshot | null>(
     () => modelService.latestCatalogSnapshot
   );
-  const [defaultModelKey, setDefaultModelKey] = useState<string>('');
+  const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(() =>
+    Boolean(isOpen && !modelService.latestCatalogSnapshot)
+  );
   const [selectedModelKey, setSelectedModelKey] = useState<string>('');
   const [language, setLanguage] = useState<string>('auto');
   const [enableItn, setEnableItn] = useState<boolean>(false);
@@ -71,13 +83,22 @@ export function RetranscribeModal({
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
   const wasOpenRef = useRef<boolean>(false);
   const userTouchedRef = useRef<boolean>(false);
+  const userItnChoiceRef = useRef<boolean | null>(null);
   const userSpeakerDiarizationChoiceRef = useRef<boolean | null>(null);
+
+  const defaults = useMemo(
+    () => resolveDefaultRetranscribeOptions(config, catalog),
+    [config, catalog]
+  );
+  const defaultModelKey = defaults.modelSelectionKey;
 
   useEffect(() => {
     if (!isOpen) {
+      setIsCatalogLoading(false);
       return;
     }
     let mounted = true;
+    setIsCatalogLoading(!modelService.latestCatalogSnapshot);
     void modelService
       .getModelCatalogSnapshot()
       .then((snapshot) => {
@@ -85,7 +106,12 @@ export function RetranscribeModal({
           setCatalog(snapshot);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (mounted) {
+          setIsCatalogLoading(false);
+        }
+      });
     return () => {
       mounted = false;
     };
@@ -95,31 +121,35 @@ export function RetranscribeModal({
     if (!isOpen) {
       wasOpenRef.current = false;
       userTouchedRef.current = false;
+      userItnChoiceRef.current = null;
       userSpeakerDiarizationChoiceRef.current = null;
       return;
     }
-    const defaults = resolveDefaultRetranscribeOptions(config, catalog);
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
-      setDefaultModelKey(defaults.modelSelectionKey);
       setSelectedModelKey(defaults.modelSelectionKey);
       setLanguage(defaults.language);
       setEnableItn(defaults.enableItn);
       setEnableSpeakerDiarization(defaults.enableSpeakerDiarization);
       setAdvancedOpen(false);
     } else if (!userTouchedRef.current) {
-      setDefaultModelKey(defaults.modelSelectionKey);
       setSelectedModelKey(defaults.modelSelectionKey);
       setLanguage(defaults.language);
       setEnableItn(defaults.enableItn);
       setEnableSpeakerDiarization(defaults.enableSpeakerDiarization);
-    } else {
-      setDefaultModelKey(defaults.modelSelectionKey);
     }
-  }, [isOpen, config, catalog]);
+  }, [isOpen, defaults]);
 
   const capabilities = useMemo(
     () => getRetranscribeModelCapabilities(config, selectedModelKey, catalog),
+    [config, selectedModelKey, catalog]
+  );
+
+  const effectivePreviewConfig = useMemo(
+    () =>
+      selectedModelKey
+        ? buildRetranscribeConfigOverride(config, selectedModelKey, catalog)
+        : config,
     [config, selectedModelKey, catalog]
   );
 
@@ -134,7 +164,10 @@ export function RetranscribeModal({
       modelConfig: config,
       t: (key, options) => t(key, options),
     });
-    const expandFoldedOnlineOptions = (options: DropdownOption[], explicitDefaultKey: string) => {
+    const expandFoldedOnlineOptions = (
+      options: AsrModelDropdownOption[],
+      explicitDefaultKey: string
+    ): AsrModelDropdownOption[] => {
       const hasExplicitDefaultMatch =
         explicitDefaultKey.includes('::') &&
         options.some((option) => option.value === explicitDefaultKey);
@@ -196,53 +229,44 @@ export function RetranscribeModal({
           ]
         : alignedRawOptions;
 
+    const defaultText = t('retranscribe.badge_default', { defaultValue: 'Default' });
+
     return baseOptions.map((option) => {
       const isDefault = option.value === defaultModelKey;
-      const optionCaps = getRetranscribeModelCapabilities(config, option.value, catalog);
-      const sourceText = optionCaps.isOnline
-        ? t('retranscribe.source_online', { defaultValue: 'Online' })
-        : t('retranscribe.source_local', { defaultValue: 'Local' });
-      const defaultText = t('retranscribe.badge_default', { defaultValue: 'Default' });
+      const trailingBadge = isDefault ? (
+        <span key="default-badge" className="model-dropdown-option-badge">
+          {defaultText}
+        </span>
+      ) : undefined;
+
+      if (option.meta) {
+        return {
+          value: option.value,
+          ariaLabel: option.ariaLabel,
+          description: option.description,
+          disabled: option.disabled,
+          style: option.style,
+          group: option.group,
+          label: renderModelDropdownOptionContent({
+            logoId: option.meta.logoId,
+            logoName: option.meta.logoName,
+            label: option.meta.textLabel,
+            isOnline: option.meta.isOnline,
+            trailingBadge,
+          }),
+        };
+      }
+
+      if (!isDefault) {
+        return option;
+      }
 
       return {
         ...option,
         label: (
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '8px',
-              width: '100%',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
-              {option.label}
-            </span>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                flexShrink: 0,
-                fontSize: '0.72rem',
-                color: 'var(--color-text-secondary)',
-              }}
-            >
-              <span>{sourceText}</span>
-              {isDefault && (
-                <span
-                  style={{
-                    padding: '1px 6px',
-                    borderRadius: '999px',
-                    background: 'var(--color-bg-tertiary, rgba(128, 128, 128, 0.16))',
-                    fontWeight: 600,
-                  }}
-                >
-                  {defaultText}
-                </span>
-              )}
-            </span>
+          <span className="model-dropdown-option">
+            <span className="model-dropdown-option-label">{option.label}</span>
+            {trailingBadge}
           </span>
         ),
       };
@@ -269,6 +293,7 @@ export function RetranscribeModal({
     setSelectedModelKey(nextKey);
     const nextCaps = getRetranscribeModelCapabilities(config, nextKey, catalog);
     if (!nextCaps.isOnline && catalog) {
+      // Intentionally called for its side effect (dispatches `download-background-model` for missing local deps), matching Model Settings.
       asrConfigService.buildModelSelectionPatch(config, 'batch', nextKey, catalog);
     }
     if (nextCaps.isLlamaCpp) {
@@ -277,6 +302,9 @@ export function RetranscribeModal({
       setEnableSpeakerDiarization(false);
     } else {
       setLanguage((prev) => coerceLanguage(nextCaps.languageCapability, prev));
+      setEnableItn(
+        nextCaps.supportsItn ? (userItnChoiceRef.current ?? Boolean(config.enableITN)) : false
+      );
       if (!nextCaps.supportsSpeakerDiarization) {
         setEnableSpeakerDiarization(false);
       } else {
@@ -288,12 +316,79 @@ export function RetranscribeModal({
     }
   };
 
+  const effectiveLanguage = capabilities.isLlamaCpp ? 'auto' : language;
+  const effectiveEnableItn = capabilities.supportsItn ? enableItn : false;
+  const effectiveEnableSpeakerDiarization = capabilities.supportsSpeakerDiarization
+    ? enableSpeakerDiarization
+    : false;
+
+  const isModified =
+    selectedModelKey !== defaults.modelSelectionKey ||
+    effectiveLanguage !== defaults.language ||
+    effectiveEnableItn !== defaults.enableItn ||
+    effectiveEnableSpeakerDiarization !== defaults.enableSpeakerDiarization;
+
+  const handleResetDefaults = () => {
+    userTouchedRef.current = false;
+    userItnChoiceRef.current = null;
+    userSpeakerDiarizationChoiceRef.current = null;
+    setSelectedModelKey(defaults.modelSelectionKey);
+    setLanguage(defaults.language);
+    setEnableItn(defaults.enableItn);
+    setEnableSpeakerDiarization(defaults.enableSpeakerDiarization);
+  };
+
   const isSelectionValid = useMemo(() => {
     if (!selectedModelKey || targetCount <= 0) {
       return false;
     }
     return isRetranscribeSelectionConfigured(config, selectedModelKey, catalog);
   }, [config, selectedModelKey, catalog, targetCount]);
+
+  const unconfiguredReason = useMemo(() => {
+    if (isCatalogLoading || !selectedModelKey || targetCount <= 0 || isSelectionValid) {
+      return null;
+    }
+    return capabilities.isOnline
+      ? t('retranscribe.model_unconfigured_online', {
+          defaultValue:
+            'This cloud provider is not configured yet (e.g., missing API key). Complete setup in Model Settings.',
+        })
+      : t('retranscribe.model_unconfigured_local', {
+          defaultValue:
+            'The selected local model is unavailable. Choose another model or check Model Settings.',
+        });
+  }, [isCatalogLoading, selectedModelKey, targetCount, isSelectionValid, capabilities.isOnline, t]);
+
+  const diarizationHintMessage = useMemo(() => {
+    if (!capabilities.supportsSpeakerDiarization || !enableSpeakerDiarization) {
+      return null;
+    }
+    if (!capabilities.isOnline) {
+      if (!speakerService.isConfigured(effectivePreviewConfig, 'batch')) {
+        return {
+          tone: 'warning' as const,
+          text: t('retranscribe.diarization_missing_models_hint', {
+            defaultValue:
+              'Batch speaker segmentation or embedding model is not configured. Speakers will not be separated for this run.',
+          }),
+        };
+      }
+      return null;
+    }
+    if (
+      !speakerService.isConfigured(effectivePreviewConfig, 'batch', { requireSegmentation: false })
+    ) {
+      return {
+        tone: 'muted' as const,
+        text: t('retranscribe.diarization_cloud_no_voiceprint_hint', {
+          defaultValue:
+            'No local voiceprint model is configured. Speakers will be separated without matching enrolled voiceprints.',
+        }),
+      };
+    }
+    return null;
+  }, [capabilities, enableSpeakerDiarization, effectivePreviewConfig, t]);
 
   const hasAdvancedOptions = capabilities.supportsItn || capabilities.supportsSpeakerDiarization;
 
@@ -309,11 +404,9 @@ export function RetranscribeModal({
     onConfirm(
       {
         modelSelectionKey: selectedModelKey,
-        language: capabilities.isLlamaCpp ? 'auto' : language,
-        enableItn: capabilities.supportsItn ? enableItn : false,
-        enableSpeakerDiarization: capabilities.supportsSpeakerDiarization
-          ? enableSpeakerDiarization
-          : false,
+        language: effectiveLanguage,
+        enableItn: effectiveEnableItn,
+        enableSpeakerDiarization: effectiveEnableSpeakerDiarization,
       },
       catalog
     );
@@ -331,20 +424,45 @@ export function RetranscribeModal({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            flexWrap: 'wrap',
             width: '100%',
             gap: '8px',
           }}
         >
-          <Button
-            tier="ghost"
-            size="sm"
-            onClick={handleOpenSettings}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          <div
+            style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}
           >
-            <Settings2 size={14} />
-            <span>{t('retranscribe.open_settings', { defaultValue: 'Model Settings' })}</span>
-          </Button>
-          <div style={{ display: 'inline-flex', gap: '8px' }}>
+            <Button
+              tier="ghost"
+              size="sm"
+              onClick={handleOpenSettings}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Settings2 size={14} />
+              <span>{t('retranscribe.open_settings', { defaultValue: 'Model Settings' })}</span>
+            </Button>
+            <Button
+              tier="ghost"
+              size="sm"
+              onClick={handleResetDefaults}
+              disabled={!isModified || isSubmitting}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <RotateCcw size={14} />
+              <span>{t('retranscribe.reset_defaults', { defaultValue: 'Reset to defaults' })}</span>
+            </Button>
+          </div>
+          <div style={{ display: 'inline-flex', gap: '8px', marginLeft: 'auto' }}>
             <Button tier="secondary" size="md" onClick={onClose} disabled={isSubmitting}>
               {t('common.cancel', { defaultValue: 'Cancel' })}
             </Button>
@@ -380,7 +498,22 @@ export function RetranscribeModal({
         </p>
 
         <FormField label={t('retranscribe.model_label', { defaultValue: 'Model' })}>
-          {modelOptions.length > 0 ? (
+          {isCatalogLoading && !catalog ? (
+            <div
+              role="status"
+              style={{
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: 'var(--color-bg-secondary)',
+                fontSize: '0.875rem',
+                color: 'var(--color-text-secondary)',
+              }}
+            >
+              {t('retranscribe.loading_models', {
+                defaultValue: 'Loading available models...',
+              })}
+            </div>
+          ) : modelOptions.length > 0 ? (
             <Dropdown
               value={selectedModelKey}
               options={modelOptions}
@@ -401,6 +534,19 @@ export function RetranscribeModal({
                 defaultValue: 'No batch models are installed or configured yet.',
               })}
             </div>
+          )}
+          {unconfiguredReason && (
+            <p
+              role="alert"
+              style={{
+                margin: '6px 0 0 0',
+                fontSize: '0.78rem',
+                color:
+                  'color-mix(in srgb, var(--color-warning) 40%, var(--color-text-primary) 60%)',
+              }}
+            >
+              {unconfiguredReason}
+            </p>
           )}
         </FormField>
 
@@ -496,40 +642,58 @@ export function RetranscribeModal({
                       checked={enableItn}
                       onChange={(checked) => {
                         userTouchedRef.current = true;
+                        userItnChoiceRef.current = checked;
                         setEnableItn(checked);
                       }}
                     />
                   </div>
                 )}
                 {capabilities.supportsSpeakerDiarization && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '12px',
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: '0.875rem', fontWeight: 500 }}>
-                        {t('retranscribe.diarization_label', {
-                          defaultValue: 'Speaker diarization',
-                        })}
-                      </div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
-                        {t('retranscribe.diarization_hint', {
-                          defaultValue: 'Separate speakers in the new transcript.',
-                        })}
-                      </div>
-                    </div>
-                    <Switch
-                      checked={enableSpeakerDiarization}
-                      onChange={(checked) => {
-                        userTouchedRef.current = true;
-                        userSpeakerDiarizationChoiceRef.current = checked;
-                        setEnableSpeakerDiarization(checked);
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
                       }}
-                    />
+                    >
+                      <div>
+                        <div style={{ fontSize: '0.875rem', fontWeight: 500 }}>
+                          {t('retranscribe.diarization_label', {
+                            defaultValue: 'Speaker diarization',
+                          })}
+                        </div>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)' }}>
+                          {t('retranscribe.diarization_hint', {
+                            defaultValue: 'Separate speakers in the new transcript.',
+                          })}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={enableSpeakerDiarization}
+                        onChange={(checked) => {
+                          userTouchedRef.current = true;
+                          userSpeakerDiarizationChoiceRef.current = checked;
+                          setEnableSpeakerDiarization(checked);
+                        }}
+                      />
+                    </div>
+                    {diarizationHintMessage && (
+                      <p
+                        role="status"
+                        style={{
+                          margin: '2px 0 0 0',
+                          fontSize: '0.78rem',
+                          color:
+                            diarizationHintMessage.tone === 'warning'
+                              ? 'color-mix(in srgb, var(--color-warning) 40%, var(--color-text-primary) 60%)'
+                              : 'var(--color-text-secondary)',
+                        }}
+                      >
+                        {diarizationHintMessage.text}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

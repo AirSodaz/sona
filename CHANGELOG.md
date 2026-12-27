@@ -17,7 +17,7 @@ User-facing changes for Sona. Entries are drafted from Conventional Commits via 
 - **desktop:** stream updates, add cancellation, recovery, tray sync, and redesign about card (#622)
 - **desktop:** unify update notifications, defer installer, and add auto-download (#622)
 - **android:** add local speaker diarization and voiceprint support (#618)
-- **retranscribe:** redesign re-transcription across desktop and android (#617)
+- **retranscribe:** redesign re-transcription across desktop and android (#617, #631)
 
 ### Fixes
 
