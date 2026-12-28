@@ -834,6 +834,38 @@ async fn wait_for_resolve_cancel(cancel_rx: &mut Option<tokio::sync::watch::Rece
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioResolvePurpose {
+    #[default]
+    Initial,
+    RefreshDirect,
+    FallbackAudio,
+}
+
+fn audio_resolve_mode(
+    configured: crate::integrations::media_server::MediaServerStreamMode,
+    purpose: AudioResolvePurpose,
+    needs_file_processing: bool,
+    online: bool,
+) -> Result<crate::integrations::media_server::MediaServerStreamMode, String> {
+    use crate::integrations::media_server::MediaServerStreamMode::{
+        AudioStream, Auto, DirectStream,
+    };
+    match purpose {
+        AudioResolvePurpose::RefreshDirect if configured == AudioStream || online || needs_file_processing =>
+            Err("Direct stream refresh cannot download or extract audio.".into()),
+        AudioResolvePurpose::RefreshDirect => Ok(DirectStream),
+        AudioResolvePurpose::FallbackAudio if configured == DirectStream =>
+            Err("Audio fallback disabled in direct stream mode.".into()),
+        AudioResolvePurpose::FallbackAudio => Ok(AudioStream),
+        AudioResolvePurpose::Initial if needs_file_processing && configured == DirectStream =>
+            Err("Speaker diarization and forced alignment require a local audio file. Select Auto or Audio Stream mode.".into()),
+        AudioResolvePurpose::Initial if needs_file_processing && configured == Auto => Ok(AudioStream),
+        AudioResolvePurpose::Initial => Ok(configured),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(rename_all = "camelCase")]
 pub async fn media_server_resolve_audio_source(
@@ -847,6 +879,9 @@ pub async fn media_server_resolve_audio_source(
     ffmpeg_enabled: Option<bool>,
     ffmpeg_path: Option<String>,
     for_online_asr: Option<bool>,
+    expected_duration_seconds: Option<f64>,
+    needs_file_processing: Option<bool>,
+    purpose: Option<AudioResolvePurpose>,
     instance_id: Option<String>,
 ) -> Result<crate::integrations::media_server::ResolvedMediaServerAudioSource, String> {
     use crate::integrations::media_server::{
@@ -889,8 +924,14 @@ pub async fn media_server_resolve_audio_source(
         .map_err(|e| e.to_string())?;
     let profile = client.profile().clone();
     let api_key = profile.api_key.clone();
-    let stream_mode = profile.stream_mode;
     let for_online_asr = for_online_asr.unwrap_or(false);
+    let purpose = purpose.unwrap_or_default();
+    let stream_mode = audio_resolve_mode(
+        profile.stream_mode,
+        purpose,
+        needs_file_processing.unwrap_or(false),
+        for_online_asr,
+    )?;
     let ffmpeg_enabled = ffmpeg_enabled.unwrap_or(false);
 
     if stream_mode == MediaServerStreamMode::AudioStream {
@@ -951,6 +992,16 @@ pub async fn media_server_resolve_audio_source(
     )
     .await;
 
+    if purpose == AudioResolvePurpose::RefreshDirect
+        && profile.stream_mode == MediaServerStreamMode::Auto
+        && matches!(
+            probe,
+            DirectStreamProbeResult::DirectSameOrigin { .. }
+                | DirectStreamProbeResult::Unavailable { .. }
+        )
+    {
+        return Err("No redirected stream available for direct refresh.".into());
+    }
     let (resolved_url, redirected) = match probe {
         DirectStreamProbeResult::Cancelled => return Err("Task cancelled.".to_string()),
         DirectStreamProbeResult::Redirected { final_url, .. } => (final_url, true),
@@ -981,6 +1032,15 @@ pub async fn media_server_resolve_audio_source(
             return Err(format!(
                 "Media server direct stream probe failed due to a transient network error: {sanitized}"
             ));
+        }
+        DirectStreamProbeResult::NotFound if stream_mode == MediaServerStreamMode::Auto => {
+            return tokio::select! {
+                res = download_audio_fallback(client.as_ref(), clean_id, stream_index, &api_key, "audio_stream", Some("video_not_found".into())) => res,
+                _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+            };
+        }
+        DirectStreamProbeResult::NotFound => {
+            return Err("Direct video stream returned HTTP 404.".into());
         }
         DirectStreamProbeResult::Rejected { reason } => {
             let sanitized = sanitize_media_server_error(&reason, Some(&api_key));
@@ -1143,6 +1203,7 @@ pub async fn media_server_resolve_audio_source(
             MEDIA_SERVER_USER_AGENT,
             audio_stream_ordinal,
             &target_path,
+            expected_duration_seconds,
             cancel_rx.clone(),
         )
         .await;
@@ -1441,6 +1502,29 @@ pub fn media_server_save_processing_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_respects_file_only_features_and_never_downloads_on_refresh() {
+        use crate::integrations::media_server::MediaServerStreamMode::*;
+        use AudioResolvePurpose::*;
+        assert_eq!(
+            audio_resolve_mode(Auto, Initial, true, false),
+            Ok(AudioStream)
+        );
+        assert_eq!(audio_resolve_mode(Auto, Initial, false, false), Ok(Auto));
+        assert!(audio_resolve_mode(DirectStream, Initial, true, false).is_err());
+        assert_eq!(
+            audio_resolve_mode(Auto, RefreshDirect, false, false),
+            Ok(DirectStream)
+        );
+        assert!(audio_resolve_mode(AudioStream, RefreshDirect, false, false).is_err());
+        assert!(audio_resolve_mode(Auto, RefreshDirect, false, true).is_err());
+        assert_eq!(
+            audio_resolve_mode(Auto, FallbackAudio, false, false),
+            Ok(AudioStream)
+        );
+        assert!(audio_resolve_mode(DirectStream, FallbackAudio, false, false).is_err());
+    }
 
     #[test]
     fn test_sanitize_media_server_error() {

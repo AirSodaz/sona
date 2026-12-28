@@ -99,64 +99,133 @@ fn is_seekable_stream_url(url: &str, expected_duration_seconds: Option<f64>) -> 
     !(path.ends_with(".m3u8") && expected_duration_seconds.is_none())
 }
 
-/// Removes duplicate or heavily overlapping segments created across a seek-resume overlap
-/// window (inspecting a trailing sliding window rather than only the single last element)
-/// and guarantees chronological `(start, end)` ordering.
-pub(crate) fn deduplicate_resumed_segments(
-    segments: Vec<TranscriptSegment>,
-) -> Vec<TranscriptSegment> {
-    let normalize_text = |text: &str| -> String {
+// Match at word boundaries (or between CJK characters). Keep the original byte
+// offsets so punctuation, case and spacing in the unconsumed text survive.
+fn resumed_prefix_cut(previous: &str, next: &str) -> Option<usize> {
+    use sona_core::text::cjk::is_cjk_char;
+    const LIMIT: usize = 64;
+    let letters = |&(_, c): &(usize, char)| c.is_alphanumeric();
+    let tail: Vec<_> = previous
+        .char_indices()
+        .rev()
+        .filter(letters)
+        .take(LIMIT)
+        .collect();
+    let head: Vec<_> = next
+        .char_indices()
+        .filter(letters)
+        .take(LIMIT + 1)
+        .collect();
+    for n in (2..=tail.len().min(head.len().saturating_sub(1))).rev() {
+        let (start, first) = tail[n - 1];
+        let (cut, after) = head[n];
+        if !is_cjk_char(first)
+            && previous[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() && !is_cjk_char(c))
+        {
+            continue;
+        }
+        if !is_cjk_char(after)
+            && next[..cut]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() && !is_cjk_char(c))
+        {
+            continue;
+        }
+        if tail[..n]
+            .iter()
+            .rev()
+            .zip(&head)
+            .all(|((_, a), (_, b))| a.to_lowercase().eq(b.to_lowercase()))
+        {
+            return Some(cut);
+        }
+    }
+    None
+}
+
+fn trim_resumed_prefix(segment: TranscriptSegment, cut: usize, start: f64) -> TranscriptSegment {
+    let left = segment.text[..cut].to_owned();
+    let right = segment.text[cut..].to_owned();
+    let id = segment.id.clone();
+    let mut trimmed = sona_core::transcription::splitting::split_transcript_segment(
+        segment, left, right, id, None, None,
+    )
+    .segment_right;
+    trimmed.start = start;
+    if trimmed
+        .timestamps
+        .as_ref()
+        .and_then(|t| t.first())
+        .is_some_and(|&t| (t as f64) < start)
+    {
+        trimmed.tokens = None;
+        trimmed.timestamps = None;
+        trimmed.durations = None;
+    }
+    if trimmed.timing.as_ref().is_some_and(|t| {
+        t.level == sona_core::transcription::transcript::TranscriptTimingLevel::Segment
+    }) {
+        trimmed.timing = None;
+    }
+    ensure_transcript_segment_timing(&mut trimmed);
+    trimmed
+}
+
+/// Resolve overlaps before notifying the observer so live translation, partial
+/// results after an error, and the final transcript all use the same text.
+fn push_stream_segment(
+    out: &mut Vec<TranscriptSegment>,
+    previous_len: usize,
+    mut seg: TranscriptSegment,
+) -> Option<TranscriptUpdate> {
+    let normalize = |text: &str| -> String {
         text.chars()
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect()
     };
-
-    let mut out: Vec<TranscriptSegment> = Vec::with_capacity(segments.len());
-    for seg in segments {
-        let cur_norm = normalize_text(&seg.text);
-        let mut action_replace_idx: Option<usize> = None;
-        let mut is_duplicate = false;
-        if !cur_norm.is_empty() {
-            let start_scan = out.len().saturating_sub(8);
-            for idx in (start_scan..out.len()).rev() {
-                let prev = &out[idx];
-                if prev.end < seg.start - 0.5 {
-                    continue;
+    let mut replace = None;
+    for (idx, prev) in out[..previous_len].iter().enumerate().rev().take(10) {
+        if seg.start >= prev.end - 0.15 || seg.end <= prev.start {
+            continue;
+        }
+        if seg.end <= prev.end + 0.5 {
+            let current = normalize(&seg.text);
+            let prior = normalize(&prev.text);
+            if !current.is_empty() && !prior.is_empty() {
+                if prior.ends_with(&current) {
+                    return None;
                 }
-                let overlaps = seg.start < prev.end - 0.15 && seg.end <= prev.end + 0.35;
-                if overlaps {
-                    let prev_norm = normalize_text(&prev.text);
-                    if !prev_norm.is_empty() {
-                        if prev_norm == cur_norm || prev_norm.ends_with(&cur_norm) {
-                            is_duplicate = true;
-                            break;
-                        }
-                        if cur_norm.ends_with(&prev_norm) && cur_norm.len() > prev_norm.len() {
-                            action_replace_idx = Some(idx);
-                            break;
-                        }
-                    }
+                if current.ends_with(&prior) {
+                    replace = Some(idx);
+                    break;
                 }
             }
         }
-        if let Some(replace_idx) = action_replace_idx {
-            out[replace_idx] = seg;
-        } else if !is_duplicate {
-            out.push(seg);
+        if seg.end > prev.end
+            && seg.start >= prev.start - 0.15
+            && let Some(cut) = resumed_prefix_cut(&prev.text, &seg.text)
+        {
+            seg = trim_resumed_prefix(seg, cut, prev.end);
+            break;
         }
     }
-    out.sort_by(|left, right| {
-        left.start
-            .partial_cmp(&right.start)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| {
-                left.end
-                    .partial_cmp(&right.end)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-    });
-    out
+    let mut update = TranscriptUpdate {
+        remove_ids: vec![],
+        upsert_segments: vec![seg.clone()],
+    };
+    if let Some(idx) = replace {
+        update
+            .remove_ids
+            .push(std::mem::replace(&mut out[idx], seg).id);
+    } else {
+        out.push(seg);
+    }
+    Some(update)
 }
 
 /// Coordinates monotonic stream transcription progress across the FFmpeg reader task
@@ -410,10 +479,6 @@ async fn process_speech_slice(
         speaker_attribution: None,
     };
     ensure_transcript_segment_timing(&mut transcript_segment);
-    observer.on_transcript_update(&TranscriptUpdate {
-        remove_ids: Vec::new(),
-        upsert_segments: vec![transcript_segment.clone()],
-    });
     Some(transcript_segment)
 }
 
@@ -602,7 +667,9 @@ impl StreamTranscriptionJob {
 
         let mut vad_ring = StreamVadBuffer::new(16_000 * 2);
 
+        let mut leg = 0usize;
         struct SpeechSliceTask {
+            leg: usize,
             samples: Vec<f32>,
             start_time: f64,
             duration: f64,
@@ -617,9 +684,17 @@ impl StreamTranscriptionJob {
         let worker_progress = Arc::clone(&progress_tracker);
         let mut worker_handle = AbortOnDrop::new(tokio::spawn(async move {
             let mut segments = Vec::new();
+            let mut worker_leg = 0;
+            let mut previous_len = 0;
             while let Some(task) = slice_rx.recv().await {
                 if worker_observer.is_cancelled() {
                     break;
+                }
+                // The reader can reconnect while slices are still queued. Use
+                // the leg carried by each slice, not the reader's current state.
+                if task.leg != worker_leg {
+                    previous_len = segments.len();
+                    worker_leg = task.leg;
                 }
                 let slice_end = task.start_time + task.duration;
                 if let Some(segment) = process_speech_slice(
@@ -631,9 +706,10 @@ impl StreamTranscriptionJob {
                     Arc::clone(&worker_observer),
                 )
                 .await
+                    && let Some(update) = push_stream_segment(&mut segments, previous_len, segment)
                 {
-                    worker_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    segments.push(segment);
+                    worker_count.store(segments.len(), Ordering::Relaxed);
+                    worker_observer.on_transcript_update(&update);
                 }
                 if let Some(progress) = worker_progress.on_slice_completed(slice_end) {
                     worker_observer.on_progress(progress);
@@ -754,6 +830,7 @@ impl StreamTranscriptionJob {
                                 progress_tracker.on_slice_enqueued();
                                 if slice_tx
                                     .send(SpeechSliceTask {
+                                    leg,
                                         samples: seg_samples,
                                         start_time,
                                         duration,
@@ -778,6 +855,7 @@ impl StreamTranscriptionJob {
                                 progress_tracker.on_slice_enqueued();
                                 if slice_tx
                                     .send(SpeechSliceTask {
+                                    leg,
                                         samples: std::mem::take(&mut chunk_buffer),
                                         start_time: chunk_start,
                                         duration: chunk_duration,
@@ -916,6 +994,7 @@ impl StreamTranscriptionJob {
                             progress_tracker.on_slice_enqueued();
                             let _ = slice_tx
                                 .send(SpeechSliceTask {
+                                    leg,
                                     samples: seg_samples,
                                     start_time,
                                     duration,
@@ -934,6 +1013,7 @@ impl StreamTranscriptionJob {
                         progress_tracker.on_slice_enqueued();
                         let _ = slice_tx
                             .send(SpeechSliceTask {
+                                leg,
                                 samples: std::mem::take(&mut chunk_buffer),
                                 start_time: chunk_start,
                                 duration: chunk_duration,
@@ -962,6 +1042,7 @@ impl StreamTranscriptionJob {
                         }
                     }
 
+                    leg += 1;
                     segment_base_sample = high_water_sample;
                     attempt_samples_read = 0;
 
@@ -1006,6 +1087,7 @@ impl StreamTranscriptionJob {
                             progress_tracker.on_slice_enqueued();
                             let _ = slice_tx
                                 .send(SpeechSliceTask {
+                                    leg,
                                     samples: seg_samples,
                                     start_time,
                                     duration,
@@ -1024,6 +1106,7 @@ impl StreamTranscriptionJob {
                         progress_tracker.on_slice_enqueued();
                         let _ = slice_tx
                             .send(SpeechSliceTask {
+                                leg,
                                 samples: std::mem::take(&mut chunk_buffer),
                                 start_time: chunk_start,
                                 duration: chunk_duration,
@@ -1156,6 +1239,7 @@ impl StreamTranscriptionJob {
                     } else {
                         (high_water_sample, 0)
                     };
+                    leg += 1;
                     segment_base_sample = next_base_sample;
                     attempt_samples_read = 0;
 
@@ -1248,6 +1332,7 @@ impl StreamTranscriptionJob {
                 progress_tracker.on_slice_enqueued();
                 let _ = slice_tx
                     .send(SpeechSliceTask {
+                        leg,
                         samples: seg_samples,
                         start_time,
                         duration,
@@ -1268,6 +1353,7 @@ impl StreamTranscriptionJob {
             progress_tracker.on_slice_enqueued();
             let _ = slice_tx
                 .send(SpeechSliceTask {
+                    leg,
                     samples: std::mem::take(&mut chunk_buffer),
                     start_time: chunk_start,
                     duration: chunk_duration,
@@ -1278,7 +1364,14 @@ impl StreamTranscriptionJob {
         drop(slice_tx);
 
         let results = match worker_handle.join().await {
-            Ok(results) => deduplicate_resumed_segments(results),
+            Ok(mut results) => {
+                results.sort_by(|a, b| {
+                    a.start
+                        .total_cmp(&b.start)
+                        .then_with(|| a.end.total_cmp(&b.end))
+                });
+                results
+            }
             Err(e) => {
                 reader.finish().await;
                 return Err(AsrPortError::runtime(format!(
@@ -1714,24 +1807,56 @@ mod tests {
             speaker: None,
             speaker_attribution: None,
         };
-        let deduped = deduplicate_resumed_segments(vec![
-            make_seg("1", "hello world", 10.0, 12.0),
-            make_seg("2", "hello world", 11.6, 12.1),
-            make_seg("3", "next sentence", 12.2, 14.0),
-        ]);
+        let merge = |mut out: Vec<TranscriptSegment>, resumed: Vec<TranscriptSegment>| {
+            let previous_len = out.len();
+            for seg in resumed {
+                push_stream_segment(&mut out, previous_len, seg);
+            }
+            out
+        };
+        let mut out = vec![make_seg("a", "今天我们开会。", 0.0, 10.0)];
+        let mut next = make_seg("b", "开会，讨论下季度预算", 9.0, 15.0);
+        next.tokens = Some(vec!["开会".into(), "讨论下季度预算".into()]);
+        next.timestamps = Some(vec![9.0, 10.0]);
+        next.durations = Some(vec![1.0, 5.0]);
+        let update = push_stream_segment(&mut out, 1, next).unwrap();
+        assert_eq!(update.upsert_segments[0].text, "讨论下季度预算");
+        assert_eq!(out[1].text, "讨论下季度预算");
+        assert_eq!(out[1].start, 10.0);
+        assert_eq!(out[1].tokens.as_ref().unwrap(), &["讨论下季度预算"]);
+        let same_leg = make_seg("c", "预算还有变化", 14.0, 17.0);
+        let update = push_stream_segment(&mut out, 1, same_leg).unwrap();
+        assert_eq!(update.upsert_segments[0].text, "预算还有变化");
+        assert_eq!(
+            resumed_prefix_cut("Before disconnect.", "Disconnect, and after"),
+            Some(12)
+        );
+        assert_eq!(resumed_prefix_cut("start", "artistic direction"), None);
+        assert_eq!(resumed_prefix_cut("the art", "artistic direction"), None);
+        let deduped = merge(
+            vec![make_seg("1", "hello world", 10.0, 12.0)],
+            vec![
+                make_seg("2", "hello world", 11.6, 12.1),
+                make_seg("3", "next sentence", 12.2, 14.0),
+            ],
+        );
         assert_eq!(deduped.len(), 2);
         assert_eq!(deduped[0].id, "1");
         assert_eq!(deduped[1].id, "3");
 
         // Multi-segment overlap window (e.g. 2 short utterances inside overlap) must dedup both
         // and preserve chronological order.
-        let multi = deduplicate_resumed_segments(vec![
-            make_seg("a", "Yes", 10.0, 10.4),
-            make_seg("b", "Okay", 10.5, 11.0),
-            make_seg("a2", "Yes", 10.0, 10.4),
-            make_seg("b2", "Okay", 10.5, 11.0),
-            make_seg("c", "Continue", 11.2, 12.0),
-        ]);
+        let multi = merge(
+            vec![
+                make_seg("a", "Yes", 10.0, 10.4),
+                make_seg("b", "Okay", 10.5, 11.0),
+            ],
+            vec![
+                make_seg("a2", "Yes", 10.0, 10.4),
+                make_seg("b2", "Okay", 10.5, 11.0),
+                make_seg("c", "Continue", 11.2, 12.0),
+            ],
+        );
         assert_eq!(
             multi.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
             vec!["a", "b", "c"]

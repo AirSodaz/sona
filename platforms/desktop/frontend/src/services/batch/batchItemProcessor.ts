@@ -13,6 +13,7 @@ import { extractErrorMessage } from '../../utils/errorUtils';
 import type { ExportFormat } from '../../utils/exportFormats';
 import { logger } from '../../utils/logger';
 import { getScenarioLanguage } from '../../utils/scenarioModels';
+import { performSegmentSplit } from '../../utils/segmentUtils';
 import { applyTextReplacements } from '../../utils/textProcessing';
 import { normalizeTranscriptSegments } from '../../utils/transcriptTiming';
 import { resolveEffectivePipelineReplacementSets } from '../../utils/yamlDictionaryParser';
@@ -34,6 +35,7 @@ import {
   formatTranslationSnapshotLabel,
   recordAutoPostProcessSnapshots,
 } from '../snapshotMilestoneHelper';
+import { speakerService } from '../speakerService';
 import { summaryService } from '../summaryService';
 import { buildLocalNmtPostProcessReplacements } from '../task/taskTarget';
 import { remove } from '../tauri/platform/fs';
@@ -114,19 +116,63 @@ function normalizeResumeOverlapText(text: string): string {
     .trim();
 }
 
+// Mirror Sherpa's internal seek overlap handling for retries with a new URL.
+function resumedPrefixCut(previous: string, next: string): number | undefined {
+  const tail = [...previous.matchAll(/[\p{L}\p{N}]/gu)].slice(-64);
+  const head = [...next.matchAll(/[\p{L}\p{N}]/gu)].slice(0, 65);
+  const insideWord = (text: string, index: number) => {
+    const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+    const pair = text.slice(index - 1, index + 1);
+    return /^[\p{L}\p{N}]{2}$/u.test(pair) && !cjk.test(pair);
+  };
+  for (let n = Math.min(tail.length, head.length - 1); n >= 2; n--) {
+    const cut = head[n].index;
+    if (insideWord(previous, tail[tail.length - n].index) || insideWord(next, cut)) continue;
+    if (tail.slice(-n).every((m, i) => m[0].toLowerCase() === head[i][0].toLowerCase())) return cut;
+  }
+}
+
+function trimResumedPrefix(
+  segment: TranscriptSegment,
+  cut: number,
+  start: number
+): TranscriptSegment {
+  const { segmentRight } = performSegmentSplit(
+    segment,
+    cut,
+    segment.text,
+    segment.text.slice(0, cut),
+    segment.text.slice(cut),
+    segment.id
+  );
+  segmentRight.start = start;
+  if (segmentRight.timing?.level === 'segment') segmentRight.timing = undefined;
+  if ((segmentRight.timestamps?.[0] ?? start) < start) {
+    segmentRight.tokens = undefined;
+    segmentRight.timestamps = undefined;
+    segmentRight.durations = undefined;
+  }
+  return normalizeTranscriptSegments([segmentRight])[0];
+}
+
 function findResumeOverlapAction(
   existingSegments: TranscriptSegment[],
   candidate: TranscriptSegment
-): { kind: 'keep' } | { kind: 'skip' } | { kind: 'replace'; index: number } {
-  const curNorm = normalizeResumeOverlapText(candidate.text);
-  if (!curNorm) return { kind: 'keep' };
+):
+  | { kind: 'keep' }
+  | { kind: 'skip' }
+  | { kind: 'replace'; index: number }
+  | { kind: 'trim'; segment: TranscriptSegment } {
+  let curNorm: string | undefined;
   const startIdx = Math.max(0, existingSegments.length - 10);
   for (let i = existingSegments.length - 1; i >= startIdx; i -= 1) {
     const prev = existingSegments[i];
-    if (!prev || prev.end < candidate.start - 0.5) {
+    if (!prev || candidate.start >= prev.end - 0.15 || candidate.end <= prev.start) {
       continue;
     }
-    if (candidate.start < prev.end - 0.15 && candidate.end <= prev.end + 0.5) {
+    if (candidate.end <= prev.end + 0.5) {
+      curNorm ??= normalizeResumeOverlapText(candidate.text);
+      if (!curNorm) return { kind: 'keep' };
       const prevNorm = normalizeResumeOverlapText(prev.text);
       if (prevNorm) {
         if (prevNorm === curNorm || prevNorm.endsWith(curNorm)) {
@@ -136,6 +182,11 @@ function findResumeOverlapAction(
           return { kind: 'replace', index: i };
         }
       }
+    }
+    if (candidate.end > prev.end && candidate.start >= prev.start - 0.15) {
+      const cut = resumedPrefixCut(prev.text, candidate.text);
+      if (cut !== undefined)
+        return { kind: 'trim', segment: trimResumedPrefix(candidate, cut, prev.end) };
     }
   }
   return { kind: 'keep' };
@@ -159,7 +210,8 @@ export function mergeResumedSegments(
     if (seenIds.has(seg.id)) {
       continue;
     }
-    const action = findResumeOverlapAction(merged, seg);
+    // Only the previous leg can contain replayed audio.
+    const action = findResumeOverlapAction(previous, seg);
     if (action.kind === 'skip') {
       continue;
     }
@@ -173,7 +225,7 @@ export function mergeResumedSegments(
       continue;
     }
     seenIds.add(seg.id);
-    merged.push(seg);
+    merged.push(action.kind === 'trim' ? action.segment : seg);
   }
   merged.sort((left, right) => left.start - right.start || left.end - right.end);
   return merged;
@@ -338,7 +390,8 @@ export class BatchItemProcessor {
       allowAudioFallback: boolean;
       redirected: boolean;
     } | null = null;
-    const preExistingHistoryWithSegments = Boolean(item.historyId) && item.segments.length > 0;
+    const priorSegments = item.historyId && item.segments.length ? item.segments : null;
+    let protectPriorHistory = Boolean(priorSegments);
     let savedHistoryId: string | null = item.historyId || null;
     let milestonesRecorded = false;
     let cancelLatched = false;
@@ -571,7 +624,7 @@ export class BatchItemProcessor {
         flushSegmentBuffer(ids);
         // On retry of an item that already had a saved non-empty transcript, avoid overwriting
         // the prior saved transcript with partial streaming segments before ASR finishes.
-        if (transcribing && preExistingHistoryWithSegments) {
+        if (protectPriorHistory) {
           return;
         }
         void persistHistorySnapshot().catch((error) =>
@@ -652,7 +705,17 @@ export class BatchItemProcessor {
       const resolveFn =
         this.ports.resolveMediaServerAudioSource ??
         (this.ports.downloadMediaServerAudio ? undefined : resolveMediaServerAudioSource);
-      const invokeResolveAudioSource = async () => {
+      const needsFileProcessing =
+        batchAsr.engine === 'local' &&
+        batchAsr.localEngine !== 'llama-cpp' &&
+        Boolean(
+          (config.batchSpeakerDiarizationEnabled && speakerService.isConfigured(config, 'batch')) ||
+            batchAsr.speakerProcessing ||
+            batchAsr.alignmentModel
+        );
+      const invokeResolveAudioSource = async (
+        purpose: 'initial' | 'refreshDirect' | 'fallbackAudio' = 'initial'
+      ) => {
         if (!resolveFn || !mediaContext) {
           throw new Error('Media server audio source resolver unavailable');
         }
@@ -669,6 +732,9 @@ export class BatchItemProcessor {
             ffmpegEnabled: config.ffmpegEnabled ?? false,
             ffmpegPath: config.ffmpegPath || undefined,
             forOnlineAsr: batchAsr.engine === 'online',
+            expectedDurationSeconds,
+            needsFileProcessing,
+            purpose,
             instanceId: resolveInstanceId,
           });
           if (isCancelRequested()) {
@@ -821,17 +887,17 @@ export class BatchItemProcessor {
               effectiveReplacementSets.length > 0
                 ? applyTextReplacements(segment.text, effectiveReplacementSets)
                 : segment.text;
-            const cleanSegment =
+            let cleanSegment =
               cleanText === segment.text ? segment : { ...segment, text: cleanText };
 
             if (callbacks.isCancelRequested()) return;
             // On resumed legs, skip overlap duplicates already captured in previous rounds
             // so we don't duplicate them in live UI or waste LLM tokens re-translating them.
-            if (
-              accumulatedSegments.length > 0 &&
-              findResumeOverlapAction(accumulatedSegments, cleanSegment).kind === 'skip'
-            ) {
-              return;
+            if (accumulatedSegments.length > 0) {
+              const action = findResumeOverlapAction(accumulatedSegments, cleanSegment);
+              if (action.kind === 'skip') return;
+              if (action.kind === 'trim') cleanSegment = action.segment;
+              if (action.kind === 'replace') onRemoveCb([accumulatedSegments[action.index].id]);
             }
             rawSegmentsById.set(cleanSegment.id, stripTranslations(cleanSegment));
             segmentBuffer.set(cleanSegment.id, cleanSegment);
@@ -930,7 +996,10 @@ export class BatchItemProcessor {
                   ? mergeResumedSegments(accumulatedSegments, rawCurrentBaseline)
                   : accumulatedSegments;
 
-              const parsedResume = parseStreamResumeSeconds(attemptErr);
+              // A decoder cursor alone cannot prove any prefix was transcribed.
+              const parsedResume = accumulatedSegments.length
+                ? parseStreamResumeSeconds(attemptErr)
+                : null;
               const maxPriorEnd = accumulatedSegments.reduce(
                 (maxEnd, seg) => Math.max(maxEnd, seg.end),
                 0
@@ -974,7 +1043,7 @@ export class BatchItemProcessor {
                 }
 
                 try {
-                  refreshed = await invokeResolveAudioSource();
+                  refreshed = await invokeResolveAudioSource('refreshDirect');
                   this.throwIfCancelRequested(callbacks);
                   break;
                 } catch (resolveErr) {
@@ -1045,11 +1114,9 @@ export class BatchItemProcessor {
               callbacks.onInstanceIdAssigned(null);
               progressTracker.resetForRetry(buildProgressStageConfig(true));
               callbacks.updateStatus('processing', 0);
-              const fallbackPath = await downloadFn(
-                mediaContext.itemId,
-                mediaContext.audioStreamIndex,
-                mediaContext.serverId
-              );
+              const fallback = await invokeResolveAudioSource('fallbackAudio');
+              if (fallback.kind !== 'audioFile') throw attemptErr;
+              const fallbackPath = fallback.path;
               // Track temp path BEFORE cancellation check so `finally` always cleans it up.
               downloadedEmbyPath = fallbackPath;
               this.throwIfCancelRequested(latchedCallbacks);
@@ -1105,12 +1172,16 @@ export class BatchItemProcessor {
         elapsedMs: Date.now() - startedAt,
       });
 
+      if (protectPriorHistory && !segments.some((segment) => segment.text.trim())) {
+        throw new Error('Retry produced no transcript. The previous transcript was preserved.');
+      }
       const cleanedSegments = segments;
 
-      const initialSegments =
-        stoppedStream || outerRefreshRound > 0
-          ? toRawBaselineSegments(cleanedSegments)
-          : cleanedSegments.map((seg) => stripTranslations(seg));
+      // Successful legs already contain raw merged text. Only a graceful stop
+      // needs the raw baseline from potentially polished previews.
+      const initialSegments = stoppedStream
+        ? toRawBaselineSegments(cleanedSegments)
+        : cleanedSegments.map((seg) => stripTranslations(seg));
 
       if (!stoppedStream) scheduler.reconcile(cleanedSegments);
       setCurrentSegments(cleanedSegments.map((segment) => scheduler.apply(segment)));
@@ -1125,6 +1196,7 @@ export class BatchItemProcessor {
       this.throwIfCancelRequested(callbacks);
       await ensureHistorySaved(initialSegments);
       await persistHistorySnapshot();
+      protectPriorHistory = false;
 
       const recordBatchMilestones = async (
         finalSegments: TranscriptSegment[],
@@ -1294,7 +1366,7 @@ export class BatchItemProcessor {
         elapsedMs: Date.now() - startedAt,
       });
       try {
-        if ((!isCancelled || isStream) && currentSegments.length > 0) {
+        if (!protectPriorHistory && (!isCancelled || isStream) && currentSegments.length > 0) {
           const partialInitialSegments = currentSegments.map((seg) => {
             const raw = rawSegmentsById.get(seg.id);
             if (raw) {
@@ -1343,7 +1415,10 @@ export class BatchItemProcessor {
       } catch (historyError) {
         logger.error('[BatchQueue] Failed to persist partial result after error:', historyError);
       }
-      if (currentSegments.length > 0) {
+      if (protectPriorHistory && priorSegments) {
+        item.segments = priorSegments;
+        callbacks.updateSegments(priorSegments);
+      } else if (currentSegments.length > 0) {
         item.segments = currentSegments;
         callbacks.updateSegments(currentSegments);
       }

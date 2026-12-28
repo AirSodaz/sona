@@ -1145,6 +1145,7 @@ fn is_ffmpeg_fatal_network_stderr(stderr: &str) -> bool {
     lower.contains("tls fatal alert")
         || lower.contains("connection reset by peer")
         || lower.contains("unexpected eof")
+        || lower.contains("ended prematurely")
         || lower.contains("end of file")
         || lower.contains("http error 401")
         || lower.contains("http error 403")
@@ -1154,6 +1155,45 @@ fn is_ffmpeg_fatal_network_stderr(stderr: &str) -> bool {
         || lower.contains("server returned 410")
         || lower.contains("i/o error")
         || lower.contains("timed out")
+}
+
+fn validate_stream_decode(
+    decoded_s: f64,
+    sanitized_stderr: String,
+    stream_input_options: Option<&sona_core::ports::asr::StreamInputOptions>,
+) -> Result<(), AsrPortError> {
+    let offset_s = stream_input_options
+        .and_then(|opts| opts.start_offset_seconds)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.0);
+    let reached_s = offset_s + decoded_s;
+    let expected_s = stream_input_options
+        .and_then(|opts| opts.expected_duration_seconds)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let shortfall = expected_s.map(|exp| (exp - reached_s).max(0.0));
+    let has_fatal_stderr = is_ffmpeg_fatal_network_stderr(&sanitized_stderr);
+    let near_end = shortfall.is_some_and(|gap| gap <= 5.0);
+    let severe_shortfall = expected_s
+        .zip(shortfall)
+        .is_some_and(|(exp, gap)| exp > 30.0 && gap > (exp * 0.05).max(15.0));
+    if (has_fatal_stderr && !near_end) || severe_shortfall {
+        let detail = if !sanitized_stderr.is_empty() {
+            sanitized_stderr
+        } else {
+            format!(
+                "decoded {:.1}s of expected {:.1}s",
+                reached_s,
+                expected_s.unwrap_or(0.0)
+            )
+        };
+        // Decoding precedes inference. This entire PCM buffer is discarded on
+        // error, so the only safe retry cursor is the start of this attempt.
+        return Err(AsrPortError::runtime(format!(
+            "Stream truncated at {reached_s:.3}s ({detail}) [resume_at_s={offset_s:.3}]"
+        ))
+        .with_code("STREAM_TRUNCATED"));
+    }
+    Ok(())
 }
 
 fn decode_audio_input(
@@ -1249,36 +1289,11 @@ fn decode_audio_input(
             read_ffmpeg_pcm_stream(child, &ffmpeg_path, &target_label, max_pcm_bytes, observer)?;
 
         if is_url {
-            let offset_s = stream_input_options
-                .and_then(|opts| opts.start_offset_seconds)
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .unwrap_or(0.0);
-            let decoded_s = samples.len() as f64 / sample_rate.max(1) as f64;
-            let reached_s = offset_s + decoded_s;
-            let expected_s = stream_input_options
-                .and_then(|opts| opts.expected_duration_seconds)
-                .filter(|v| v.is_finite() && *v > 0.0);
-            let shortfall = expected_s.map(|exp| (exp - reached_s).max(0.0));
-            let has_fatal_stderr = is_ffmpeg_fatal_network_stderr(&sanitized_stderr);
-            let near_end = shortfall.is_some_and(|gap| gap <= 5.0);
-            let severe_shortfall = expected_s
-                .zip(shortfall)
-                .is_some_and(|(exp, gap)| exp > 30.0 && gap > (exp * 0.05).max(15.0));
-            if (has_fatal_stderr && !near_end) || severe_shortfall {
-                let detail = if !sanitized_stderr.is_empty() {
-                    sanitized_stderr
-                } else {
-                    format!(
-                        "decoded {:.1}s of expected {:.1}s",
-                        reached_s,
-                        expected_s.unwrap_or(0.0)
-                    )
-                };
-                return Err(AsrPortError::runtime(format!(
-                    "Stream truncated at {reached_s:.3}s ({detail}) [resume_at_s={reached_s:.3}]"
-                ))
-                .with_code("STREAM_TRUNCATED"));
-            }
+            validate_stream_decode(
+                samples.len() as f64 / sample_rate.max(1) as f64,
+                sanitized_stderr,
+                stream_input_options,
+            )?;
         }
 
         if samples.is_empty() {
@@ -2742,6 +2757,21 @@ mod tests {
         );
         assert!(!error.message.contains("secret"));
         assert!(!error.message.contains("api_key=abc"));
+    }
+
+    #[test]
+    fn truncated_decode_retries_from_the_start_of_discarded_pcm() {
+        let opts = sona_core::ports::asr::StreamInputOptions {
+            start_offset_seconds: Some(42.0),
+            expected_duration_seconds: Some(3600.0),
+            ..Default::default()
+        };
+        let err = super::validate_stream_decode(300.0, String::new(), Some(&opts)).unwrap_err();
+        assert!(err.to_string().contains("[resume_at_s=42.000]"));
+        let err = super::validate_stream_decode(300.0, "File ended prematurely".into(), None)
+            .unwrap_err();
+        assert!(err.to_string().contains("[resume_at_s=0.000]"));
+        assert!(super::validate_stream_decode(3558.0, String::new(), Some(&opts)).is_ok());
     }
 
     #[test]

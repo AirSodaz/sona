@@ -1062,6 +1062,9 @@ type ManualTauriCommandContractMap = {
       ffmpegEnabled?: boolean;
       ffmpegPath?: string;
       forOnlineAsr?: boolean;
+      expectedDurationSeconds?: number;
+      needsFileProcessing?: boolean;
+      purpose?: 'initial' | 'refreshDirect' | 'fallbackAudio';
       instanceId?: string;
     };
     result: ResolvedMediaServerAudioSource;

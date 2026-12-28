@@ -115,8 +115,10 @@ pub enum DirectStreamProbeResult {
     },
     /// Probe was cancelled before completing.
     Cancelled,
+    /// A missing video endpoint can still have a working transcoded audio endpoint.
+    NotFound,
     /// Hard policy/security rejection (HTTPS downgrade, unsafe redirect scheme) or permanent
-    /// auth/not-found failure — DirectStream mode must NOT bypass this by handing the original
+    /// auth failure — DirectStream mode must NOT bypass this by handing the original
     /// direct URL to FFmpeg.
     Rejected {
         reason: String,
@@ -493,11 +495,12 @@ pub async fn probe_direct_stream_redirect_with_policy_cancellable(
             };
         }
 
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return DirectStreamProbeResult::NotFound;
+        }
         if matches!(
             status,
-            reqwest::StatusCode::UNAUTHORIZED
-                | reqwest::StatusCode::FORBIDDEN
-                | reqwest::StatusCode::NOT_FOUND
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
         ) {
             return DirectStreamProbeResult::Rejected {
                 reason: format!("Probe returned HTTP {status}"),
@@ -530,8 +533,75 @@ pub async fn extract_audio_from_direct_url(
         audio_stream_ordinal,
         destination_path,
         None,
+        None,
     )
     .await
+}
+
+/// Drain the pipe continuously but retain only the last progress report or diagnostic.
+async fn read_extraction_tail(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    const LIMIT: usize = 8192;
+    let mut tail = Vec::with_capacity(LIMIT);
+    let mut chunk = [0; 4096];
+    loop {
+        let n = pipe.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(tail);
+        }
+        let excess = (tail.len() + n).saturating_sub(LIMIT);
+        tail.drain(..excess);
+        tail.extend_from_slice(&chunk[..n]);
+    }
+}
+
+fn validate_extracted_audio(
+    progress: &[u8],
+    stderr: &str,
+    expected: Option<f64>,
+) -> Result<(), MediaServerError> {
+    let report = String::from_utf8_lossy(progress);
+    let seconds = report
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("out_time_us="))
+        .and_then(|us| us.parse::<u64>().ok())
+        .unwrap_or_default() as f64
+        / 1_000_000.0;
+    if seconds <= 0.0 || !report.lines().any(|line| line == "progress=end") {
+        return Err(MediaServerError::ServerError(
+            "FFmpeg produced no complete audio frames.".into(),
+        ));
+    }
+    let expected = expected.filter(|v| v.is_finite() && *v > 0.0);
+    let lower = stderr.to_ascii_lowercase();
+    let interrupted = [
+        "ended prematurely",
+        "unexpected eof",
+        "i/o error",
+        "connection reset",
+        "timed out",
+        "error during demuxing",
+        "tls fatal alert",
+        "server returned 4",
+        "server returned 5",
+        "stream ends prematurely",
+        "error in the pull function",
+        "connection closed",
+        "end of file",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    let short =
+        expected.is_some_and(|duration| duration - seconds > (duration * 0.05).clamp(1.0, 15.0));
+    if short || (interrupted && expected.is_none_or(|duration| duration - seconds > 1.0)) {
+        return Err(MediaServerError::ServerError(format!(
+            "Incomplete direct audio extraction ({seconds:.2}s). Retry the media task."
+        )));
+    }
+    Ok(())
 }
 
 /// Cancellable variant of [`extract_audio_from_direct_url`] that explicitly kills and reaps
@@ -542,6 +612,7 @@ pub async fn extract_audio_from_direct_url_cancellable(
     user_agent: &str,
     audio_stream_ordinal: Option<u32>,
     destination_path: &Path,
+    expected_duration_seconds: Option<f64>,
     mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<u64, MediaServerError> {
     if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
@@ -576,8 +647,9 @@ pub async fn extract_audio_from_direct_url_cancellable(
 
     command
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        .args(["-progress", "pipe:1", "-nostats"])
         .arg("-nostdin")
         .arg("-loglevel")
         .arg("error");
@@ -630,39 +702,20 @@ pub async fn extract_audio_from_direct_url_cancellable(
     let mut child = command
         .spawn()
         .map_err(|e| MediaServerError::Io(format!("Failed to run FFmpeg audio extraction: {e}")))?;
-    let stderr_handle = child.stderr.take().map(|mut stderr| {
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = Vec::new();
-            let _ = stderr.read_to_end(&mut buf).await;
-            buf
-        })
-    });
-
-    let status = tokio::select! {
-        res = child.wait() => res.map_err(|e| MediaServerError::Io(format!("Failed to wait for FFmpeg audio extraction: {e}")))?,
+    let stdout = child.stdout.take().expect("piped FFmpeg progress");
+    let stderr = child.stderr.take().expect("piped FFmpeg errors");
+    let (status, progress, stderr_bytes) = tokio::select! {
+        res = async {
+            tokio::try_join!(child.wait(), read_extraction_tail(stdout), read_extraction_tail(stderr))
+        } => res.map_err(|e| MediaServerError::Io(format!("Failed to collect FFmpeg audio extraction: {e}")))?,
         _ = wait_for_cancel_signal(&mut cancel_rx) => {
             let _ = child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-            if let Some(handle) = stderr_handle {
-                handle.abort();
-            }
             return Err(MediaServerError::ServerError("Task cancelled.".to_string()));
         }
     };
-
-    let stderr_bytes = if let Some(handle) = stderr_handle {
-        tokio::time::timeout(Duration::from_millis(500), handle)
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
     if !status.success() {
-        let stderr = String::from_utf8_lossy(&stderr_bytes);
         let sanitized: String = sona_core::runtime::logging::sanitize_log_text(&stderr)
             .chars()
             .take(512)
@@ -674,6 +727,7 @@ pub async fn extract_audio_from_direct_url_cancellable(
         )));
     }
 
+    validate_extracted_audio(&progress, &stderr, expected_duration_seconds)?;
     let meta = tokio::fs::metadata(&part_path)
         .await
         .map_err(|e| MediaServerError::Io(e.to_string()))?;
@@ -1692,6 +1746,68 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires FFmpeg with lavfi and libmp3lame"]
+    async fn ffmpeg_does_not_publish_truncated_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.mkv");
+        let dest = dir.path().join("output.mp3");
+        let status = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=450:duration=120:sample_rate=16000",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&source)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        let extract = || {
+            extract_audio_from_direct_url_cancellable(
+                Path::new("ffmpeg"),
+                source.to_str().unwrap(),
+                "",
+                Some(0),
+                &dest,
+                Some(120.0),
+                None,
+            )
+        };
+        assert!(extract().await.unwrap() > 0);
+        std::fs::remove_file(&dest).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap();
+        file.set_len(file.metadata().unwrap().len() / 4).unwrap();
+        drop(file);
+        assert!(extract().await.is_err());
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn extraction_requires_audio_frames_and_rejects_silent_truncation() {
+        let short = b"out_time_us=29985063\nprogress=end\n";
+        assert!(validate_extracted_audio(short, "", Some(120.0)).is_err());
+        assert!(validate_extracted_audio(short, "File ended prematurely", None).is_err());
+        assert!(validate_extracted_audio(b"out_time_us=0\nprogress=end\n", "", None).is_err());
+        assert!(validate_extracted_audio(short, "Stream ends prematurely at 1234", None).is_err());
+        assert!(
+            validate_extracted_audio(b"out_time_us=29985063\nprogress=continue\n", "", None)
+                .is_err()
+        );
+        assert!(validate_extracted_audio(short, "", Some(30.0)).is_ok());
+        assert!(validate_extracted_audio(short, "", None).is_ok());
+    }
+
+    #[tokio::test]
     async fn test_probe_direct_stream_redirect_cross_origin_and_same_origin() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1776,6 +1892,23 @@ mod tests {
             nm_res,
             DirectStreamProbeResult::Unavailable { reason } if reason.contains("304")
         ));
+
+        for (status, expected_missing) in [("404 Not Found", true), ("403 Forbidden", false)] {
+            let (base, _) =
+                spawn_one_shot_server(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n"))
+                    .await;
+            let result = probe_direct_stream_redirect_with_client(
+                &client,
+                &format!("{base}/Videos/1/stream.mkv"),
+                "tok",
+            )
+            .await;
+            if expected_missing {
+                assert_eq!(result, DirectStreamProbeResult::NotFound);
+            } else {
+                assert!(matches!(result, DirectStreamProbeResult::Rejected { .. }));
+            }
+        }
 
         // 4. Relative same-origin redirect -> cross-origin 302
         let (cdn2_base, _cdn2_task) =

@@ -13,16 +13,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, watch};
 
-/// Registry that maps batch `instance_id` to a cancellation-signal sender.
-///
-/// Each in-flight `process_batch_file` call registers itself here. The
-/// corresponding `cancel_batch_task` Tauri command looks up the sender and
-/// sends a cancellation signal; the processor's `tokio::select!` branch then
-/// wins and returns an error immediately.
+#[derive(Default)]
+struct BatchCancelState {
+    senders: HashMap<String, Arc<watch::Sender<bool>>>,
+    pre_cancelled: HashMap<String, std::time::Instant>,
+}
+
 pub(crate) struct BatchCancelGuard {
-    senders: Arc<std::sync::Mutex<HashMap<String, Arc<watch::Sender<bool>>>>>,
+    state: Arc<std::sync::Mutex<BatchCancelState>>,
     instance_id: Option<String>,
-    sender: Arc<watch::Sender<bool>>,
+    sender: Option<Arc<watch::Sender<bool>>>,
 }
 
 impl BatchCancelGuard {
@@ -34,33 +34,28 @@ impl BatchCancelGuard {
 
 impl Drop for BatchCancelGuard {
     fn drop(&mut self) {
-        if let Some(id) = self.instance_id.take()
-            && let Ok(mut senders) = self.senders.lock()
-            && senders
+        let Some(id) = self.instance_id.take() else {
+            return;
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // Release this guard's reference before unlocking, even if two guards drop together.
+        let Some(sender) = self.sender.take() else {
+            return;
+        };
+        if Arc::strong_count(&sender) == 2
+            && state
+                .senders
                 .get(&id)
-                .is_some_and(|current| Arc::ptr_eq(current, &self.sender))
+                .is_some_and(|tx| Arc::ptr_eq(tx, &sender))
         {
-            let sender = std::mem::replace(
-                &mut self.sender,
-                Arc::new(tokio::sync::watch::channel(false).0),
-            );
-            drop(sender);
-            if senders
-                .get(&id)
-                .is_some_and(|current| Arc::strong_count(current) <= 1)
-            {
-                senders.remove(&id);
-            }
+            state.senders.remove(&id);
         }
     }
 }
 
 #[derive(Default, Clone)]
 pub(crate) struct BatchCancelRegistry {
-    senders: Arc<std::sync::Mutex<HashMap<String, Arc<watch::Sender<bool>>>>>,
-    /// Tracks cancellation requests that arrived before `register(instance_id)` ran
-    /// (e.g., user clicked cancel while Tauri IPC / event listener setup was in flight).
-    pre_cancelled: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
+    state: Arc<std::sync::Mutex<BatchCancelState>>,
 }
 
 const PRE_CANCEL_TTL: std::time::Duration = std::time::Duration::from_secs(120);
@@ -68,10 +63,7 @@ const PRE_CANCEL_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 impl BatchCancelRegistry {
     #[cfg(test)]
     pub fn new() -> Self {
-        Self {
-            senders: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            pre_cancelled: Arc::new(std::sync::Mutex::new(HashMap::new())),
-        }
+        Self::default()
     }
 
     fn prune_pre_cancelled(map: &mut HashMap<String, std::time::Instant>) {
@@ -79,91 +71,54 @@ impl BatchCancelRegistry {
         map.retain(|_, ts| now.saturating_duration_since(*ts) < PRE_CANCEL_TTL);
     }
 
-    /// Register a new cancellation channel for `instance_id`.
-    ///
-    /// Returns the receiver that the processor should watch along with a
-    /// RAII `BatchCancelGuard` that removes the registration automatically on drop.
+    /// Consume an early cancellation and publish the sender in one critical section.
     pub async fn register(&self, instance_id: &str) -> (watch::Receiver<bool>, BatchCancelGuard) {
-        let already_cancelled = self
-            .pre_cancelled
-            .lock()
-            .map(|mut map| {
-                Self::prune_pre_cancelled(&mut map);
-                map.remove(instance_id).is_some()
-            })
-            .unwrap_or(false);
-
-        if let Ok(mut senders) = self.senders.lock() {
-            if let Some(existing_tx) = senders.get(instance_id)
-                && Arc::strong_count(existing_tx) > 1
-            {
-                if already_cancelled {
-                    let _ = existing_tx.send(true);
-                }
-                let rx = existing_tx.subscribe();
-                let guard = BatchCancelGuard {
-                    senders: Arc::clone(&self.senders),
-                    instance_id: Some(instance_id.to_string()),
-                    sender: existing_tx.clone(),
-                };
-                return (rx, guard);
-            }
-            let (tx, rx) = watch::channel(already_cancelled);
-            let tx = Arc::new(tx);
-            senders.insert(instance_id.to_string(), tx.clone());
-            let guard = BatchCancelGuard {
-                senders: Arc::clone(&self.senders),
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune_pre_cancelled(&mut state.pre_cancelled);
+        let cancelled = state.pre_cancelled.remove(instance_id).is_some();
+        let sender = state
+            .senders
+            .entry(instance_id.to_string())
+            .or_insert_with(|| Arc::new(watch::channel(cancelled).0))
+            .clone();
+        (
+            sender.subscribe(),
+            BatchCancelGuard {
+                state: Arc::clone(&self.state),
                 instance_id: Some(instance_id.to_string()),
-                sender: tx,
-            };
-            (rx, guard)
-        } else {
-            let (tx, rx) = watch::channel(already_cancelled);
-            (
-                rx,
-                BatchCancelGuard {
-                    senders: Arc::clone(&self.senders),
-                    instance_id: Some(instance_id.to_string()),
-                    sender: Arc::new(tx),
-                },
-            )
-        }
+                sender: Some(sender),
+            },
+        )
     }
 
-    /// Send the cancellation signal for `instance_id`.
-    ///
-    /// Returns `true` if a live registration was found, `false` otherwise.
-    /// When no live registration exists yet, records a short-lived tombstone so a
-    /// racing `register(instance_id)` call starts in the cancelled state.
     pub async fn cancel(&self, instance_id: &str) -> bool {
-        let senders = self.senders.lock().ok();
-        if let Some(senders) = senders
-            && let Some(tx) = senders.get(instance_id)
-        {
-            let _ = tx.send(true);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = state.senders.get(instance_id) {
+            tx.send_replace(true);
             true
         } else {
-            if !instance_id.trim().is_empty()
-                && let Ok(mut pre) = self.pre_cancelled.lock()
-            {
-                Self::prune_pre_cancelled(&mut pre);
-                pre.insert(instance_id.to_string(), std::time::Instant::now());
+            if !instance_id.trim().is_empty() {
+                Self::prune_pre_cancelled(&mut state.pre_cancelled);
+                state
+                    .pre_cancelled
+                    .insert(instance_id.to_string(), std::time::Instant::now());
             }
             false
         }
     }
 
-    /// Remove the registration for `instance_id` once the task has finished
-    /// (either normally or by cancellation).
     #[cfg(test)]
     pub async fn remove(&self, instance_id: &str) {
-        if let Ok(mut senders) = self.senders.lock() {
-            senders.remove(instance_id);
-        }
+        self.state.lock().unwrap().senders.remove(instance_id);
     }
 
     pub async fn has_active_tasks(&self) -> bool {
-        self.senders.lock().map(|s| !s.is_empty()).unwrap_or(false)
+        !self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .senders
+            .is_empty()
     }
 }
 
@@ -415,6 +370,22 @@ mod tests {
         drop(pre_guard);
         assert!(registry.has_active_tasks().await);
         drop(worker_guard);
+        assert!(!registry.has_active_tasks().await);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancellation_racing_registration_is_never_lost() {
+        let registry = BatchCancelRegistry::new();
+        for i in 0..100 {
+            let id = format!("race-{i}");
+            let peer = registry.clone();
+            let task_id = id.clone();
+            let cancel = tokio::spawn(async move { peer.cancel(&task_id).await });
+            let (rx, guard) = registry.register(&id).await;
+            cancel.await.unwrap();
+            assert!(*rx.borrow());
+            drop(guard);
+        }
         assert!(!registry.has_active_tasks().await);
     }
 
