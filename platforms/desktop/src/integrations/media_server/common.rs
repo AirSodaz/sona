@@ -167,6 +167,20 @@ fn is_same_origin_or_https_upgrade(origin: &reqwest::Url, candidate: &reqwest::U
 fn build_no_redirect_probe_client(
     allow_invalid_certs: bool,
 ) -> Result<reqwest::Client, MediaServerError> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static PROBE_CLIENTS: OnceLock<Mutex<HashMap<(bool, u64), reqwest::Client>>> = OnceLock::new();
+    let cache = PROBE_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let generation = sona_core::network::network_proxy_generation();
+    let key = (allow_invalid_certs, generation);
+
+    if let Ok(guard) = cache.lock()
+        && let Some(client) = guard.get(&key)
+    {
+        return Ok(client.clone());
+    }
+
     let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
@@ -180,12 +194,20 @@ fn build_no_redirect_probe_client(
                 &err, &proxy_cfg,
             ))
         })?;
-    builder.build().map_err(|err| {
+    let client = builder.build().map_err(|err| {
         MediaServerError::Network(sona_core::network::sanitize_proxy_error_text(
             &err.to_string(),
             &proxy_cfg,
         ))
-    })
+    })?;
+
+    if sona_core::network::network_proxy_generation() == generation
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.retain(|(_, cached_gen), _| *cached_gen == generation);
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
 }
 
 async fn wait_for_cancel_signal(cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {

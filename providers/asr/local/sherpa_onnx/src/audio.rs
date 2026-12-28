@@ -160,6 +160,26 @@ pub async fn extract_and_resample_audio_with_options(
     ffmpeg_enabled: bool,
     custom_ffmpeg_path: Option<&Path>,
 ) -> Result<Vec<f32>, AsrPortError> {
+    extract_and_resample_audio_with_options_cancellable(
+        filepath,
+        target_sample_rate,
+        ffmpeg_enabled,
+        custom_ffmpeg_path,
+        None,
+    )
+    .await
+}
+
+pub async fn extract_and_resample_audio_with_options_cancellable(
+    filepath: &Path,
+    target_sample_rate: u32,
+    ffmpeg_enabled: bool,
+    custom_ffmpeg_path: Option<&Path>,
+    observer: Option<&dyn sona_core::ports::asr::BatchTranscriptionObserver>,
+) -> Result<Vec<f32>, AsrPortError> {
+    if observer.is_some_and(|obs| obs.is_cancelled()) {
+        return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+    }
     if ffmpeg_enabled {
         let ffmpeg_path = match resolve_ffmpeg_path(custom_ffmpeg_path) {
             Ok(path) if path.is_file() => path,
@@ -193,7 +213,16 @@ pub async fn extract_and_resample_audio_with_options(
             }
         };
 
-        run_ffmpeg_extract_and_resample(filepath, target_sample_rate, &ffmpeg_path).await
+        if let Some(obs) = observer {
+            tokio::select! {
+                res = run_ffmpeg_extract_and_resample(filepath, target_sample_rate, &ffmpeg_path) => res,
+                _ = crate::stream_transcriber::wait_for_cancellation(obs) => {
+                    Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"))
+                }
+            }
+        } else {
+            run_ffmpeg_extract_and_resample(filepath, target_sample_rate, &ffmpeg_path).await
+        }
     } else {
         let path_buf = filepath.to_path_buf();
         let builtin_result = tokio::task::spawn_blocking(move || {
@@ -227,6 +256,7 @@ async fn run_ffmpeg_extract_and_resample(
     ffmpeg_path: &Path,
 ) -> Result<Vec<f32>, AsrPortError> {
     let mut command = tokio::process::Command::new(ffmpeg_path);
+    command.kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
     {
@@ -393,6 +423,7 @@ async fn run_ffmpeg_extract_slice(
     ffmpeg_path: &Path,
 ) -> Result<Vec<f32>, AsrPortError> {
     let mut command = tokio::process::Command::new(ffmpeg_path);
+    command.kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
     {

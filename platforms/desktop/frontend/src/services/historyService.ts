@@ -797,6 +797,10 @@ export class HistoryService {
     audio?: HistoryImportedAudio,
     initialSegments?: TranscriptSegment[] | null
   ): Promise<HistoryItem | null> {
+    if (!segments || segments.length === 0) {
+      logger.info('[History] Empty transcript, skipping project import save.');
+      return null;
+    }
     if (this.ops.saveImportedFileToProject) {
       const res = await this.ops.saveImportedFileToProject({
         id,

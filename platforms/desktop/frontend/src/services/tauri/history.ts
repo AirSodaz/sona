@@ -1,6 +1,7 @@
 import type {
   HistoryWorkspaceQueryRequest as CoreHistoryWorkspaceQueryRequest,
   HistoryWorkspaceQueryResult as CoreHistoryWorkspaceQueryResult,
+  HistoryImportedAudio,
   HistoryItemMetaPatch_Serialize,
   HistoryItemRecord,
   HistoryWorkspaceScope,
@@ -209,6 +210,8 @@ export async function historySaveImportedFileToProject(request: {
   duration: number;
   projectId: string | null;
   convertedSourcePath?: string | null;
+  audio?: HistoryImportedAudio | null;
+  draft?: boolean;
 }): Promise<HistoryItemRecord> {
   const { initialSegments, ...rest } = request;
   return invokeTauri(TauriCommand.history.saveImportedFileToProject, {

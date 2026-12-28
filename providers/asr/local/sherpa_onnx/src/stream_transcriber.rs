@@ -96,10 +96,7 @@ fn is_seekable_stream_url(url: &str, expected_duration_seconds: Option<f64>) -> 
         .split('#')
         .next()
         .unwrap_or(&lower);
-    if path.ends_with(".m3u8") && expected_duration_seconds.is_none() {
-        return false;
-    }
-    true
+    !(path.ends_with(".m3u8") && expected_duration_seconds.is_none())
 }
 
 /// Removes duplicate or heavily overlapping segments created across a seek-resume overlap

@@ -608,7 +608,7 @@ fn resolve_local_transcribe_settings(
         ));
     }
     let vad_buffer = settings.vad_buffer.unwrap_or(DEFAULT_VAD_BUFFER_SIZE);
-    if vad_buffer <= 0.0 {
+    if !vad_buffer.is_finite() || vad_buffer <= 0.0 {
         return Err(RuntimeValidationError::new(
             validation_subject,
             "vad_buffer must be greater than 0",

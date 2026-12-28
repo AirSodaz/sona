@@ -1,4 +1,4 @@
-use crate::audio::extract_and_resample_audio_with_options;
+use crate::audio::extract_and_resample_audio_with_options_cancellable;
 use crate::gpu::{
     GpuAccelerationPlan, GpuFallbackNotice, is_int8_model, resolve_gpu_acceleration_plan,
 };
@@ -655,7 +655,15 @@ where
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
         let cache_key = base_key.with_provider_and_epoch(provider.clone(), current_epoch);
-        match get_or_create_offline_recognizer(cache_key, usage) {
+        let load_res =
+            tokio::task::spawn_blocking(move || get_or_create_offline_recognizer(cache_key, usage))
+                .await
+                .map_err(|join_err| {
+                    AsrPortError::runtime(format!(
+                        "Sherpa-ONNX offline recognizer load task panicked: {join_err}"
+                    ))
+                })?;
+        match load_res {
             Ok(acquired) => {
                 active_provider = provider;
                 active_recognizer = Some(acquired);
@@ -948,10 +956,29 @@ impl BatchTranscriptionJob {
             );
             None
         } else {
-            get_or_create_aligner(&self.aligner_engines, self.alignment_model.as_deref())?
+            let aligner_engines = self.aligner_engines.clone();
+            let alignment_model = self.alignment_model.clone();
+            tokio::task::spawn_blocking(move || {
+                get_or_create_aligner(&aligner_engines, alignment_model.as_deref())
+            })
+            .await
+            .map_err(|join_err| {
+                AsrPortError::runtime(format!(
+                    "Sherpa-ONNX aligner load task panicked: {join_err}"
+                ))
+            })??
         };
-        let punctuation =
-            get_or_create_punctuation(&self.punct_engines, self.punctuation_model.as_deref())?;
+        let punct_engines = self.punct_engines.clone();
+        let punctuation_model = self.punctuation_model.clone();
+        let punctuation = tokio::task::spawn_blocking(move || {
+            get_or_create_punctuation(&punct_engines, punctuation_model.as_deref())
+        })
+        .await
+        .map_err(|join_err| {
+            AsrPortError::runtime(format!(
+                "Sherpa-ONNX punctuation load task panicked: {join_err}"
+            ))
+        })??;
 
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
@@ -1000,11 +1027,12 @@ impl BatchTranscriptionJob {
             self.speaker_processing.is_some(),
             self.save_to_path.is_some(),
         );
-        let raw_samples = extract_and_resample_audio_with_options(
+        let raw_samples = extract_and_resample_audio_with_options_cancellable(
             &self.input_path,
             16000,
             self.ffmpeg_enabled,
             self.ffmpeg_path.as_deref(),
+            Some(observer.as_ref()),
         )
         .await?;
         observer.on_progress(progress_plan.decode_end);
@@ -1083,12 +1111,24 @@ impl BatchTranscriptionJob {
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
-        let (segments, speaker_warning) =
-            match crate::speaker_processing::annotate_segments_with_speakers(
-                &samples,
-                &segments,
-                self.speaker_processing.as_ref(),
-            ) {
+        let (segments, speaker_warning) = if self.speaker_processing.is_some() {
+            let samples_for_speaker = Arc::clone(&samples);
+            let segments_for_speaker = segments.clone();
+            let speaker_cfg = self.speaker_processing.clone();
+            let speaker_res = tokio::task::spawn_blocking(move || {
+                crate::speaker_processing::annotate_segments_with_speakers(
+                    &samples_for_speaker,
+                    &segments_for_speaker,
+                    speaker_cfg.as_ref(),
+                )
+            })
+            .await
+            .map_err(|join_err| {
+                AsrPortError::runtime(format!(
+                    "Sherpa-ONNX speaker diarization task panicked: {join_err}"
+                ))
+            })?;
+            match speaker_res {
                 Ok(annotated) => (annotated, None),
                 Err(error) if !fail_on_speaker_error => {
                     let message =
@@ -1099,7 +1139,10 @@ impl BatchTranscriptionJob {
                     (segments, Some(message))
                 }
                 Err(error) => return Err(error),
-            };
+            }
+        } else {
+            (segments, None)
+        };
         if self.speaker_processing.is_some() {
             observer.on_progress(progress_plan.speaker_end);
         }
@@ -1146,7 +1189,7 @@ impl LocalBatchProgressPlan {
         let finalize_span = if has_save_audio { 2.0 } else { 0.0 };
         let align_span = if has_aligner { 8.0 } else { 0.0 };
         let speaker_span = if has_speaker { 8.0 } else { 0.0 };
-        let finalize_end = 99.0;
+        let finalize_end = 100.0;
         let speaker_end = finalize_end - finalize_span;
         let align_end = speaker_end - speaker_span;
         let asr_end = align_end - align_span;
@@ -1793,7 +1836,7 @@ mod tests {
                     assert!(plan.align_end >= plan.asr_end);
                     assert!(plan.speaker_end >= plan.align_end);
                     assert!(plan.finalize_end >= plan.speaker_end);
-                    assert!(plan.finalize_end < 100.0);
+                    assert!((plan.finalize_end - 100.0).abs() < f32::EPSILON);
 
                     let half = LocalBatchProgressPlan::asr_progress(
                         plan.vad_end,

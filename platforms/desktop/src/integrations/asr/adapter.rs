@@ -155,6 +155,17 @@ impl TauriBatchTranscriptionObserver {
             );
             let new_active_ids: Vec<String> = processed.iter().map(|seg| seg.id.clone()).collect();
 
+            // If this same batch contained an earlier update for the same parent_id, remove
+            // all of its superseded children from `upsert_segments`/`changed_upserts` before
+            // appending the latest `processed` children (preventing both duplicates and
+            // `dedup_remove_ids` suppressing orphaned IDs from the later shrinking update).
+            if !entry.last_output.is_empty() {
+                let previous_ids: HashSet<&str> =
+                    entry.last_output.iter().map(|s| s.id.as_str()).collect();
+                upsert_segments.retain(|seg| !previous_ids.contains(seg.id.as_str()));
+                changed_upserts.retain(|seg| !previous_ids.contains(seg.id.as_str()));
+            }
+
             for old_id in &entry.active_ids {
                 if !new_active_ids.contains(old_id) {
                     remove_ids.push(old_id.clone());
@@ -670,5 +681,47 @@ mod tests {
         assert_eq!(final_stale.len(), 3);
         assert!(final_stale.contains(&"raw-1".to_string()));
         assert!(final_stale.contains(&"ghost-partial".to_string()));
+    }
+
+    #[test]
+    fn batch_observer_handles_duplicate_parent_shrinking_in_single_update() {
+        let emitter = Arc::new(MockEventEmitter::new());
+        let observer = TauriBatchTranscriptionObserver {
+            emitter,
+            progress_path: "C:/audio/demo.wav".to_string(),
+            instance_id: Some("batch-dup".to_string()),
+            cancel_rx: None,
+            normalization_options: TranscriptNormalizationOptions {
+                enable_timeline: true,
+            },
+            postprocessor: TranscriptPostprocessor::default(),
+            emitted_children: Mutex::new(HashMap::new()),
+        };
+        let make_seg = |text: &str| TranscriptSegment {
+            id: "raw-1".to_string(),
+            text: text.to_string(),
+            start: 0.0,
+            end: 9.0,
+            is_final: true,
+            timing: None,
+            tokens: None,
+            timestamps: None,
+            durations: None,
+            translation: None,
+            draft_translation: None,
+            speaker: None,
+            speaker_attribution: None,
+        };
+
+        let update = observer
+            .normalize_and_track_update(&[], vec![make_seg("一。二。三。"), make_seg("一。二。")]);
+        assert_eq!(update.upsert_segments.len(), 2);
+        assert_eq!(update.remove_ids.len(), 1);
+        assert!(
+            !update
+                .upsert_segments
+                .iter()
+                .any(|seg| seg.id == update.remove_ids[0])
+        );
     }
 }

@@ -369,6 +369,53 @@ impl LlamaBatchTranscriptionJob {
             .and_then(|opts| opts.start_offset_seconds)
             .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or(0.0) as f32;
+        struct MonotonicObserver {
+            inner: Arc<dyn BatchTranscriptionObserver>,
+            max_progress_bits: std::sync::atomic::AtomicU32,
+        }
+        impl BatchTranscriptionObserver for MonotonicObserver {
+            fn diagnostic_id(&self) -> Option<&str> {
+                self.inner.diagnostic_id()
+            }
+            fn on_progress(&self, progress: f32) {
+                let clamped = if progress.is_finite() {
+                    progress.clamp(0.0, 100.0)
+                } else {
+                    return;
+                };
+                let mut current_bits = self
+                    .max_progress_bits
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                loop {
+                    let current = f32::from_bits(current_bits);
+                    if clamped < current {
+                        return;
+                    }
+                    match self.max_progress_bits.compare_exchange_weak(
+                        current_bits,
+                        clamped.to_bits(),
+                        std::sync::atomic::Ordering::Relaxed,
+                        std::sync::atomic::Ordering::Relaxed,
+                    ) {
+                        Ok(_) => {
+                            self.inner.on_progress(clamped);
+                            return;
+                        }
+                        Err(actual) => current_bits = actual,
+                    }
+                }
+            }
+            fn on_transcript_update(&self, update: &TranscriptUpdate) {
+                self.inner.on_transcript_update(update);
+            }
+            fn is_cancelled(&self) -> bool {
+                self.inner.is_cancelled()
+            }
+        }
+        let progress_observer = MonotonicObserver {
+            inner: Arc::clone(&observer),
+            max_progress_bits: std::sync::atomic::AtomicU32::new(10.0_f32.to_bits()),
+        };
         let mut results = Vec::new();
         for (segment_index, mut segment) in audio_segments.into_iter().enumerate() {
             let progress_span = segment_spans[segment_index];
@@ -378,7 +425,7 @@ impl LlamaBatchTranscriptionJob {
             let (start_sample, end_sample) = segment_bounds(&segment, sample_rate, samples.len());
             segment.start_time += initial_start_offset_s;
             if end_sample <= start_sample {
-                observer.on_progress(progress_span.completed());
+                progress_observer.on_progress(progress_span.completed());
                 continue;
             }
             let segment_samples = &samples[start_sample..end_sample];
@@ -394,7 +441,7 @@ impl LlamaBatchTranscriptionJob {
                 &segment,
                 segment_index,
                 progress_span,
-                observer.as_ref(),
+                &progress_observer,
             ) {
                 Ok(result) => result,
                 Err(error)
@@ -433,7 +480,7 @@ impl LlamaBatchTranscriptionJob {
                         &segment,
                         segment_index,
                         progress_span,
-                        observer.as_ref(),
+                        &progress_observer,
                     )?
                 }
                 Err(error) => return Err(error),
@@ -449,7 +496,7 @@ impl LlamaBatchTranscriptionJob {
                     results.push(segment_result);
                 }
             }
-            observer.on_progress(progress_span.completed());
+            progress_observer.on_progress(progress_span.completed());
         }
 
         if let Some(writer) = audio_writer {

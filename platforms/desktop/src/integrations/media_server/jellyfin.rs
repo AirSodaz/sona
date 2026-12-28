@@ -388,20 +388,47 @@ impl MediaServerClient for JellyfinClient {
         item_id: &str,
     ) -> Result<Vec<MediaServerStreamInfo>, MediaServerError> {
         let client = self.http_client()?;
-        let user_id = self.resolve_admin_user_id().await;
+        let configured_user_id = self
+            .profile
+            .admin_user_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let auth_header = format!(
             "MediaBrowser Client=\"Sona\", Device=\"Desktop\", DeviceId=\"sona-desktop\", Version=\"1.0\", Token=\"{}\"",
             self.profile.api_key
         );
-        fetch_item_streams_common(
+        let initial = fetch_item_streams_common(
             &client,
             &self.base_url,
             &self.profile.api_key,
             item_id,
-            user_id.as_deref(),
+            configured_user_id,
             Some(&auth_header),
         )
-        .await
+        .await;
+        match initial {
+            Ok(streams) if !streams.is_empty() => return Ok(streams),
+            Err(MediaServerError::Unauthorized) => return Err(MediaServerError::Unauthorized),
+            Ok(_) if configured_user_id.is_some() => return Ok(Vec::new()),
+            _ => {}
+        }
+        let user_id = self.resolve_admin_user_id().await;
+        if let Some(uid) = user_id
+            .as_deref()
+            .filter(|uid| Some(*uid) != configured_user_id)
+        {
+            return fetch_item_streams_common(
+                &client,
+                &self.base_url,
+                &self.profile.api_key,
+                item_id,
+                Some(uid),
+                Some(&auth_header),
+            )
+            .await;
+        }
+        initial
     }
 
     async fn download_audio_stream(

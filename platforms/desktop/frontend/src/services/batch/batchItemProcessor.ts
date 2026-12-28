@@ -114,12 +114,12 @@ function normalizeResumeOverlapText(text: string): string {
     .trim();
 }
 
-function isResumeOverlapDuplicate(
+function findResumeOverlapAction(
   existingSegments: TranscriptSegment[],
   candidate: TranscriptSegment
-): boolean {
+): { kind: 'keep' } | { kind: 'skip' } | { kind: 'replace'; index: number } {
   const curNorm = normalizeResumeOverlapText(candidate.text);
-  if (!curNorm) return false;
+  if (!curNorm) return { kind: 'keep' };
   const startIdx = Math.max(0, existingSegments.length - 10);
   for (let i = existingSegments.length - 1; i >= startIdx; i -= 1) {
     const prev = existingSegments[i];
@@ -128,15 +128,17 @@ function isResumeOverlapDuplicate(
     }
     if (candidate.start < prev.end - 0.15 && candidate.end <= prev.end + 0.5) {
       const prevNorm = normalizeResumeOverlapText(prev.text);
-      if (
-        prevNorm &&
-        (prevNorm === curNorm || prevNorm.endsWith(curNorm) || curNorm.endsWith(prevNorm))
-      ) {
-        return true;
+      if (prevNorm) {
+        if (prevNorm === curNorm || prevNorm.endsWith(curNorm)) {
+          return { kind: 'skip' };
+        }
+        if (curNorm.endsWith(prevNorm) && curNorm.length > prevNorm.length) {
+          return { kind: 'replace', index: i };
+        }
       }
     }
   }
-  return false;
+  return { kind: 'keep' };
 }
 
 /**
@@ -157,7 +159,17 @@ export function mergeResumedSegments(
     if (seenIds.has(seg.id)) {
       continue;
     }
-    if (isResumeOverlapDuplicate(merged, seg)) {
+    const action = findResumeOverlapAction(merged, seg);
+    if (action.kind === 'skip') {
+      continue;
+    }
+    if (action.kind === 'replace') {
+      const replaced = merged[action.index];
+      if (replaced) {
+        seenIds.delete(replaced.id);
+      }
+      merged[action.index] = seg;
+      seenIds.add(seg.id);
       continue;
     }
     seenIds.add(seg.id);
@@ -817,7 +829,7 @@ export class BatchItemProcessor {
             // so we don't duplicate them in live UI or waste LLM tokens re-translating them.
             if (
               accumulatedSegments.length > 0 &&
-              isResumeOverlapDuplicate(accumulatedSegments, cleanSegment)
+              findResumeOverlapAction(accumulatedSegments, cleanSegment).kind === 'skip'
             ) {
               return;
             }

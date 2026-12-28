@@ -1162,8 +1162,13 @@ fn slice_timing_for_range(
     }
 
     let mut units = Vec::with_capacity(last_unit - first_unit + 1);
-    for idx in first_unit..=last_unit {
-        let u = &ctx.units[idx];
+    for (idx, u) in ctx
+        .units
+        .iter()
+        .enumerate()
+        .take(last_unit + 1)
+        .skip(first_unit)
+    {
         let unit_text = if idx == first_unit || idx == last_unit {
             let unit_anchors_in_slice: Vec<&&AlignedCharAnchor> =
                 slice_anchors.iter().filter(|a| a.unit_idx == idx).collect();
@@ -1757,7 +1762,7 @@ fn balanced_dp_split_clause(
 
     let total_len = trimmed.chars().count();
     if total_len <= max_len {
-        return vec![trimmed_start..trimmed_end];
+        return std::iter::once(trimmed_start..trimmed_end).collect();
     }
 
     // Collect candidate break offsets strictly inside `trimmed_start..trimmed_end`.
@@ -1889,7 +1894,7 @@ fn balanced_dp_split_clause(
     }
 
     if merged.len() <= 2 {
-        return vec![trimmed_start..trimmed_end];
+        return std::iter::once(trimmed_start..trimmed_end).collect();
     }
 
     let num_lines = total_len.div_ceil(max_len).max(2);
@@ -1980,7 +1985,7 @@ fn balanced_dp_split_clause(
     }
 
     if !dp[m - 1].is_finite() {
-        return vec![trimmed_start..trimmed_end];
+        return std::iter::once(trimmed_start..trimmed_end).collect();
     }
 
     let mut ranges = Vec::new();
@@ -1999,7 +2004,7 @@ fn balanced_dp_split_clause(
     }
     ranges.reverse();
     if ranges.is_empty() {
-        vec![trimmed_start..trimmed_end]
+        std::iter::once(trimmed_start..trimmed_end).collect()
     } else {
         ranges
     }
@@ -2254,7 +2259,7 @@ where
             tokens: child_tokens,
             timestamps: child_timestamps,
             durations: child_durations,
-            translation: segment.translation.clone(),
+            translation: None,
             draft_translation: None,
             speaker: segment.speaker.clone(),
             speaker_attribution: segment.speaker_attribution.clone(),
@@ -3003,5 +3008,20 @@ mod tests {
             "expected trailing silence tightened near 1.75s, got {}",
             parts[0].end
         );
+    }
+
+    #[test]
+    fn split_segment_for_subtitles_clears_translation_on_all_children() {
+        let mut seg = base_segment("第一句。第二句。", 0.0, 4.0);
+        seg.translation = Some("First. Second.".to_string());
+        seg.draft_translation = Some("Draft.".to_string());
+        let mut next = 1usize;
+        let parts = split_segment_for_subtitles(seg, &mut || {
+            next += 1;
+            format!("seg-{next}")
+        });
+        assert_eq!(parts.len(), 2);
+        assert!(parts.iter().all(|p| p.translation.is_none()));
+        assert!(parts.iter().all(|p| p.draft_translation.is_none()));
     }
 }

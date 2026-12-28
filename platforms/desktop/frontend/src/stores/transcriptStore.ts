@@ -23,11 +23,7 @@ import type {
   TranscriptUpdate,
 } from '../types/transcript';
 import { needsWordBoundarySpace } from '../utils/cjkTypography';
-import {
-  findSegmentAndIndexForTime,
-  performSegmentSplit,
-  stripHtmlTags,
-} from '../utils/segmentUtils';
+import { findSegmentAndIndexForTime, performSegmentSplit } from '../utils/segmentUtils';
 import { extractPlainTextFromHtml } from '../utils/transcriptTextUtils';
 import {
   normalizeTranscriptSegment,
@@ -1232,8 +1228,8 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
     const session = state.sessions[sessionId] || DEFAULT_SESSION_DATA;
     const segment = session.segments.find((s) => s.id === id);
     if (!segment) return null;
-    const plainText = stripHtmlTags(leftText) + stripHtmlTags(rightText);
-    const caretOffset = stripHtmlTags(leftText).length;
+    const plainText = extractPlainTextFromHtml(leftText) + extractPlainTextFromHtml(rightText);
+    const caretOffset = extractPlainTextFromHtml(leftText).length;
     const newSegmentId = uuidv4();
     const { segmentLeft, segmentRight } = performSegmentSplit(
       segment,
@@ -1349,16 +1345,27 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
     updateActiveSession(set, (session) => {
       const normalizedUpdate = normalizeTranscriptUpdate(update);
       const removeIds = new Set(normalizedUpdate.removeIds);
-      let nextSegments =
+      const nextSegments =
         removeIds.size > 0
           ? session.segments.filter((s) => !removeIds.has(s.id))
           : [...session.segments];
 
+      let needsSort = false;
       normalizedUpdate.upsertSegments.forEach((seg) => {
         const existingIndex = nextSegments.findIndex((c) => c.id === seg.id);
-        if (existingIndex !== -1) nextSegments[existingIndex] = seg;
-        else nextSegments = [...nextSegments, seg].sort((a, b) => a.start - b.start);
+        if (existingIndex !== -1) {
+          if (nextSegments[existingIndex].start !== seg.start) {
+            needsSort = true;
+          }
+          nextSegments[existingIndex] = seg;
+        } else {
+          nextSegments.push(seg);
+          needsSort = true;
+        }
       });
+      if (needsSort) {
+        nextSegments.sort((a, b) => a.start - b.start || a.end - b.end);
+      }
 
       let nextActiveId = session.activeSegmentId;
       let nextActiveIndex = -1;
@@ -1382,16 +1389,27 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       const session = state.sessions[sessionId] || DEFAULT_SESSION_DATA;
       const normalizedUpdate = normalizeTranscriptUpdate(update);
       const removeIds = new Set(normalizedUpdate.removeIds);
-      let nextSegments =
+      const nextSegments =
         removeIds.size > 0
           ? session.segments.filter((s) => !removeIds.has(s.id))
           : [...session.segments];
 
+      let needsSort = false;
       normalizedUpdate.upsertSegments.forEach((seg) => {
         const existingIndex = nextSegments.findIndex((c) => c.id === seg.id);
-        if (existingIndex !== -1) nextSegments[existingIndex] = seg;
-        else nextSegments = [...nextSegments, seg].sort((a, b) => a.start - b.start);
+        if (existingIndex !== -1) {
+          if (nextSegments[existingIndex].start !== seg.start) {
+            needsSort = true;
+          }
+          nextSegments[existingIndex] = seg;
+        } else {
+          nextSegments.push(seg);
+          needsSort = true;
+        }
       });
+      if (needsSort) {
+        nextSegments.sort((a, b) => a.start - b.start || a.end - b.end);
+      }
 
       let nextActiveId = session.activeSegmentId;
       let nextActiveIndex = -1;

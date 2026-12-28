@@ -203,13 +203,45 @@ impl LlmApiUrl {
             }
         }
 
-        let mut builder = Client::builder();
+        let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            let Some(origin) = attempt.previous().first() else {
+                return attempt.follow();
+            };
+            let next = attempt.url();
+            let same_host = origin
+                .host_str()
+                .zip(next.host_str())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+            if !same_host {
+                // Stop cross-origin redirects so custom API-key headers (x-goog-api-key,
+                // Ocp-Apim-Subscription-Key, etc.) never leak to third-party origins and LAN
+                // HTTP endpoints cannot redirect to non-LAN HTTP hosts.
+                return attempt.stop();
+            }
+            let is_downgrade = origin.scheme().eq_ignore_ascii_case("https")
+                && next.scheme().eq_ignore_ascii_case("http");
+            if is_downgrade {
+                return attempt.stop();
+            }
+            if origin.scheme().eq_ignore_ascii_case(next.scheme())
+                && origin.port_or_known_default() == next.port_or_known_default()
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        });
+        let mut builder = Client::builder()
+            .redirect(redirect_policy)
+            .connect_timeout(Duration::from_secs(10));
         if self.https_only {
             builder = builder.https_only(true);
         }
-        if let Some(secs) = timeout_seconds {
-            builder = builder.timeout(Duration::from_secs(secs));
-        }
+        let effective_timeout_secs = timeout_seconds.filter(|secs| *secs > 0).unwrap_or(120);
+        builder = builder.timeout(Duration::from_secs(effective_timeout_secs));
         let proxy_cfg = sona_core::network::global_network_proxy_config();
         let builder = sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg)
             .map_err(|msg| {
