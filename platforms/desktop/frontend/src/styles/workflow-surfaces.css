@@ -925,3 +925,18 @@
   width: 12px;
   height: 12px;
 }
+
+.about-license-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.about-license-link:hover {
+  color: var(--color-text-primary);
+}

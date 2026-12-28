@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearUptodateResetTimer,
@@ -185,16 +185,38 @@ describe('SettingsAboutTab', () => {
     expect(versionBadge?.querySelector('.about-channel-text')?.textContent).toBe('Stable');
   });
 
-  it('opens the bundled third-party notices from the about card', async () => {
+  it('renders bundled notices and upstream links without opening an external file', async () => {
     const { invoke } = await import('@tauri-apps/api/core');
+    const { openUrl } = await import('@tauri-apps/plugin-opener');
 
     render(<SettingsAboutTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.about_built_with' }));
+    const dialog = screen.getByRole('dialog', { name: 'settings.about_built_with' });
+    expect(invoke).not.toHaveBeenCalledWith('open_third_party_notices');
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(within(dialog).getAllByRole('table')).toHaveLength(5);
+    expect(within(dialog).getByText('Bundled desktop binaries and native runtimes')).toBeDefined();
+    expect(within(dialog).getByText('Maintenance')).toBeDefined();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'sherpa-onnx' }));
+    await waitFor(() =>
+      expect(openUrl).toHaveBeenCalledWith('https://github.com/k2-fsa/sherpa-onnx')
+    );
+    expect(useAppUpdaterStore.getState().releaseNotesModal).toBeNull();
+  });
 
-    screen.getByRole('button', { name: 'settings.about_built_with' }).click();
+  it('opens MIT terms and follows the bundled notices link inside the app', () => {
+    render(<SettingsAboutTab />);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.about_license' }));
+    const license = screen.getByRole('dialog', { name: 'settings.about_license' });
+    expect(within(license).getByText(/Permission is hereby granted/)).toBeDefined();
+    expect(within(license).getByText(/THE SOFTWARE IS PROVIDED/)).toBeDefined();
 
-    await waitFor(() => {
-      expect(invoke).toHaveBeenCalledWith('open_third_party_notices');
-    });
+    fireEvent.click(within(license).getByRole('button', { name: 'THIRD_PARTY_NOTICES.md' }));
+    expect(screen.queryByRole('dialog', { name: 'settings.about_license' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'settings.about_built_with' })).toBeDefined();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: 'settings.about_license' })).toBeDefined();
   });
 
   it('shows the available update after a manual trigger even if the toast was dismissed', async () => {

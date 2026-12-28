@@ -2,10 +2,6 @@
    Settings Search Styles
    ========================================================================== */
 
-.settings-search-bar {
-  margin-top: 8px;
-}
-
 .settings-search-shortcut {
   display: inline-flex;
   align-items: center;

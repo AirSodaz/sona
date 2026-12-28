@@ -1,8 +1,8 @@
-import { AlertCircle } from 'lucide-react';
-import { type JSX, useEffect, useMemo } from 'react';
+import { AlertCircle, ChevronRight } from 'lucide-react';
+import { type JSX, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppUpdater } from '../../hooks/useAppUpdater';
-import { openLogFolder, openThirdPartyNotices } from '../../services/tauri/app';
+import { openLogFolder } from '../../services/tauri/app';
 import { openUrl } from '../../services/tauri/platform/opener';
 import { openLatestReleasePage } from '../../stores/appUpdaterStore';
 import { formatChannelBadgeLabel, getAppBuildInfo } from '../../utils/channel';
@@ -23,6 +23,7 @@ import {
   ProcessingIcon,
 } from '../Icons';
 import { Button } from '../ui/Button';
+import { type AboutDocument, AboutDocumentModal } from './AboutDocumentModal';
 
 /**
  * Redesigned About page with centered card-based layout.
@@ -30,6 +31,7 @@ import { Button } from '../ui/Button';
  */
 export function SettingsAboutTab(): JSX.Element {
   const { t, i18n } = useTranslation();
+  const [openDocument, setOpenDocument] = useState<AboutDocument | null>(null);
   const {
     status,
     updateInfo,
@@ -78,14 +80,6 @@ export function SettingsAboutTab(): JSX.Element {
       await openLogFolder();
     } catch (error) {
       logger.error('Failed to open log folder:', error);
-    }
-  };
-
-  const handleOpenThirdPartyNotices = async () => {
-    try {
-      await openThirdPartyNotices();
-    } catch (error) {
-      logger.error('Failed to open third-party notices:', error);
     }
   };
 
@@ -407,7 +401,8 @@ export function SettingsAboutTab(): JSX.Element {
         <button
           id="settings-about-third-party-notices"
           className="about-card about-card-clickable"
-          onClick={handleOpenThirdPartyNotices}
+          onClick={() => setOpenDocument('notices')}
+          aria-haspopup="dialog"
           aria-label={t('settings.about_built_with')}
         >
           <div className="about-card-icon">
@@ -418,7 +413,7 @@ export function SettingsAboutTab(): JSX.Element {
             <div className="about-card-subtitle">{t('settings.about_built_with_desc')}</div>
           </div>
           <div className="about-card-arrow">
-            <ExternalLinkIcon />
+            <ChevronRight />
           </div>
         </button>
 
@@ -431,8 +426,23 @@ export function SettingsAboutTab(): JSX.Element {
 
       {/* Footer */}
       <div className="about-footer">
-        <span>{t('settings.about_license')}</span>
+        <button
+          type="button"
+          className="about-license-link"
+          aria-haspopup="dialog"
+          onClick={() => setOpenDocument('license')}
+        >
+          {t('settings.about_license')}
+        </button>
       </div>
+      {openDocument && (
+        <AboutDocumentModal
+          key={openDocument}
+          documentType={openDocument}
+          onOpenNotices={() => setOpenDocument('notices')}
+          onClose={() => setOpenDocument(null)}
+        />
+      )}
     </div>
   );
 }

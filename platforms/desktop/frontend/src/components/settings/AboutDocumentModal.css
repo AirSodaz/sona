@@ -1,0 +1,56 @@
+.release-notes-modal.about-notices-modal {
+  width: min(860px, 92vw);
+}
+
+.about-document {
+  overflow-wrap: anywhere;
+}
+
+.about-document hr {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.about-document .release-notes-heading {
+  margin-top: var(--spacing-md);
+}
+
+.about-notices-table {
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.about-notices-table table {
+  width: 100%;
+  min-width: 420px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+}
+
+.about-notices-table th,
+.about-notices-table td {
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.about-notices-table th {
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.about-notices-table td {
+  border-top: 1px solid var(--color-border);
+}
+
+@media (max-width: 680px) {
+  .about-notices-table th,
+  .about-notices-table td {
+    padding: 6px;
+  }
+}

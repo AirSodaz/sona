@@ -110,7 +110,11 @@ function parseInlineLinkAt(text: string, startIndex: number): ParsedMarkdownLink
   return { label, href, endIndex: i + 1 };
 }
 
-function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+export function renderInlineMarkdown(
+  text: string,
+  keyPrefix: string,
+  internalLink?: { href: string; onOpen: () => void }
+): ReactNode[] {
   const nodes: ReactNode[] = [];
   let plainBuffer = '';
   let tokenIndex = 0;
@@ -132,14 +136,15 @@ function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
         flushPlain();
         const key = `${keyPrefix}-${tokenIndex}`;
         tokenIndex += 1;
-        if (isSafeHttpsUrl(link.href)) {
+        const onOpen =
+          internalLink?.href === link.href
+            ? internalLink.onOpen
+            : isSafeHttpsUrl(link.href)
+              ? () => void openSafeExternalUrl(link.href)
+              : null;
+        if (onOpen) {
           nodes.push(
-            <button
-              key={key}
-              type="button"
-              className="release-notes-link"
-              onClick={() => void openSafeExternalUrl(link.href)}
-            >
+            <button key={key} type="button" className="release-notes-link" onClick={onOpen}>
               {link.label}
             </button>
           );

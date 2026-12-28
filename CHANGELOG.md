@@ -4,6 +4,11 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ## [0.10.14]
 
+### Features
+
+- **desktop:** read the MIT license and updated Third-Party Notices offline in Settings → About (#635)
+- **desktop:** keep the current settings page title visible in a translucent header as you scroll (#635)
+
 ### Fixes
 
 - **media-server:** support 302 direct stream probing, audio track mapping, cancellable resolution, and harden redirects and Emby-compatible queries (#632)
