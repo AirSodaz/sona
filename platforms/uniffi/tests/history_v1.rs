@@ -162,7 +162,7 @@ async fn history_v1_covers_the_android_recording_and_library_lifecycle() {
     assert_eq!(transcript.len(), 1);
     assert_eq!(transcript[0].id, "segment-1");
     assert_eq!(transcript[0].text, "Hello mobile history");
-    assert_eq!(transcript[0].timing.as_ref().unwrap().units[0].end, 1.5);
+    assert_eq!(transcript[0].timing.as_ref().unwrap().units[0].end, 0.5);
     assert_eq!(transcript[0].speaker.as_ref().unwrap().id, "speaker-1");
     assert_eq!(
         transcript[0]

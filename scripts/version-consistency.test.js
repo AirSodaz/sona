@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { findFirstVersionHeading } from './changelog.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -48,6 +49,14 @@ test('release version metadata stays aligned with the root package version', () 
   assert.equal(
     [...androidReadme.matchAll(/com\.sona:sona-uniffi-bindings:<version>/gu)].length,
     2,
+  );
+
+  const firstChangelogHeading = findFirstVersionHeading(read('CHANGELOG.md'));
+  assert.ok(firstChangelogHeading, 'CHANGELOG.md must contain a version section heading');
+  assert.equal(
+    firstChangelogHeading.version,
+    projectVersion,
+    'CHANGELOG.md top version heading must match the repository version',
   );
 });
 
