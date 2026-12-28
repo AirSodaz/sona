@@ -234,9 +234,12 @@ describe('BatchImport Integration', () => {
       expect.any(String),
       { mode: 'managed', token: 'audio-job' }
     );
-    expect(historyService.updateTranscript).toHaveBeenCalledWith('mock-history-id', [
-      { id: '1', start: 0, end: 1, text: 'Test', isFinal: true },
-    ]);
+    expect(historyService.saveImportedFile).toHaveBeenCalledTimes(1);
+    expect(historyService.updateTranscript).not.toHaveBeenCalled();
+    expect(useBatchQueueStore.getState().queueItems[0]).toMatchObject({
+      historyId: 'mock-history-id',
+      segments: transcriptSegments,
+    });
   });
 
   it('shows error state when transcription fails', async () => {

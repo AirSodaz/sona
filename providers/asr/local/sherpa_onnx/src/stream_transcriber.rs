@@ -686,6 +686,7 @@ impl StreamTranscriptionJob {
             let mut segments = Vec::new();
             let mut worker_leg = 0;
             let mut previous_len = 0;
+            let mut slice_time = std::time::Duration::ZERO;
             while let Some(task) = slice_rx.recv().await {
                 if worker_observer.is_cancelled() {
                     break;
@@ -697,7 +698,8 @@ impl StreamTranscriptionJob {
                     worker_leg = task.leg;
                 }
                 let slice_end = task.start_time + task.duration;
-                if let Some(segment) = process_speech_slice(
+                let slice_start = std::time::Instant::now();
+                let segment = process_speech_slice(
                     task.samples,
                     task.start_time,
                     task.duration,
@@ -705,7 +707,9 @@ impl StreamTranscriptionJob {
                     worker_punctuation.clone(),
                     Arc::clone(&worker_observer),
                 )
-                .await
+                .await;
+                slice_time += slice_start.elapsed();
+                if let Some(segment) = segment
                     && let Some(update) = push_stream_segment(&mut segments, previous_len, segment)
                 {
                     worker_count.store(segments.len(), Ordering::Relaxed);
@@ -715,7 +719,7 @@ impl StreamTranscriptionJob {
                     worker_observer.on_progress(progress);
                 }
             }
-            segments
+            (segments, slice_time)
         }));
 
         log::info!(
@@ -729,6 +733,19 @@ impl StreamTranscriptionJob {
         );
         let mut segment_base_sample: usize = (initial_start_offset_s * 16000.0).round() as usize;
         let mut high_water_sample: usize = segment_base_sample;
+        let initial_sample = segment_base_sample;
+        let mut pcm_bytes = Vec::new();
+        let mut frame = Vec::new();
+        let mut read_time = std::time::Duration::ZERO;
+        let mut vad_time = std::time::Duration::ZERO;
+        let mut queue_time = std::time::Duration::ZERO;
+        let mut enqueue = async |task: SpeechSliceTask| {
+            progress_tracker.on_slice_enqueued();
+            let started = std::time::Instant::now();
+            let result = slice_tx.send(task).await;
+            queue_time += started.elapsed();
+            result
+        };
         let mut attempt_samples_read: usize = 0;
         let mut total_new_samples_read: usize = 0;
         let mut chunk_buffer = Vec::new();
@@ -768,9 +785,12 @@ impl StreamTranscriptionJob {
                             break;
                         }
 
-                        let frame = match reader.next_samples(512).await {
-                            Ok(Some(samples)) => samples,
-                            Ok(None) => break, // EOF reached
+                        let read_start = std::time::Instant::now();
+                        let read = reader.next_samples_into(512, &mut pcm_bytes, &mut frame).await;
+                        read_time += read_start.elapsed();
+                        match read {
+                            Ok(true) => {}
+                            Ok(false) => break, // EOF reached
                             Err(err) => {
                                 log::warn!(
                                     "[BatchStream] read_interrupted instance_id={diagnostic_id} pos_s={:.3} detail={}",
@@ -821,16 +841,16 @@ impl StreamTranscriptionJob {
                         }
 
                         if let Some(detector) = vad_detector.as_mut() {
+                            let vad_start = std::time::Instant::now();
                             let events = vad_ring.push_and_detect(detector.as_mut(), &frame);
+                            vad_time += vad_start.elapsed();
                             for (rel_start_sample, seg_samples) in events {
                                 let start_time =
                                     (segment_base_sample + rel_start_sample) as f64 / 16000.0;
                                 let duration = seg_samples.len() as f64 / 16000.0;
                                 slice_count += 1;
-                                progress_tracker.on_slice_enqueued();
-                                if slice_tx
-                                    .send(SpeechSliceTask {
-                                    leg,
+                                if enqueue(SpeechSliceTask {
+                                        leg,
                                         samples: seg_samples,
                                         start_time,
                                         duration,
@@ -852,10 +872,8 @@ impl StreamTranscriptionJob {
                                 let chunk_start =
                                     abs_samples.saturating_sub(chunk_buffer.len()) as f64 / 16000.0;
                                 slice_count += 1;
-                                progress_tracker.on_slice_enqueued();
-                                if slice_tx
-                                    .send(SpeechSliceTask {
-                                    leg,
+                                if enqueue(SpeechSliceTask {
+                                        leg,
                                         samples: std::mem::take(&mut chunk_buffer),
                                         start_time: chunk_start,
                                         duration: chunk_duration,
@@ -991,15 +1009,13 @@ impl StreamTranscriptionJob {
                             let start_time = (segment_base_sample + rel_start) as f64 / 16000.0;
                             let duration = seg_samples.len() as f64 / 16000.0;
                             slice_count += 1;
-                            progress_tracker.on_slice_enqueued();
-                            let _ = slice_tx
-                                .send(SpeechSliceTask {
-                                    leg,
-                                    samples: seg_samples,
-                                    start_time,
-                                    duration,
-                                })
-                                .await;
+                            let _ = enqueue(SpeechSliceTask {
+                                leg,
+                                samples: seg_samples,
+                                start_time,
+                                duration,
+                            })
+                            .await;
                         }
                         detector.reset();
                         vad_ring.reset();
@@ -1010,15 +1026,13 @@ impl StreamTranscriptionJob {
                             as f64
                             / 16000.0;
                         slice_count += 1;
-                        progress_tracker.on_slice_enqueued();
-                        let _ = slice_tx
-                            .send(SpeechSliceTask {
-                                leg,
-                                samples: std::mem::take(&mut chunk_buffer),
-                                start_time: chunk_start,
-                                duration: chunk_duration,
-                            })
-                            .await;
+                        let _ = enqueue(SpeechSliceTask {
+                            leg,
+                            samples: std::mem::take(&mut chunk_buffer),
+                            start_time: chunk_start,
+                            duration: chunk_duration,
+                        })
+                        .await;
                     }
 
                     let preserved_wav = reader.take_wav_writer();
@@ -1084,15 +1098,13 @@ impl StreamTranscriptionJob {
                             let start_time = (segment_base_sample + rel_start) as f64 / 16000.0;
                             let duration = seg_samples.len() as f64 / 16000.0;
                             slice_count += 1;
-                            progress_tracker.on_slice_enqueued();
-                            let _ = slice_tx
-                                .send(SpeechSliceTask {
-                                    leg,
-                                    samples: seg_samples,
-                                    start_time,
-                                    duration,
-                                })
-                                .await;
+                            let _ = enqueue(SpeechSliceTask {
+                                leg,
+                                samples: seg_samples,
+                                start_time,
+                                duration,
+                            })
+                            .await;
                         }
                         detector.reset();
                         vad_ring.reset();
@@ -1103,15 +1115,13 @@ impl StreamTranscriptionJob {
                             as f64
                             / 16000.0;
                         slice_count += 1;
-                        progress_tracker.on_slice_enqueued();
-                        let _ = slice_tx
-                            .send(SpeechSliceTask {
-                                leg,
-                                samples: std::mem::take(&mut chunk_buffer),
-                                start_time: chunk_start,
-                                duration: chunk_duration,
-                            })
-                            .await;
+                        let _ = enqueue(SpeechSliceTask {
+                            leg,
+                            samples: std::mem::take(&mut chunk_buffer),
+                            start_time: chunk_start,
+                            duration: chunk_duration,
+                        })
+                        .await;
                     }
 
                     let reason_detail = session_read_error
@@ -1291,6 +1301,8 @@ impl StreamTranscriptionJob {
         }
 
         let final_pos_s = high_water_sample as f64 / 16000.0;
+        let received_ms = high_water_sample.saturating_sub(initial_sample) as f64 / 16.0;
+        observer.on_audio_duration_ms(received_ms);
         if total_new_samples_read == 0 && initial_start_offset_s == 0.0 {
             if let Some(err) = terminal_stream_error {
                 worker_handle.abort();
@@ -1329,15 +1341,13 @@ impl StreamTranscriptionJob {
                 let start_time = (segment_base_sample + rel_start_sample) as f64 / 16000.0;
                 let duration = seg_samples.len() as f64 / 16000.0;
                 slice_count += 1;
-                progress_tracker.on_slice_enqueued();
-                let _ = slice_tx
-                    .send(SpeechSliceTask {
-                        leg,
-                        samples: seg_samples,
-                        start_time,
-                        duration,
-                    })
-                    .await;
+                let _ = enqueue(SpeechSliceTask {
+                    leg,
+                    samples: seg_samples,
+                    start_time,
+                    duration,
+                })
+                .await;
             }
         } else if !chunk_buffer.is_empty() {
             if observer.is_cancelled() {
@@ -1350,21 +1360,27 @@ impl StreamTranscriptionJob {
                 .saturating_sub(chunk_buffer.len()) as f64
                 / 16000.0;
             slice_count += 1;
-            progress_tracker.on_slice_enqueued();
-            let _ = slice_tx
-                .send(SpeechSliceTask {
-                    leg,
-                    samples: std::mem::take(&mut chunk_buffer),
-                    start_time: chunk_start,
-                    duration: chunk_duration,
-                })
-                .await;
+            let _ = enqueue(SpeechSliceTask {
+                leg,
+                samples: std::mem::take(&mut chunk_buffer),
+                start_time: chunk_start,
+                duration: chunk_duration,
+            })
+            .await;
         }
 
         drop(slice_tx);
 
         let results = match worker_handle.join().await {
-            Ok(mut results) => {
+            Ok((mut results, slice_time)) => {
+                // Slice work overlaps reading. These durations are not additive.
+                log::info!(
+                    "[BatchStream] input_timing instance_id={diagnostic_id} received_audio_ms={received_ms:.2} reader_ms={} vad_ms={} enqueue_ms={} slice_processing_ms={}",
+                    read_time.as_millis(),
+                    vad_time.as_millis(),
+                    queue_time.as_millis(),
+                    slice_time.as_millis(),
+                );
                 results.sort_by(|a, b| {
                     a.start
                         .total_cmp(&b.start)
@@ -1429,7 +1445,7 @@ impl StreamTranscriptionJob {
 }
 
 pub(crate) struct StreamVadBuffer {
-    samples: Vec<f32>,
+    samples: std::collections::VecDeque<f32>,
     origin_sample: usize,
     active_speech_start: Option<usize>,
     idle_preroll_samples: usize,
@@ -1438,7 +1454,7 @@ pub(crate) struct StreamVadBuffer {
 impl StreamVadBuffer {
     pub(crate) fn new(idle_preroll_samples: usize) -> Self {
         Self {
-            samples: Vec::new(),
+            samples: std::collections::VecDeque::new(),
             origin_sample: 0,
             active_speech_start: None,
             idle_preroll_samples,
@@ -1450,7 +1466,7 @@ impl StreamVadBuffer {
         detector: &mut dyn StreamingVadPort,
         frame: &[f32],
     ) -> Vec<(usize, Vec<f32>)> {
-        self.samples.extend_from_slice(frame);
+        self.samples.extend(frame);
         let events = detector.accept_samples(frame);
         let mut completed = Vec::new();
         for event in events {
@@ -1512,7 +1528,7 @@ impl StreamVadBuffer {
         let end_idx = end_sample
             .saturating_sub(self.origin_sample)
             .clamp(start_idx, self.samples.len());
-        self.samples[start_idx..end_idx].to_vec()
+        self.samples.range(start_idx..end_idx).copied().collect()
     }
 
     fn trim_up_to(&mut self, sample_pos: usize) {
@@ -1689,6 +1705,22 @@ mod tests {
         let flushed = buf.flush(&mut vad).unwrap();
         assert_eq!(flushed.0, 10);
         assert_eq!(flushed.1, vec![10.0, 11.0]);
+    }
+
+    #[test]
+    fn wrapped_preroll_retains_absolute_sample_positions() {
+        let mut ring = StreamVadBuffer::new(4);
+        ring.samples.reserve(8);
+        let capacity = ring.samples.capacity();
+        ring.samples.extend((0..capacity).map(|i| i as f32));
+        ring.trim_up_to(capacity - 2);
+        ring.samples.extend([100.0, 101.0]);
+        assert_eq!(
+            ring.take_slice(capacity - 1, capacity + 2),
+            vec![(capacity - 1) as f32, 100.0, 101.0]
+        );
+        ring.reset();
+        assert!(ring.take_slice(0, capacity).is_empty());
     }
 
     #[test]

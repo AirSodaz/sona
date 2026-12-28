@@ -809,27 +809,47 @@ export function resolveEffectivePipelineReplacementSets(
   dictionaryContent: string | undefined,
   legacySets: TextReplacementRuleSet[] = [],
   pipeline: { replacementSetIds?: string[]; customTerms?: string[] } = {},
-  projectId?: string | null
+  projectId?: string | null,
+  source: 'document' | 'asr' = 'document'
 ): TextReplacementRuleSet[] {
-  const effective = resolveEffectiveTextReplacementSets(dictionaryContent, [], projectId);
+  // Native ASR has already applied the project dictionary and enabled global sets.
+  const effective =
+    source === 'asr' ? [] : resolveEffectiveTextReplacementSets(dictionaryContent, [], projectId);
   if (hasDictionaryTerms(dictionaryContent)) {
     return effective;
   }
 
   const hasDictionarySource = dictionaryContent !== undefined;
-  if (pipeline.replacementSetIds && pipeline.replacementSetIds.length > 0) {
-    for (const setId of pipeline.replacementSetIds) {
+  if (source === 'document' && pipeline.replacementSetIds?.length) {
+    for (const setId of new Set(pipeline.replacementSetIds)) {
       if (hasDictionarySource && setId === UNIFIED_REPLACEMENTS_SET_ID) {
         continue;
       }
       const found = legacySets.find((s) => s.id === setId);
-      if (found) {
+      if (found?.enabled) {
         effective.push(found);
       }
     }
   }
 
-  const customReplacements = extractReplacementsFromTerms(pipeline.customTerms);
+  const customRules = extractReplacementsFromTerms(pipeline.customTerms);
+  if (!customRules.length) return effective;
+
+  // Custom terms are case-sensitive. Exclude exact matches already run by ASR
+  // or selected for this document, preserving the order of distinct rules.
+  const existing = source === 'asr' ? legacySets : effective;
+  const seen = new Set<string>();
+  for (const set of existing) {
+    if (!set.enabled || set.ignoreCase) continue;
+    if (hasDictionarySource && set.id === UNIFIED_REPLACEMENTS_SET_ID) continue;
+    for (const { from, to } of set.rules) seen.add(JSON.stringify([from, to]));
+  }
+  const customReplacements = customRules.filter(({ from, to }) => {
+    const key = JSON.stringify([from, to]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   if (customReplacements.length > 0) {
     effective.push({
       id: 'pipeline-custom-terms',

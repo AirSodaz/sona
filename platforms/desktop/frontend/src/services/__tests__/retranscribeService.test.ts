@@ -68,7 +68,7 @@ vi.mock('../historyService', async (importOriginal) => {
     ...actual,
     historyService: {
       ...actual.historyService,
-      getAll: vi.fn(),
+      getItem: vi.fn(),
       getAudioAbsolutePath: vi.fn(),
       commitTranscriptEdit: vi.fn(),
     },
@@ -179,22 +179,20 @@ describe('RetranscribeService', () => {
         },
       },
     };
-    vi.mocked(historyService.getAll).mockResolvedValue([
-      {
-        id: 'history-a',
-        timestamp: 1,
-        duration: 2,
-        audioPath: 'history-a.wav',
-        audioStatus: 'available',
-        transcriptPath: 'history-a.json',
-        title: 'History A',
-        previewText: '',
-        type: 'recording',
-        searchContent: '',
-        projectId: 'proj-1',
-        status: 'complete',
-      },
-    ]);
+    vi.mocked(historyService.getItem).mockResolvedValue({
+      id: 'history-a',
+      timestamp: 1,
+      duration: 2,
+      audioPath: 'history-a.wav',
+      audioStatus: 'available',
+      transcriptPath: 'history-a.json',
+      title: 'History A',
+      previewText: '',
+      type: 'recording',
+      searchContent: '',
+      projectId: 'proj-1',
+      status: 'complete',
+    });
     vi.mocked(historyService.getAudioAbsolutePath).mockResolvedValue('C:/audio/history-a.wav');
     vi.mocked(historyService.commitTranscriptEdit).mockResolvedValue({
       status: 'committed',

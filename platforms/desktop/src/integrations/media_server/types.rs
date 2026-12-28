@@ -76,6 +76,10 @@ pub struct MediaServerMediaItem {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub season_name: Option<String>,
@@ -85,6 +89,8 @@ pub struct MediaServerMediaItem {
     pub episode_index: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_ticks: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_created: Option<String>,
     #[serde(default)]
     pub media_streams: Vec<MediaServerStreamInfo>,
     #[serde(default)]
@@ -97,6 +103,28 @@ pub struct MediaServerMediaItem {
     pub media_source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum MediaSortOrder {
+    #[default]
+    AddedDesc,
+    AddedAsc,
+    TitleAsc,
+    TitleDesc,
+}
+
+impl MediaSortOrder {
+    pub fn query(self) -> [(&'static str, &'static str); 2] {
+        let (field, order) = match self {
+            Self::AddedDesc => ("DateCreated", "Descending"),
+            Self::AddedAsc => ("DateCreated", "Ascending"),
+            Self::TitleAsc => ("SortName", "Ascending"),
+            Self::TitleDesc => ("SortName", "Descending"),
+        };
+        [("SortBy", field), ("SortOrder", order)]
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

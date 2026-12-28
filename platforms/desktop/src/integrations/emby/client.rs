@@ -9,6 +9,7 @@ use super::types::{
     EmbyMediaItem, EmbyServerInfo, EmbyStreamInfo, SubtitleUploadPayload, is_chinese_language,
     normalize_server_url,
 };
+use crate::integrations::media_server::MediaSortOrder;
 
 #[derive(Clone, Debug)]
 pub struct EmbyClient {
@@ -360,6 +361,7 @@ impl EmbyClient {
         search_term: Option<&str>,
         start_index: u32,
         limit: u32,
+        sort_order: MediaSortOrder,
     ) -> Result<EmbyItemListResult, EmbyError> {
         let url = self.url("/Items");
         let start_str = start_index.to_string();
@@ -369,7 +371,7 @@ impl EmbyClient {
             ("IncludeItemTypes", "Movie,Episode"),
             (
                 "Fields",
-                "MediaStreams,RunTimeTicks,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container",
+                "MediaStreams,RunTimeTicks,DateCreated,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container",
             ),
             ("StartIndex", &start_str),
             ("Limit", &limit_str),
@@ -377,6 +379,7 @@ impl EmbyClient {
             ("api_key", &self.config.api_key),
         ];
 
+        query.extend(sort_order.query());
         if let Some(pid) = parent_id.filter(|s| !s.is_empty()) {
             query.push(("ParentId", pid));
         }
@@ -534,11 +537,23 @@ impl EmbyClient {
                 items.push(EmbyMediaItem {
                     id,
                     name,
+                    series_id: raw
+                        .get("SeriesId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    season_id: raw
+                        .get("SeasonId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     series_name,
                     season_name,
                     season_index,
                     episode_index,
                     runtime_ticks,
+                    date_created: raw
+                        .get("DateCreated")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     media_streams,
                     has_chinese_subtitles,
                     has_embedded_chinese,

@@ -14,7 +14,7 @@ import type { ExportFormat } from '../../utils/exportFormats';
 import { logger } from '../../utils/logger';
 import { getScenarioLanguage } from '../../utils/scenarioModels';
 import { performSegmentSplit } from '../../utils/segmentUtils';
-import { applyTextReplacements } from '../../utils/textProcessing';
+import { compileTextReplacements } from '../../utils/textProcessing';
 import { normalizeTranscriptSegments } from '../../utils/transcriptTiming';
 import { resolveEffectivePipelineReplacementSets } from '../../utils/yamlDictionaryParser';
 import { asrConfigService } from '../asrConfigService';
@@ -259,7 +259,8 @@ function resolveEffectiveReplacementSets(
     config.dictionaryContent,
     config.textReplacementSets,
     pipeline,
-    projectId
+    projectId,
+    'asr'
   );
 }
 
@@ -414,6 +415,7 @@ export class BatchItemProcessor {
     // transcript for every model chunk; the pending write takes the latest snapshot.
     let historyCommit: Promise<void> = Promise.resolve();
     let commitQueued = false;
+    let importedSnapshot: TranscriptSegment[] | undefined;
     const persistHistorySnapshot = (): Promise<void> => {
       const historyId = savedHistoryId;
       if (!historyId) return Promise.resolve();
@@ -425,7 +427,10 @@ export class BatchItemProcessor {
           commitQueued = false;
           const snapshot = currentSegments;
           const historyStore = this.ports.useHistoryStore.getState();
-          if (typeof historyStore.commitSystemTranscriptUpdate === 'function') {
+          if (snapshot === importedSnapshot && historyStore.publishSystemTranscript) {
+            importedSnapshot = undefined;
+            historyStore.publishSystemTranscript(historyId, snapshot);
+          } else if (typeof historyStore.commitSystemTranscriptUpdate === 'function') {
             await historyStore.commitSystemTranscriptUpdate(historyId, snapshot);
           } else {
             await historyStore.updateTranscript(historyId, snapshot);
@@ -440,7 +445,8 @@ export class BatchItemProcessor {
         return;
       }
 
-      const duration = this.calculateDuration(currentSegments);
+      const savedSegments = currentSegments;
+      const duration = this.calculateDuration(savedSegments);
       const isStream =
         !downloadedEmbyPath &&
         (Boolean(directStreamOverride) ||
@@ -469,7 +475,7 @@ export class BatchItemProcessor {
           return hasDistinctInitialSegments
             ? await this.ports.historyService.saveImportedFileToProject(
                 inputSource,
-                currentSegments,
+                savedSegments,
                 duration,
                 undefined,
                 item.projectId,
@@ -479,7 +485,7 @@ export class BatchItemProcessor {
               )
             : await this.ports.historyService.saveImportedFileToProject(
                 inputSource,
-                currentSegments,
+                savedSegments,
                 duration,
                 undefined,
                 item.projectId,
@@ -490,7 +496,7 @@ export class BatchItemProcessor {
         return hasDistinctInitialSegments
           ? await this.ports.historyService.saveImportedFile(
               inputSource,
-              currentSegments,
+              savedSegments,
               duration,
               undefined,
               item.projectId,
@@ -500,7 +506,7 @@ export class BatchItemProcessor {
             )
           : await this.ports.historyService.saveImportedFile(
               inputSource,
-              currentSegments,
+              savedSegments,
               duration,
               undefined,
               item.projectId,
@@ -526,6 +532,7 @@ export class BatchItemProcessor {
         logger.error('[BatchQueue] Processed audio save failed', item.audioSaveError);
       }
       savedHistoryId = historyItem.id;
+      importedSnapshot = savedSegments;
       const nextTitle =
         (isStream || isEmbyItem) && item.filename && item.filename !== historyItem.title
           ? item.filename
@@ -565,27 +572,43 @@ export class BatchItemProcessor {
       this.ports.useHistoryStore.getState().addItem(historyItem);
       await callbacks.onHistorySaved(historyItem);
     };
-    const setCurrentSegments = (segments: TranscriptSegment[]): void => {
+    const segmentIndex = new Map<string, number>();
+    const publishSegments = (segments: TranscriptSegment[]): void => {
       currentSegments = segments;
       callbacks.updateSegments(segments);
     };
+    const setCurrentSegments = (segments: TranscriptSegment[]): void => {
+      segmentIndex.clear();
+      segments.forEach((segment, index) => {
+        segmentIndex.set(segment.id, index);
+      });
+      publishSegments(segments);
+    };
 
     const flushSegmentBuffer = (updates?: string[]): void => {
-      if (!updates && segmentBuffer.size === 0) {
-        return;
-      }
-      const merged = new Map(currentSegments.map((segment) => [segment.id, segment]));
+      if (!updates?.length && segmentBuffer.size === 0) return;
+      const segments = currentSegments.slice();
+      let needsSort = false;
       for (const segment of segmentBuffer.values()) {
-        merged.set(segment.id, scheduler.apply(segment));
+        const next = scheduler.apply(segment);
+        const index = segmentIndex.get(segment.id);
+        if (index === undefined) {
+          if (segments.length && segments[segments.length - 1].start > next.start) needsSort = true;
+          segmentIndex.set(segment.id, segments.length);
+          segments.push(next);
+        } else {
+          if (segments[index].start !== next.start) needsSort = true;
+          segments[index] = next;
+        }
       }
       for (const id of updates ?? []) {
-        const segment = merged.get(id);
-        if (segment) merged.set(id, scheduler.apply(segment));
+        const index = segmentIndex.get(id);
+        if (index !== undefined && !segmentBuffer.has(id))
+          segments[index] = scheduler.apply(segments[index]);
       }
-      const segments = [...merged.values()];
-      if (segmentBuffer.size) segments.sort((left, right) => left.start - right.start);
       segmentBuffer.clear();
-      setCurrentSegments(segments);
+      if (needsSort) setCurrentSegments(segments.sort((left, right) => left.start - right.start));
+      else publishSegments(segments);
     };
 
     let resolvedTargetLanguage =
@@ -604,6 +627,7 @@ export class BatchItemProcessor {
       item.projectId
     );
 
+    const replaceText = compileTextReplacements(effectiveReplacementSets);
     const scheduler = new StreamingPostProcessingScheduler({
       config: { ...config, polishPresetId: pipeline.polishPresetId || config.polishPresetId },
       polish:
@@ -884,9 +908,7 @@ export class BatchItemProcessor {
           },
           (segment) => {
             const cleanText =
-              effectiveReplacementSets.length > 0
-                ? applyTextReplacements(segment.text, effectiveReplacementSets)
-                : segment.text;
+              effectiveReplacementSets.length > 0 ? replaceText(segment.text) : segment.text;
             let cleanSegment =
               cleanText === segment.text ? segment : { ...segment, text: cleanText };
 
@@ -962,7 +984,7 @@ export class BatchItemProcessor {
             const cleanedLegSegments =
               effectiveReplacementSets.length > 0
                 ? legSegments.map((seg) => {
-                    const cleanText = applyTextReplacements(seg.text, effectiveReplacementSets);
+                    const cleanText = replaceText(seg.text);
                     return cleanText === seg.text ? seg : { ...seg, text: cleanText };
                   })
                 : legSegments;
@@ -1132,7 +1154,7 @@ export class BatchItemProcessor {
               segments =
                 effectiveReplacementSets.length > 0
                   ? fallbackSegments.map((seg) => {
-                      const cleanText = applyTextReplacements(seg.text, effectiveReplacementSets);
+                      const cleanText = replaceText(seg.text);
                       return cleanText === seg.text ? seg : { ...seg, text: cleanText };
                     })
                   : fallbackSegments;

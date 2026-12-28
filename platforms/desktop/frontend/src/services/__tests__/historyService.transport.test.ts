@@ -21,6 +21,17 @@ describe('HistoryService with MockTransport (zero native mocks)', () => {
     });
   });
 
+  it('fetches one history item by ID without enumerating the library', async () => {
+    const transport = new MockTransport();
+    const service = createHistoryService({ transport, assets: new MockAssetPort() });
+    transport.setCommandHandler('history_get_item', async () => ({ id: 'one', title: 'One' }));
+    expect(await service.getItem('one')).toMatchObject({ id: 'one', title: 'One' });
+    expect(transport.getInvocationsFor('history_get_item')[0].args).toEqual({ historyId: 'one' });
+    transport.setCommandHandler('history_get_item', async () => null);
+    expect(await service.getItem('absent')).toBeNull();
+    expect(transport.getInvocationsFor('history_list_items')).toHaveLength(0);
+  });
+
   it('loads history items via transport without any @tauri-apps mocks', async () => {
     const transport = new MockTransport();
     const assets = new MockAssetPort();

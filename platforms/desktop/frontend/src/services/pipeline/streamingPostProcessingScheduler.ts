@@ -29,6 +29,16 @@ interface Revision {
 export class StreamingPostProcessingScheduler {
   private readonly revisions = new Map<string, Revision>();
   private readonly polish?: StreamingBatchQueue;
+  private readyCount = 0;
+  private translatedCount = 0;
+
+  private setReady(revision: Revision, next: TranscriptSegment | undefined) {
+    this.readyCount += Number(Boolean(next)) - Number(Boolean(revision.ready));
+    this.translatedCount +=
+      Number(Boolean(next?.translation?.trim())) -
+      Number(Boolean(revision.ready?.translation?.trim()));
+    revision.ready = next;
+  }
   private translator?: StreamingTranslationScheduler;
   private selection: TranslationSelection;
   private closed = false;
@@ -77,7 +87,7 @@ export class StreamingPostProcessingScheduler {
         if (this.translator !== translator || this.cancelled) return;
         for (const { id, translation } of items) {
           const revision = this.revisions.get(id);
-          if (revision?.ready) revision.ready = { ...revision.ready, translation };
+          if (revision?.ready) this.setReady(revision, { ...revision.ready, translation });
         }
         this.notify(items.map((item) => item.id));
         if (this.activeDrainStage === 'translating') {
@@ -104,7 +114,7 @@ export class StreamingPostProcessingScheduler {
       }
       if (!revision.ready) continue;
       if (changed && revision.ready.translation) {
-        revision.ready = { ...revision.ready, translation: undefined };
+        this.setReady(revision, { ...revision.ready, translation: undefined });
         cleared.push(id);
       }
       this.translator?.push(revision.ready);
@@ -130,6 +140,8 @@ export class StreamingPostProcessingScheduler {
 
   remove(ids: Iterable<string>) {
     for (const id of ids) {
+      const revision = this.revisions.get(id);
+      if (revision?.ready) this.setReady(revision, undefined);
       this.revisions.delete(id);
       this.polish?.remove(id);
       this.translator?.remove(id);
@@ -194,8 +206,9 @@ export class StreamingPostProcessingScheduler {
       const revision = this.revisions.get(segment.id);
       if (!revision || revision.ready) continue;
       // A language change may have invalidated a cached translation during polish.
-      revision.ready = segment.text === revision.source.text ? revision.source : segment;
-      ready.push(revision.ready);
+      const output = segment.text === revision.source.text ? revision.source : segment;
+      this.setReady(revision, output);
+      ready.push(output);
     }
     if (!ready.length) return;
     if (this.polish) this.notify(ready.map((segment) => segment.id));
@@ -216,14 +229,7 @@ export class StreamingPostProcessingScheduler {
       this.drainProgressCallback(stage, 100);
       return;
     }
-    let completed = 0;
-    for (const revision of this.revisions.values()) {
-      if (stage === 'polishing') {
-        if (revision.ready) completed += 1;
-      } else if (revision.ready?.translation?.trim()) {
-        completed += 1;
-      }
-    }
+    const completed = stage === 'polishing' ? this.readyCount : this.translatedCount;
     const pct = Math.min(100, Math.round((completed / total) * 100));
     this.drainProgressCallback(stage, pct);
   }

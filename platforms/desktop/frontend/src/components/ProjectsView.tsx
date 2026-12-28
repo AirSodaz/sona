@@ -1140,7 +1140,6 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
             filterType={browseState.filterType}
             filterTypeOptions={browseState.filterTypeOptions}
             filteredResultsCount={adjustedFilteredItemCount}
-            hasActiveFilters={browseState.hasActiveFilters}
             isFilterMenuOpen={browseState.isFilterMenuOpen}
             isSelectionMode={selectionState.isSelectionMode}
             onClearSearch={() => browseState.setSearchQuery('')}

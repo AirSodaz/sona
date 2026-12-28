@@ -802,13 +802,13 @@
   flex: 0 0 auto;
 }
 
-.projects-workbench .projects-filter-trigger {
+.projects-filter-menu .projects-filter-trigger {
   min-inline-size: 36px;
   min-block-size: 36px;
   padding: 0 10px;
 }
 
-.projects-workbench .projects-filter-trigger.has-active:not(:disabled) {
+.projects-filter-menu .projects-filter-trigger.has-active:not(:disabled) {
   color: var(--color-text-primary);
 }
 
@@ -1205,13 +1205,13 @@
     flex-wrap: wrap;
   }
 
-  .projects-filter-menu,
-  .projects-filter-trigger,
-  .projects-filter-popover {
+  .projects-toolbar-left .projects-filter-menu,
+  .projects-toolbar-left .projects-filter-trigger,
+  .projects-toolbar-left .projects-filter-popover {
     width: 100%;
   }
 
-  .projects-filter-popover {
+  .projects-toolbar-left .projects-filter-popover {
     position: static;
   }
 

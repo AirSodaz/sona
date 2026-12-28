@@ -125,8 +125,7 @@ export class RetranscribeService {
         throw new Error('No saved history record found. Please ensure the recording is saved.');
       }
 
-      const items = await this.ports.historyService.getAll();
-      const item = items.find((i) => i.id === historyId);
+      const item = await this.ports.historyService.getItem(historyId);
       if (!item) {
         throw new Error('History item not found.');
       }

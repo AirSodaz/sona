@@ -44,19 +44,24 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     libraries,
     selectedLibraryId,
     setSelectedLibraryId,
+    items,
     filteredItems,
     isLoadingItems,
     fetchItems,
+    loadMore,
+    nextPage,
 
     searchTerm,
     setSearchTerm,
-    onlyMissingTargetSubtitles,
-    setOnlyMissingTargetSubtitles,
+    subtitleFilter,
+    setSubtitleFilter,
+    sortOrder,
+    setSortOrder,
     targetLanguage,
     setTargetLanguage,
 
-    groupedEpisodes,
-    expandedSeasons,
+    sections,
+    collapsedSeasons,
     toggleSeasonExpansion,
 
     selectedItemIds,
@@ -67,9 +72,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     clearSelection,
     audioTrackMap,
     handleAudioTrackChange,
-    subtitleMode,
     setSubtitleMode,
-    overwriteExistingExternal,
     setOverwriteExistingExternal,
 
     handleSubmitBatch,
@@ -87,18 +90,13 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     return selectableFilteredItems.filter((item) => selectedItemIds.has(item.id)).length;
   }, [selectableFilteredItems, selectedItemIds]);
 
-  const isAllSelected =
-    totalSelectableCount > 0 && selectedInFilteredCount === totalSelectableCount;
-  const isIndeterminate =
-    selectedInFilteredCount > 0 && selectedInFilteredCount < totalSelectableCount;
-
-  const handleToggleSelectAll = useCallback(() => {
-    if (isAllSelected) {
-      clearSelection();
-    } else {
-      selectAllFiltered(filteredItems);
-    }
-  }, [isAllSelected, clearSelection, selectAllFiltered, filteredItems]);
+  const handleToggleSelectAll = useCallback(
+    (checked: boolean) => {
+      if (checked) selectAllFiltered(selectableFilteredItems);
+      else clearSelection();
+    },
+    [clearSelection, selectAllFiltered, selectableFilteredItems]
+  );
 
   const isJellyfin =
     serverInfo?.serverType === 'jellyfin' || activeProfile?.serverType === 'jellyfin';
@@ -266,17 +264,16 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                 onSearchChange={setSearchTerm}
                 targetLanguage={targetLanguage}
                 onTargetLanguageChange={setTargetLanguage}
-                onlyMissingTargetSubtitles={onlyMissingTargetSubtitles}
-                onOnlyMissingTargetSubtitlesChange={setOnlyMissingTargetSubtitles}
-                isAllSelected={isAllSelected}
-                isIndeterminate={isIndeterminate}
-                selectedCount={selectedInFilteredCount}
-                totalSelectableCount={totalSelectableCount}
-                onToggleSelectAll={handleToggleSelectAll}
+                filteredCount={filteredItems.length}
+                totalCount={items.length}
+                subtitleFilter={subtitleFilter}
+                onSubtitleFilterChange={setSubtitleFilter}
+                sortOrder={sortOrder}
+                onSortOrderChange={setSortOrder}
               />
 
               <div className="emby-media-list-container">
-                {isLoadingItems ? (
+                {isLoadingItems && !nextPage ? (
                   <div
                     className="emby-loading-state emby-state-card"
                     role="status"
@@ -287,7 +284,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                       {t('emby.loading_items', { defaultValue: 'Loading media library items...' })}
                     </p>
                   </div>
-                ) : connectionError && filteredItems.length === 0 ? (
+                ) : connectionError && !nextPage && filteredItems.length === 0 ? (
                   <div
                     className="emby-empty-media-card emby-state-card emby-state-error"
                     role="alert"
@@ -314,51 +311,65 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                   </div>
                 ) : (
                   <div className="emby-media-groups-list">
-                    {/* Standalone Movies */}
-                    {groupedEpisodes.standalone.length > 0 && (
-                      <div className="emby-standalone-list">
-                        {groupedEpisodes.standalone.map((item) => (
-                          <EmbyMediaRow
-                            key={item.id}
-                            item={item}
-                            targetLanguage={targetLanguage}
-                            isSelected={selectedItemIds.has(item.id)}
-                            isQueued={queuedItemIds.has(item.id)}
-                            selectedAudioIndex={audioTrackMap[item.id]}
-                            onToggleSelect={toggleItemSelection}
-                            onAudioTrackChange={handleAudioTrackChange}
-                          />
-                        ))}
-                      </div>
+                    {sections.map(({ key, seasonLabel, items: group }) =>
+                      seasonLabel ? (
+                        <EmbySeasonGroup
+                          key={key}
+                          seasonKey={key}
+                          seasonLabel={seasonLabel}
+                          seasonItems={group}
+                          isExpanded={!collapsedSeasons.has(key)}
+                          onToggleExpand={toggleSeasonExpansion}
+                          targetLanguage={targetLanguage}
+                          selectedItemIds={selectedItemIds}
+                          queuedItemIds={queuedItemIds}
+                          audioTrackMap={audioTrackMap}
+                          onToggleSelect={toggleItemSelection}
+                          onAudioTrackChange={handleAudioTrackChange}
+                          onSelectAllMissingInSeason={selectAllMissingInSeason}
+                        />
+                      ) : (
+                        <div key={key} className="emby-standalone-list">
+                          {group.map((item) => (
+                            <EmbyMediaRow
+                              key={item.id}
+                              item={item}
+                              targetLanguage={targetLanguage}
+                              isSelected={selectedItemIds.has(item.id)}
+                              isQueued={queuedItemIds.has(item.id)}
+                              selectedAudioIndex={audioTrackMap[item.id]}
+                              onToggleSelect={toggleItemSelection}
+                              onAudioTrackChange={handleAudioTrackChange}
+                            />
+                          ))}
+                        </div>
+                      )
                     )}
-
-                    {/* TV Season Groups */}
-                    {Object.entries(groupedEpisodes.groups).map(([seasonKey, seasonItems]) => (
-                      <EmbySeasonGroup
-                        key={seasonKey}
-                        seasonKey={seasonKey}
-                        seasonItems={seasonItems}
-                        isExpanded={expandedSeasons.has(seasonKey)}
-                        onToggleExpand={toggleSeasonExpansion}
-                        targetLanguage={targetLanguage}
-                        selectedItemIds={selectedItemIds}
-                        queuedItemIds={queuedItemIds}
-                        audioTrackMap={audioTrackMap}
-                        onToggleSelect={toggleItemSelection}
-                        onAudioTrackChange={handleAudioTrackChange}
-                        onSelectAllMissingInSeason={selectAllMissingInSeason}
-                      />
-                    ))}
                   </div>
+                )}
+                {nextPage && (
+                  <>
+                    {connectionError && (
+                      <span role="alert" className="emby-state-error-text">
+                        {connectionError}
+                      </span>
+                    )}
+                    <Button tier="secondary" size="sm" onClick={loadMore} disabled={isLoadingItems}>
+                      {t('emby.load_more', {
+                        loaded: items.length,
+                        total: nextPage.total,
+                        defaultValue: `Load more (${items.length}/${nextPage.total})`,
+                      })}
+                    </Button>
+                  </>
                 )}
               </div>
 
               <EmbySubmitBar
                 selectedCount={selectedInFilteredCount}
-                subtitleMode={subtitleMode}
-                onSubtitleModeChange={setSubtitleMode}
-                overwriteExistingExternal={overwriteExistingExternal}
-                onOverwriteExistingExternalChange={setOverwriteExistingExternal}
+                totalSelectableCount={totalSelectableCount}
+                onToggleSelectAll={handleToggleSelectAll}
+                disabled={isLoadingItems}
                 onSubmitBatch={handleSubmitBatch}
                 submittedNotice={submittedNotice}
               />

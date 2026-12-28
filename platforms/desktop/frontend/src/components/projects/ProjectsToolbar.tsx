@@ -1,8 +1,8 @@
-import { CheckSquare, LayoutGrid, LayoutList, List, SlidersHorizontal } from 'lucide-react';
+import { CheckSquare, LayoutGrid, LayoutList, List } from 'lucide-react';
 import type React from 'react';
-import { Dropdown } from '../Dropdown';
 import { FolderIcon } from '../Icons';
-import { Button, IconButton } from '../ui/Button';
+import { IconButton } from '../ui/Button';
+import { FilterField, FilterMenu } from '../ui/FilterMenu';
 import { SearchInput } from '../ui/SearchInput';
 import type {
   ProjectDateFilter,
@@ -21,7 +21,6 @@ interface ProjectsToolbarProps {
   filterType: ProjectFilterType;
   filterTypeOptions: Array<{ value: string; label: string }>;
   filteredResultsCount: number;
-  hasActiveFilters: boolean;
   isFilterMenuOpen: boolean;
   isSelectionMode: boolean;
   onClearSearch: () => void;
@@ -55,7 +54,6 @@ export function ProjectsToolbar({
   filterType,
   filterTypeOptions,
   filteredResultsCount,
-  hasActiveFilters,
   isFilterMenuOpen,
   isSelectionMode,
   onClearSearch,
@@ -96,106 +94,35 @@ export function ProjectsToolbar({
           onKeyDown={onSearchInputKeyDown}
         />
 
-        <div className="projects-filter-menu" ref={filterMenuRef}>
-          <Button
-            tier="ghost"
-            size="md"
-            active={isFilterMenuOpen}
-            className={`projects-filter-trigger ${hasActiveFilters ? 'has-active' : ''}`}
-            onClick={() => onSetFilterMenuOpen((value) => !value)}
-            aria-haspopup="dialog"
-            aria-label={t('projects.filter_button', { defaultValue: 'Filter' })}
-            aria-expanded={isFilterMenuOpen}
-            aria-controls="projects-filter-panel"
-            tooltip={t('projects.filter_button', { defaultValue: 'Filter & Sort' })}
-            tooltipPos="bottom"
-          >
-            <SlidersHorizontal size={16} />
-            {hasActiveFilters && (
-              <span className="projects-filter-trigger-count" aria-hidden="true">
-                {activeFilterCount}
-              </span>
-            )}
-          </Button>
-
-          {isFilterMenuOpen && (
-            <div
-              id="projects-filter-panel"
-              className="projects-filter-popover"
-              role="dialog"
-              aria-label={t('projects.filter_button', { defaultValue: 'Filter' })}
-            >
-              <div className="projects-filter-popover-header">
-                <div className="projects-filter-popover-copy">
-                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
-                    <strong>
-                      {t('projects.filter_button', { defaultValue: 'Filter & Sort' })}
-                    </strong>
-                    <span
-                      className="projects-results-count"
-                      data-testid="projects-results-count-popover"
-                    >
-                      {t('projects.results_count', {
-                        visible: filteredResultsCount,
-                        total: scopedItemsCount,
-                        defaultValue: `${filteredResultsCount} / ${scopedItemsCount}`,
-                      })}
-                    </span>
-                  </div>
-                  <span>{filterMenuHint}</span>
-                </div>
-                <Button
-                  tier="ghost"
-                  size="sm"
-                  className="projects-filter-clear"
-                  onClick={onResetBrowseState}
-                  disabled={!hasActiveFilters}
-                >
-                  {t('projects.clear_filters', { defaultValue: 'Clear filters' })}
-                </Button>
-              </div>
-
-              <div className="projects-filter-popover-body">
-                <div className="projects-filter-field">
-                  <span className="projects-toolbar-field-label">
-                    {t('projects.sort_label', { defaultValue: 'Sort items' })}
-                  </span>
-                  <Dropdown
-                    value={sortOrder}
-                    onChange={(value: string) => onSetSortOrder(value as ProjectSortOrder)}
-                    options={sortOptions}
-                    style={{ width: '100%' }}
-                    aria-label={t('projects.sort_label', { defaultValue: 'Sort items' })}
-                  />
-                </div>
-                <div className="projects-filter-field">
-                  <span className="projects-toolbar-field-label">
-                    {t('projects.filter_type_label', { defaultValue: 'Filter by type' })}
-                  </span>
-                  <Dropdown
-                    value={filterType}
-                    onChange={(value: string) => onSetFilterType(value as ProjectFilterType)}
-                    options={filterTypeOptions}
-                    style={{ width: '100%' }}
-                    aria-label={t('projects.filter_type_label', { defaultValue: 'Filter by type' })}
-                  />
-                </div>
-                <div className="projects-filter-field">
-                  <span className="projects-toolbar-field-label">
-                    {t('projects.filter_date_label', { defaultValue: 'Filter by date' })}
-                  </span>
-                  <Dropdown
-                    value={dateFilter}
-                    onChange={(value: string) => onSetDateFilter(value as ProjectDateFilter)}
-                    options={dateFilterOptions}
-                    style={{ width: '100%' }}
-                    aria-label={t('projects.filter_date_label', { defaultValue: 'Filter by date' })}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        <FilterMenu
+          menuRef={filterMenuRef}
+          open={isFilterMenuOpen}
+          onToggle={() => onSetFilterMenuOpen((value) => !value)}
+          onClear={onResetBrowseState}
+          activeFilterCount={activeFilterCount}
+          visible={filteredResultsCount}
+          total={scopedItemsCount}
+          hint={filterMenuHint}
+        >
+          <FilterField
+            label={t('projects.sort_label', { defaultValue: 'Sort items' })}
+            value={sortOrder}
+            onChange={onSetSortOrder}
+            options={sortOptions}
+          />
+          <FilterField
+            label={t('projects.filter_type_label', { defaultValue: 'Filter by type' })}
+            value={filterType}
+            onChange={onSetFilterType}
+            options={filterTypeOptions}
+          />
+          <FilterField
+            label={t('projects.filter_date_label', { defaultValue: 'Filter by date' })}
+            value={dateFilter}
+            onChange={onSetDateFilter}
+            options={dateFilterOptions}
+          />
+        </FilterMenu>
       </div>
 
       <div className="projects-toolbar-right">

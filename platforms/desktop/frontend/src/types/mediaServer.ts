@@ -69,14 +69,19 @@ export interface MediaServerStreamInfo {
   isDefault: boolean;
 }
 
+export type MediaSortOrder = 'title-asc' | 'title-desc' | 'added-asc' | 'added-desc';
+
 export interface MediaServerMediaItem {
   id: string;
   name: string;
+  seriesId?: string;
+  seasonId?: string;
   seriesName?: string;
   seasonName?: string;
   seasonIndex?: number;
   episodeIndex?: number;
   runtimeTicks?: number;
+  dateCreated?: string;
   mediaStreams: MediaServerStreamInfo[];
   hasChineseSubtitles: boolean;
   hasEmbeddedChinese: boolean;

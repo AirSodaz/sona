@@ -53,6 +53,7 @@ struct SessionState {
     frames: Vec<AsrAudioFrame>,
     fail_start: bool,
     fail_feed: bool,
+    feed_barrier: Option<Arc<tokio::sync::Barrier>>,
 }
 
 struct FakeSession {
@@ -107,6 +108,10 @@ impl AsrStreamingSession for FakeSession {
     }
 
     async fn feed_audio_frame(&self, frame: AsrAudioFrame) -> Result<(), AsrPortError> {
+        let barrier = self.state.lock().unwrap().feed_barrier.clone();
+        if let Some(barrier) = barrier {
+            barrier.wait().await;
+        }
         let mut state = self.state.lock().unwrap();
         state.frames.push(frame);
         if state.fail_feed {
@@ -331,6 +336,51 @@ async fn late_join_uses_transient_pipeline_then_merges_at_matching_boundary() {
     assert_eq!(metrics.active_pipelines, 1);
     assert_eq!(metrics.active_consumers, 2);
     assert_eq!(metrics.shared_pipelines, 1);
+}
+
+#[tokio::test]
+async fn feeds_independent_sessions_concurrently_and_drains_on_error() {
+    let factory = Arc::new(FakeFactory::default());
+    let coordinator = coordinator(Arc::clone(&factory));
+    let source = LiveSourceEpoch::new("microphone:default", 1);
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    for (consumer, gain) in [("record", 1.0), ("caption", 1.5)] {
+        let sub = coordinator
+            .acquire(
+                consumer,
+                source.clone(),
+                0,
+                LiveInputTransform { gain },
+                request(),
+                Arc::new(RecordingObserver::default()),
+            )
+            .await
+            .unwrap();
+        let session = factory.session(&sub.pipeline_id);
+        let mut state = session.state.lock().unwrap();
+        state.feed_barrier = Some(Arc::clone(&barrier));
+        state.fail_feed = consumer == "record";
+    }
+
+    for seq in 1..=2 {
+        let frame = AsrAudioFrame::new(seq, (seq - 1) * 2, vec![0.2; 2]);
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            coordinator.feed_source(&source, frame),
+        )
+        .await
+        .expect("both sessions must enter feed before either completes")
+        .unwrap_err();
+        assert!(error.message.contains("injected feed failure"));
+    }
+    for id in factory.session_ids() {
+        let session = factory.session(&id);
+        let state = session.state.lock().unwrap();
+        assert_eq!(
+            state.frames.iter().map(|f| f.sequence).collect::<Vec<_>>(),
+            [1, 2]
+        );
+    }
 }
 
 #[tokio::test]

@@ -705,16 +705,23 @@ impl LiveTranscriptionCoordinator {
             sessions
         };
 
-        let mut first_error = None;
-        for (session, frame) in sessions {
-            if let Err(error) = session.feed_audio_frame(frame).await {
-                first_error.get_or_insert(error);
+        let mut sessions = sessions.into_iter();
+        match sessions.len() {
+            0 => Ok(()),
+            1 => {
+                let (session, frame) = sessions.next().unwrap();
+                session.feed_audio_frame(frame).await
+            }
+            _ => {
+                // Keep feed_guard until every session finishes this frame, even on error.
+                let feeds = sessions
+                    .map(|(session, frame)| async move { session.feed_audio_frame(frame).await });
+                futures_util::future::join_all(feeds)
+                    .await
+                    .into_iter()
+                    .collect()
             }
         }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        Ok(())
     }
 
     pub async fn release(&self, consumer_id: &str) -> Result<(), AsrPortError> {

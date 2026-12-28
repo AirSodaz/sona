@@ -240,6 +240,8 @@ pub trait BatchTranscriptionObserver: Send + Sync {
     fn diagnostic_id(&self) -> Option<&str> {
         None
     }
+    /// Decoded input duration excluding any seek offset and replayed overlap.
+    fn on_audio_duration_ms(&self, _duration_ms: f64) {}
     fn on_progress(&self, progress: f32);
     fn on_transcript_update(&self, update: &TranscriptUpdate);
     fn is_cancelled(&self) -> bool {
@@ -1218,12 +1220,20 @@ pub fn pcm_i16_to_f32(samples: &[i16]) -> Vec<f32> {
 }
 
 pub fn pcm_s16le_bytes_to_f32(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|chunk| i16::from_le_bytes(*chunk) as f32 / 32768.0)
-        .collect()
+    let mut samples = Vec::new();
+    pcm_s16le_bytes_to_f32_into(bytes, &mut samples);
+    samples
+}
+
+pub fn pcm_s16le_bytes_to_f32_into(bytes: &[u8], samples: &mut Vec<f32>) {
+    samples.clear();
+    samples.extend(
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| i16::from_le_bytes(*chunk) as f32 / 32768.0),
+    );
 }
 
 pub fn pcm_i16_le_to_f32_samples(bytes: &[u8]) -> Result<Vec<f32>, AsrPortError> {
@@ -1448,8 +1458,18 @@ mod tests {
     #[test]
     fn converts_pcm_s16le_bytes_to_f32_samples() {
         let samples = pcm_s16le_bytes_to_f32(&[0x00, 0x00, 0x00, 0x40, 0x00, 0x80, 0xff]);
-        assert_eq!(samples.len(), 3);
-        assert_eq!(samples[0], 0.0);
+        assert_eq!(samples, [0.0, 0.5, -1.0]);
+    }
+
+    #[test]
+    fn pcm_conversion_reuses_output_and_clears_stale_samples() {
+        let mut buffer = vec![0.0; 3];
+        let allocation = buffer.as_ptr();
+        pcm_s16le_bytes_to_f32_into(&[0x00, 0x20, 0xff], &mut buffer);
+        assert_eq!(buffer, [0.25]);
+        assert_eq!(buffer.as_ptr(), allocation);
+        pcm_s16le_bytes_to_f32_into(&[], &mut buffer);
+        assert!(buffer.is_empty());
     }
 
     #[test]

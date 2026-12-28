@@ -48,6 +48,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::automation::automation_persist_repository_state,
         crate::commands::automation::automation_validate_rule_activation,
         crate::commands::history::history_list_items,
+        crate::commands::history::history_get_item,
         crate::commands::history::history_query_workspace,
         crate::commands::history::history_create_live_draft,
         crate::commands::history::history_complete_live_draft,

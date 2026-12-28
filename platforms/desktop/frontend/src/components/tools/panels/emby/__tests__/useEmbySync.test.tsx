@@ -520,6 +520,150 @@ describe('useEmbySync', () => {
     expect(mediaServerService.saveMediaServerProfile).not.toHaveBeenCalled();
   });
 
+  it('restarts partial server queries on sort and discards late pages without losing selection', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([jellyfinProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-jf-guid',
+      serverName: 'Jellyfin',
+      version: '10.9.1',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'jellyfin',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib', name: 'Library' },
+    ]);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    const recent = { ...base, id: 'new', name: 'New', dateCreated: '2026-02-01' };
+    const old = { ...base, id: 'old', name: 'Old', dateCreated: '2025-02-01' };
+    const middle = { ...base, id: 'middle', name: 'Middle', dateCreated: '2025-08-01' };
+    const request = vi.mocked(mediaServerService.getMediaServerItems);
+    let resolveLate: () => void = () => {};
+    request
+      .mockResolvedValueOnce({ totalRecordCount: 3, items: [recent] })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLate = () =>
+              resolve({ totalRecordCount: 3, items: [{ ...middle, name: 'Stale' }] });
+          })
+      )
+      .mockResolvedValueOnce({ totalRecordCount: 3, items: [old] })
+      .mockResolvedValueOnce({ totalRecordCount: 3, items: [middle, recent] });
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentId: 'lib',
+        sortOrder: 'added-desc',
+        startIndex: 0,
+        limit: 300,
+      })
+    );
+    act(() => {
+      result.current.toggleItemSelection('new');
+      void result.current.loadMore();
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startIndex: 1, sortOrder: 'added-desc' })
+    );
+    act(() => result.current.setSortOrder('added-asc'));
+    await waitFor(() => expect(result.current.items).toHaveLength(2));
+    expect(request).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startIndex: 0, sortOrder: 'added-asc' })
+    );
+    await act(async () => resolveLate());
+    expect(result.current.items).toHaveLength(2);
+    await act(async () => result.current.loadMore());
+    expect(request).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startIndex: 1, sortOrder: 'added-asc' })
+    );
+    expect(result.current.nextPage).toBeNull();
+    expect(result.current.sections[0].items.map((item) => item.id)).toEqual([
+      'old',
+      'middle',
+      'new',
+    ]);
+    expect(result.current.selectedItemIds).toEqual(new Set(['new']));
+  });
+
+  it('sorts movies and seasons locally without changing the selection or server order', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Library' },
+    ]);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    const items = [
+      { ...base, id: 'x', name: 'Unknown' },
+      { ...base, id: '10', name: 'Film 10', dateCreated: '2026-01-02T00:00:00.1234567Z' },
+      { ...base, id: '2', name: 'Film 2', dateCreated: '2026-01-02T03:00:00+08:00' },
+      { ...base, id: 'b', seriesName: 'B', name: 'Pilot', dateCreated: '2025-12-31T00:00:00Z' },
+      {
+        ...base,
+        id: 'a2',
+        seriesName: 'A',
+        episodeIndex: 2,
+        name: 'Alpha',
+        dateCreated: '2026-01-04T00:00:00Z',
+      },
+      {
+        ...base,
+        id: 'a1',
+        seriesName: 'A',
+        episodeIndex: 1,
+        name: 'Beta',
+        dateCreated: '2026-01-01T00:00:00Z',
+      },
+      {
+        ...base,
+        id: 'a3',
+        seriesName: 'A',
+        episodeIndex: 3,
+        name: 'Charlie',
+        dateCreated: 'invalid',
+      },
+    ];
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: items.length,
+      items,
+    });
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => expect(result.current.items).toHaveLength(items.length));
+    expect(result.current.sortOrder).toBe('added-desc');
+    const sections = () =>
+      result.current.sections.map((section) => section.items.map((item) => item.id));
+    const seasonA = ['a1', 'a2', 'a3'];
+    expect(sections()).toEqual([seasonA, ['10', '2'], ['b'], ['x']]);
+    act(() => {
+      result.current.toggleItemSelection('10');
+      result.current.setSortOrder('title-asc');
+    });
+    expect(sections()).toEqual([seasonA, ['b'], ['2', '10', 'x']]);
+    act(() => result.current.setSortOrder('title-desc'));
+    expect(sections()).toEqual([['x', '10', '2'], ['b'], seasonA]);
+    act(() => result.current.setSortOrder('added-desc'));
+    expect(sections()).toEqual([seasonA, ['10', '2'], ['b'], ['x']]);
+    act(() => result.current.setSortOrder('added-asc'));
+    expect(sections()).toEqual([['b'], seasonA, ['2', '10', 'x']]);
+    expect(result.current.items.map((item) => item.id)).toEqual([
+      'x',
+      '10',
+      '2',
+      'b',
+      'a2',
+      'a1',
+      'a3',
+    ]);
+    expect(result.current.selectedItemIds).toEqual(new Set(['10']));
+    expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(1);
+  });
+
   it('stores overwriteExistingExternal=false on mediaServerContext when overwrite is disabled', async () => {
     saveEmbyToolOverrides({ overwriteExistingExternal: false });
     vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);

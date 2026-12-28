@@ -217,6 +217,38 @@ describe('PipelineExecutionEngine', () => {
     );
   });
 
+  it('overlaps summary and export but joins the summary before surfacing export failure', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(mockPorts.summaryService.retrySummaryTranscriptJob).mockReturnValueOnce(pending);
+    vi.mocked(mockPorts.exportService.exportTranscriptToDirectory).mockRejectedValueOnce(
+      new Error('disk full')
+    );
+    const run = engine.execute({
+      historyId: 'hist-concurrent',
+      segments: mockSegments,
+      globalConfig: baseConfig,
+      pipeline: {
+        isProjectPipeline: false,
+        enabled: true,
+        autoPolish: false,
+        autoTranslate: false,
+        autoSummary: true,
+        autoExport: true,
+        exportDirectory: '/exports',
+      },
+    });
+    await vi.waitFor(() =>
+      expect(mockPorts.exportService.exportTranscriptToDirectory).toHaveBeenCalled()
+    );
+    expect(mockPorts.summaryService.persistSummary).not.toHaveBeenCalled();
+    release();
+    await expect(run).rejects.toThrow('disk full');
+    expect(mockPorts.summaryService.persistSummary).toHaveBeenCalledOnce();
+  });
+
   it('still exports when the auto-summary stage rejects', async () => {
     vi.mocked(mockPorts.summaryService.retrySummaryTranscriptJob).mockRejectedValueOnce(
       new Error('Summary is disabled.')
@@ -234,15 +266,22 @@ describe('PipelineExecutionEngine', () => {
     };
 
     const onExportComplete = vi.fn();
+    const onProgress = vi.fn();
 
     await engine.execute({
       historyId: 'hist-4',
+      onProgress,
       segments: mockSegments,
       pipeline,
       globalConfig: baseConfig,
       onExportComplete,
     });
 
+    expect(onProgress.mock.calls.slice(-3)).toEqual([
+      ['summarizing', 0],
+      ['exporting', 0],
+      ['exporting', 100],
+    ]);
     expect(mockPorts.summaryService.retrySummaryTranscriptJob).toHaveBeenCalledWith(
       expect.objectContaining({ historyId: 'hist-4', allowWhenSummaryDisabled: true })
     );

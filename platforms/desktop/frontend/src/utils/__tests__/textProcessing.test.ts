@@ -1,8 +1,36 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { TextReplacementRuleSet } from '../../types/config';
-import { applyTextReplacements, expandTextMacros } from '../textProcessing';
+import {
+  applyTextReplacements,
+  compileTextReplacements,
+  expandTextMacros,
+} from '../textProcessing';
 
 describe('applyTextReplacements', () => {
+  it('reuses patterns while preserving templates, cascading and per-call time macros', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2025, 11, 31));
+      const replace = compileTextReplacements([
+        {
+          id: 'set',
+          name: 'Test',
+          enabled: true,
+          ignoreCase: true,
+          rules: [
+            { id: 'one', from: 'Sona', to: '$&年' },
+            { id: 'two', from: '年', to: ' {year}' },
+          ],
+        },
+      ]);
+      expect(replace('SONA sona')).toBe('SONA 2025 sona 2025');
+      vi.setSystemTime(new Date(2026, 0, 1));
+      expect(replace('Sona')).toBe('Sona 2026');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('returns original text if no sets are provided', () => {
     expect(applyTextReplacements('hello world', undefined)).toBe('hello world');
     expect(applyTextReplacements('hello world', [])).toBe('hello world');

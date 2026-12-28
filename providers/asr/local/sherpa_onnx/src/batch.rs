@@ -1035,6 +1035,7 @@ impl BatchTranscriptionJob {
             Some(observer.as_ref()),
         )
         .await?;
+        observer.on_audio_duration_ms(raw_samples.len() as f64 / 16.0);
         observer.on_progress(progress_plan.decode_end);
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));

@@ -1158,11 +1158,23 @@ pub fn parse_media_items(raw_items: &[Value]) -> Vec<MediaServerMediaItem> {
         items.push(MediaServerMediaItem {
             id,
             name,
+            series_id: raw
+                .get("SeriesId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            season_id: raw
+                .get("SeasonId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             series_name,
             season_name,
             season_index,
             episode_index,
             runtime_ticks,
+            date_created: raw
+                .get("DateCreated")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             media_streams,
             has_chinese_subtitles,
             has_embedded_chinese,
@@ -1628,6 +1640,36 @@ pub async fn download_audio_stream_common(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_server_sort_orders_map_to_item_queries() {
+        use super::super::MediaSortOrder;
+        for (value, field, direction) in [
+            ("added-desc", "DateCreated", "Descending"),
+            ("added-asc", "DateCreated", "Ascending"),
+            ("title-desc", "SortName", "Descending"),
+            ("title-asc", "SortName", "Ascending"),
+        ] {
+            let order: MediaSortOrder = serde_json::from_value(serde_json::json!(value)).unwrap();
+            assert_eq!(order.query(), [("SortBy", field), ("SortOrder", direction)]);
+        }
+    }
+
+    #[test]
+    fn media_items_preserve_optional_sort_and_group_fields() {
+        let date = "2026-01-12T07:30:12.1234567Z";
+        let items = parse_media_items(&[
+            serde_json::json!({"Id": "1", "DateCreated": date, "SeriesId":"series", "SeasonId":"season"}),
+            serde_json::json!({"Id": "2"}),
+        ]);
+        let result = serde_json::to_value(items).unwrap();
+        assert_eq!(result[0]["dateCreated"], date);
+        assert_eq!(result[0]["seriesId"], "series");
+        assert_eq!(result[0]["seasonId"], "season");
+        assert!(result[1].get("seriesId").is_none());
+        assert!(result[1].get("seasonId").is_none());
+        assert!(result[1].get("dateCreated").is_none());
+    }
 
     #[test]
     fn test_normalize_server_url() {

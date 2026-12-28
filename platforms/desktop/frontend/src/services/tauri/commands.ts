@@ -62,6 +62,7 @@ export const TauriCommand = {
   },
   history: {
     listItems: 'history_list_items',
+    getItem: 'history_get_item',
     createLiveDraft: 'history_create_live_draft',
     completeLiveDraft: 'history_complete_live_draft',
     saveRecording: 'history_save_recording',

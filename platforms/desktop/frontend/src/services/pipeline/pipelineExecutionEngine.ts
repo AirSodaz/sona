@@ -3,7 +3,7 @@ import type { AppConfig } from '../../types/config';
 import type { TranscriptSegment } from '../../types/transcript';
 import type { ExportFormat, ExportMode } from '../../utils/exportFormats';
 import { logger } from '../../utils/logger';
-import { applyTextReplacements } from '../../utils/textProcessing';
+import { compileTextReplacements } from '../../utils/textProcessing';
 import { resolveEffectivePipelineReplacementSets } from '../../utils/yamlDictionaryParser';
 import { exportService } from '../exportService';
 import { historyService } from '../historyService';
@@ -29,6 +29,7 @@ export interface ExecutePipelineOptions {
   historyId: string;
   sessionId?: string | null;
   projectId?: string | null;
+  source?: 'document' | 'asr';
   segments: TranscriptSegment[];
   pipeline: EffectivePipelineSnapshot;
   globalConfig: AppConfig;
@@ -136,12 +137,14 @@ export class PipelineExecutionEngine {
               globalConfig.dictionaryContent,
               globalConfig.textReplacementSets,
               pipeline,
-              projectId
+              projectId,
+              options.source
             );
         if (effectiveReplacementSets.length > 0) {
+          const replaceText = compileTextReplacements(effectiveReplacementSets);
           currentSegments = currentSegments.map((seg) => ({
             ...seg,
-            text: applyTextReplacements(seg.text, effectiveReplacementSets),
+            text: replaceText(seg.text),
           }));
           await onSegmentsUpdated?.(currentSegments);
           await this.persistUpdatedSegments(historyId, currentSegments);
@@ -275,52 +278,68 @@ export class PipelineExecutionEngine {
 
     if (!currentSegments.length) return { segments: currentSegments };
 
-    // 3. Auto Summary (Channel 2 concurrent with document lock)
-    if (pipeline.autoSummary && historyId) {
-      this.throwIfCancelled(isCancelRequested);
-      if (!this.ports.isFeatureLlmConfigComplete(globalConfig, 'summary')) {
-        logger.warn(
-          '[PipelineExecutionEngine] Summary model is not configured, skipping auto-summary.'
-        );
-      } else {
-        onProgress?.('summarizing', 0);
-        const templateId = pipeline.summaryTemplateId || globalConfig.summaryTemplateId;
-        try {
-          await this.ports.summaryService.retrySummaryTranscriptJob({
-            segments: currentSegments,
-            historyId,
-            sessionId: sessionId ?? null,
-            templateId,
-            config: globalConfig,
-            priority: 'normal',
-            allowWhenSummaryDisabled: true,
-          });
-          await this.ports.summaryService.persistSummary(historyId);
-          onProgress?.('summarizing', 100);
-        } catch (error) {
-          logger.warn('[PipelineExecutionEngine] Auto-summary failed, continuing.', error);
+    // Both consumers read the settled transcript. Join both even if export fails,
+    // so a retry cannot race a summary still writing to the same history item.
+    const summarize = async () => {
+      if (pipeline.autoSummary && historyId) {
+        this.throwIfCancelled(isCancelRequested);
+        if (!this.ports.isFeatureLlmConfigComplete(globalConfig, 'summary')) {
+          logger.warn(
+            '[PipelineExecutionEngine] Summary model is not configured, skipping auto-summary.'
+          );
+        } else {
+          onProgress?.('summarizing', 0);
+          const templateId = pipeline.summaryTemplateId || globalConfig.summaryTemplateId;
+          try {
+            await this.ports.summaryService.retrySummaryTranscriptJob({
+              segments: currentSegments,
+              historyId,
+              sessionId: sessionId ?? null,
+              templateId,
+              config: globalConfig,
+              priority: 'normal',
+              allowWhenSummaryDisabled: true,
+            });
+            await this.ports.summaryService.persistSummary(historyId);
+            onProgress?.('summarizing', 100);
+          } catch (error) {
+            logger.warn('[PipelineExecutionEngine] Auto-summary failed, continuing.', error);
+          }
         }
       }
-    }
+    };
+    const exportTranscript = async () => {
+      if (pipeline.autoExport && pipeline.exportDirectory) {
+        this.throwIfCancelled(isCancelRequested);
+        const format = (pipeline.exportFormat as ExportFormat) || 'txt';
+        const mode: ExportMode =
+          exportMode ?? pipeline.exportMode ?? (pipeline.autoTranslate ? 'bilingual' : 'original');
+        const prefix = (pipeline.exportFileNamePrefix || '').trim();
+        const rawBaseName = baseFileName || historyId || 'transcript';
+        const finalBaseName = prefix ? `${prefix} ${rawBaseName}`.trim() : rawBaseName;
 
-    // 4. Auto Export
-    if (pipeline.autoExport && pipeline.exportDirectory) {
-      this.throwIfCancelled(isCancelRequested);
-      onProgress?.('exporting', 0);
-      const format = (pipeline.exportFormat as ExportFormat) || 'txt';
-      const mode: ExportMode =
-        exportMode ?? pipeline.exportMode ?? (pipeline.autoTranslate ? 'bilingual' : 'original');
-      const prefix = (pipeline.exportFileNamePrefix || '').trim();
-      const rawBaseName = baseFileName || historyId || 'transcript';
-      const finalBaseName = prefix ? `${prefix} ${rawBaseName}`.trim() : rawBaseName;
-
-      exportedPath = await this.ports.exportService.exportTranscriptToDirectory({
-        segments: currentSegments,
-        directory: pipeline.exportDirectory,
-        baseFileName: finalBaseName,
-        format,
-        mode,
-      });
+        exportedPath = await this.ports.exportService.exportTranscriptToDirectory({
+          segments: currentSegments,
+          directory: pipeline.exportDirectory,
+          baseFileName: finalBaseName,
+          format,
+          mode,
+        });
+      }
+    };
+    const [summaryResult, exportResult] = await Promise.allSettled([
+      summarize().then(() => {
+        // Report stages in order even when export finishes before summary.
+        if (pipeline.autoExport && pipeline.exportDirectory && !isCancelRequested?.()) {
+          onProgress?.('exporting', 0);
+        }
+      }),
+      exportTranscript(),
+    ]);
+    if (summaryResult.status === 'rejected') throw summaryResult.reason;
+    if (exportResult.status === 'rejected') throw exportResult.reason;
+    this.throwIfCancelled(isCancelRequested);
+    if (exportedPath) {
       onProgress?.('exporting', 100);
       onExportComplete?.(exportedPath);
     }

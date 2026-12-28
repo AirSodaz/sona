@@ -1,3 +1,4 @@
+import { recordSubtitleUpload } from '../../stores/mediaServerSubtitleStore';
 import type { EmbyTaskContext } from '../../types/batchQueue';
 import type {
   EmbyConnectionConfig,
@@ -8,6 +9,7 @@ import type {
   EmbyToolOverrides,
   SubtitleUploadPayload,
 } from '../../types/emby';
+import type { MediaSortOrder } from '../../types/mediaServer';
 import type { TranscriptSegment } from '../../types/transcript';
 import {
   buildMediaServerSubtitleUploadPlans,
@@ -59,12 +61,14 @@ export async function getEmbyLibraries(): Promise<EmbyLibrary[]> {
 export async function getEmbyItems(params: {
   parentId?: string;
   searchTerm?: string;
+  sortOrder?: MediaSortOrder;
   startIndex: number;
   limit: number;
 }): Promise<EmbyItemListResult> {
   return invokeTauri(TauriCommand.emby.getItems, {
     parentId: params.parentId,
     searchTerm: params.searchTerm,
+    sortOrder: params.sortOrder,
     startIndex: params.startIndex,
     limit: params.limit,
   });
@@ -81,11 +85,12 @@ export async function uploadEmbySubtitle(
   deleteExistingExternalIndex?: number,
   allowOverwrite?: boolean
 ): Promise<void> {
-  return invokeTauri(TauriCommand.emby.uploadSubtitle, {
+  await invokeTauri(TauriCommand.emby.uploadSubtitle, {
     payload,
     deleteExistingExternalIndex,
     ...(allowOverwrite !== undefined ? { allowOverwrite } : {}),
   });
+  recordSubtitleUpload('default-emby', payload);
 }
 
 export async function syncEmbySubtitles(

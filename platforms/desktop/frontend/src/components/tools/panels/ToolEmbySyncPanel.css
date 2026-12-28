@@ -289,33 +289,29 @@
 
 .emby-library-controls {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
   padding: 12px 14px;
 }
 
-.emby-controls-row {
+.emby-search-controls {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.emby-controls-subrow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding-top: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+  container-type: inline-size;
+  flex: 1 1 270px;
+  min-width: 0;
+  gap: 8px;
 }
 
 .emby-search-box {
   flex: 1;
-  min-width: 180px;
+  min-width: 0;
   max-width: 340px;
+}
+
+.emby-search-controls .projects-filter-popover {
+  max-width: 100cqw;
 }
 
 .emby-toolbar-select-group {
@@ -329,8 +325,7 @@
   margin-left: auto;
 }
 
-.emby-toolbar-label,
-.emby-submit-label {
+.emby-toolbar-label {
   white-space: nowrap;
   flex-shrink: 0;
   font-size: 0.78rem;
@@ -344,58 +339,6 @@
 .emby-dropdown .dropdown-trigger,
 .emby-audio-dropdown .dropdown-trigger {
   border-radius: var(--radius-md, 8px);
-}
-
-.emby-toolbar-checkbox {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.8rem;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  user-select: none;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: color var(--transition-fast);
-}
-
-.emby-toolbar-checkbox:hover {
-  color: var(--color-text-primary);
-}
-
-.emby-filter-zone {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.emby-selection-zone {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-left: auto;
-}
-
-.emby-selection-counter {
-  font-size: 0.75rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-muted);
-  background: var(--color-bg-secondary);
-  border: 1px solid var(--color-border);
-  padding: 2px 9px;
-  border-radius: var(--radius-full, 9999px);
-  white-space: nowrap;
-  transition:
-    background-color var(--transition-fast),
-    color var(--transition-fast),
-    border-color var(--transition-fast);
-}
-
-.emby-selection-counter.has-selection {
-  color: var(--color-text-primary);
-  background: color-mix(in srgb, var(--color-accent-primary) 10%, var(--color-bg-secondary));
-  border-color: color-mix(in srgb, var(--color-accent-primary) 24%, var(--color-border));
 }
 
 /* --- Media List & State Cards --- */
@@ -770,27 +713,11 @@
   flex-wrap: wrap;
 }
 
-.emby-submit-controls {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.emby-submit-control-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.78rem;
-  color: var(--color-text-secondary);
-}
-
-.emby-submit-checkbox {
+.emby-select-all {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   color: var(--color-text-secondary);
   cursor: pointer;
   user-select: none;
@@ -799,8 +726,37 @@
   transition: color var(--transition-fast);
 }
 
-.emby-submit-checkbox:hover {
+.emby-select-all:hover {
   color: var(--color-text-primary);
+}
+
+.emby-selection-zone {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.emby-selection-counter {
+  font-size: 0.75rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+  background: var(--color-bg-secondary);
+  border: 1px solid var(--color-border);
+  padding: 2px 9px;
+  border-radius: var(--radius-full, 9999px);
+  white-space: nowrap;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.emby-selection-counter.has-selection {
+  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-accent-primary) 10%, var(--color-bg-secondary));
+  border-color: color-mix(in srgb, var(--color-accent-primary) 24%, var(--color-border));
 }
 
 .emby-submit-action {
@@ -1020,9 +976,8 @@
     gap: 12px;
   }
 
-  .emby-submit-controls {
-    flex-direction: column;
-    align-items: flex-start;
+  .emby-selection-zone {
+    justify-content: space-between;
     gap: 8px;
   }
 

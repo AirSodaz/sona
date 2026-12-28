@@ -131,6 +131,11 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "HistoryItemRecord[]",
     ),
     TauriCommandContract::new(
+        "history_get_item",
+        "{ historyId: string }",
+        "HistoryItemRecord | null",
+    ),
+    TauriCommandContract::new(
         "history_query_workspace",
         "HistoryWorkspaceQueryRequest",
         "HistoryWorkspaceQueryResult",
@@ -339,7 +344,7 @@ mod tests {
     #[test]
     fn tauri_command_contract_registry_is_unique_and_complete_for_the_slice() {
         let contracts = rust_owned_tauri_command_contracts();
-        assert_eq!(contracts.len(), 70);
+        assert_eq!(contracts.len(), 71);
         let names = contracts
             .iter()
             .map(|contract| contract.command)
@@ -359,6 +364,7 @@ mod tests {
             "automation_load_repository_state",
             "replace_automation_runtime_rules",
             "history_list_items",
+            "history_get_item",
             "history_prepare_audio",
             "history_discard_audio",
             "history_commit_transcript_edit",

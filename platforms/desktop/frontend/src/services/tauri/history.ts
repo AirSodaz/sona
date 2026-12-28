@@ -92,6 +92,10 @@ export async function historyListItems(opts?: {
   return invokeTauri(TauriCommand.history.listItems, opts ?? {});
 }
 
+export async function historyGetItem(historyId: string): Promise<HistoryItemRecord | null> {
+  return invokeTauri(TauriCommand.history.getItem, { historyId });
+}
+
 export async function historyCreateLiveDraft(
   id: string | null,
   audioExtension: string,

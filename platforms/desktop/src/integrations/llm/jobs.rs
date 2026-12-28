@@ -41,6 +41,20 @@ fn translation_chunk(
         .collect()
 }
 
+fn polish_chunk(
+    by_id: &HashMap<&str, &TranscriptSegment>,
+    items: &[PolishedSegment],
+) -> Vec<TranscriptSegment> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let mut segment = (*by_id.get(item.id.as_str())?).clone();
+            segment.text.clone_from(&item.text);
+            Some(segment)
+        })
+        .collect()
+}
+
 async fn run_segment_rewrite_job(
     services: &DesktopServices,
     request: TranscriptLlmJobRequest,
@@ -51,7 +65,7 @@ async fn run_segment_rewrite_job(
         LlmTaskType::Polish => TranscriptSnapshotReason::Polish,
         LlmTaskType::Summary => unreachable!("summary jobs do not rewrite segments"),
     };
-    let before_segments = request.segments.clone();
+    let before_segments = history_id.as_ref().map(|_| request.segments.clone());
     let snapshot_label = request.snapshot_label.clone();
     let mut result = TranscriptLlmJobResult {
         task_id: request.task_id.clone(),
@@ -62,12 +76,12 @@ async fn run_segment_rewrite_job(
         history_item: None,
     };
     let inputs = segment_inputs_from_transcript(&request.segments);
+    let by_id = request
+        .segments
+        .iter()
+        .map(|segment| (segment.id.as_str(), segment))
+        .collect();
     if request.task_type == LlmTaskType::Translate {
-        let by_id = request
-            .segments
-            .iter()
-            .map(|segment| (segment.id.as_str(), segment))
-            .collect();
         let llm_request = TranslateSegmentsRequest {
             task_id: request.task_id,
             config: request.config,
@@ -91,7 +105,7 @@ async fn run_segment_rewrite_job(
             &items,
         ));
     } else {
-        // Polish consumers replace the whole transcript, including earlier chunks.
+        // Like translation, preview events only carry completed IDs.
         let llm_request = PolishSegmentsRequest {
             task_id: request.task_id,
             config: request.config,
@@ -101,18 +115,17 @@ async fn run_segment_rewrite_job(
             keywords: request.keywords,
             mode: request.mode,
         };
-        result.segments = Some(request.segments);
-        commands::polish_transcript_segments_with_observer(services, llm_request, |items| {
-            let segments = result
-                .segments
-                .take()
-                .expect("polish starts with the original transcript");
-            result.segments = Some(merge_polished_items_into_segments(segments, items));
-            emit_transcript_job_update(services.emitter.as_ref(), &result)
-        })
-        .await?;
+        let items =
+            commands::polish_transcript_segments_with_observer(services, llm_request, |items| {
+                result.segments = Some(polish_chunk(&by_id, items));
+                emit_transcript_job_update(services.emitter.as_ref(), &result)
+            })
+            .await?;
+        result.segments = Some(merge_polished_items_into_segments(request.segments, &items));
     }
-    if let Some(history_id) = result.job_history_id.clone() {
+    if let (Some(history_id), Some(before_segments)) =
+        (result.job_history_id.clone(), before_segments)
+    {
         let segments = result
             .segments
             .clone()
@@ -221,6 +234,29 @@ mod tests {
             })
             .collect();
         (segments, items)
+    }
+
+    #[test]
+    fn polish_chunks_only_patch_text_and_preserve_timing_and_speaker() {
+        let (segments, _) = translation_fixture(5);
+        let items = [3, 0, 4].map(|i| PolishedSegment {
+            id: format!("s{i}"),
+            text: format!("polished {i}"),
+        });
+        let by_id = segments.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut patched = segments.clone();
+        for chunk in items.chunks(2) {
+            let delta = polish_chunk(&by_id, chunk);
+            assert_eq!(delta.len(), chunk.len());
+            for segment in delta {
+                let target = patched.iter_mut().find(|s| s.id == segment.id).unwrap();
+                *target = segment;
+            }
+        }
+        assert_eq!(
+            patched,
+            merge_polished_items_into_segments(segments, &items)
+        );
     }
 
     #[test]

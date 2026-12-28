@@ -124,6 +124,47 @@ describe('BatchItemProcessor', () => {
     processor = new BatchItemProcessor(mockPorts);
   });
 
+  it('publishes an already imported ASR snapshot without rewriting or replacing it twice', async () => {
+    const store = mockPorts.useHistoryStore.getState();
+    store.publishSystemTranscript = vi.fn();
+    store.commitSystemTranscriptUpdate = vi.fn();
+    const original = { id: 's', text: 'AA', start: 0, end: 1, isFinal: true };
+    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockImplementationOnce(
+      async (_path, _progress, onSegment) => {
+        onSegment?.(original);
+        return [original];
+      }
+    );
+    const updateSegments = vi.fn();
+    await processor.processBatchQueueItem({
+      item: {
+        id: 'new',
+        filename: 'new.wav',
+        filePath: '/new.wav',
+        progress: 0,
+        projectId: null,
+        status: 'pending',
+        segments: [],
+      },
+      config: { ...DEFAULT_CONFIG, dictionaryContent: 'global:\n  - A -> AA\n' },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments,
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      },
+    });
+    expect(updateSegments.mock.calls[0][0][0].text).toBe('AA');
+    expect(store.publishSystemTranscript).toHaveBeenCalledWith('hist-1', [
+      expect.objectContaining({ text: 'AA' }),
+    ]);
+    expect(store.commitSystemTranscriptUpdate).not.toHaveBeenCalled();
+    expect(store.updateTranscript).not.toHaveBeenCalled();
+  });
+
   it('delegates post-processing to pipelineExecutionEngine with project pipeline', async () => {
     const item: BatchQueueItem = {
       id: 'queue-1',

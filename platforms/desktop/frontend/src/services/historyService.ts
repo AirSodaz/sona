@@ -76,6 +76,7 @@ interface SaveImportedFileInternalRequest {
 export interface IHistoryOperations {
   prepareAudio?: () => Promise<HistoryAudioJob>;
   discardAudio?: (token: string) => Promise<void>;
+  getItem?: (historyId: string) => Promise<unknown>;
   listItems: (opts?: { limit?: number; offset?: number }) => Promise<unknown[]>;
   createLiveDraft: (
     id: string | null,
@@ -164,6 +165,7 @@ export interface IHistoryOperations {
 export interface HistoryServiceLegacyPorts {
   historyPrepareAudio?: () => Promise<HistoryAudioJob>;
   historyDiscardAudio?: (token: string) => Promise<void>;
+  historyGetItem?: (historyId: string) => Promise<unknown>;
   historyListItems: (opts?: { limit?: number; offset?: number }) => Promise<unknown[]>;
   historyCreateLiveDraft: (
     id: string | null,
@@ -274,6 +276,7 @@ function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHis
   const deleteSnapshot = ports.historyDeleteTranscriptSnapshot;
   const splitTranscriptSegmentPort = ports.historySplitTranscriptSegment;
   return {
+    getItem: ports.historyGetItem,
     listItems: (opts) => ports.historyListItems(opts),
     createLiveDraft: (id, audioExtension, projectId, icon) =>
       ports.historyCreateLiveDraft(id, audioExtension, projectId, icon),
@@ -376,6 +379,7 @@ function createOperationsFromTransport(
   assetPort?: IAssetPort
 ): IHistoryOperations {
   return {
+    getItem: (historyId) => transport.invoke(TauriCommand.history.getItem, { historyId }),
     listItems: (opts) => transport.invoke(TauriCommand.history.listItems, opts ?? {}),
     createLiveDraft: (id, audioExtension, projectId, icon) =>
       transport.invoke(TauriCommand.history.createLiveDraft, {
@@ -634,6 +638,14 @@ export class HistoryService {
       const platform = getPlatform();
       this.ops = createOperationsFromTransport(platform.transport, platform.ports.assets);
     }
+  }
+
+  async getItem(historyId: string): Promise<HistoryItem | null> {
+    if (!this.ops.getItem) {
+      return (await this.getAll()).find((item) => item.id === historyId) ?? null;
+    }
+    const item = await this.ops.getItem(historyId);
+    return item ? normalizeHistoryItem(item as Partial<HistoryItemRecord>) : null;
   }
 
   async getAll(): Promise<HistoryItem[]> {

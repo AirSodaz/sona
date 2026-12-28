@@ -40,6 +40,17 @@ pub async fn history_list_items(
 }
 
 #[tauri::command]
+pub async fn history_get_item(
+    services: State<'_, DesktopServices>,
+    history_id: String,
+) -> Result<Option<HistoryItemRecord>, String> {
+    services
+        .history
+        .query_db(move |service| service.get_item(&history_id))
+        .await
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn history_query_workspace(
     services: State<'_, DesktopServices>,
