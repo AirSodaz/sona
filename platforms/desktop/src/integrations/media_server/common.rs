@@ -88,6 +88,11 @@ pub enum DirectStreamProbeResult {
     DirectSameOrigin {
         final_url: String,
     },
+    /// Transient transport/network/5xx failure after retries — Auto mode should NOT blindly
+    /// fall back to downloading the full media file.
+    TransientFailure {
+        reason: String,
+    },
     Unavailable {
         reason: String,
     },
@@ -180,6 +185,21 @@ pub async fn probe_direct_stream_redirect_with_client(
     initial_url: &str,
     api_key: &str,
 ) -> DirectStreamProbeResult {
+    let policy = sona_core::network::BackoffPolicy::new(
+        Duration::from_secs(1),
+        Duration::from_secs(8),
+        4,
+        sona_core::network::JitterMode::Equal,
+    );
+    probe_direct_stream_redirect_with_policy(client, initial_url, api_key, policy).await
+}
+
+pub async fn probe_direct_stream_redirect_with_policy(
+    client: &reqwest::Client,
+    initial_url: &str,
+    api_key: &str,
+    retry_policy: sona_core::network::BackoffPolicy,
+) -> DirectStreamProbeResult {
     let origin = match reqwest::Url::parse(initial_url) {
         Ok(u) => u,
         Err(e) => {
@@ -191,20 +211,52 @@ pub async fn probe_direct_stream_redirect_with_client(
     let mut current = origin.clone();
 
     for hop in 0..=MAX_SAME_ORIGIN_REDIRECTS {
-        let mut req = client
-            .get(current.clone())
-            .header(reqwest::header::RANGE, "bytes=0-0");
-        if is_same_origin_or_https_upgrade(&origin, &current) && !api_key.trim().is_empty() {
-            req = req.header("X-Emby-Token", api_key.trim());
-        }
+        let mut failed_attempts = 0usize;
+        let resp = loop {
+            let mut req = client
+                .get(current.clone())
+                .header(reqwest::header::RANGE, "bytes=0-0");
+            if is_same_origin_or_https_upgrade(&origin, &current) && !api_key.trim().is_empty() {
+                req = req.header("X-Emby-Token", api_key.trim());
+            }
 
-        let resp = match req.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                let reason = sona_core::network::sanitize_global_proxy_error_text(
-                    &e.without_url().to_string(),
-                );
-                return DirectStreamProbeResult::Unavailable { reason };
+            match req.send().await {
+                Ok(r) => {
+                    let status = r.status();
+                    if sona_core::network::is_retryable_http_status(status.as_u16()) {
+                        failed_attempts += 1;
+                        if let Some(delay) = retry_policy.delay_for_attempt(failed_attempts) {
+                            log::warn!(
+                                "[MediaAudio] probe_transient_http hop={hop} status={status} attempt={failed_attempts} retry_delay_ms={}",
+                                delay.as_millis()
+                            );
+                            drop(r);
+                            tokio::time::sleep(delay).await;
+                            continue;
+                        }
+                        return DirectStreamProbeResult::TransientFailure {
+                            reason: format!(
+                                "Probe returned transient HTTP {status} after {failed_attempts} attempts"
+                            ),
+                        };
+                    }
+                    break r;
+                }
+                Err(e) => {
+                    let reason = sona_core::network::sanitize_global_proxy_error_text(
+                        &e.without_url().to_string(),
+                    );
+                    failed_attempts += 1;
+                    if let Some(delay) = retry_policy.delay_for_attempt(failed_attempts) {
+                        log::warn!(
+                            "[MediaAudio] probe_transient_error hop={hop} attempt={failed_attempts} retry_delay_ms={} detail={reason}",
+                            delay.as_millis()
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return DirectStreamProbeResult::TransientFailure { reason };
+                }
             }
         };
 
@@ -1060,6 +1112,12 @@ pub async fn download_audio_stream_common(
             .map_err(|e| MediaServerError::Io(e.to_string()))?;
     }
 
+    let retry_policy = sona_core::network::BackoffPolicy::new(
+        Duration::from_millis(600),
+        Duration::from_secs(6),
+        3,
+        sona_core::network::JitterMode::Equal,
+    );
     let mut last_err = None;
     for attempt in 0..3 {
         log::info!(
@@ -1092,12 +1150,16 @@ pub async fn download_audio_stream_common(
                 {
                     return Err(MediaServerError::Unauthorized);
                 }
-                if resp.status().is_server_error() {
+                if resp.status().is_server_error()
+                    || sona_core::network::is_retryable_http_status(resp.status().as_u16())
+                {
                     last_err = Some(MediaServerError::ServerError(format!(
                         "Audio download failed with server error: HTTP {}",
                         resp.status()
                     )));
-                    tokio::time::sleep(Duration::from_millis(500 * (attempt + 1) as u64)).await;
+                    if let Some(delay) = retry_policy.delay_for_attempt(attempt + 1) {
+                        tokio::time::sleep(delay).await;
+                    }
                     continue;
                 }
                 if !resp.status().is_success() {
@@ -1491,5 +1553,87 @@ mod tests {
         assert!(req_text.starts_with("GET /Items?Ids=131121&Fields=MediaStreams"));
         assert_eq!(streams.len(), 2);
         assert_eq!(resolve_audio_stream_ordinal(&streams, Some(1)), Some(0));
+    }
+
+    #[tokio::test]
+    async fn test_probe_retries_transient_503_and_returns_transient_failure_when_exhausted() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fast_policy = sona_core::network::BackoffPolicy::new(
+            Duration::from_millis(5),
+            Duration::from_millis(20),
+            2,
+            sona_core::network::JitterMode::None,
+        );
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        // 1. Transient 503 followed by 302 cross-origin redirect -> recovers cleanly!
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let cdn_url = "https://cdn.example.com/recovered.mkv".to_string();
+        let cdn_clone = cdn_url.clone();
+        let _server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let resp = if attempt == 0 {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {cdn_clone}\r\nContent-Length: 0\r\n\r\n"
+                    )
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let recovered = probe_direct_stream_redirect_with_policy(
+            &client,
+            &format!("{base}/Videos/1/stream.mkv?Static=true"),
+            "tok",
+            fast_policy,
+        )
+        .await;
+        assert_eq!(
+            recovered,
+            DirectStreamProbeResult::Redirected {
+                final_url: cdn_url,
+                user_agent: MEDIA_SERVER_USER_AGENT.to_string(),
+            }
+        );
+
+        // 2. Persistent 503 -> TransientFailure (NOT Unavailable, so Auto mode won't download 9GB!)
+        let fail_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fail_addr = fail_listener.local_addr().unwrap();
+        let fail_base = format!("http://127.0.0.1:{}", fail_addr.port());
+        let _fail_server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = fail_listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let exhausted = probe_direct_stream_redirect_with_policy(
+            &client,
+            &format!("{fail_base}/Videos/1/stream.mkv?Static=true"),
+            "tok",
+            fast_policy,
+        )
+        .await;
+        assert!(matches!(
+            exhausted,
+            DirectStreamProbeResult::TransientFailure { reason } if reason.contains("503")
+        ));
     }
 }

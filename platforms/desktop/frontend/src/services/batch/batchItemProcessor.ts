@@ -80,6 +80,88 @@ export interface BatchItemProcessorPorts {
   downloadMediaServerAudio?: typeof downloadMediaServerAudio;
   resolveMediaServerAudioSource?: typeof resolveMediaServerAudioSource;
   syncMediaServerSubtitles?: typeof syncMediaServerSubtitles;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const OUTER_302_REFRESH_DELAYS_MS = [5_000, 15_000, 30_000] as const;
+const OUTER_RESUME_OVERLAP_SECONDS = 1.0;
+
+/** Extracts the `[resume_at_s=123.456]` cursor embedded in `STREAM_TRUNCATED` backend errors. */
+export function parseStreamResumeSeconds(error: unknown): number | null {
+  const message = extractErrorMessage(error);
+  const match = message.match(/\[resume_at_s=(\d+(?:\.\d+)?)\]/);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function isStreamTruncatedError(error: unknown): boolean {
+  const message = extractErrorMessage(error);
+  return (
+    message.includes('STREAM_TRUNCATED') ||
+    message.includes('[resume_at_s=') ||
+    (typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      (error as { code?: unknown }).code === 'STREAM_TRUNCATED')
+  );
+}
+
+/**
+ * Merges newly resumed segments onto previously accumulated segments, removing duplicate
+ * overlap segments around the seek-resume stitch boundary.
+ */
+export function mergeResumedSegments(
+  previous: TranscriptSegment[],
+  resumed: TranscriptSegment[]
+): TranscriptSegment[] {
+  if (previous.length === 0) return resumed;
+  if (resumed.length === 0) return previous;
+
+  const normalize = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, '')
+      .trim();
+
+  const merged = [...previous];
+  for (const seg of resumed) {
+    const last = merged[merged.length - 1];
+    if (last && seg.start < last.end - 0.15 && seg.end <= last.end + 0.5) {
+      const prevNorm = normalize(last.text);
+      const curNorm = normalize(seg.text);
+      if (
+        curNorm &&
+        (prevNorm === curNorm || prevNorm.endsWith(curNorm) || curNorm.endsWith(prevNorm))
+      ) {
+        continue;
+      }
+    }
+    if (merged.some((existing) => existing.id === seg.id)) {
+      continue;
+    }
+    merged.push(seg);
+  }
+  return merged;
+}
+
+async function sleepCancellable(
+  ms: number,
+  isCancelRequested: () => boolean,
+  sleepFn?: (delayMs: number) => Promise<void>
+): Promise<boolean> {
+  if (isCancelRequested()) return false;
+  if (sleepFn) {
+    await sleepFn(ms);
+    return !isCancelRequested();
+  }
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (isCancelRequested()) return false;
+    const step = Math.min(200, Math.max(10, deadline - Date.now()));
+    await new Promise<void>((resolve) => setTimeout(resolve, step));
+  }
+  return !isCancelRequested();
 }
 
 function resolveEffectiveReplacementSets(
@@ -220,6 +302,7 @@ export class BatchItemProcessor {
       url: string;
       streamInputOptions?: StreamInputOptions;
       allowAudioFallback: boolean;
+      redirected: boolean;
     } | null = null;
     let savedHistoryId: string | null = item.historyId || null;
     let milestonesRecorded = false;
@@ -554,6 +637,7 @@ export class BatchItemProcessor {
                   ...(expectedDurationSeconds !== undefined ? { expectedDurationSeconds } : {}),
                 },
                 allowAudioFallback: resolved.allowAudioFallback,
+                redirected: resolved.redirected,
               };
               logger.info('[BatchQueue] media_direct_stream_selected', {
                 ...diagnosticContext,
@@ -690,60 +774,157 @@ export class BatchItemProcessor {
             )
           : this.ports.transcriptionService.transcribeFile(...baseArgs);
       };
-      const effectiveStreamInputOptions: StreamInputOptions | undefined =
+      let activeSource = inputSource;
+      let activeStreamInputOptions: StreamInputOptions | undefined =
         directStreamOverride?.streamInputOptions ??
         (isStream && expectedDurationSeconds !== undefined
           ? { expectedDurationSeconds }
           : undefined);
+      let accumulatedSegments: TranscriptSegment[] = [];
+      let outerRefreshRound = 0;
       let segments: TranscriptSegment[];
       let stoppedStream = false;
       try {
-        try {
-          segments = await runTranscribeAttempt(inputSource, effectiveStreamInputOptions);
-        } catch (firstErr) {
-          const isExplicitCancel = callbacks.isCancelRequested();
-          const isTaskCancelError = extractErrorMessage(firstErr).includes('Task cancelled');
-          if (
-            mediaContext &&
-            directStreamOverride?.allowAudioFallback &&
-            !isExplicitCancel &&
-            !isTaskCancelError
-          ) {
-            logger.warn('[BatchQueue] direct_stream_failed_fallback_to_audio', {
-              ...diagnosticContext,
-              error: firstErr,
-            });
-            const staleIds = [
-              ...new Set([
-                ...rawSegmentsById.keys(),
-                ...segmentBuffer.keys(),
-                ...currentSegments.map((segment) => segment.id),
-              ]),
-            ];
-            if (staleIds.length > 0) {
-              scheduler.remove(staleIds);
+        while (true) {
+          try {
+            const legSegments = await runTranscribeAttempt(activeSource, activeStreamInputOptions);
+            segments =
+              accumulatedSegments.length > 0
+                ? mergeResumedSegments(accumulatedSegments, legSegments)
+                : legSegments;
+            break;
+          } catch (attemptErr) {
+            flushSegmentBuffer();
+            const isExplicitCancel = callbacks.isCancelRequested();
+            const isTaskCancelError = extractErrorMessage(attemptErr).includes('Task cancelled');
+            const truncated = isStreamTruncatedError(attemptErr);
+
+            // Outer 302 URL refresh + breakpoint resume when a media server direct stream
+            // hits STREAM_TRUNCATED (e.g. expired 115 CDN signed URL or prolonged TLS drop).
+            if (
+              mediaContext &&
+              directStreamOverride &&
+              resolveFn &&
+              truncated &&
+              !isExplicitCancel &&
+              !isTaskCancelError &&
+              outerRefreshRound < OUTER_302_REFRESH_DELAYS_MS.length
+            ) {
+              const priorSnapshot =
+                currentSegments.length > 0
+                  ? mergeResumedSegments(accumulatedSegments, currentSegments)
+                  : accumulatedSegments;
+              accumulatedSegments = priorSnapshot;
+
+              const parsedResume = parseStreamResumeSeconds(attemptErr);
+              const maxPriorEnd = accumulatedSegments.reduce(
+                (maxEnd, seg) => Math.max(maxEnd, seg.end),
+                0
+              );
+              const resumeBase = parsedResume ?? maxPriorEnd;
+              const resumeOffset = Math.max(0, resumeBase - OUTER_RESUME_OVERLAP_SECONDS);
+              const baseDelay = OUTER_302_REFRESH_DELAYS_MS[outerRefreshRound];
+              const jitteredDelay = this.ports.sleep
+                ? baseDelay
+                : Math.round(baseDelay * (0.5 + 0.5 * Math.random()));
+              outerRefreshRound += 1;
+
+              logger.warn('[BatchQueue] direct_stream_302_refresh_resume', {
+                ...diagnosticContext,
+                round: outerRefreshRound,
+                resumeOffsetSeconds: resumeOffset,
+                delayMs: jitteredDelay,
+                preservedSegments: accumulatedSegments.length,
+                error: attemptErr,
+              });
+
+              callbacks.onInstanceIdAssigned(null);
+              const stillActive = await sleepCancellable(
+                jitteredDelay,
+                () => callbacks.isCancelRequested(),
+                this.ports.sleep
+              );
+              if (!stillActive) {
+                this.throwIfCancelRequested(callbacks);
+              }
+
+              const refreshed = await resolveFn({
+                serverId: mediaContext.serverId,
+                itemId: mediaContext.itemId,
+                streamIndex: mediaContext.audioStreamIndex,
+                mediaSourceId: mediaContext.mediaSourceId,
+                container: mediaContext.container,
+                ffmpegEnabled: config.ffmpegEnabled ?? false,
+                ffmpegPath: config.ffmpegPath || undefined,
+                forOnlineAsr: batchAsr.engine === 'online',
+              });
+              this.throwIfCancelRequested(callbacks);
+              if (refreshed.kind !== 'directStream') {
+                throw attemptErr;
+              }
+              directStreamOverride = {
+                url: refreshed.url,
+                streamInputOptions: {
+                  audioStreamIndex: refreshed.audioStreamOrdinal ?? null,
+                  userAgent: refreshed.userAgent,
+                  ...(expectedDurationSeconds !== undefined ? { expectedDurationSeconds } : {}),
+                  ...(resumeOffset > 0 ? { startOffsetSeconds: resumeOffset } : {}),
+                },
+                allowAudioFallback: refreshed.allowAudioFallback,
+                redirected: refreshed.redirected,
+              };
+              activeSource = refreshed.url;
+              activeStreamInputOptions = directStreamOverride.streamInputOptions;
+              continue;
             }
-            segmentBuffer.clear();
-            rawSegmentsById.clear();
-            lastUpdateTime = 0;
-            setCurrentSegments([]);
-            callbacks.onInstanceIdAssigned(null);
-            progressTracker.resetForRetry(buildProgressStageConfig(true));
-            callbacks.updateStatus('processing', 0);
-            const fallbackPath = await downloadFn(
-              mediaContext.itemId,
-              mediaContext.audioStreamIndex,
-              mediaContext.serverId
-            );
-            this.throwIfCancelRequested(callbacks);
-            downloadedEmbyPath = fallbackPath;
-            item.filePath = fallbackPath;
-            callbacks.updateFilePath?.(fallbackPath);
-            callbacks.updateStatus('processing', progressTracker.completeStage('download'));
-            directStreamOverride = null;
-            segments = await runTranscribeAttempt(fallbackPath, null);
-          } else {
-            throw firstErr;
+
+            // Never fall back to full audio download after mid-stream truncation (avoids
+            // discarding partial progress or downloading a 9+ GB raw cloud file).
+            if (
+              mediaContext &&
+              directStreamOverride?.allowAudioFallback &&
+              !truncated &&
+              accumulatedSegments.length === 0 &&
+              !isExplicitCancel &&
+              !isTaskCancelError
+            ) {
+              logger.warn('[BatchQueue] direct_stream_failed_fallback_to_audio', {
+                ...diagnosticContext,
+                error: attemptErr,
+              });
+              const staleIds = [
+                ...new Set([
+                  ...rawSegmentsById.keys(),
+                  ...segmentBuffer.keys(),
+                  ...currentSegments.map((segment) => segment.id),
+                ]),
+              ];
+              if (staleIds.length > 0) {
+                scheduler.remove(staleIds);
+              }
+              segmentBuffer.clear();
+              rawSegmentsById.clear();
+              lastUpdateTime = 0;
+              setCurrentSegments([]);
+              callbacks.onInstanceIdAssigned(null);
+              progressTracker.resetForRetry(buildProgressStageConfig(true));
+              callbacks.updateStatus('processing', 0);
+              const fallbackPath = await downloadFn(
+                mediaContext.itemId,
+                mediaContext.audioStreamIndex,
+                mediaContext.serverId
+              );
+              this.throwIfCancelRequested(callbacks);
+              downloadedEmbyPath = fallbackPath;
+              item.filePath = fallbackPath;
+              callbacks.updateFilePath?.(fallbackPath);
+              callbacks.updateStatus('processing', progressTracker.completeStage('download'));
+              directStreamOverride = null;
+              segments = await runTranscribeAttempt(fallbackPath, null);
+              break;
+            }
+
+            throw attemptErr;
           }
         }
       } catch (transcribeError) {

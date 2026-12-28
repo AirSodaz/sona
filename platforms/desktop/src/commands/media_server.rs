@@ -927,6 +927,15 @@ pub async fn media_server_resolve_audio_source(
             }
             (final_url, false)
         }
+        DirectStreamProbeResult::TransientFailure { reason } => {
+            let sanitized = sanitize_media_server_error(&reason, Some(&api_key));
+            log::warn!(
+                "[MediaAudio] probe_transient_failure item_id={clean_id} detail={sanitized}"
+            );
+            return Err(format!(
+                "Media server direct stream probe failed due to a transient network error: {sanitized}"
+            ));
+        }
         DirectStreamProbeResult::Unavailable { reason } => {
             if stream_mode == MediaServerStreamMode::Auto {
                 log::info!(
@@ -952,7 +961,38 @@ pub async fn media_server_resolve_audio_source(
     };
 
     let audio_stream_ordinal = if stream_index.is_some() {
-        match client.get_item_streams(clean_id).await {
+        let streams_retry_policy = sona_core::network::BackoffPolicy::new(
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(4),
+            3,
+            sona_core::network::JitterMode::Equal,
+        );
+        let mut streams_attempt = 0usize;
+        let streams_result = loop {
+            match client.get_item_streams(clean_id).await {
+                Ok(streams) => break Ok(streams),
+                Err(err)
+                    if matches!(
+                        err,
+                        crate::integrations::media_server::MediaServerError::Network(_)
+                            | crate::integrations::media_server::MediaServerError::ServerError(_)
+                    ) =>
+                {
+                    streams_attempt += 1;
+                    if let Some(delay) = streams_retry_policy.delay_for_attempt(streams_attempt) {
+                        log::warn!(
+                            "[MediaAudio] get_item_streams_retry item_id={clean_id} attempt={streams_attempt} delay_ms={}",
+                            delay.as_millis()
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    break Err(err);
+                }
+                Err(err) => break Err(err),
+            }
+        };
+        match streams_result {
             Ok(streams) => match resolve_audio_stream_ordinal(&streams, stream_index) {
                 Some(ordinal) => Some(ordinal),
                 None => {

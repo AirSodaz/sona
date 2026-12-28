@@ -1,4 +1,5 @@
 use sona_core::models::config::ModelFileConfig;
+use sona_core::network::{BackoffPolicy, JitterMode, ProgressRetryBudget};
 use sona_core::ports::aligner::AlignerEngineSet;
 use sona_core::ports::asr::{
     AsrPortError, AsrPortErrorKind, BatchSegmentationMode, BatchTranscriptionObserver,
@@ -19,6 +20,103 @@ const STREAM_PROGRESS_OPENED: f32 = 3.0;
 const STREAM_PROGRESS_ACTIVE_SPAN: f32 = 94.0; // 3%..97%
 const STREAM_PROGRESS_MAX_ACTIVE: f32 = 97.0;
 const UNKNOWN_DURATION_HALF_LIFE_SECONDS: f64 = 1800.0; // 30 min -> 50% of active range
+
+const STREAM_INNER_MAX_CONSECUTIVE_RETRIES: usize = 5;
+const STREAM_INNER_MAX_TOTAL_RECOVERIES: usize = 20;
+const STREAM_PROGRESS_RESET_SECONDS: f64 = 30.0;
+const STREAM_RESUME_OVERLAP_SECONDS: f64 = 0.5;
+const STREAM_TRUNCATION_MIN_SHORTFALL_SECONDS: f64 = 30.0;
+const STREAM_TRUNCATION_MIN_EXPECTED_SECONDS: f64 = 60.0;
+const STREAM_TRUNCATION_RATIO_THRESHOLD: f64 = 0.03;
+const STREAM_TRANSPORT_ERR_SHORTFALL_SECONDS: f64 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamEndClassification {
+    /// Stream finished cleanly within expected bounds.
+    CleanComplete,
+    /// Clean exit/stderr, but actual received audio is far shorter than expected duration;
+    /// verify with a single `-ss` probe before accepting EOF.
+    VerifySilentShortfall,
+    /// Stream was interrupted by read error, non-zero exit, or FFmpeg fatal TLS/IO transport error.
+    Interrupted { expired_link: bool },
+}
+
+pub(crate) fn evaluate_stream_end(
+    received_seconds: f64,
+    expected_duration_seconds: Option<f64>,
+    has_read_error: bool,
+    has_fatal_transport_error: bool,
+    has_expired_link_error: bool,
+) -> StreamEndClassification {
+    let shortfall = expected_duration_seconds.map(|e| (e - received_seconds).max(0.0));
+    if has_read_error {
+        return StreamEndClassification::Interrupted {
+            expired_link: has_expired_link_error,
+        };
+    }
+    if has_fatal_transport_error {
+        let near_end = expected_duration_seconds.is_some_and(|_| {
+            shortfall.is_some_and(|gap| gap <= STREAM_TRANSPORT_ERR_SHORTFALL_SECONDS)
+        });
+        if !near_end {
+            return StreamEndClassification::Interrupted {
+                expired_link: has_expired_link_error,
+            };
+        }
+    }
+    if let (Some(expected), Some(gap)) = (expected_duration_seconds, shortfall)
+        && expected > STREAM_TRUNCATION_MIN_EXPECTED_SECONDS
+        && gap
+            > (expected * STREAM_TRUNCATION_RATIO_THRESHOLD)
+                .max(STREAM_TRUNCATION_MIN_SHORTFALL_SECONDS)
+    {
+        return StreamEndClassification::VerifySilentShortfall;
+    }
+    StreamEndClassification::CleanComplete
+}
+
+pub(crate) fn stream_truncated_error(resume_at_seconds: f64, detail: &str) -> AsrPortError {
+    let safe_resume = resume_at_seconds.max(0.0);
+    AsrPortError::runtime(format!(
+        "Stream truncated at {safe_resume:.3}s ({detail}) [resume_at_s={safe_resume:.3}]"
+    ))
+    .with_code("STREAM_TRUNCATED")
+}
+
+/// Removes duplicate or heavily overlapping segments created across a small seek-resume overlap window.
+pub(crate) fn deduplicate_resumed_segments(
+    segments: Vec<TranscriptSegment>,
+) -> Vec<TranscriptSegment> {
+    let mut out: Vec<TranscriptSegment> = Vec::with_capacity(segments.len());
+    for seg in segments {
+        if let Some(prev) = out.last() {
+            let overlaps = seg.start < prev.end - 0.15 && seg.end <= prev.end + 0.35;
+            if overlaps {
+                let prev_norm: String = prev
+                    .text
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                let cur_norm: String = seg
+                    .text
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                if !cur_norm.is_empty()
+                    && (prev_norm == cur_norm
+                        || prev_norm.ends_with(&cur_norm)
+                        || cur_norm.ends_with(&prev_norm))
+                {
+                    continue;
+                }
+            }
+        }
+        out.push(seg);
+    }
+    out
+}
 
 /// Coordinates monotonic stream transcription progress across the FFmpeg reader task
 /// and the asynchronous ASR worker task.
@@ -351,45 +449,64 @@ impl StreamTranscriptionJob {
             get_or_create_punctuation(&self.punct_engines, self.punctuation_model.as_deref())?;
         let is_funasr_nano = recognizer.model_type() == "funasr-nano";
         let effective_punctuation = if is_funasr_nano { None } else { punctuation };
-        let stream_config = AudioStreamSourceConfig {
-            url: &self.url,
-            target_sample_rate: 16000,
-            ffmpeg_enabled: self.ffmpeg_enabled,
-            custom_ffmpeg_path: self.ffmpeg_path.as_deref(),
-            save_to_path: self.save_to_path.clone(),
-            audio_stream_index: self
-                .stream_input_options
-                .as_ref()
-                .and_then(|opts| opts.audio_stream_index),
-            user_agent: self
-                .stream_input_options
-                .as_ref()
-                .and_then(|opts| opts.user_agent.as_deref()),
-        };
+        let initial_start_offset_s = self
+            .stream_input_options
+            .as_ref()
+            .and_then(|opts| opts.start_offset_seconds)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.0);
+        let audio_stream_index = self
+            .stream_input_options
+            .as_ref()
+            .and_then(|opts| opts.audio_stream_index);
+        let user_agent = self
+            .stream_input_options
+            .as_ref()
+            .and_then(|opts| opts.user_agent.as_deref());
+        let build_stream_config =
+            |offset_s: f64, save_path: Option<PathBuf>| AudioStreamSourceConfig {
+                url: &self.url,
+                target_sample_rate: 16000,
+                ffmpeg_enabled: self.ffmpeg_enabled,
+                custom_ffmpeg_path: self.ffmpeg_path.as_deref(),
+                save_to_path: save_path,
+                audio_stream_index,
+                user_agent,
+                start_offset_seconds: (offset_s > 0.0).then_some(offset_s),
+            };
         let mut reader = tokio::select! {
-            result = AudioStreamReader::open(stream_config) => result?,
+            result = AudioStreamReader::open(build_stream_config(initial_start_offset_s, self.save_to_path.clone())) => result?,
             _ = wait_for_cancellation(observer.as_ref()) => {
                 return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
             }
         };
         let diagnostic_id = diagnostic_label(observer.diagnostic_id());
         let started_at = std::time::Instant::now();
-        let expected_duration_seconds = self
+        let mut expected_duration_seconds = self
             .stream_input_options
             .as_ref()
             .and_then(|opts| opts.expected_duration_seconds)
+            .filter(|v| v.is_finite() && *v > 0.0)
             .or_else(|| reader.detected_duration_seconds());
         let progress_tracker = Arc::new(StreamProgressTracker::new(expected_duration_seconds));
+        if initial_start_offset_s > 0.0 {
+            let _ = progress_tracker.on_reader_audio(initial_start_offset_s);
+        }
         log::info!(
-            "[BatchStream] opened instance_id={} model_type={} segmentation={:?} ffmpeg={} sample_rate=16000 vad_configured={} expected_duration_s={:?}",
+            "[BatchStream] opened instance_id={} model_type={} segmentation={:?} ffmpeg={} sample_rate=16000 vad_configured={} expected_duration_s={:?} start_offset_s={:.3}",
             diagnostic_id,
             self.model_type,
             self.batch_segmentation_mode,
             self.ffmpeg_enabled,
             self.vad_model.is_some(),
             expected_duration_seconds,
+            initial_start_offset_s,
         );
-        observer.on_progress(STREAM_PROGRESS_OPENED);
+        observer.on_progress(
+            progress_tracker
+                .compute_raw_progress()
+                .max(STREAM_PROGRESS_OPENED),
+        );
 
         if self.alignment_model.is_some() {
             log::warn!(
@@ -486,113 +603,411 @@ impl StreamTranscriptionJob {
                 "fixed"
             },
         );
-        let mut total_samples_streamed: usize = 0;
+        let mut segment_base_sample: usize = (initial_start_offset_s * 16000.0).round() as usize;
+        let mut attempt_samples_read: usize = 0;
+        let mut total_new_samples_read: usize = 0;
         let mut chunk_buffer = Vec::new();
         let fixed_chunk_size = 16000 * 15; // 15 seconds
-        let mut stream_error = None;
+        let mut terminal_stream_error: Option<AsrPortError> = None;
         let mut slice_count = 0_usize;
-        let mut next_audio_report = 16_000 * 60;
-        tokio::select! {
-            _ = wait_for_cancellation(observer.as_ref()) => {},
-            _ = async {
-                loop {
-                    if observer.is_cancelled() {
-                        break;
-                    }
+        let mut next_audio_report = segment_base_sample + 16_000 * 60;
+        let mut retry_budget = ProgressRetryBudget::new(
+            BackoffPolicy::new(
+                std::time::Duration::from_secs(2),
+                std::time::Duration::from_secs(30),
+                STREAM_INNER_MAX_CONSECUTIVE_RETRIES,
+                JitterMode::Full,
+            ),
+            STREAM_INNER_MAX_TOTAL_RECOVERIES,
+            STREAM_PROGRESS_RESET_SECONDS,
+            initial_start_offset_s,
+        );
+        let mut verified_silent_shortfall = false;
 
-                    let frame = match reader.next_samples(512).await {
-                        Ok(Some(samples)) => samples,
-                        Ok(None) => break, // EOF reached
-                        Err(err) => {
-                            log::warn!(
-                                "[BatchStream] read_interrupted instance_id={diagnostic_id} detail={}",
-                                sanitize_stream_diagnostic(&err.to_string())
-                            );
-                            stream_error = Some(err);
+        'stream_sessions: loop {
+            if observer.is_cancelled() {
+                break;
+            }
+            let mut session_read_error: Option<AsrPortError> = None;
+            let mut session_samples_read: usize = 0;
+            let mut channel_closed = false;
+
+            tokio::select! {
+                _ = wait_for_cancellation(observer.as_ref()) => {},
+                _ = async {
+                    loop {
+                        if observer.is_cancelled() {
                             break;
                         }
-                    };
 
-                    progress_tracker.update_detected_duration(reader.detected_duration_seconds());
-                    total_samples_streamed += frame.len();
-                    let reader_seconds = total_samples_streamed as f64 / 16000.0;
-                    if total_samples_streamed >= next_audio_report {
-                        log::info!(
-                            "[BatchStream] audio_progress instance_id={} received_s={:.3} slices={} output_segments={} progress_pct={:.1} elapsed_ms={}",
-                            diagnostic_id,
-                            reader_seconds,
-                            slice_count,
-                            output_segment_count.load(std::sync::atomic::Ordering::Relaxed),
-                            progress_tracker.compute_raw_progress(),
-                            started_at.elapsed().as_millis(),
-                        );
-                        next_audio_report = total_samples_streamed + 16_000 * 60;
-                    }
-                    if let Some(progress) = progress_tracker.on_reader_audio(reader_seconds) {
-                        observer.on_progress(progress);
-                    }
+                        let frame = match reader.next_samples(512).await {
+                            Ok(Some(samples)) => samples,
+                            Ok(None) => break, // EOF reached
+                            Err(err) => {
+                                log::warn!(
+                                    "[BatchStream] read_interrupted instance_id={diagnostic_id} pos_s={:.3} detail={}",
+                                    (segment_base_sample + attempt_samples_read) as f64 / 16000.0,
+                                    sanitize_stream_diagnostic(&err.to_string())
+                                );
+                                session_read_error = Some(err);
+                                break;
+                            }
+                        };
 
+                        if let Some(detected) = reader.detected_duration_seconds() {
+                            if expected_duration_seconds.is_none() {
+                                expected_duration_seconds = Some(detected);
+                            }
+                            progress_tracker.update_detected_duration(Some(detected));
+                        }
+                        attempt_samples_read += frame.len();
+                        session_samples_read += frame.len();
+                        total_new_samples_read += frame.len();
+                        let abs_samples = segment_base_sample + attempt_samples_read;
+                        let reader_seconds = abs_samples as f64 / 16000.0;
+                        retry_budget.record_progress(reader_seconds);
+                        if session_samples_read > 0 {
+                            verified_silent_shortfall = false;
+                        }
+                        if abs_samples >= next_audio_report {
+                            log::info!(
+                                "[BatchStream] audio_progress instance_id={} received_s={:.3} slices={} output_segments={} progress_pct={:.1} elapsed_ms={}",
+                                diagnostic_id,
+                                reader_seconds,
+                                slice_count,
+                                output_segment_count.load(std::sync::atomic::Ordering::Relaxed),
+                                progress_tracker.compute_raw_progress(),
+                                started_at.elapsed().as_millis(),
+                            );
+                            next_audio_report = abs_samples + 16_000 * 60;
+                        }
+                        if let Some(progress) = progress_tracker.on_reader_audio(reader_seconds) {
+                            observer.on_progress(progress);
+                        }
+
+                        if let Some(detector) = vad_detector.as_mut() {
+                            let events = vad_ring.push_and_detect(detector.as_mut(), &frame);
+                            for (rel_start_sample, seg_samples) in events {
+                                let start_time =
+                                    (segment_base_sample + rel_start_sample) as f64 / 16000.0;
+                                let duration = seg_samples.len() as f64 / 16000.0;
+                                slice_count += 1;
+                                progress_tracker.on_slice_enqueued();
+                                if slice_tx
+                                    .send(SpeechSliceTask {
+                                        samples: seg_samples,
+                                        start_time,
+                                        duration,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    channel_closed = true;
+                                    break;
+                                }
+                            }
+                            if channel_closed {
+                                break;
+                            }
+                        } else {
+                            chunk_buffer.extend_from_slice(&frame);
+                            if chunk_buffer.len() >= fixed_chunk_size {
+                                let chunk_duration = chunk_buffer.len() as f64 / 16000.0;
+                                let chunk_start =
+                                    abs_samples.saturating_sub(chunk_buffer.len()) as f64 / 16000.0;
+                                slice_count += 1;
+                                progress_tracker.on_slice_enqueued();
+                                if slice_tx
+                                    .send(SpeechSliceTask {
+                                        samples: std::mem::take(&mut chunk_buffer),
+                                        start_time: chunk_start,
+                                        duration: chunk_duration,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    channel_closed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } => {},
+            }
+
+            let current_pos_s = (segment_base_sample + attempt_samples_read) as f64 / 16000.0;
+            log::info!(
+                "[BatchStream] read_end instance_id={} received_s={:.3} slices={} output_segments={} cancelled={} read_error={} elapsed_ms={}",
+                diagnostic_id,
+                current_pos_s,
+                slice_count,
+                output_segment_count.load(std::sync::atomic::Ordering::Relaxed),
+                observer.is_cancelled(),
+                session_read_error.is_some(),
+                started_at.elapsed().as_millis(),
+            );
+            if (total_new_samples_read > 0 || session_read_error.is_some())
+                && !observer.is_cancelled()
+            {
+                reader.log_end_state(&diagnostic_id).await;
+            }
+
+            if observer.is_cancelled() || channel_closed {
+                break;
+            }
+
+            let fatal_transport = reader.has_fatal_transport_error();
+            let expired_link = reader.has_expired_link_error();
+            let end_kind = evaluate_stream_end(
+                current_pos_s,
+                expected_duration_seconds,
+                session_read_error.is_some(),
+                fatal_transport,
+                expired_link,
+            );
+
+            // If we just ran a silent-shortfall EOF verification probe and it returned 0 samples
+            // cleanly with no transport error, confirm genuine early audio-track EOF!
+            if verified_silent_shortfall
+                && session_samples_read == 0
+                && session_read_error.is_none()
+                && !fatal_transport
+            {
+                log::info!(
+                    "[BatchStream] silent_shortfall_verified_eof instance_id={} received_s={:.3} expected_s={:?}",
+                    diagnostic_id,
+                    current_pos_s,
+                    expected_duration_seconds,
+                );
+                break 'stream_sessions;
+            }
+
+            match end_kind {
+                StreamEndClassification::CleanComplete => {
+                    break 'stream_sessions;
+                }
+                StreamEndClassification::VerifySilentShortfall => {
+                    if !self.ffmpeg_enabled || total_new_samples_read == 0 {
+                        break 'stream_sessions;
+                    }
+                    // Verify once via `-ss <current_pos_s>` whether more audio actually exists.
+                    verified_silent_shortfall = true;
+                    log::warn!(
+                        "[BatchStream] silent_shortfall_probe instance_id={} received_s={:.3} expected_s={:?}",
+                        diagnostic_id,
+                        current_pos_s,
+                        expected_duration_seconds,
+                    );
                     if let Some(detector) = vad_detector.as_mut() {
-                        let events = vad_ring.push_and_detect(detector.as_mut(), &frame);
-                        let mut channel_closed = false;
-                        for (start_sample, seg_samples) in events {
-                            let start_time = start_sample as f64 / 16000.0;
+                        if let Some((rel_start, seg_samples)) = vad_ring.flush(detector.as_mut()) {
+                            let start_time = (segment_base_sample + rel_start) as f64 / 16000.0;
                             let duration = seg_samples.len() as f64 / 16000.0;
                             slice_count += 1;
                             progress_tracker.on_slice_enqueued();
-                            if slice_tx
+                            let _ = slice_tx
                                 .send(SpeechSliceTask {
                                     samples: seg_samples,
                                     start_time,
                                     duration,
                                 })
-                                .await
-                                .is_err()
-                            {
-                                channel_closed = true;
-                                break;
-                            }
+                                .await;
                         }
-                        if channel_closed {
-                            break;
-                        }
-                    } else {
-                        chunk_buffer.extend_from_slice(&frame);
-                        if chunk_buffer.len() >= fixed_chunk_size {
-                            let chunk_duration = chunk_buffer.len() as f64 / 16000.0;
-                            let chunk_start =
-                                (total_samples_streamed - chunk_buffer.len()) as f64 / 16000.0;
-                            slice_count += 1;
-                            progress_tracker.on_slice_enqueued();
-                            if slice_tx
-                                .send(SpeechSliceTask {
-                                    samples: std::mem::take(&mut chunk_buffer),
-                                    start_time: chunk_start,
-                                    duration: chunk_duration,
-                                })
-                                .await
-                                .is_err()
-                            {
-                                break;
+                        vad_ring.reset();
+                    } else if !chunk_buffer.is_empty() {
+                        let chunk_duration = chunk_buffer.len() as f64 / 16000.0;
+                        let chunk_start = (segment_base_sample + attempt_samples_read)
+                            .saturating_sub(chunk_buffer.len())
+                            as f64
+                            / 16000.0;
+                        slice_count += 1;
+                        progress_tracker.on_slice_enqueued();
+                        let _ = slice_tx
+                            .send(SpeechSliceTask {
+                                samples: std::mem::take(&mut chunk_buffer),
+                                start_time: chunk_start,
+                                duration: chunk_duration,
+                            })
+                            .await;
+                    }
+
+                    let preserved_wav = reader.take_wav_writer();
+                    reader.finish().await;
+                    segment_base_sample += attempt_samples_read;
+                    attempt_samples_read = 0;
+
+                    match tokio::select! {
+                        res = AudioStreamReader::open(build_stream_config(current_pos_s, None)) => res,
+                        _ = wait_for_cancellation(observer.as_ref()) => {
+                            if let Some(writer) = preserved_wav {
+                                let _ = writer.finish_async().await;
                             }
+                            break 'stream_sessions;
+                        }
+                    } {
+                        Ok(mut next_reader) => {
+                            if let Some(writer) = preserved_wav {
+                                next_reader.attach_wav_writer(writer);
+                            }
+                            reader = next_reader;
+                            continue 'stream_sessions;
+                        }
+                        Err(open_err) => {
+                            if let Some(writer) = preserved_wav {
+                                let _ = writer.finish_async().await;
+                            }
+                            terminal_stream_error = Some(stream_truncated_error(
+                                current_pos_s,
+                                &sanitize_stream_diagnostic(&open_err.to_string()),
+                            ));
+                            break 'stream_sessions;
                         }
                     }
                 }
-            } => {},
-        }
+                StreamEndClassification::Interrupted { expired_link } => {
+                    // Flush any buffered speech captured before the break.
+                    if let Some(detector) = vad_detector.as_mut() {
+                        if let Some((rel_start, seg_samples)) = vad_ring.flush(detector.as_mut()) {
+                            let start_time = (segment_base_sample + rel_start) as f64 / 16000.0;
+                            let duration = seg_samples.len() as f64 / 16000.0;
+                            slice_count += 1;
+                            progress_tracker.on_slice_enqueued();
+                            let _ = slice_tx
+                                .send(SpeechSliceTask {
+                                    samples: seg_samples,
+                                    start_time,
+                                    duration,
+                                })
+                                .await;
+                        }
+                        vad_ring.reset();
+                    } else if !chunk_buffer.is_empty() {
+                        let chunk_duration = chunk_buffer.len() as f64 / 16000.0;
+                        let chunk_start = (segment_base_sample + attempt_samples_read)
+                            .saturating_sub(chunk_buffer.len())
+                            as f64
+                            / 16000.0;
+                        slice_count += 1;
+                        progress_tracker.on_slice_enqueued();
+                        let _ = slice_tx
+                            .send(SpeechSliceTask {
+                                samples: std::mem::take(&mut chunk_buffer),
+                                start_time: chunk_start,
+                                duration: chunk_duration,
+                            })
+                            .await;
+                    }
 
-        log::info!(
-            "[BatchStream] read_end instance_id={} received_s={:.3} slices={} output_segments={} cancelled={} read_error={} elapsed_ms={}",
-            diagnostic_id,
-            total_samples_streamed as f64 / 16000.0,
-            slice_count,
-            output_segment_count.load(std::sync::atomic::Ordering::Relaxed),
-            observer.is_cancelled(),
-            stream_error.is_some(),
-            started_at.elapsed().as_millis(),
-        );
-        if (total_samples_streamed > 0 || stream_error.is_some()) && !observer.is_cancelled() {
-            reader.log_end_state(&diagnostic_id).await;
+                    let reason_detail = session_read_error
+                        .as_ref()
+                        .map(|e| sanitize_stream_diagnostic(&e.to_string()))
+                        .unwrap_or_else(|| {
+                            if expired_link {
+                                "signed URL expired or rejected (HTTP 401/403/410)".to_string()
+                            } else {
+                                "FFmpeg stream transport/TLS interrupted".to_string()
+                            }
+                        });
+
+                    // Expired signed links (401/403/410) or non-FFmpeg streams cannot recover
+                    // on the same URL — bail out immediately so outer 302 refresh can re-probe.
+                    if expired_link || !self.ffmpeg_enabled {
+                        log::warn!(
+                            "[BatchStream] bailout_for_url_refresh instance_id={} resume_at_s={:.3} expired_link={} detail={}",
+                            diagnostic_id,
+                            current_pos_s,
+                            expired_link,
+                            reason_detail,
+                        );
+                        terminal_stream_error =
+                            Some(stream_truncated_error(current_pos_s, &reason_detail));
+                        break 'stream_sessions;
+                    }
+
+                    let Some(backoff) = retry_budget.record_failure() else {
+                        log::warn!(
+                            "[BatchStream] resume_budget_exhausted instance_id={} resume_at_s={:.3} consecutive={} total={} detail={}",
+                            diagnostic_id,
+                            current_pos_s,
+                            retry_budget.consecutive_failures(),
+                            retry_budget.total_recoveries(),
+                            reason_detail,
+                        );
+                        terminal_stream_error =
+                            Some(stream_truncated_error(current_pos_s, &reason_detail));
+                        break 'stream_sessions;
+                    };
+
+                    let resume_s = (current_pos_s - STREAM_RESUME_OVERLAP_SECONDS)
+                        .max(initial_start_offset_s)
+                        .max(0.0);
+                    log::warn!(
+                        "[BatchStream] seek_resume_scheduled instance_id={} resume_s={:.3} consecutive_attempt={} total_recoveries={} backoff_ms={} detail={}",
+                        diagnostic_id,
+                        resume_s,
+                        retry_budget.consecutive_failures(),
+                        retry_budget.total_recoveries(),
+                        backoff.as_millis(),
+                        reason_detail,
+                    );
+
+                    let preserved_wav = reader.take_wav_writer();
+                    reader.finish().await;
+
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {},
+                        _ = wait_for_cancellation(observer.as_ref()) => {
+                            if let Some(writer) = preserved_wav {
+                                let _ = writer.finish_async().await;
+                            }
+                            break 'stream_sessions;
+                        }
+                    }
+
+                    if observer.is_cancelled() {
+                        if let Some(writer) = preserved_wav {
+                            let _ = writer.finish_async().await;
+                        }
+                        break 'stream_sessions;
+                    }
+
+                    segment_base_sample = (resume_s * 16000.0).round() as usize;
+                    attempt_samples_read = 0;
+
+                    match tokio::select! {
+                        res = AudioStreamReader::open(build_stream_config(resume_s, None)) => res,
+                        _ = wait_for_cancellation(observer.as_ref()) => {
+                            if let Some(writer) = preserved_wav {
+                                let _ = writer.finish_async().await;
+                            }
+                            break 'stream_sessions;
+                        }
+                    } {
+                        Ok(mut next_reader) => {
+                            if let Some(writer) = preserved_wav {
+                                next_reader.attach_wav_writer(writer);
+                            }
+                            reader = next_reader;
+                            continue 'stream_sessions;
+                        }
+                        Err(open_err) => {
+                            if let Some(writer) = preserved_wav {
+                                let _ = writer.finish_async().await;
+                            }
+                            log::warn!(
+                                "[BatchStream] seek_resume_open_failed instance_id={} resume_s={:.3} detail={}",
+                                diagnostic_id,
+                                resume_s,
+                                sanitize_stream_diagnostic(&open_err.to_string()),
+                            );
+                            terminal_stream_error = Some(stream_truncated_error(
+                                current_pos_s,
+                                &sanitize_stream_diagnostic(&open_err.to_string()),
+                            ));
+                            break 'stream_sessions;
+                        }
+                    }
+                }
+            }
         }
 
         if observer.is_cancelled() {
@@ -601,8 +1016,9 @@ impl StreamTranscriptionJob {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
 
-        if total_samples_streamed == 0 {
-            if let Some(err) = stream_error {
+        let final_pos_s = (segment_base_sample + attempt_samples_read) as f64 / 16000.0;
+        if total_new_samples_read == 0 && initial_start_offset_s == 0.0 {
+            if let Some(err) = terminal_stream_error {
                 worker_handle.abort();
                 reader.finish().await;
                 return Err(err);
@@ -619,7 +1035,7 @@ impl StreamTranscriptionJob {
             ));
         }
 
-        if let Some(err) = stream_error.as_ref() {
+        if let Some(err) = terminal_stream_error.as_ref() {
             log::warn!(
                 "[StreamTranscriber] Stream interrupted after receiving audio, flushing remaining buffer: {}",
                 sanitize_stream_diagnostic(&err.to_string())
@@ -628,7 +1044,7 @@ impl StreamTranscriptionJob {
 
         // Flush remaining audio in detector or chunk buffer
         if let Some(detector) = vad_detector.as_mut() {
-            if let Some((start_sample, seg_samples)) = vad_ring.flush(detector.as_mut()) {
+            if let Some((rel_start_sample, seg_samples)) = vad_ring.flush(detector.as_mut()) {
                 if observer.is_cancelled() {
                     worker_handle.abort();
                     reader.finish().await;
@@ -636,7 +1052,7 @@ impl StreamTranscriptionJob {
                         AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED")
                     );
                 }
-                let start_time = start_sample as f64 / 16000.0;
+                let start_time = (segment_base_sample + rel_start_sample) as f64 / 16000.0;
                 let duration = seg_samples.len() as f64 / 16000.0;
                 slice_count += 1;
                 progress_tracker.on_slice_enqueued();
@@ -655,8 +1071,9 @@ impl StreamTranscriptionJob {
                 return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
             }
             let chunk_duration = chunk_buffer.len() as f64 / 16000.0;
-            let chunk_start =
-                total_samples_streamed.saturating_sub(chunk_buffer.len()) as f64 / 16000.0;
+            let chunk_start = (segment_base_sample + attempt_samples_read)
+                .saturating_sub(chunk_buffer.len()) as f64
+                / 16000.0;
             slice_count += 1;
             progress_tracker.on_slice_enqueued();
             let _ = slice_tx
@@ -671,7 +1088,7 @@ impl StreamTranscriptionJob {
         drop(slice_tx);
 
         let results = match worker_handle.join().await {
-            Ok(results) => results,
+            Ok(results) => deduplicate_resumed_segments(results),
             Err(e) => {
                 reader.finish().await;
                 return Err(AsrPortError::runtime(format!(
@@ -686,13 +1103,13 @@ impl StreamTranscriptionJob {
         }
 
         let output_segments = results.len();
-        let results = match finalize_stream_result(results, stream_error) {
+        let results = match finalize_stream_result(results, terminal_stream_error) {
             Ok(results) => results,
             Err(err) => {
                 log::warn!(
                     "[BatchStream] failed_after_flush instance_id={} received_s={:.3} slices={} output_segments={} elapsed_ms={} detail={}",
                     diagnostic_id,
-                    total_samples_streamed as f64 / 16000.0,
+                    final_pos_s,
                     slice_count,
                     output_segments,
                     started_at.elapsed().as_millis(),
@@ -704,12 +1121,13 @@ impl StreamTranscriptionJob {
         };
 
         log::info!(
-            "[BatchStream] complete instance_id={} received_s={:.3} slices={} output_segments={} skipped_slices={} last_end_s={:.3} elapsed_ms={}",
+            "[BatchStream] complete instance_id={} received_s={:.3} slices={} output_segments={} skipped_slices={} recoveries={} last_end_s={:.3} elapsed_ms={}",
             diagnostic_id,
-            total_samples_streamed as f64 / 16000.0,
+            final_pos_s,
             slice_count,
             results.len(),
             slice_count.saturating_sub(results.len()),
+            retry_budget.total_recoveries(),
             results
                 .iter()
                 .map(|segment| segment.end)
@@ -777,6 +1195,12 @@ impl StreamVadBuffer {
             }
         }
         completed
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.samples.clear();
+        self.origin_sample = 0;
+        self.active_speech_start = None;
     }
 
     pub(crate) fn flush(
@@ -1044,5 +1468,63 @@ mod tests {
         assert!(p_30m > p_10m && p_30m < 55.0);
         assert!(p_2h > p_30m && p_2h < 82.0);
         assert!(p_4h > p_2h && p_4h < 90.0);
+    }
+
+    #[test]
+    fn evaluate_stream_end_detects_truncation_and_avoids_false_positives() {
+        // Exact scenario from appsona.log: 3022s / 12541s with TLS drop and exit code 0!
+        assert_eq!(
+            evaluate_stream_end(3022.165, Some(12541.932), false, true, false),
+            StreamEndClassification::Interrupted {
+                expired_link: false
+            }
+        );
+        // Expired signed 403/410 link triggers immediate bailout for 302 refresh.
+        assert_eq!(
+            evaluate_stream_end(3022.165, Some(12541.932), false, true, true),
+            StreamEndClassification::Interrupted { expired_link: true }
+        );
+        // Silent shortfall > max(30s, 3%) without stderr error triggers EOF verification probe.
+        assert_eq!(
+            evaluate_stream_end(3022.165, Some(12541.932), false, false, false),
+            StreamEndClassification::VerifySilentShortfall
+        );
+        // Within normal 3% container tolerance -> clean completion.
+        assert_eq!(
+            evaluate_stream_end(12500.0, Some(12541.932), false, false, false),
+            StreamEndClassification::CleanComplete
+        );
+        // Transport error right at the very end (<10s left) -> clean completion.
+        assert_eq!(
+            evaluate_stream_end(12535.0, Some(12541.932), false, true, false),
+            StreamEndClassification::CleanComplete
+        );
+    }
+
+    #[test]
+    fn deduplicate_resumed_segments_removes_stitch_overlap_only() {
+        let make_seg = |id: &str, text: &str, start: f64, end: f64| TranscriptSegment {
+            id: id.into(),
+            text: text.into(),
+            start,
+            end,
+            is_final: true,
+            timing: None,
+            tokens: None,
+            timestamps: None,
+            durations: None,
+            translation: None,
+            draft_translation: None,
+            speaker: None,
+            speaker_attribution: None,
+        };
+        let deduped = deduplicate_resumed_segments(vec![
+            make_seg("1", "hello world", 10.0, 12.0),
+            make_seg("2", "hello world", 11.6, 12.1),
+            make_seg("3", "next sentence", 12.2, 14.0),
+        ]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].id, "1");
+        assert_eq!(deduped[1].id, "3");
     }
 }

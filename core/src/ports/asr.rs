@@ -393,6 +393,10 @@ pub struct StreamInputOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
     pub expected_duration_seconds: Option<f64>,
+    /// Seek offset in seconds for breakpoint resume (`ffmpeg -ss <offset>` before `-i`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub start_offset_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone)]

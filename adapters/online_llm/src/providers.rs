@@ -16,11 +16,30 @@ use serde_json::{Value, json};
 use sona_core::llm::provider_protocol::StandardLlmResponse;
 use sona_core::llm::runtime::LlmCompletionRequest;
 use sona_core::llm::tasks::LlmProviderStrategy;
+use sona_core::network::{BackoffPolicy, JitterMode, SharedCooldownGate, is_retryable_http_status};
 use sona_core::ports::llm::{LlmPortError, LlmPortErrorKind};
 
-const GOOGLE_TRANSLATE_FREE_MAX_RETRIES: usize = 2;
-const GOOGLE_TRANSLATE_FREE_MAX_RETRY_AFTER_SECS: u64 = 5;
-const GOOGLE_TRANSLATE_FREE_RETRY_DELAYS_MS: [u64; GOOGLE_TRANSLATE_FREE_MAX_RETRIES] = [500, 1000];
+const GOOGLE_TRANSLATE_FREE_MAX_RETRIES: usize = 4;
+const GOOGLE_TRANSLATE_FREE_MAX_RETRY_AFTER_SECS: u64 = 15;
+const GOOGLE_TRANSLATE_FREE_BASE_DELAY_MS: u64 = 800;
+const GOOGLE_TRANSLATE_FREE_MAX_DELAY_SECS: u64 = 15;
+const GOOGLE_TRANSLATE_FREE_SHARED_COOLDOWN_CAP_SECS: u64 = 5;
+const GOOGLE_TRANSLATE_FREE_COOLDOWN_STAGGER_MS: u64 = 200;
+
+static GOOGLE_TRANSLATE_FREE_COOLDOWN_GATE: SharedCooldownGate = SharedCooldownGate::new();
+
+pub fn google_translate_free_cooldown_gate() -> &'static SharedCooldownGate {
+    &GOOGLE_TRANSLATE_FREE_COOLDOWN_GATE
+}
+
+fn google_translate_free_backoff_policy() -> BackoffPolicy {
+    BackoffPolicy::new(
+        Duration::from_millis(GOOGLE_TRANSLATE_FREE_BASE_DELAY_MS),
+        Duration::from_secs(GOOGLE_TRANSLATE_FREE_MAX_DELAY_SECS),
+        GOOGLE_TRANSLATE_FREE_MAX_RETRIES,
+        JitterMode::Full,
+    )
+}
 
 pub const GOOGLE_TRANSLATE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
 
@@ -109,34 +128,30 @@ fn clamp_google_translate_free_retry_after(duration: Duration) -> Duration {
     ))
 }
 
-fn default_google_translate_free_retry_delay(failed_attempt: usize) -> Duration {
-    let delay_ms = GOOGLE_TRANSLATE_FREE_RETRY_DELAYS_MS
-        .get(failed_attempt.saturating_sub(1))
-        .copied()
-        .unwrap_or(
-            *GOOGLE_TRANSLATE_FREE_RETRY_DELAYS_MS
-                .last()
-                .unwrap_or(&1000),
-        );
-    Duration::from_millis(delay_ms)
-}
-
 fn google_translate_free_retry_delay(
     error: &GoogleTranslateFreeAttemptError,
     failed_attempt: usize,
 ) -> Option<Duration> {
+    let policy = google_translate_free_backoff_policy();
+    let max_retry_after = Duration::from_secs(GOOGLE_TRANSLATE_FREE_MAX_RETRY_AFTER_SECS);
     match error {
         GoogleTranslateFreeAttemptError::HttpStatus {
             status,
             retry_after,
-        } if *status == StatusCode::TOO_MANY_REQUESTS
-            && failed_attempt <= GOOGLE_TRANSLATE_FREE_MAX_RETRIES =>
+        } if is_retryable_http_status(status.as_u16()) => {
+            policy.delay_with_retry_after(failed_attempt, *retry_after, max_retry_after)
+        }
+        GoogleTranslateFreeAttemptError::Port(err)
+            if matches!(
+                err.kind,
+                LlmPortErrorKind::Network
+                    | LlmPortErrorKind::Timeout
+                    | LlmPortErrorKind::RateLimited
+                    | LlmPortErrorKind::Unavailable
+            ) =>
         {
-            Some(
-                retry_after
-                    .map(clamp_google_translate_free_retry_after)
-                    .unwrap_or_else(|| default_google_translate_free_retry_delay(failed_attempt)),
-            )
+            let retry_after = err.retry_after_ms.map(Duration::from_millis);
+            policy.delay_with_retry_after(failed_attempt, retry_after, max_retry_after)
         }
         _ => None,
     }
@@ -332,8 +347,38 @@ pub async fn execute_google_translate_free_request<FetchFn, FetchFuture, SleepFn
     index: usize,
     text: String,
     target_language: String,
+    fetch: FetchFn,
+    sleep_fn: SleepFn,
+) -> Result<(usize, String), LlmPortError>
+where
+    FetchFn: FnMut(String, String) -> FetchFuture,
+    FetchFuture: Future<Output = Result<String, GoogleTranslateFreeAttemptError>>,
+    SleepFn: FnMut(Duration) -> SleepFuture,
+    SleepFuture: Future<Output = ()>,
+{
+    execute_google_translate_free_request_with_cooldown(
+        index,
+        text,
+        target_language,
+        fetch,
+        sleep_fn,
+        None,
+    )
+    .await
+}
+
+pub async fn execute_google_translate_free_request_with_cooldown<
+    FetchFn,
+    FetchFuture,
+    SleepFn,
+    SleepFuture,
+>(
+    index: usize,
+    text: String,
+    target_language: String,
     mut fetch: FetchFn,
     mut sleep_fn: SleepFn,
+    cooldown_gate: Option<&SharedCooldownGate>,
 ) -> Result<(usize, String), LlmPortError>
 where
     FetchFn: FnMut(String, String) -> FetchFuture,
@@ -344,18 +389,29 @@ where
     let mut attempts = 0usize;
 
     loop {
+        if let Some(gate) = cooldown_gate
+            && let Some(wait) = gate.remaining_wait(GOOGLE_TRANSLATE_FREE_COOLDOWN_STAGGER_MS)
+        {
+            sleep_fn(wait).await;
+        }
         attempts += 1;
 
         match fetch(text.clone(), target_language.clone()).await {
             Ok(translation) => return Ok((index, translation)),
             Err(error) => {
                 if let Some(delay) = google_translate_free_retry_delay(&error, attempts) {
+                    if let Some(gate) = cooldown_gate {
+                        gate.trigger(delay.min(Duration::from_secs(
+                            GOOGLE_TRANSLATE_FREE_SHARED_COOLDOWN_CAP_SECS,
+                        )));
+                    }
                     info!(
-                        "[LLM] google_translate_free request hit 429 and will retry: index={} failed_attempt={} next_attempt={} delay_ms={}",
+                        "[LLM] google_translate_free transient error will retry: index={} failed_attempt={} next_attempt={} delay_ms={} reason={}",
                         index,
                         attempts,
                         attempts + 1,
-                        delay.as_millis()
+                        delay.as_millis(),
+                        google_translate_free_error_summary(&error)
                     );
                     sleep_fn(delay).await;
                     continue;
@@ -423,7 +479,7 @@ impl GoogleTranslateAdapter {
         if config.strategy == LlmProviderStrategy::GoogleTranslateFree {
             let fetch_client = client.clone();
 
-            let (_, text) = execute_google_translate_free_request(
+            let (_, text) = execute_google_translate_free_request_with_cooldown(
                 0,
                 input,
                 "en".to_string(),
@@ -436,6 +492,7 @@ impl GoogleTranslateAdapter {
                     }
                 },
                 tokio::time::sleep,
+                Some(google_translate_free_cooldown_gate()),
             )
             .await?;
 

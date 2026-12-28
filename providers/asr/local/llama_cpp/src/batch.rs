@@ -2656,6 +2656,7 @@ mod tests {
             audio_stream_index: Some(1),
             user_agent: Some("Sona-Desktop/1.0".to_string()),
             expected_duration_seconds: None,
+            start_offset_seconds: None,
         };
         configure_ffmpeg_decode_command(
             &mut http_cmd,

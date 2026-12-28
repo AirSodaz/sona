@@ -108,6 +108,12 @@ export function normalizeAsrRequest(request: AsrTranscriptionRequest): CoreAsrTr
               request.streamInputOptions.expectedDurationSeconds > 0
                 ? request.streamInputOptions.expectedDurationSeconds
                 : null,
+            startOffsetSeconds:
+              typeof request.streamInputOptions.startOffsetSeconds === 'number' &&
+              Number.isFinite(request.streamInputOptions.startOffsetSeconds) &&
+              request.streamInputOptions.startOffsetSeconds > 0
+                ? request.streamInputOptions.startOffsetSeconds
+                : null,
           },
         }
       : {}),

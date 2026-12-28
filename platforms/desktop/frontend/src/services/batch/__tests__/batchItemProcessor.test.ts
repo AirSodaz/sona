@@ -2169,4 +2169,108 @@ describe('BatchItemProcessor', () => {
     );
     expect(segCalls).toEqual([['stale-1'], [], ['fresh-1'], ['seg-1']]);
   });
+
+  it('refreshes 302 direct stream and resumes from breakpoint on STREAM_TRUNCATED without downloading full file', async () => {
+    const resolveMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'directStream',
+        url: 'https://cdnfhnfile.115cdn.net/signed-v1',
+        audioStreamOrdinal: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        redirected: true,
+        allowAudioFallback: true,
+      })
+      .mockResolvedValueOnce({
+        kind: 'directStream',
+        url: 'https://cdnfhnfile.115cdn.net/signed-v2',
+        audioStreamOrdinal: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        redirected: true,
+        allowAudioFallback: true,
+      });
+    const dlMock = vi.fn();
+    const sleepMock = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(mockPorts.transcriptionService.transcribeFile)
+      .mockImplementationOnce(async (_src, _onProgress, onSegment) => {
+        onSegment?.({ id: 'leg1-a', start: 0, end: 1500, text: 'First half', isFinal: true });
+        onSegment?.({
+          id: 'leg1-b',
+          start: 3020,
+          end: 3022,
+          text: 'Before disconnect',
+          isFinal: true,
+        });
+        throw new Error(
+          'STREAM_TRUNCATED: Stream truncated at 3022.165s (TLS IO error) [resume_at_s=3022.165]'
+        );
+      })
+      .mockResolvedValueOnce([
+        // Overlap duplicate near stitch boundary should be deduplicated
+        { id: 'leg2-dup', start: 3021.2, end: 3022.1, text: 'Before disconnect', isFinal: true },
+        { id: 'leg2-next', start: 3022.5, end: 12540, text: 'Second half', isFinal: true },
+      ]);
+
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+      sleep: sleepMock,
+    });
+    const updateSegments = vi.fn();
+    const item: BatchQueueItem = {
+      id: 'item-302-resume',
+      filename: 'Long Movie',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/131122/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: '131122',
+        itemName: 'Long Movie',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+        expectedDurationSeconds: 12541.932,
+      },
+    };
+
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments,
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      },
+    });
+
+    expect(dlMock).not.toHaveBeenCalled();
+    expect(resolveMock).toHaveBeenCalledTimes(2);
+    expect(sleepMock).toHaveBeenCalledWith(5000);
+    expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledTimes(2);
+    const secondCall = vi.mocked(mockPorts.transcriptionService.transcribeFile).mock.calls[1];
+    expect(secondCall?.[0]).toBe('https://cdnfhnfile.115cdn.net/signed-v2');
+    expect(secondCall?.[9]).toEqual({
+      streamInputOptions: {
+        audioStreamIndex: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        expectedDurationSeconds: 12541.932,
+        startOffsetSeconds: 3021.165,
+      },
+    });
+    const savedCall = vi.mocked(mockPorts.historyService.saveImportedFileToProject).mock.calls[0];
+    const savedSegments = savedCall?.[1] as TranscriptSegment[];
+    expect(savedSegments.map((s) => s.id)).toEqual(['leg1-a', 'leg1-b', 'leg2-next']);
+  });
 });

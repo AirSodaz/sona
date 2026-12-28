@@ -1,6 +1,7 @@
 pub mod metered;
 pub mod mirror;
 pub mod proxy;
+pub mod retry;
 
 pub use metered::{MeteredDownloadDecision, MeteredDownloadPolicy};
 pub use mirror::{
@@ -18,6 +19,9 @@ pub use proxy::{
     sanitize_global_proxy_error_text, sanitize_proxy_error_text, set_global_network_proxy_config,
     should_bypass_host, should_bypass_url, validate_proxy_url,
     validate_proxy_url_allowing_default_port,
+};
+pub use retry::{
+    BackoffPolicy, JitterMode, ProgressRetryBudget, SharedCooldownGate, is_retryable_http_status,
 };
 
 #[cfg(test)]

@@ -4714,6 +4714,8 @@ export type StreamInputOptions_Deserialize = {
 	userAgent?: string | null,
 	/**  Known media duration in seconds (e.g. from Emby/Jellyfin runtimeTicks) for real progress reporting. */
 	expectedDurationSeconds?: number | null,
+	/**  Seek offset in seconds for breakpoint resume (`ffmpeg -ss <offset>` before `-i`). */
+	startOffsetSeconds?: number | null,
 };
 
 export type StreamInputOptions_Serialize = {
@@ -4723,6 +4725,8 @@ export type StreamInputOptions_Serialize = {
 	userAgent?: string,
 	/**  Known media duration in seconds (e.g. from Emby/Jellyfin runtimeTicks) for real progress reporting. */
 	expectedDurationSeconds?: number,
+	/**  Seek offset in seconds for breakpoint resume (`ffmpeg -ss <offset>` before `-i`). */
+	startOffsetSeconds?: number,
 };
 
 export type SummarizeTranscriptRequest = SummarizeTranscriptRequest_Serialize | SummarizeTranscriptRequest_Deserialize;
