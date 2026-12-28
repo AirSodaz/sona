@@ -673,85 +673,59 @@ fn align_plain_text_to_units(
         );
     }
 
-    // Banded DP: band radius covers length delta plus ample local slack for ITN/edits.
+    // A length mismatch is a lower bound on edit distance. Reject heavily
+    // rewritten text before allocating a wide band, even for short token lists.
     let diff = n.abs_diff(m);
+    if diff as f64 > n.max(m) as f64 * 0.55 {
+        return None;
+    }
     let band = (diff + 24).max(32).min(n.max(m));
-    let width = 2 * band + 1;
+    let width = band.checked_mul(2)?.checked_add(1)?;
+    const MAX_ALIGNMENT_CELLS: usize = 4 * 1024 * 1024;
+    let cells = n.checked_add(1)?.checked_mul(width)?;
+    if cells > MAX_ALIGNMENT_CELLS {
+        return None;
+    }
+
+    // Scores need just two rows. Keep one byte per cell for traceback.
+    // Column k = i + band - j, so diag, up and left are k, k-1 and k+1.
     let inf = u32::MAX / 4;
-
-    // Backpointer codes: 0 = match/sub (diag), 1 = delete from text (up), 2 = insert from unit (left)
-    let mut dp = vec![inf; (n + 1) * width];
-    let mut back = vec![0u8; (n + 1) * width];
-
-    let cell = |i: usize, j: usize| -> Option<usize> {
-        let diag = (i as isize) - (j as isize);
-        let offset = diag + (band as isize);
-        if offset < 0 || (offset as usize) >= width {
-            None
-        } else {
-            Some(i * width + (offset as usize))
-        }
-    };
-
-    if let Some(idx) = cell(0, 0) {
-        dp[idx] = 0;
+    let mut previous = vec![inf; width];
+    let mut current = vec![inf; width];
+    let mut back = vec![0u8; cells];
+    for j in 0..=m.min(band) {
+        previous[band - j] = j as u32;
+        back[band - j] = 2;
     }
     for i in 1..=n {
-        if let Some(idx) = cell(i, 0) {
-            dp[idx] = i as u32;
-            back[idx] = 1;
+        current.fill(inf);
+        if i <= band {
+            current[i + band] = i as u32;
+            back[i * width + i + band] = 1;
         }
-    }
-    for j in 1..=m {
-        if let Some(idx) = cell(0, j) {
-            dp[idx] = j as u32;
-            back[idx] = 2;
-        }
-    }
-
-    for i in 1..=n {
-        let j_min = i.saturating_sub(band).max(1);
-        let j_max = (i + band).min(m);
-        for j in j_min..=j_max {
-            let Some(cur_idx) = cell(i, j) else {
-                continue;
-            };
+        for j in i.saturating_sub(band).max(1)..=(i + band).min(m) {
+            let k = i + band - j;
             let sub_cost = if text_chars[i - 1].ch == unit_chars[j - 1].ch {
-                0u32
+                0
             } else {
-                2u32
+                2
             };
-            let mut best = inf;
-            let mut best_dir = 0u8;
-
-            if let Some(diag_idx) = cell(i - 1, j - 1) {
-                let cand = dp[diag_idx].saturating_add(sub_cost);
-                if cand < best {
-                    best = cand;
-                    best_dir = 0;
-                }
+            let mut best = previous[k] + sub_cost;
+            let mut dir = 0;
+            if k > 0 && previous[k - 1] + 1 < best {
+                best = previous[k - 1] + 1;
+                dir = 1;
             }
-            if let Some(up_idx) = cell(i - 1, j) {
-                let cand = dp[up_idx].saturating_add(1);
-                if cand < best {
-                    best = cand;
-                    best_dir = 1;
-                }
+            if k + 1 < width && current[k + 1] + 1 < best {
+                best = current[k + 1] + 1;
+                dir = 2;
             }
-            if let Some(left_idx) = cell(i, j - 1) {
-                let cand = dp[left_idx].saturating_add(1);
-                if cand < best {
-                    best = cand;
-                    best_dir = 2;
-                }
-            }
-
-            dp[cur_idx] = best;
-            back[cur_idx] = best_dir;
+            current[k] = best;
+            back[i * width + k] = dir;
         }
+        std::mem::swap(&mut previous, &mut current);
     }
-
-    let final_cost = cell(n, m).map(|idx| dp[idx]).unwrap_or(inf);
+    let final_cost = previous[n + band - m];
     let max_len = n.max(m) as f64;
     // Divergence guard: if edit cost implies >55% mismatch (e.g. completely rewritten text),
     // gracefully fall back to acoustic-weighted segment interpolation.
@@ -763,7 +737,7 @@ fn align_plain_text_to_units(
     let mut i = n;
     let mut j = m;
     while i > 0 || j > 0 {
-        let dir = cell(i, j).map(|idx| back[idx]).unwrap_or(0);
+        let dir = back[i * width + (i + band - j)];
         match dir {
             0 if i > 0 && j > 0 => {
                 let tc = &text_chars[i - 1];
@@ -964,6 +938,17 @@ fn interpolate_weighted_boundary(
     let (left_speech, left_pause) = measure_acoustic_weights(left_plain);
     let (right_speech, right_pause) = measure_acoustic_weights(right_plain);
     let total = left_speech + left_pause + right_speech + right_pause;
+    boundary_from_weights(left_speech, left_pause, total, safe_t0, safe_t1)
+}
+
+fn boundary_from_weights(
+    left_speech: f64,
+    left_pause: f64,
+    total: f64,
+    safe_t0: f64,
+    safe_t1: f64,
+) -> (f64, f64) {
+    let duration = safe_t1 - safe_t0;
     if total <= 0.0 {
         let mid = safe_t0 + duration * 0.5;
         return (mid, mid);
@@ -999,24 +984,18 @@ fn resolve_split_boundary(
 
     // Find the last anchor strictly on the left (`text_byte_end <= split_byte`)
     // and the first anchor strictly on the right (`text_byte_start >= split_byte`).
-    let left_anchor = anchors.iter().rfind(|a| a.text_byte_end <= split_byte);
-    let right_anchor = anchors.iter().find(|a| a.text_byte_start >= split_byte);
+    let left_anchor = anchors[..anchors.partition_point(|a| a.text_byte_end <= split_byte)].last();
+    let right_anchor = anchors.get(anchors.partition_point(|a| a.text_byte_start < split_byte));
 
     match (left_anchor, right_anchor) {
         (Some(la), Some(ra)) => {
             if la.unit_idx == ra.unit_idx {
                 // Split falls INSIDE a single unit (e.g. coarse phrase/word unit or ITN merged token).
                 let unit = &ctx.units[la.unit_idx];
-                let unit_start_byte = anchors
-                    .iter()
-                    .find(|a| a.unit_idx == la.unit_idx)
-                    .map(|a| a.text_byte_start)
-                    .unwrap_or(0);
-                let unit_end_byte = anchors
-                    .iter()
-                    .rfind(|a| a.unit_idx == la.unit_idx)
-                    .map(|a| a.text_byte_end)
-                    .unwrap_or(plain_text.len());
+                let first = anchors.partition_point(|a| a.unit_idx < la.unit_idx);
+                let after = anchors.partition_point(|a| a.unit_idx <= la.unit_idx);
+                let unit_start_byte = anchors[first].text_byte_start;
+                let unit_end_byte = anchors[after - 1].text_byte_end;
                 let sub_left =
                     &plain_text[unit_start_byte..split_byte.clamp(unit_start_byte, unit_end_byte)];
                 let sub_right =
@@ -1101,10 +1080,9 @@ fn slice_timing_for_range(
     }
     let anchors = anchors?;
 
-    let slice_anchors: Vec<&AlignedCharAnchor> = anchors
-        .iter()
-        .filter(|a| a.text_byte_start >= byte_range.start && a.text_byte_end <= byte_range.end)
-        .collect();
+    let start = anchors.partition_point(|a| a.text_byte_start < byte_range.start);
+    let end = anchors.partition_point(|a| a.text_byte_end <= byte_range.end);
+    let slice_anchors = anchors.get(start..end)?;
     if slice_anchors.is_empty() {
         return None;
     }
@@ -1170,8 +1148,9 @@ fn slice_timing_for_range(
         .skip(first_unit)
     {
         let unit_text = if idx == first_unit || idx == last_unit {
-            let unit_anchors_in_slice: Vec<&&AlignedCharAnchor> =
-                slice_anchors.iter().filter(|a| a.unit_idx == idx).collect();
+            let lo = slice_anchors.partition_point(|a| a.unit_idx < idx);
+            let hi = slice_anchors.partition_point(|a| a.unit_idx <= idx);
+            let unit_anchors_in_slice = &slice_anchors[lo..hi];
             if let (Some(first_a), Some(last_a)) =
                 (unit_anchors_in_slice.first(), unit_anchors_in_slice.last())
             {
@@ -1305,17 +1284,18 @@ fn compute_legacy_token_range(
     };
 
     // Find the first anchor strictly after `byte_range.end` that maps to a legacy token.
-    let end_tok =
-        if let Some(next_anchor) = anchors.iter().find(|a| a.text_byte_start >= byte_range.end) {
-            ctx.units
-                .get(next_anchor.unit_idx)
-                .and_then(|u| u.legacy_token_range.as_ref())
-                .map(|r| r.start)
-                .unwrap_or(next_anchor.unit_idx)
-                .clamp(start_tok, total_legacy_tokens)
-        } else {
-            total_legacy_tokens
-        };
+    let end_tok = if let Some(next_anchor) =
+        anchors.get(anchors.partition_point(|a| a.text_byte_start < byte_range.end))
+    {
+        ctx.units
+            .get(next_anchor.unit_idx)
+            .and_then(|u| u.legacy_token_range.as_ref())
+            .map(|r| r.start)
+            .unwrap_or(next_anchor.unit_idx)
+            .clamp(start_tok, total_legacy_tokens)
+    } else {
+        total_legacy_tokens
+    };
 
     *next_token_cursor = end_tok;
     start_tok..end_tok
@@ -1520,7 +1500,7 @@ fn ends_with_abbreviation(prefix: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let last_token = trimmed.split_whitespace().last().unwrap_or_default();
+    let last_token = trimmed.split_whitespace().next_back().unwrap_or_default();
     let stripped = last_token.trim_matches(|ch: char| !ch.is_alphanumeric());
     if stripped.is_empty() {
         return false;
@@ -1574,9 +1554,6 @@ fn find_hard_break_offsets(
                 && chars[i - 1].1.is_ascii_digit()
                 && chars[end_i].1.is_ascii_digit();
 
-            // Abbreviation guard (e.g. "Dr. Lee", "Mr. Smith", "U.S.A.", "e.g.")
-            let is_abbrev = punct_str == "." && ends_with_abbreviation(&text[..byte_idx]);
-
             // Domain / filename / dotted identifier guard (e.g. "example.com", "main.rs"):
             // an ASCII sentence period must be followed (after closing wrappers) by EOF, whitespace, or CJK.
             let mut after_wrappers = end_i;
@@ -1588,7 +1565,10 @@ fn find_hard_break_offsets(
                 && !chars[after_wrappers].1.is_whitespace()
                 && !is_cjk_char(chars[after_wrappers].1);
 
-            if !is_decimal && !is_abbrev && !is_embedded_ascii_dot {
+            if !is_decimal
+                && !is_embedded_ascii_dot
+                && !(punct_str == "." && ends_with_abbreviation(&text[..byte_idx]))
+            {
                 let break_byte = if after_wrappers < chars.len() {
                     chars[after_wrappers].0
                 } else {
@@ -2170,16 +2150,58 @@ where
     let mut starts = vec![tight_start; slice_count];
     let mut ends = vec![tight_end; slice_count];
 
+    // One segment or a coarse timing unit may cover hundreds of lines. Sum
+    // disjoint spans once instead of remeasuring both halves at every cut.
+    let mut weighted = vec![None; slice_count - 1];
+    let mut fill_span = |span: Range<usize>, t0: f64, t1: f64| {
+        let cuts = &final_ranges[..slice_count - 1];
+        let first = cuts.partition_point(|r| r.end <= span.start);
+        let after = cuts.partition_point(|r| r.end < span.end);
+        if after <= first + 1 {
+            return;
+        }
+        let mut cursor = span.start;
+        let mut total = 0.0;
+        for idx in first..after {
+            let cut = cuts[idx].end;
+            let (speech, pause) = measure_acoustic_weights(&segment.text[cursor..cut]);
+            total += speech;
+            weighted[idx] = Some((total, pause));
+            total += pause;
+            cursor = cut;
+        }
+        let (speech, pause) = measure_acoustic_weights(&segment.text[cursor..span.end]);
+        total += speech + pause;
+        for (speech, pause) in weighted[first..after].iter_mut().flatten() {
+            (*speech, *pause) = boundary_from_weights(*speech, *pause, total, t0, t1);
+        }
+    };
+    if let Some(anchors) = &anchors {
+        for group in anchors.chunk_by(|a, b| a.unit_idx == b.unit_idx) {
+            // At least three anchors are needed for two distinct internal cuts.
+            if group.len() >= 3 {
+                let unit = &ctx.units[group[0].unit_idx];
+                fill_span(
+                    group[0].text_byte_start..group[group.len() - 1].text_byte_end,
+                    unit.start,
+                    unit.end,
+                );
+            }
+        }
+    } else {
+        fill_span(0..segment.text.len(), tight_start, tight_end);
+    }
     for idx in 0..slice_count - 1 {
-        let split_byte = final_ranges[idx].end;
-        let (left_end, right_start) = resolve_split_boundary(
-            &segment.text,
-            split_byte,
-            tight_start,
-            tight_end,
-            &ctx,
-            anchors.as_deref(),
-        );
+        let (left_end, right_start) = weighted[idx].unwrap_or_else(|| {
+            resolve_split_boundary(
+                &segment.text,
+                final_ranges[idx].end,
+                tight_start,
+                tight_end,
+                &ctx,
+                anchors.as_deref(),
+            )
+        });
         ends[idx] = left_end.max(starts[idx]);
         starts[idx + 1] = right_start.max(ends[idx]);
     }
@@ -2288,6 +2310,52 @@ mod tests {
             draft_translation: None,
             speaker: None,
             speaker_attribution: None,
+        }
+    }
+
+    #[test]
+    fn oversized_alignment_falls_back_before_allocating_the_matrix() {
+        let mut seg = base_segment("test", 0.0, 30.0);
+        seg.tokens = Some(vec!["a".repeat(50), "b".repeat(50)]);
+        seg.timestamps = Some(vec![0.0, 15.0]);
+        let ctx = extract_timing_context(&seg);
+        assert!(!ctx.units.is_empty());
+        assert!(align_plain_text_to_units(&"a".repeat(10_000), &ctx.units).is_none());
+        let mut units = ctx.units;
+        units[0].text = "a".repeat(3_000);
+        assert!(align_plain_text_to_units(&"a".repeat(5_000), &units).is_none());
+    }
+
+    #[test]
+    fn long_subtitle_weights_match_independent_split_boundaries() {
+        let text = "Hello world. ".repeat(800);
+        let parts =
+            split_segment_for_subtitles(base_segment(&text, 0.0, 800.0), &mut || "next".into());
+        assert_eq!(parts.len(), 800);
+        for count in [1, 250, 799] {
+            let (left, right) = text.split_at(count * "Hello world. ".len());
+            let (end, start) = interpolate_weighted_boundary(left, right, 0.0, 800.0);
+            assert!((parts[count - 1].end - end).abs() < 1e-6);
+            assert!((parts[count].start - start).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn coarse_units_keep_their_own_time_span_across_many_cuts() {
+        let phrase = "Hello world. ".repeat(400);
+        let mut segment = base_segment(&phrase.repeat(2), 0.0, 800.0);
+        segment.tokens = Some(vec![phrase.clone(), phrase.clone()]);
+        segment.timestamps = Some(vec![0.0, 500.0]);
+        segment.durations = Some(vec![490.0, 300.0]);
+        let parts = split_segment_for_subtitles(segment, &mut || "next".into());
+        assert_eq!(parts.len(), 800);
+        let (left, right) = phrase
+            .trim_end_matches([' ', '.'])
+            .split_at(200 * "Hello world. ".len());
+        for (idx, t0, t1) in [(200, 0.0, 490.0), (600, 500.0, 800.0)] {
+            let (end, start) = interpolate_weighted_boundary(left, right, t0, t1);
+            assert!((parts[idx - 1].end - end).abs() < 1e-6);
+            assert!((parts[idx].start - start).abs() < 1e-6);
         }
     }
 
