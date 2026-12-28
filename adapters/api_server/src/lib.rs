@@ -194,6 +194,7 @@ mod tests {
             quiet: true,
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
         }
     }
 
