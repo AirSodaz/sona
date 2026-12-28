@@ -76,4 +76,27 @@ describe('normalizeTranscriptSegment', () => {
     expect(normalized.timing?.units).toHaveLength(2);
     expect(normalized.timing?.units[1]?.start).toBe(0.6);
   });
+
+  it('does not double-unescape HTML entities when matching timing units', () => {
+    const segment: TranscriptSegment = {
+      id: 'seg-entity',
+      text: '<p>a &amp;lt; b</p>',
+      start: 0,
+      end: 2,
+      isFinal: true,
+      timing: {
+        level: 'token',
+        source: 'model',
+        units: [
+          { text: 'a', start: 0, end: 0.5 },
+          { text: '<', start: 0.6, end: 1.2 },
+          { text: 'b', start: 1.3, end: 2 },
+        ],
+      },
+    };
+
+    const normalized = normalizeTranscriptSegment(segment);
+    // "&amp;lt;" decodes once to "&lt;", not "<", so stale units must not match.
+    expect(normalized.timing?.level).toBe('segment');
+  });
 });

@@ -6,7 +6,7 @@ import type {
   TranscriptTimingUnit,
   TranscriptUpdate,
 } from '../types/transcript';
-import { alignTextToTimedTokens } from './transcriptTextUtils';
+import { alignTextToTimedTokens, extractPlainTextFromHtml } from './transcriptTextUtils';
 
 function toSafeNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -19,26 +19,15 @@ function clampTime(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-function stripSimpleHtml(text: string): string {
-  if (!text.includes('<') && !text.includes('&')) {
-    return text;
-  }
-  return text
-    .replace(/<[^>]*>/g, '')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'");
-}
-
 function doTimingUnitsMatchSegmentText(units: TranscriptTimingUnit[], text: string): boolean {
   const unitsText = units.map((unit) => unit.text).join('');
   if (unitsText === text) {
     return true;
   }
-  const plainText = stripSimpleHtml(text);
+  if (!text.includes('<') && !text.includes('&')) {
+    return false;
+  }
+  const plainText = extractPlainTextFromHtml(text);
   if (plainText !== text) {
     return (
       unitsText === plainText || unitsText.replace(/\s+/g, '') === plainText.replace(/\s+/g, '')
