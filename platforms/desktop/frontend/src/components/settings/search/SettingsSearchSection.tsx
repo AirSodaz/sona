@@ -111,10 +111,8 @@ export const SettingsSearchSection = React.forwardRef<
   return (
     <>
       <div className={`settings-sidebar-header ${isSidebarScrolled ? 'is-scrolled' : ''}`}>
-        <h2 id="settings-title">{t('settings.title')}</h2>
         <SearchInput
           ref={inputRef}
-          wrapperClassName="settings-search-bar"
           size="sm"
           type="search"
           role="combobox"

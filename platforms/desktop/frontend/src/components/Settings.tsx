@@ -1,6 +1,16 @@
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import type React from 'react';
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
@@ -339,6 +349,7 @@ export function Settings({
   const modalRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [isSidebarScrolled, setIsSidebarScrolled] = useState(false);
+  const [showCompactTitle, setShowCompactTitle] = useState(false);
   const isPrewarming = prewarm && !isOpen;
   const shouldRender = isOpen || isPrewarming;
   const effectiveInitialTab = isPrewarming ? 'general' : initialTab;
@@ -346,6 +357,7 @@ export function Settings({
   const { activeTab, setActiveTab } = useSettingsLogic(isOpen, onClose, effectiveInitialTab);
   useModalBackdropOwner(overlayRef, isOpen);
   const renderedTab = isPrewarming ? 'general' : activeTab;
+  const tabMeta = SETTINGS_TAB_META[renderedTab];
   const isRenderedTabInList = (SETTINGS_TABS as readonly string[]).includes(renderedTab);
   const [prevInitialTab, setPrevInitialTab] = useState(initialTab);
   const [migratedSubtitleTool, setMigratedSubtitleTool] = useState<ToolId>(() =>
@@ -546,13 +558,32 @@ export function Settings({
   // Focus management
   useFocusTrap(isOpen, onClose, modalRef);
 
-  // Reset scroll position on active tab change
-  useEffect(() => {
-    if (!isOpen) return;
-    if (activeTab && scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
-    }
-  }, [activeTab, isOpen]);
+  useLayoutEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!isOpen || !scroller) return;
+
+    scroller.scrollTop = 0;
+    setShowCompactTitle(false);
+    const pane = scroller.querySelector(`[data-settings-tab-pane="${renderedTab}"]`);
+    if (!pane) return;
+
+    const updateTitle = () => {
+      // Lazy tabs can mount or replace their heading after the pane becomes active.
+      const heading = pane.querySelector('.settings-page-title, .about-title h2');
+      setShowCompactTitle(
+        scroller.scrollTop > 0 &&
+          !!heading &&
+          heading.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top
+      );
+    };
+    scroller.addEventListener('scroll', updateTitle, { passive: true });
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateTitle);
+    observer?.observe(pane);
+    return () => {
+      scroller.removeEventListener('scroll', updateTitle);
+      observer?.disconnect();
+    };
+  }, [renderedTab, isOpen]);
   // Ensure the active tab button in the sidebar is visible inside the scroll container
   useEffect(() => {
     if (!isOpen) return;
@@ -718,7 +749,7 @@ export function Settings({
       onClick={isOpen ? (e) => e.stopPropagation() : undefined}
       role={isOpen ? 'dialog' : undefined}
       aria-modal={isOpen ? 'true' : undefined}
-      aria-labelledby={isOpen ? 'settings-title' : undefined}
+      aria-label={isOpen ? t('settings.title') : undefined}
       tabIndex={isOpen ? -1 : undefined}
       style={{ outline: 'none' }}
     >
@@ -783,53 +814,58 @@ export function Settings({
       </div>
       {/* Main Content */}
       <div className="settings-content">
-        {/* Header with optional diagnostics return bar and close button */}
-        <div className="settings-close-btn-container">
-          {showDiagnosticsReturnBar && onReturnToDiagnostics ? (
-            <div className="settings-diagnostics-return-bar" role="region">
-              <span className="settings-diagnostics-return-text">
-                {t('settings.diagnostics.return_banner_text', {
-                  defaultValue:
-                    'Opened from Diagnostics — return to re-scan after updating settings.',
-                })}
-              </span>
-              <div className="settings-diagnostics-return-actions">
-                <Button
-                  tier="secondary"
-                  size="sm"
-                  leftIcon={<ArrowLeft size={14} />}
-                  rightIcon={<RefreshCw size={13} />}
-                  onClick={onReturnToDiagnostics}
-                >
-                  {t('settings.diagnostics.return_and_rescan', {
-                    defaultValue: 'Back to Diagnostics & Re-scan',
-                  })}
-                </Button>
-                {onDismissDiagnosticsReturn ? (
-                  <IconButton
-                    tier="ghost"
-                    size="sm"
-                    icon={<XIcon />}
-                    onClick={onDismissDiagnosticsReturn}
-                    aria-label={t('common.dismiss', { defaultValue: 'Dismiss' })}
-                    tooltipPos="bottom-left"
-                  />
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-          <IconButton
-            tier="ghost"
-            size="md"
-            icon={<XIcon />}
-            onClick={onClose}
-            aria-label={t('common.close')}
-            tooltipPos="bottom-left"
-          />
-        </div>
-
-        {/* Scrollable Content Area */}
         <div ref={scrollContainerRef} className="settings-content-scroll full-height">
+          <div className="settings-close-btn-container">
+            <span
+              key={renderedTab}
+              className={`settings-compact-title${showCompactTitle ? ' is-visible' : ''}`}
+              aria-hidden="true"
+            >
+              {t(tabMeta.labelKey, { defaultValue: tabMeta.defaultValue ?? tabMeta.labelKey })}
+            </span>
+            {showDiagnosticsReturnBar && onReturnToDiagnostics ? (
+              <div className="settings-diagnostics-return-bar" role="region">
+                <span className="settings-diagnostics-return-text">
+                  {t('settings.diagnostics.return_banner_text', {
+                    defaultValue:
+                      'Opened from Diagnostics — return to re-scan after updating settings.',
+                  })}
+                </span>
+                <div className="settings-diagnostics-return-actions">
+                  <Button
+                    tier="secondary"
+                    size="sm"
+                    leftIcon={<ArrowLeft size={14} />}
+                    rightIcon={<RefreshCw size={13} />}
+                    onClick={onReturnToDiagnostics}
+                  >
+                    {t('settings.diagnostics.return_and_rescan', {
+                      defaultValue: 'Back to Diagnostics & Re-scan',
+                    })}
+                  </Button>
+                  {onDismissDiagnosticsReturn ? (
+                    <IconButton
+                      tier="ghost"
+                      size="sm"
+                      icon={<XIcon />}
+                      onClick={onDismissDiagnosticsReturn}
+                      aria-label={t('common.dismiss', { defaultValue: 'Dismiss' })}
+                      tooltipPos="bottom-left"
+                    />
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+            <IconButton
+              tier="ghost"
+              size="md"
+              icon={<XIcon />}
+              onClick={onClose}
+              aria-label={t('common.close')}
+              tooltipPos="bottom-left"
+            />
+          </div>
+
           <SettingsNavigationProvider value={navigationContextValue}>
             <div className="settings-pane-host">
               {renderedMountedTabs.map((tab) => {

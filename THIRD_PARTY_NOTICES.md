@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This English-only file is the versioned third-party software inventory for Sona release 0.10.11. It covers software shipped in or loaded by the Desktop, CLI, MCP, and Android release products, plus optional external software supported by the application. It records package versions, SPDX license expressions, and upstream source or license links. It does not reproduce complete license texts.
+This English-only file is the versioned third-party software inventory for Sona release 0.10.14. It covers software shipped in or loaded by the Desktop, CLI, MCP, and Android release products, plus optional external software supported by the application. It records package versions, SPDX license expressions, and upstream source or license links. It does not reproduce complete license texts.
 
 ## Bundled desktop binaries and native runtimes
 
@@ -13,7 +13,7 @@ This English-only file is the versioned third-party software inventory for Sona 
 | ggml | Vendored in llama-cpp-sys-2 0.1.161 | MIT | [ggml](https://github.com/ggml-org/ggml) |
 | llama.cpp vendor/cpp-httplib, hash, miniaudio, nlohmann, sheredom, stb | Vendored in llama-cpp-sys-2 0.1.161 | See each upstream license file | [llama.cpp vendor sources](https://github.com/ggml-org/llama.cpp/tree/master/vendor) |
 | libsqlite3-sys bundled SQLite | 0.41.0 | Public domain SQLite amalgamation with MIT Rust wrapper | [SQLite copyright](https://www.sqlite.org/copyright.html), [rusqlite](https://github.com/rusqlite/rusqlite) |
-| Lucide icons | lucide-react 1.94.0 | ISC | [lucide-react](https://github.com/lucide-icons/lucide) |
+| Lucide icons | lucide-react 1.96.0 | ISC | [lucide-react](https://github.com/lucide-icons/lucide) |
 
 ## Optional external software
 
@@ -40,19 +40,19 @@ This English-only file is the versioned third-party software inventory for Sona 
 | @tauri-apps/plugin-opener | 2.7.3 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-opener) |
 | @tauri-apps/plugin-process | 2.4.0 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-process) |
 | @tauri-apps/plugin-updater | 2.14.1 | MIT OR Apache-2.0 | [npm](https://www.npmjs.com/package/@tauri-apps/plugin-updater) |
-| i18next | 27.2.16 | MIT | [npm](https://www.npmjs.com/package/i18next) |
+| i18next | 27.2.17 | MIT | [npm](https://www.npmjs.com/package/i18next) |
 | i18next-browser-languagedetector | 8.3.2 | MIT | [npm](https://www.npmjs.com/package/i18next-browser-languagedetector) |
 | jsqr | 1.4.0 | Apache-2.0 | [npm](https://www.npmjs.com/package/jsqr) |
 | lexical | 0.54.0 | MIT | [npm](https://www.npmjs.com/package/lexical) |
-| lucide-react | 1.94.0 | ISC | [npm](https://www.npmjs.com/package/lucide-react) |
+| lucide-react | 1.96.0 | ISC | [npm](https://www.npmjs.com/package/lucide-react) |
 | qrcode | 1.5.4 | MIT | [npm](https://www.npmjs.com/package/qrcode) |
 | react | 19.3.1 | MIT | [npm](https://www.npmjs.com/package/react) |
 | react-dom | 19.3.1 | MIT | [npm](https://www.npmjs.com/package/react-dom) |
-| react-i18next | 18.0.4 | MIT | [npm](https://www.npmjs.com/package/react-i18next) |
-| react-virtuoso | 4.18.27 | MIT | [npm](https://www.npmjs.com/package/react-virtuoso) |
+| react-i18next | 18.0.5 | MIT | [npm](https://www.npmjs.com/package/react-i18next) |
+| react-virtuoso | 4.18.28 | MIT | [npm](https://www.npmjs.com/package/react-virtuoso) |
 | recharts | 3.11.3 | MIT | [npm](https://www.npmjs.com/package/recharts) |
 | uuid | 14.0.3 | MIT | [npm](https://www.npmjs.com/package/uuid) |
-| zustand | 5.1.0 | MIT | [npm](https://www.npmjs.com/package/zustand) |
+| zustand | 5.1.1 | MIT | [npm](https://www.npmjs.com/package/zustand) |
 
 ## Rust release runtime dependency inventory
 
@@ -78,7 +78,7 @@ The following are the pinned registry packages directly depended on by the Deskt
 | crossterm | 0.29.0 | MIT | [crates.io](https://crates.io/crates/crossterm) |
 | encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause | [crates.io](https://crates.io/crates/encoding_rs) |
 | enigo | 0.6.1 | MIT | [crates.io](https://crates.io/crates/enigo) |
-| flate2 | 1.1.11 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/flate2) |
+| flate2 | 1.2.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/flate2) |
 | fs3 | 0.5.0 | MIT/Apache-2.0 | [crates.io](https://crates.io/crates/fs3) |
 | futures-util | 0.3.34 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/futures-util) |
 | glob | 0.3.4 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/glob) |
@@ -89,9 +89,10 @@ The following are the pinned registry packages directly depended on by the Deskt
 | indexmap | 2.15.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/indexmap) |
 | infer | 0.22.0 | MIT | [crates.io](https://crates.io/crates/infer) |
 | ipnet | 2.12.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ipnet) |
-| jsonschema | 0.66.1 | MIT | [crates.io](https://crates.io/crates/jsonschema) |
+| jsonschema | 0.67.0 | MIT | [crates.io](https://crates.io/crates/jsonschema) |
 | keyring | 4.2.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/keyring) |
 | llama-cpp-2 | 0.1.161 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/llama-cpp-2) |
+| llama-cpp-sys-2 | 0.1.161 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/llama-cpp-sys-2) |
 | log | 0.4.35 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/log) |
 | minisign-verify | 0.3.2 | MIT | [crates.io](https://crates.io/crates/minisign-verify) |
 | ndarray | 0.17.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ndarray) |
@@ -107,9 +108,9 @@ The following are the pinned registry packages directly depended on by the Deskt
 | regex | 1.13.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/regex) |
 | reqwest | 0.13.5 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/reqwest) |
 | rfd | 0.18.0 | MIT | [crates.io](https://crates.io/crates/rfd) |
-| ringbuf | 0.6.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ringbuf) |
+| ringbuf | 0.6.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ringbuf) |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/roxmltree) |
-| rubato | 5.1.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rubato) |
+| rubato | 5.2.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rubato) |
 | rusqlite | 0.44.0 | MIT | [crates.io](https://crates.io/crates/rusqlite) |
 | rustls | 0.23.49 | Apache-2.0 OR ISC OR MIT | [crates.io](https://crates.io/crates/rustls) |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rustls-pki-types) |
@@ -117,6 +118,7 @@ The following are the pinned registry packages directly depended on by the Deskt
 | schemars | 1.2.2 | MIT | [crates.io](https://crates.io/crates/schemars) |
 | semver | 1.0.28 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/semver) |
 | serde | 1.0.230 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde) |
+| serde-saphyr | 1.3.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde-saphyr) |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_json) |
 | serde_with | 3.25.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_with) |
 | sha2 | 0.11.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/sha2) |
@@ -145,8 +147,8 @@ The following are the pinned registry packages directly depended on by the Deskt
 | tauri-plugin-updater | 2.14.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-updater) |
 | tauri-plugin-window-state | 2.5.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-window-state) |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tempfile) |
-| thiserror | 2.0.21 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/thiserror) |
-| tokio | 1.55.0 | MIT | [crates.io](https://crates.io/crates/tokio) |
+| thiserror | 2.0.27 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/thiserror) |
+| tokio | 1.55.1 | MIT | [crates.io](https://crates.io/crates/tokio) |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tokio-rustls) |
 | tokio-tungstenite | 0.30.0 | MIT | [crates.io](https://crates.io/crates/tokio-tungstenite) |
 | toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/toml) |
@@ -157,7 +159,7 @@ The following are the pinned registry packages directly depended on by the Deskt
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/unicode-width) |
 | url | 2.5.9 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/url) |
 | urlencoding | 2.1.3 | MIT | [crates.io](https://crates.io/crates/urlencoding) |
-| uuid | 1.29.3 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/uuid) |
+| uuid | 1.30.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/uuid) |
 | walkdir | 3.1.1 | Unlicense OR MIT | [crates.io](https://crates.io/crates/walkdir) |
 | windows | 0.62.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/windows) |
 | windows-sys | 0.101.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/windows-sys) |
@@ -175,6 +177,7 @@ The following are the pinned registry packages directly depended on by the Deskt
 | androidx.core:core-ktx | 1.20.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.core%3Acore-ktx) |
 | androidx.compose.material:material-icons-extended | Compose BOM 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose.material%3Amaterial-icons-extended) |
 | androidx.compose.material3:material3 | Compose BOM 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose.material3%3Amaterial3) |
+| com.composables:icons-lucide | 1.1.0 | MIT | [Maven Central](https://central.sonatype.com/search?q=com.composables%3Aicons-lucide) |
 | androidx.compose.material3.adaptive:adaptive-navigation | Compose BOM 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose.material3.adaptive%3Aadaptive-navigation) |
 | androidx.compose.ui:ui | Compose BOM 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose.ui%3Aui) |
 | androidx.compose.ui:ui-tooling-preview | Compose BOM 2026.12.00 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.compose.ui%3Aui-tooling-preview) |
@@ -190,17 +193,13 @@ The following are the pinned registry packages directly depended on by the Deskt
 | androidx.camera:camera-lifecycle | 1.7.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.camera%3Acamera-lifecycle) |
 | androidx.camera:camera-view | 1.7.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.camera%3Acamera-view) |
 | androidx.datastore:datastore-preferences | 1.3.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.datastore%3Adatastore-preferences) |
-| androidx.media3:media3-common | 1.11.1 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.media3%3Amedia3-common) |
-| androidx.media3:media3-exoplayer | 1.11.1 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.media3%3Amedia3-exoplayer) |
+| androidx.media3:media3-common | 1.11.2 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.media3%3Amedia3-common) |
+| androidx.media3:media3-exoplayer | 1.11.2 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=androidx.media3%3Amedia3-exoplayer) |
 | org.jetbrains.kotlinx:kotlinx-coroutines-core | 1.11.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=org.jetbrains.kotlinx%3Akotlinx-coroutines-core) |
 | org.jetbrains.kotlinx:kotlinx-serialization-json | 1.13.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=org.jetbrains.kotlinx%3Akotlinx-serialization-json) |
-| com.google.zxing:core | 3.5.4 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=com.google.zxing%3Acore) |
+| com.google.zxing:core | 3.6.0 | Apache-2.0 | [Maven Central](https://central.sonatype.com/search?q=com.google.zxing%3Acore) |
 | org.rustls:rustls-platform-verifier | 0.2.0 | Apache-2.0 OR MIT | [Maven Central](https://central.sonatype.com/search?q=org.rustls%3Arustls-platform-verifier) |
-
-## Production-loaded Fonts
-
-The desktop client uses system-installed font stacks and does not bundle or load remote Google Fonts.
 
 ## Maintenance
 
-Update this file when Cargo.lock, pnpm-lock.yaml, Android Gradle dependencies, bundled native runtimes, or production-loaded fonts change. FFmpeg is user-provided and is intentionally not part of the bundled runtime inventory.
+Update this file when Cargo.lock, pnpm-lock.yaml, Android Gradle dependencies, or bundled native runtimes change. FFmpeg is user-provided and is intentionally not part of the bundled runtime inventory.

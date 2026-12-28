@@ -350,9 +350,47 @@ describe('Settings', () => {
 
   it('renders with vertical layout structure', async () => {
     render(<Settings isOpen={true} onClose={onClose} />);
+    expect(screen.getByRole('dialog', { name: 'settings.title' })).toBeDefined();
+    expect(screen.queryByText('settings.title')).toBeNull();
+    expect(screen.getByRole('combobox')).toBeDefined();
     expect(screen.getAllByText('settings.general').length).toBeGreaterThanOrEqual(1);
     expect(await screen.findByText('settings.general_title')).toBeDefined();
     expect(modelService.getModelCatalogSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('shows the compact title only after the active heading leaves the scroll area', async () => {
+    const { container, rerender } = render(<Settings isOpen onClose={onClose} />);
+    await screen.findByText('settings.general_title');
+    const scroller = container.querySelector<HTMLElement>('.settings-content-scroll')!;
+    const heading = container.querySelector<HTMLElement>('.settings-page-title')!;
+    const compact = () => container.querySelector<HTMLElement>('.settings-compact-title')!;
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 600, 400));
+    vi.spyOn(heading, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 124 - scroller.scrollTop, 600, 28)
+    );
+
+    expect(compact().classList.contains('is-visible')).toBe(false);
+    fireEvent.scroll(scroller, { target: { scrollTop: 51 } });
+    expect(compact().classList.contains('is-visible')).toBe(false);
+    fireEvent.scroll(scroller, { target: { scrollTop: 52 } });
+    expect(compact().classList.contains('is-visible')).toBe(true);
+    expect(compact().textContent).toBe('settings.general');
+    expect(compact().getAttribute('aria-hidden')).toBe('true');
+    fireEvent.scroll(scroller, { target: { scrollTop: 40 } });
+    expect(compact().classList.contains('is-visible')).toBe(false);
+
+    fireEvent.scroll(scroller, { target: { scrollTop: 120 } });
+    fireEvent.click(screen.getByRole('tab', { name: 'shortcuts.title' }));
+    expect(scroller.scrollTop).toBe(0);
+    expect(compact().textContent).toBe('shortcuts.title');
+    expect(compact().classList.contains('is-visible')).toBe(false);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.general' }));
+    fireEvent.scroll(scroller, { target: { scrollTop: 120 } });
+    expect(compact().classList.contains('is-visible')).toBe(true);
+    rerender(<Settings isOpen={false} onClose={onClose} />);
+    rerender(<Settings isOpen onClose={onClose} />);
+    expect(compact().classList.contains('is-visible')).toBe(false);
   });
 
   it('shows the default info log level in general settings', async () => {
