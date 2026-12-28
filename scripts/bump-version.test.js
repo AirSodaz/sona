@@ -143,12 +143,51 @@ test('replaceInFile throws when target pattern does not exist in file', () => {
   }
 });
 
-test('runCli drafts CHANGELOG.md for a custom repoRoot without local scripts directory', () => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-bump-cli-'));
+function writeVersionFixture(tempDir, version, changelogContent) {
+  fs.writeFileSync(
+    path.join(tempDir, 'package.json'),
+    JSON.stringify({ name: 'sona', version }, null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(tempDir, 'Cargo.toml'),
+    `[workspace.package]\nversion = "${version}"\n`,
+    'utf8',
+  );
+  const desktopFrontendDir = path.join(tempDir, 'platforms', 'desktop', 'frontend');
+  fs.mkdirSync(desktopFrontendDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(desktopFrontendDir, 'package.json'),
+    JSON.stringify({ name: 'sona-desktop-frontend', version }, null, 2),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(tempDir, 'platforms', 'desktop', 'tauri.conf.json'),
+    JSON.stringify({ productName: 'Sona', version }, null, 2),
+    'utf8',
+  );
+  const androidAppDir = path.join(tempDir, 'platforms', 'android', 'client', 'app');
+  fs.mkdirSync(androidAppDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(androidAppDir, 'build.gradle.kts'),
+    `val sonaFallbackSemver = "${version}"\n`,
+    'utf8',
+  );
+  const sampleConsumerDir = path.join(tempDir, 'platforms', 'android', 'sample-consumer');
+  fs.mkdirSync(sampleConsumerDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(sampleConsumerDir, 'gradle.properties'),
+    `SONA_VERSION=${version}\n`,
+    'utf8',
+  );
+  fs.writeFileSync(path.join(tempDir, 'CHANGELOG.md'), changelogContent, 'utf8');
+}
+
+function createTempGit(tempDir) {
   const cleanEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
   );
-  const git = (args) => {
+  return (args) => {
     const res = spawnSync('git', args, {
       cwd: tempDir,
       encoding: 'utf8',
@@ -164,63 +203,67 @@ test('runCli drafts CHANGELOG.md for a custom repoRoot without local scripts dir
     });
     assert.equal(res.status, 0, res.stderr);
   };
+}
+
+test('runCli opens empty next CHANGELOG section by default and renames unreleased sections when retargeting', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-bump-cli-'));
+  const git = createTempGit(tempDir);
 
   try {
-    fs.writeFileSync(
-      path.join(tempDir, 'package.json'),
-      JSON.stringify({ name: 'sona', version: '0.8.1' }, null, 2),
-      'utf8',
-    );
-    fs.writeFileSync(
-      path.join(tempDir, 'Cargo.toml'),
-      '[workspace.package]\nversion = "0.8.1"\n',
-      'utf8',
-    );
-    const desktopFrontendDir = path.join(tempDir, 'platforms', 'desktop', 'frontend');
-    fs.mkdirSync(desktopFrontendDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(desktopFrontendDir, 'package.json'),
-      JSON.stringify({ name: 'sona-desktop-frontend', version: '0.8.1' }, null, 2),
-      'utf8',
-    );
-    fs.writeFileSync(
-      path.join(tempDir, 'platforms', 'desktop', 'tauri.conf.json'),
-      JSON.stringify({ productName: 'Sona', version: '0.8.1' }, null, 2),
-      'utf8',
-    );
-    const androidAppDir = path.join(tempDir, 'platforms', 'android', 'client', 'app');
-    fs.mkdirSync(androidAppDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(androidAppDir, 'build.gradle.kts'),
-      'val sonaFallbackSemver = "0.8.1"\n',
-      'utf8',
-    );
-    const sampleConsumerDir = path.join(tempDir, 'platforms', 'android', 'sample-consumer');
-    fs.mkdirSync(sampleConsumerDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(sampleConsumerDir, 'gradle.properties'),
-      'SONA_VERSION=0.8.1\n',
-      'utf8',
-    );
-    fs.writeFileSync(
-      path.join(tempDir, 'CHANGELOG.md'),
-      '# Changelog\n\n## [Unreleased]\n',
-      'utf8',
-    );
-
+    writeVersionFixture(tempDir, '0.8.1', '# Changelog\n\n## [0.8.1]\n\n- Released item\n');
     git(['init']);
     git(['add', '.']);
     git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'chore: release 0.8.1']);
     git(['tag', 'v0.8.1']);
+
     fs.writeFileSync(path.join(tempDir, 'feature.txt'), 'hello\n', 'utf8');
     git(['add', 'feature.txt']);
     git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'feat(desktop): add custom root changelog']);
 
+    // Post-release bump inserts an empty heading above v0.8.1 without drafting commits.
     runCli(['patch', '--no-cargo-check', '--no-verify'], { repoRoot: tempDir });
+    const afterPatch = fs.readFileSync(path.join(tempDir, 'CHANGELOG.md'), 'utf8');
+    assert.equal(afterPatch, '# Changelog\n\n## [0.8.2]\n\n## [0.8.1]\n\n- Released item\n');
 
-    const changelog = fs.readFileSync(path.join(tempDir, 'CHANGELOG.md'), 'utf8');
-    assert.match(changelog, /^## \[0\.8\.2\]$/mu);
-    assert.match(changelog, /- \*\*desktop:\*\* add custom root changelog/u);
+    // Curate an entry under the unreleased 0.8.2 cycle, then retarget to 0.9.0.
+    fs.writeFileSync(
+      path.join(tempDir, 'CHANGELOG.md'),
+      '# Changelog\n\n## [0.8.2]\n\n### Features\n\n- **desktop:** curated note\n\n## [0.8.1]\n\n- Released item\n',
+      'utf8',
+    );
+    runCli(['minor', '--no-cargo-check', '--no-verify'], { repoRoot: tempDir });
+    const afterRetarget = fs.readFileSync(path.join(tempDir, 'CHANGELOG.md'), 'utf8');
+    assert.match(afterRetarget, /## \[0\.9\.0\]\n\n### Features\n\n- \*\*desktop:\*\* curated note\n\n## \[0\.8\.1\]/u);
+    assert.doesNotMatch(afterRetarget, /## \[0\.8\.2\]/u);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('runCli renames legacy Unreleased heading and supports explicit --draft', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sona-bump-cli-legacy-'));
+  const git = createTempGit(tempDir);
+
+  try {
+    writeVersionFixture(tempDir, '0.8.1', '# Changelog\n\n## [Unreleased]\n\n- Pending item\n\n## [0.8.1]\n');
+    git(['init']);
+    git(['add', '.']);
+    git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'chore: release 0.8.1']);
+    git(['tag', 'v0.8.1']);
+
+    runCli(['patch', '--no-cargo-check', '--no-verify'], { repoRoot: tempDir });
+    const migrated = fs.readFileSync(path.join(tempDir, 'CHANGELOG.md'), 'utf8');
+    assert.match(migrated, /## \[0\.8\.2\]\n\n- Pending item\n\n## \[0\.8\.1\]/u);
+    assert.doesNotMatch(migrated, /## \[Unreleased\]/u);
+
+    fs.writeFileSync(path.join(tempDir, 'feature.txt'), 'draft\n', 'utf8');
+    git(['add', 'feature.txt']);
+    git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', 'commit', '-m', 'feat(core): draftable change']);
+
+    runCli(['0.8.3', '--draft', '--no-cargo-check', '--no-verify'], { repoRoot: tempDir });
+    const drafted = fs.readFileSync(path.join(tempDir, 'CHANGELOG.md'), 'utf8');
+    assert.match(drafted, /^## \[0\.8\.3\]$/mu);
+    assert.match(drafted, /- \*\*core:\*\* draftable change/u);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

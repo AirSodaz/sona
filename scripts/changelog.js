@@ -287,15 +287,120 @@ export function extractVersionSection(changelogContent, version) {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+const VERSION_HEADING_PATTERN = /^##\s+\[?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]?(?:\s+-\s+\d{4}-\d{2}-\d{2})?\s*$/u;
+const UNRELEASED_HEADING_PATTERN = /^##\s+\[?Unreleased\]?\s*$/iu;
+
+/**
+ * Finds the first semantic version heading (outside fenced code blocks) in CHANGELOG.md.
+ * Returns null if none is found.
+ */
+export function findFirstVersionHeading(changelogContent) {
+  const lines = String(changelogContent ?? '').split(/\r?\n/u);
+  const tracker = createFenceTracker();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (tracker.consume(lines[i])) {
+      continue;
+    }
+    const match = VERSION_HEADING_PATTERN.exec(lines[i]);
+    if (match) {
+      return {
+        lineIndex: i,
+        version: normalizeVersion(match[1]),
+        rawLine: lines[i],
+      };
+    }
+  }
+  return null;
+}
+
+function findHeadingOutsideFence(lines, pattern) {
+  const tracker = createFenceTracker();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!tracker.consume(lines[i]) && pattern.test(lines[i])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function buildVersionHeadingPattern(version) {
+  return new RegExp(
+    `^##\\s+\\[?v?${escapeRegExp(normalizeVersion(version))}\\]?(?:\\s+-\\s+\\d{4}-\\d{2}-\\d{2})?\\s*$`,
+    'u',
+  );
+}
+
+/**
+ * Prepares CHANGELOG.md for a new target development version:
+ * - Preserves an existing "## [targetVersion]" heading if already present.
+ * - Otherwise renames an unreleased heading (explicit `renameFrom`, or legacy "## [Unreleased]")
+ *   to "## [targetVersion]", preserving its entries.
+ * - Otherwise inserts an empty "## [targetVersion]" section above the first version heading.
+ */
+export function prepareVersionSection(changelogContent, targetVersion, options = {}) {
+  const { renameFrom = null } = options;
+  const cleanTarget = normalizeVersion(targetVersion);
+  if (!cleanTarget) {
+    throw new Error('A semantic version is required to update CHANGELOG.md');
+  }
+
+  const base = String(changelogContent ?? '').trim().length > 0
+    ? String(changelogContent)
+    : DEFAULT_CHANGELOG_HEADER;
+  const lines = base.split(/\r?\n/u);
+
+  const targetIdx = findHeadingOutsideFence(lines, buildVersionHeadingPattern(cleanTarget));
+  if (targetIdx !== -1) {
+    return {
+      content: base,
+      updated: false,
+      reason: 'exists',
+    };
+  }
+
+  if (renameFrom) {
+    const cleanFrom = normalizeVersion(renameFrom);
+    if (cleanFrom) {
+      const fromIdx = findHeadingOutsideFence(lines, buildVersionHeadingPattern(cleanFrom));
+      if (fromIdx !== -1) {
+        lines[fromIdx] = `## [${cleanTarget}]`;
+        return {
+          content: `${lines.join('\n').replace(/\n{3,}/gu, '\n\n').trimEnd()}\n`,
+          updated: true,
+          reason: 'renamed',
+          renamedFrom: cleanFrom,
+        };
+      }
+    }
+  }
+
+  const unreleasedIdx = findHeadingOutsideFence(lines, UNRELEASED_HEADING_PATTERN);
+  if (unreleasedIdx !== -1) {
+    lines[unreleasedIdx] = `## [${cleanTarget}]`;
+    return {
+      content: `${lines.join('\n').replace(/\n{3,}/gu, '\n\n').trimEnd()}\n`,
+      updated: true,
+      reason: 'renamed',
+      renamedFrom: 'Unreleased',
+    };
+  }
+
+  const inserted = upsertVersionSection(base, cleanTarget, '');
+  return {
+    content: inserted.content,
+    updated: inserted.updated,
+    reason: inserted.reason,
+  };
+}
+
 const DEFAULT_CHANGELOG_HEADER = `# Changelog
 
-User-facing changes for Sona. Entries are drafted from Conventional Commits via \`pnpm run changelog:draft\` and can be curated before tagging. Release dates are attached automatically by CI.
-
-## [Unreleased]
+User-facing changes for Sona. Track upcoming changes under the top \`## [<X.Y.Z>]\` section matching the repository version (no manual dates). Before tagging a release, run \`pnpm run changelog:draft -- --version <X.Y.Z>\` to review commits from git history; release dates are published in release manifests by CI.
 `;
 
 /**
- * Inserts or updates a date-free "## [X.Y.Z]" section in CHANGELOG.md below "## [Unreleased]".
+ * Inserts or updates a date-free "## [X.Y.Z]" section in CHANGELOG.md.
+ * Places new sections above the first version heading (or below legacy "## [Unreleased]" if present).
  * Preserves an existing curated section unless force is true.
  */
 export function upsertVersionSection(changelogContent, version, sectionMarkdown, options = {}) {
@@ -673,7 +778,7 @@ function runCli(argv = process.argv.slice(2)) {
         );
       } else {
         console.log(
-          `Skipped ${path.relative(repoRoot, changelogFile)}: section v${normalizeVersion(version)} already exists (pass --force to overwrite).`,
+          `Skipped ${path.relative(repoRoot, changelogFile)}: section v${normalizeVersion(version)} already exists (omit --write to review drafted entries, or pass --force to overwrite).`,
         );
       }
       return;

@@ -7,9 +7,11 @@ import test from 'node:test';
 import {
   extractVersionSection,
   filterAndGroupCommits,
+  findFirstVersionHeading,
   findPreviousTag,
   generateDraftMarkdown,
   parseConventionalCommit,
+  prepareVersionSection,
   readCommitsInRange,
   renderChangelogSectionMarkdown,
   truncateNotes,
@@ -158,6 +160,85 @@ test('upsertVersionSection inserts date-free headings and respects force flag', 
   });
   assert.equal(forced.updated, true);
   assert.equal(extractVersionSection(forced.content, '0.10.13'), '### Fixes\n\n- replaced');
+
+  const withoutUnreleased = `# Changelog
+
+## [0.10.13]
+
+### Features
+
+- **desktop:** curated entry
+`;
+  const insertedNoUnreleased = upsertVersionSection(
+    withoutUnreleased,
+    '0.10.14',
+    '### Fixes\n\n- **core:** bugfix',
+  );
+  assert.equal(insertedNoUnreleased.updated, true);
+  assert.match(
+    insertedNoUnreleased.content,
+    /# Changelog\n\n## \[0\.10\.14\]\n\n### Fixes\n\n- \*\*core:\*\* bugfix\n\n## \[0\.10\.13\]/u,
+  );
+  assert.deepEqual(validateMarkdown(insertedNoUnreleased.content, 'CHANGELOG.md'), []);
+});
+
+test('findFirstVersionHeading and prepareVersionSection support pre-bumped version sections', () => {
+  const withFence = [
+    '# Changelog',
+    '',
+    '```md',
+    '## [9.9.9]',
+    '```',
+    '',
+    '## [0.10.14]',
+    '',
+    '### Fixes',
+    '',
+    '- **core:** existing entry',
+    '',
+    '## [0.10.13]',
+    '',
+    '- Previous release',
+    '',
+  ].join('\n');
+
+  assert.deepEqual(findFirstVersionHeading(withFence), {
+    lineIndex: 6,
+    version: '0.10.14',
+    rawLine: '## [0.10.14]',
+  });
+
+  // Insert an empty section above the previous release when starting a new cycle.
+  const released = '# Changelog\n\n## [0.10.13]\n\n- Released\n';
+  const opened = prepareVersionSection(released, '0.10.14');
+  assert.equal(opened.updated, true);
+  assert.equal(opened.reason, 'inserted');
+  assert.equal(opened.content, '# Changelog\n\n## [0.10.14]\n\n## [0.10.13]\n\n- Released\n');
+  assert.deepEqual(validateMarkdown(opened.content, 'CHANGELOG.md'), []);
+
+  // Rename legacy Unreleased heading while preserving entries.
+  const withUnreleased = '# Changelog\n\n## [Unreleased]\n\n- Pending item\n\n## [0.10.13]\n';
+  const migrated = prepareVersionSection(withUnreleased, '0.10.14');
+  assert.equal(migrated.updated, true);
+  assert.equal(migrated.reason, 'renamed');
+  assert.equal(migrated.renamedFrom, 'Unreleased');
+  assert.match(migrated.content, /## \[0\.10\.14\]\n\n- Pending item\n\n## \[0\.10\.13\]/u);
+  assert.doesNotMatch(migrated.content, /## \[Unreleased\]/u);
+
+  // Rename an unreleased development version section when retargeting mid-cycle.
+  const retargeted = prepareVersionSection(withFence, '0.11.0', { renameFrom: '0.10.14' });
+  assert.equal(retargeted.updated, true);
+  assert.equal(retargeted.reason, 'renamed');
+  assert.equal(retargeted.renamedFrom, '0.10.14');
+  assert.equal(findFirstVersionHeading(retargeted.content)?.version, '0.11.0');
+  assert.match(retargeted.content, /## \[0\.11\.0\]\n\n### Fixes\n\n- \*\*core:\*\* existing entry/u);
+  assert.equal(extractVersionSection(retargeted.content, '0.10.14'), null);
+
+  // Keep existing target section untouched.
+  const unchanged = prepareVersionSection(withFence, '0.10.14', { renameFrom: '0.10.13' });
+  assert.equal(unchanged.updated, false);
+  assert.equal(unchanged.reason, 'exists');
+  assert.equal(unchanged.content, withFence);
 });
 
 test('truncateNotes trims cleanly at line boundaries', () => {

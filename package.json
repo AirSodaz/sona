@@ -1,10 +1,10 @@
 {
   "name": "sona",
   "private": true,
-  "version": "0.10.13",
+  "version": "0.10.14",
   "license": "MIT",
   "type": "module",
-  "packageManager": "pnpm@12.30.1",
+  "packageManager": "pnpm@12.31.0",
   "scripts": {
     "dev": "pnpm --filter sona-desktop-frontend run dev",
     "prepare": "husky",

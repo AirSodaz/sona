@@ -1,8 +1,8 @@
 # Changelog
 
-User-facing changes for Sona. Entries are drafted from Conventional Commits via `pnpm run changelog:draft -- --version <X.Y.Z> --write` and can be curated before tagging. Release dates are published in release manifests by CI.
+User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]` section matching the repository version (no manual dates). Before tagging a release, run `pnpm run changelog:draft -- --version <X.Y.Z>` to review commits from git history; release dates are published in release manifests by CI.
 
-## [Unreleased]
+## [0.10.14]
 
 ### Fixes
 
