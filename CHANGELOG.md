@@ -2,6 +2,18 @@
 
 User-facing changes for Sona. Entries are drafted from Conventional Commits via `pnpm run changelog:draft -- --version <X.Y.Z> --write` and can be curated before tagging. Release dates are published in release manifests by CI.
 
+## [Unreleased]
+
+### Fixes
+
+- **media-server:** support 302 direct stream probing, audio track mapping, cancellable resolution, and harden redirects and Emby-compatible queries (#632)
+- **transcription:** improve batch progress, subtitle splitting/timing, stream retry/resume reliability, and cancellation handling (#632)
+- **translation:** recheck cooldown after waiting, avoid double retries, enforce timeouts, and refine error mapping (#632)
+
+### Performance
+
+- **transcription:** speed up subtitle splitting, bound alignment memory, and offload Sherpa blocking work (#632)
+
 ## [0.10.13]
 
 ### Features
