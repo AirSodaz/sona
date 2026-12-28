@@ -17,8 +17,9 @@ const MIN_SUBTITLE_LENGTH_CJK: usize = 6;
 const MIN_SUBTITLE_LENGTH_WESTERN: usize = 14;
 
 /// Gaps strictly larger than this threshold (seconds) are preserved between split segments,
-/// with up to `MAX_TAIL_PAD_SECONDS` readable tail padding added to the left segment.
+/// with up to `MAX_LEAD_PAD_SECONDS` lead-in and `MAX_TAIL_PAD_SECONDS` readable tail padding.
 pub const GAP_PRESERVE_THRESHOLD_SECONDS: f64 = 0.30;
+pub const MAX_LEAD_PAD_SECONDS: f64 = 0.10;
 pub const MAX_TAIL_PAD_SECONDS: f64 = 0.15;
 
 /// Minimum acoustic pause (seconds) between adjacent timed units to qualify as a hard
@@ -236,8 +237,14 @@ fn looks_like_synthesized_durations(
     durations: &[f32],
     segment_end: f64,
 ) -> bool {
-    if timestamps.len() < 2 || timestamps.len() != durations.len() {
+    if timestamps.is_empty() || timestamps.len() != durations.len() {
         return false;
+    }
+
+    if timestamps.len() == 1 {
+        let d = (durations[0] as f64).max(0.0);
+        let expected = (segment_end - timestamps[0] as f64).max(0.0);
+        return d > 2.5 && (d - expected).abs() <= 0.015;
     }
 
     let mut checked = 0usize;
@@ -311,7 +318,7 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
         // came from start-only timestamps (no explicit durations or synthesized-pause durations).
         let units_look_start_only = legacy_is_start_only;
 
-        let mut units: Vec<CanonicalUnit> = if units_look_start_only && timing.units.len() > 1 {
+        let mut units: Vec<CanonicalUnit> = if units_look_start_only && !timing.units.is_empty() {
             let texts: Vec<String> = timing.units.iter().map(|u| u.text.clone()).collect();
             let starts: Vec<f32> = timing.units.iter().map(|u| u.start as f32).collect();
             let regularized = regularize_start_only_windows(&texts, &starts, safe_start, safe_end);
@@ -454,7 +461,7 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
 }
 
 fn classify_units_precision(units: &[CanonicalUnit], start_only: bool) -> TimingPrecision {
-    if units.len() <= 1 {
+    if units.is_empty() {
         return TimingPrecision::SegmentOnly;
     }
     let total_words_or_cjk: usize = units
@@ -1676,6 +1683,62 @@ fn balanced_dp_split_clause(
     }
 }
 
+/// Tightens `[start, end]` against aligned token speech bounds when leading or trailing
+/// silence strictly exceeds `GAP_PRESERVE_THRESHOLD_SECONDS`, preserving up to
+/// `MAX_LEAD_PAD_SECONDS` lead-in and `MAX_TAIL_PAD_SECONDS` tail-out readability padding.
+/// Never trims across unaligned leading or trailing spoken text.
+fn tighten_bounds_to_anchors(
+    plain_text: &str,
+    start: f64,
+    end: f64,
+    ctx: &SegmentTimingContext,
+    anchors: Option<&[AlignedCharAnchor]>,
+) -> (f64, f64) {
+    let safe_start = start.max(0.0);
+    let safe_end = end.max(safe_start);
+    if ctx.precision == TimingPrecision::SegmentOnly || ctx.units.is_empty() {
+        return (safe_start, safe_end);
+    }
+    let Some(anchors) = anchors else {
+        return (safe_start, safe_end);
+    };
+    let (Some(first_anchor), Some(last_anchor)) = (anchors.first(), anchors.last()) else {
+        return (safe_start, safe_end);
+    };
+    let (Some(first_unit), Some(last_unit)) = (
+        ctx.units.get(first_anchor.unit_idx),
+        ctx.units.get(last_anchor.unit_idx),
+    ) else {
+        return (safe_start, safe_end);
+    };
+
+    let speech_start = first_unit.start.clamp(safe_start, safe_end);
+    let speech_end = last_unit.end.clamp(speech_start, safe_end);
+
+    let has_unaligned_leading_speech =
+        token_speech_weight(&plain_text[..first_anchor.text_byte_start.min(plain_text.len())])
+            > 0.0;
+    let has_unaligned_trailing_speech =
+        token_speech_weight(&plain_text[last_anchor.text_byte_end.min(plain_text.len())..]) > 0.0;
+
+    let tight_start = if !has_unaligned_leading_speech
+        && speech_start - safe_start > GAP_PRESERVE_THRESHOLD_SECONDS
+    {
+        (speech_start - MAX_LEAD_PAD_SECONDS).max(safe_start)
+    } else {
+        safe_start
+    };
+    let tight_end = if !has_unaligned_trailing_speech
+        && safe_end - speech_end > GAP_PRESERVE_THRESHOLD_SECONDS
+    {
+        (speech_end + MAX_TAIL_PAD_SECONDS).min(safe_end)
+    } else {
+        safe_end
+    };
+
+    (tight_start, tight_end.max(tight_start))
+}
+
 /// Splits a `TranscriptSegment` for Subtitle Mode (`enable_timeline`):
 /// 1. Pass 1: Hard sentence punctuation (abbreviation & decimal safe) + major acoustic pauses (>=1.0s).
 /// 2. Pass 2: Balanced DP line-breaking on overlong clauses (preferring weak punctuation & acoustic pauses,
@@ -1727,22 +1790,35 @@ where
         ));
     }
 
-    // Fast path: no split occurred — return original segment untouched (zero-copy).
+    let (tight_start, tight_end) = tighten_bounds_to_anchors(
+        &segment.text,
+        segment.start,
+        segment.end,
+        &ctx,
+        anchors.as_deref(),
+    );
+
+    // Fast path: no split occurred — tighten outer silence bounds in-place (zero-copy).
     if final_ranges.len() <= 1 {
+        let bounds_changed = (tight_start - segment.start).abs() > f64::EPSILON
+            || (tight_end - segment.end).abs() > f64::EPSILON;
+        if bounds_changed {
+            segment.start = tight_start;
+            segment.end = tight_end;
+            if let Some(timing) = segment.timing.as_mut() {
+                for unit in &mut timing.units {
+                    unit.start = unit.start.clamp(tight_start, tight_end);
+                    unit.end = unit.end.clamp(unit.start, tight_end);
+                }
+            }
+        }
         return vec![segment];
     }
 
     // Pass 3: Resolve boundaries between consecutive slices and build child segments.
     let slice_count = final_ranges.len();
-    let mut starts = vec![segment.start; slice_count];
-    let mut ends = vec![segment.end; slice_count];
-
-    // Align first slice start with first matched token when available.
-    if let Some(first_anchor) = anchors.as_deref().and_then(|a| a.first())
-        && let Some(u) = ctx.units.get(first_anchor.unit_idx)
-    {
-        starts[0] = u.start.clamp(segment.start, segment.end);
-    }
+    let mut starts = vec![tight_start; slice_count];
+    let mut ends = vec![tight_end; slice_count];
 
     for idx in 0..slice_count - 1 {
         let split_byte = final_ranges[idx].end;
@@ -1750,14 +1826,14 @@ where
             &segment.text,
             split_byte,
             starts[idx],
-            segment.end,
+            tight_end,
             &ctx,
             anchors.as_deref(),
         );
         ends[idx] = left_end.max(starts[idx]);
         starts[idx + 1] = right_start.max(ends[idx]);
     }
-    ends[slice_count - 1] = segment.end.max(starts[slice_count - 1]);
+    ends[slice_count - 1] = tight_end.max(starts[slice_count - 1]);
 
     // Move legacy token strings once across disjoint child slices.
     let total_legacy_tokens = match (segment.tokens.as_ref(), segment.timestamps.as_ref()) {
@@ -2244,5 +2320,140 @@ mod tests {
         assert_eq!(parts[1].text, "second clause here");
         assert!((parts[0].end - 1.55).abs() < 1e-6);
         assert!((parts[1].start - 3.0).abs() < 1e-6);
+        assert!((parts[1].end - 5.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn subtitle_unsplit_segment_tightens_lead_and_tail_vad_silence_in_place() {
+        let mut seg = base_segment("おはようございます。", 90.0, 120.0);
+        let tokens: Vec<String> = vec![
+            "お".into(),
+            "は".into(),
+            "よ".into(),
+            "う".into(),
+            "ご".into(),
+            "ざ".into(),
+            "い".into(),
+            "ま".into(),
+            "す".into(),
+        ];
+        let first_tok_ptr = tokens[0].as_ptr();
+        seg.tokens = Some(tokens);
+        seg.timestamps = Some(vec![
+            102.4, 102.6, 102.8, 103.0, 103.2, 103.5, 103.8, 104.1, 104.4,
+        ]);
+        // Synthesized durations where the last token absorbs 15.6s of trailing VAD silence.
+        seg.durations = Some(vec![0.2, 0.2, 0.2, 0.2, 0.3, 0.3, 0.3, 0.3, 15.6]);
+
+        let parts = split_segment_for_subtitles(seg, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        // Preserves zero-copy token storage pointer
+        assert_eq!(parts[0].tokens.as_ref().unwrap()[0].as_ptr(), first_tok_ptr);
+        // Tightened lead silence (102.4 - 0.10 = 102.30) and tail silence (well below 120.0)
+        assert!(
+            (parts[0].start - 102.3).abs() < 0.02,
+            "expected tightened start ~102.30, got {}",
+            parts[0].start
+        );
+        assert!(
+            parts[0].end > 104.5 && parts[0].end < 105.6,
+            "expected tightened end around ~105.0, got {}",
+            parts[0].end
+        );
+    }
+
+    #[test]
+    fn subtitle_single_token_vad_slice_tightens_synthesized_tail_silence() {
+        let mut seg = base_segment("はい", 90.0, 120.0);
+        seg.tokens = Some(vec!["はい".into()]);
+        seg.timestamps = Some(vec![102.4]);
+        seg.durations = Some(vec![17.6]);
+
+        let parts = split_segment_for_subtitles(seg, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        assert!((parts[0].start - 102.3).abs() < 0.02);
+        assert!(
+            parts[0].end > 102.5 && parts[0].end < 104.0,
+            "expected single token tail tightened, got {}",
+            parts[0].end
+        );
+    }
+
+    #[test]
+    fn subtitle_multi_part_split_tightens_leading_and_trailing_silence() {
+        let mut seg = base_segment("第一句。第二句。", 90.0, 120.0);
+        seg.timing = Some(TranscriptTiming {
+            level: TranscriptTimingLevel::Token,
+            source: TranscriptTimingSource::Model,
+            units: vec![
+                TranscriptTimingUnit {
+                    text: "第".into(),
+                    start: 92.0,
+                    end: 92.3,
+                },
+                TranscriptTimingUnit {
+                    text: "一".into(),
+                    start: 92.3,
+                    end: 92.6,
+                },
+                TranscriptTimingUnit {
+                    text: "句".into(),
+                    start: 92.6,
+                    end: 93.0,
+                },
+                TranscriptTimingUnit {
+                    text: "第".into(),
+                    start: 94.0,
+                    end: 94.3,
+                },
+                TranscriptTimingUnit {
+                    text: "二".into(),
+                    start: 94.3,
+                    end: 94.6,
+                },
+                TranscriptTimingUnit {
+                    text: "句".into(),
+                    start: 94.6,
+                    end: 95.0,
+                },
+            ],
+        });
+
+        let mut counter = 1usize;
+        let parts = split_segment_for_subtitles(seg, &mut || {
+            counter += 1;
+            format!("seg-{counter}")
+        });
+        assert_eq!(parts.len(), 2);
+        assert!((parts[0].start - 91.9).abs() < 1e-6);
+        assert!((parts[0].end - 93.15).abs() < 1e-6);
+        assert!((parts[1].start - 94.0).abs() < 1e-6);
+        assert!((parts[1].end - 95.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn subtitle_segment_only_and_unaligned_edges_do_not_over_trim_bounds() {
+        // Segment-only timing keeps [start, end] intact.
+        let seg_only = base_segment("短句", 90.0, 120.0);
+        let parts = split_segment_for_subtitles(seg_only, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].start, 90.0);
+        assert_eq!(parts[0].end, 120.0);
+
+        // Unaligned leading/trailing speech prevents over-trimming outer bounds.
+        let mut unaligned = base_segment("intro matched outro", 10.0, 25.0);
+        unaligned.timing = Some(TranscriptTiming {
+            level: TranscriptTimingLevel::Token,
+            source: TranscriptTimingSource::Model,
+            units: vec![TranscriptTimingUnit {
+                text: "matched".into(),
+                start: 15.0,
+                end: 16.0,
+            }],
+        });
+        let parts = split_segment_for_subtitles(unaligned, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].start, 10.0);
+        assert_eq!(parts[0].end, 25.0);
     }
 }
