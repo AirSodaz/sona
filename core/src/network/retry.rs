@@ -1,5 +1,6 @@
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Jitter strategy applied to exponential backoff delays to avoid thundering herds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,9 +185,9 @@ impl SharedCooldownGate {
         }
     }
 
-    /// Extends the shared cooldown window to at least `now + duration`.
+    /// Extends the shared cooldown window to at least `now + duration` using a monotonic clock.
     pub fn trigger(&self, duration: Duration) {
-        let now = now_epoch_ms();
+        let now = monotonic_now_ms();
         let target = now.saturating_add(duration.as_millis().min(u64::MAX as u128) as u64);
         self.cooldown_until_ms.fetch_max(target, Ordering::Relaxed);
     }
@@ -195,7 +196,7 @@ impl SharedCooldownGate {
     /// random stagger (`0..max_stagger_ms`) so waiting workers do not wake up in lockstep.
     pub fn remaining_wait(&self, max_stagger_ms: u64) -> Option<Duration> {
         let until = self.cooldown_until_ms.load(Ordering::Relaxed);
-        let now = now_epoch_ms();
+        let now = monotonic_now_ms();
         if until <= now {
             return None;
         }
@@ -218,6 +219,12 @@ impl Default for SharedCooldownGate {
 /// Returns true if an HTTP status code represents a transient condition worth retrying.
 pub fn is_retryable_http_status(status_code: u16) -> bool {
     matches!(status_code, 408 | 425 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn monotonic_now_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let elapsed = EPOCH.get_or_init(Instant::now).elapsed().as_millis();
+    elapsed.min((u64::MAX - 1) as u128) as u64 + 1
 }
 
 fn now_epoch_ms() -> u64 {

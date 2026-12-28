@@ -2273,4 +2273,89 @@ describe('BatchItemProcessor', () => {
     const savedSegments = savedCall?.[1] as TranscriptSegment[];
     expect(savedSegments.map((s) => s.id)).toEqual(['leg1-a', 'leg1-b', 'leg2-next']);
   });
+
+  it('retries transient resolveFn failure on outer 302 refresh and deduplicates multi-segment overlap windows', async () => {
+    const resolveMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'directStream',
+        url: 'https://cdnfhnfile.115cdn.net/signed-v1',
+        audioStreamOrdinal: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        redirected: true,
+        allowAudioFallback: true,
+      })
+      .mockRejectedValueOnce(new Error('transient network timeout during refresh'))
+      .mockResolvedValueOnce({
+        kind: 'directStream',
+        url: 'https://cdnfhnfile.115cdn.net/signed-v2',
+        audioStreamOrdinal: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        redirected: true,
+        allowAudioFallback: true,
+      });
+    const sleepMock = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(mockPorts.transcriptionService.transcribeFile)
+      .mockImplementationOnce(async (_src, _onProgress, onSegment) => {
+        onSegment?.({ id: 's1', start: 100.0, end: 100.4, text: 'Yes', isFinal: true });
+        onSegment?.({ id: 's2', start: 100.5, end: 101.0, text: 'Okay', isFinal: true });
+        throw new Error('STREAM_TRUNCATED: truncated [resume_at_s=101.000]');
+      })
+      .mockResolvedValueOnce([
+        // Two short segments inside the 1.0s overlap window must both deduplicate cleanly!
+        { id: 'r1', start: 100.0, end: 100.4, text: 'Yes', isFinal: true },
+        { id: 'r2', start: 100.5, end: 101.0, text: 'Okay', isFinal: true },
+        { id: 'r3', start: 101.2, end: 105.0, text: 'Next line', isFinal: true },
+      ]);
+
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      resolveMediaServerAudioSource: resolveMock,
+      sleep: sleepMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-resolve-retry',
+      filename: 'Long Movie 2',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/999/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: '999',
+        itemName: 'Long Movie 2',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+        expectedDurationSeconds: 1000,
+      },
+    };
+
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      },
+    });
+
+    // Round 1 resolve failed (5000ms), Round 2 resolve succeeded (15000ms)
+    expect(resolveMock).toHaveBeenCalledTimes(3);
+    expect(sleepMock).toHaveBeenNthCalledWith(1, 5000);
+    expect(sleepMock).toHaveBeenNthCalledWith(2, 15000);
+    const savedCall = vi.mocked(mockPorts.historyService.saveImportedFileToProject).mock.calls[0];
+    const savedSegments = savedCall?.[1] as TranscriptSegment[];
+    expect(savedSegments.map((s) => s.id)).toEqual(['s1', 's2', 'r3']);
+  });
 });

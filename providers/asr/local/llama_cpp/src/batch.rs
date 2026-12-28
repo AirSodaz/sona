@@ -496,7 +496,7 @@ impl LlamaBatchTranscriptionJob {
         }
 
         if observer.is_cancelled() {
-            return Err(AsrPortError::runtime("Task cancelled."));
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
         let detection_samples = sona_core::audio::resample_mono_to_target(
             samples,
@@ -619,13 +619,14 @@ fn transcribe_segment(
     let mut piece = String::new();
     let mut generated = String::new();
     let segment_id = uuid::Uuid::new_v4().to_string();
+    let mut emitted_partial = false;
     let mut generated_tokens = 0usize;
     let available = context.n_ctx().saturating_sub(n_past.max(0) as u32) as usize;
     let generation_limit = MAX_GENERATED_TOKENS.min(available);
     let generation_end = n_past.saturating_add(i32::try_from(generation_limit).unwrap_or(i32::MAX));
     for token_position in n_past..generation_end {
         if observer.is_cancelled() {
-            return Err(AsrPortError::runtime("Task cancelled."));
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
         let token = sampler.sample(&context, -1);
         if model.vocab().is_eog(token) {
@@ -642,6 +643,7 @@ fn transcribe_segment(
         if generated_tokens.is_multiple_of(8) {
             observer.on_progress(progress_span.generation(generated_tokens));
             emit_partial_transcript(observer, language_forced, &segment_id, segment, &generated);
+            emitted_partial = true;
         }
 
         let mut batch = LlamaBatch::new(1, 1);
@@ -670,6 +672,12 @@ fn transcribe_segment(
     }
     let text = parse_qwen3_asr_output(&generated);
     if text.is_empty() {
+        if emitted_partial {
+            observer.on_transcript_update(&TranscriptUpdate {
+                remove_ids: vec![segment_id],
+                upsert_segments: Vec::new(),
+            });
+        }
         log::debug!(
             "[BatchASR] slice_skipped instance_id={diagnostic_id} engine=llama-cpp start_s={:.3} duration_s={:.3} reason=empty_recognition",
             segment.start_time,

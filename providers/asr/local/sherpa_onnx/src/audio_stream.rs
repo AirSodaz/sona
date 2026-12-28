@@ -34,10 +34,14 @@ pub enum AudioStreamReader {
         stdout: tokio::io::BufReader<tokio::process::ChildStdout>,
         stderr_task: Option<tokio::task::JoinHandle<String>>,
         wav_writer: Option<BackgroundWavWriter>,
+        wav_skip_samples: usize,
         carryover_byte: Option<u8>,
         audio_mapping: String,
         detected_duration_ms: Arc<AtomicU64>,
         fatal_transport_error: Arc<AtomicBool>,
+        fatal_transport_error_count: Arc<AtomicU64>,
+        last_seen_transport_error_count: u64,
+        clean_samples_since_transport_error: usize,
         expired_link_error: Arc<AtomicBool>,
     },
     InMemory {
@@ -45,6 +49,7 @@ pub enum AudioStreamReader {
         position: usize,
         sample_rate: u32,
         wav_writer: Option<BackgroundWavWriter>,
+        wav_skip_samples: usize,
     },
 }
 
@@ -90,6 +95,25 @@ pub(crate) fn is_ffmpeg_expired_link_error(line: &str) -> bool {
         || lower.contains("403 forbidden")
         || lower.contains("401 unauthorized")
         || lower.contains("410 gone")
+}
+
+/// Returns true if FFmpeg stderr indicates a permanent startup/configuration error
+/// (missing resource, invalid audio map, or corrupt/unsupported container) that should not
+/// be retried on the same URL.
+pub(crate) fn is_ffmpeg_permanent_startup_error(detail: &str) -> bool {
+    let lower = detail.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower.contains("server returned 404")
+        || lower.contains("http error 404")
+        || lower.contains("404 not found")
+        || lower.contains("matches no streams")
+        || lower.contains("does not contain any stream")
+        || lower.contains("invalid data found when processing input")
+        || lower.contains("moov atom not found")
+        || lower.contains("no such file or directory")
+        || lower.contains("protocol not found")
 }
 
 /// Parses FFmpeg `Duration: HH:MM:SS.xx` metadata lines into seconds.
@@ -343,11 +367,22 @@ impl AudioStreamReader {
         }
     }
 
-    /// Attaches an existing retained WAV writer onto a resumed stream reader.
-    pub fn attach_wav_writer(&mut self, writer: BackgroundWavWriter) {
+    /// Attaches an existing retained WAV writer onto a resumed stream reader, skipping
+    /// `skip_samples` leading overlap samples so resumed reads do not duplicate WAV audio.
+    pub fn attach_wav_writer(&mut self, writer: BackgroundWavWriter, skip_samples: usize) {
         match self {
-            Self::Ffmpeg { wav_writer, .. } | Self::InMemory { wav_writer, .. } => {
+            Self::Ffmpeg {
+                wav_writer,
+                wav_skip_samples,
+                ..
+            }
+            | Self::InMemory {
+                wav_writer,
+                wav_skip_samples,
+                ..
+            } => {
                 *wav_writer = Some(writer);
+                *wav_skip_samples = skip_samples;
             }
         }
     }
@@ -474,6 +509,8 @@ impl AudioStreamReader {
             let duration_sink = Arc::clone(&detected_duration_ms);
             let fatal_transport_error = Arc::new(AtomicBool::new(false));
             let transport_err_sink = Arc::clone(&fatal_transport_error);
+            let fatal_transport_error_count = Arc::new(AtomicU64::new(0));
+            let transport_err_count_sink = Arc::clone(&fatal_transport_error_count);
             let expired_link_error = Arc::new(AtomicBool::new(false));
             let expired_err_sink = Arc::clone(&expired_link_error);
             let stderr_task = child.stderr.take().map(|mut stderr| {
@@ -492,6 +529,7 @@ impl AudioStreamReader {
                         }
                         if is_ffmpeg_fatal_transport_error(line) {
                             transport_err_sink.store(true, Ordering::Relaxed);
+                            transport_err_count_sink.fetch_add(1, Ordering::Relaxed);
                         }
                         if is_ffmpeg_expired_link_error(line) {
                             expired_err_sink.store(true, Ordering::Relaxed);
@@ -536,10 +574,14 @@ impl AudioStreamReader {
                 stdout: tokio::io::BufReader::new(stdout),
                 stderr_task,
                 wav_writer,
+                wav_skip_samples: 0,
                 carryover_byte: None,
                 audio_mapping,
                 detected_duration_ms,
                 fatal_transport_error,
+                fatal_transport_error_count,
+                last_seen_transport_error_count: 0,
+                clean_samples_since_transport_error: 0,
                 expired_link_error,
             })
         } else {
@@ -651,6 +693,7 @@ impl AudioStreamReader {
                 position: start_sample_offset,
                 sample_rate,
                 wav_writer,
+                wav_skip_samples: 0,
             })
         }
     }
@@ -665,7 +708,12 @@ impl AudioStreamReader {
                 stdout,
                 stderr_task,
                 wav_writer,
+                wav_skip_samples,
                 carryover_byte,
+                fatal_transport_error,
+                fatal_transport_error_count,
+                last_seen_transport_error_count,
+                clean_samples_since_transport_error,
                 ..
             } => {
                 let mut buf = vec![0u8; chunk_size * 2];
@@ -749,8 +797,29 @@ impl AudioStreamReader {
                 }
 
                 let samples = pcm_s16le_bytes_to_f32(&buf[..usable_bytes]);
+                // Clear a previously latched transport-error flag if FFmpeg's built-in reconnect
+                // recovered and streamed >=15s of clean uninterrupted audio afterwards.
+                let err_count = fatal_transport_error_count.load(Ordering::Relaxed);
+                if err_count != *last_seen_transport_error_count {
+                    *last_seen_transport_error_count = err_count;
+                    *clean_samples_since_transport_error = 0;
+                } else if err_count > 0 && fatal_transport_error.load(Ordering::Relaxed) {
+                    *clean_samples_since_transport_error =
+                        clean_samples_since_transport_error.saturating_add(samples.len());
+                    if *clean_samples_since_transport_error >= 16_000 * 15 {
+                        fatal_transport_error.store(false, Ordering::Relaxed);
+                    }
+                }
                 if let Some(writer) = wav_writer.as_ref() {
-                    writer.push(&samples).await;
+                    if *wav_skip_samples >= samples.len() {
+                        *wav_skip_samples -= samples.len();
+                    } else {
+                        let slice = &samples[*wav_skip_samples..];
+                        *wav_skip_samples = 0;
+                        if !slice.is_empty() {
+                            writer.push(slice).await;
+                        }
+                    }
                 }
                 Ok(Some(samples))
             }
@@ -758,6 +827,7 @@ impl AudioStreamReader {
                 samples,
                 position,
                 wav_writer,
+                wav_skip_samples,
                 ..
             } => {
                 if *position >= samples.len() {
@@ -769,7 +839,15 @@ impl AudioStreamReader {
                 *position = end;
 
                 if let Some(writer) = wav_writer.as_ref() {
-                    writer.push(&slice).await;
+                    if *wav_skip_samples >= slice.len() {
+                        *wav_skip_samples -= slice.len();
+                    } else {
+                        let to_write = &slice[*wav_skip_samples..];
+                        *wav_skip_samples = 0;
+                        if !to_write.is_empty() {
+                            writer.push(to_write).await;
+                        }
+                    }
                 }
 
                 Ok(Some(slice))
@@ -920,22 +998,35 @@ mod tests {
             position: 0,
             sample_rate,
             wav_writer: Some(create_wav_writer(&save_path, sample_rate).unwrap()),
+            wav_skip_samples: 0,
         };
         assert!((reader.detected_duration_seconds().unwrap() - (7.0 / 16000.0)).abs() < 1e-9);
 
         let chunk1 = reader.next_samples(4).await.unwrap().unwrap();
         assert_eq!(chunk1, vec![0.1f32, 0.2, -0.3, 0.4]);
 
-        let chunk2 = reader.next_samples(4).await.unwrap().unwrap();
-        assert_eq!(chunk2, vec![0.5f32, -0.6, 0.7]);
+        // Simulate seek-resume attaching the preserved WAV writer with 2 overlap samples skipped.
+        let preserved = reader.take_wav_writer().unwrap();
+        let mut resumed_reader = AudioStreamReader::InMemory {
+            samples: vec![-0.3, 0.4, 0.5, -0.6, 0.7],
+            position: 0,
+            sample_rate,
+            wav_writer: None,
+            wav_skip_samples: 0,
+        };
+        resumed_reader.attach_wav_writer(preserved, 2);
 
-        let chunk3 = reader.next_samples(4).await.unwrap();
-        assert!(chunk3.is_none());
+        let chunk2 = resumed_reader.next_samples(4).await.unwrap().unwrap();
+        assert_eq!(chunk2, vec![-0.3f32, 0.4, 0.5, -0.6]);
+        let chunk3 = resumed_reader.next_samples(4).await.unwrap().unwrap();
+        assert_eq!(chunk3, vec![0.7f32]);
+        assert!(resumed_reader.next_samples(4).await.unwrap().is_none());
 
-        reader.finish().await;
+        resumed_reader.finish().await;
         assert!(save_path.exists());
         let mut wav_reader = hound::WavReader::open(&save_path).unwrap();
         let read_samples: Vec<i16> = wav_reader.samples::<i16>().map(|s| s.unwrap()).collect();
+        // Total WAV samples must equal 7 (no duplicate overlap samples!).
         assert_eq!(read_samples.len(), samples.len());
     }
 

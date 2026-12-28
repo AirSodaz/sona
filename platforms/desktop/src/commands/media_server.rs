@@ -960,6 +960,23 @@ pub async fn media_server_resolve_audio_source(
         }
     };
 
+    let is_retryable_streams_error =
+        |err: &crate::integrations::media_server::MediaServerError| -> bool {
+            match err {
+                crate::integrations::media_server::MediaServerError::Network(_) => true,
+                crate::integrations::media_server::MediaServerError::ServerError(msg) => {
+                    msg.contains("HTTP 408")
+                        || msg.contains("HTTP 425")
+                        || msg.contains("HTTP 429")
+                        || msg.contains("HTTP 500")
+                        || msg.contains("HTTP 502")
+                        || msg.contains("HTTP 503")
+                        || msg.contains("HTTP 504")
+                }
+                _ => false,
+            }
+        };
+
     let audio_stream_ordinal = if stream_index.is_some() {
         let streams_retry_policy = sona_core::network::BackoffPolicy::new(
             std::time::Duration::from_millis(500),
@@ -971,13 +988,7 @@ pub async fn media_server_resolve_audio_source(
         let streams_result = loop {
             match client.get_item_streams(clean_id).await {
                 Ok(streams) => break Ok(streams),
-                Err(err)
-                    if matches!(
-                        err,
-                        crate::integrations::media_server::MediaServerError::Network(_)
-                            | crate::integrations::media_server::MediaServerError::ServerError(_)
-                    ) =>
-                {
+                Err(err) if is_retryable_streams_error(&err) => {
                     streams_attempt += 1;
                     if let Some(delay) = streams_retry_policy.delay_for_attempt(streams_attempt) {
                         log::warn!(
@@ -1016,7 +1027,18 @@ pub async fn media_server_resolve_audio_source(
                 }
             },
             Err(e) => {
+                let transient = is_retryable_streams_error(&e);
                 let sanitized = sanitize_media_server_error(e, Some(&api_key));
+                // Once a cross-origin 302 direct stream has been confirmed, never fall back to
+                // downloading a multi-GB cloud file on a transient stream-metadata network error.
+                if redirected && transient {
+                    log::warn!(
+                        "[MediaAudio] failed_to_fetch_streams_transient_no_fallback item_id={clean_id} err={sanitized}"
+                    );
+                    return Err(format!(
+                        "Media server stream metadata lookup failed due to a transient network error: {sanitized}"
+                    ));
+                }
                 if stream_mode == MediaServerStreamMode::Auto {
                     log::warn!(
                         "[MediaAudio] failed_to_fetch_streams_auto_fallback item_id={clean_id} err={sanitized}"

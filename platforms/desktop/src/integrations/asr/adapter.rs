@@ -42,6 +42,8 @@ pub struct LocalAsrBatchProcessor;
 struct TrackedRawSegment {
     allocated_extra_ids: Vec<String>,
     active_ids: Vec<String>,
+    last_raw: Option<TranscriptSegment>,
+    last_output: Vec<TranscriptSegment>,
 }
 
 struct TauriBatchTranscriptionObserver {
@@ -79,12 +81,25 @@ impl TauriBatchTranscriptionObserver {
         raw_remove_ids: &[String],
         raw_segments: Vec<TranscriptSegment>,
     ) -> TranscriptUpdate {
+        let (update, _) = self.normalize_and_track_inner(raw_remove_ids, raw_segments);
+        update
+    }
+
+    /// Normalizes incoming raw segments while caching unchanged final outputs per parent ID.
+    /// Returns `(full_update, changed_upserts)` so `finalize_segments` can avoid re-running DP
+    /// or re-broadcasting already-emitted identical segments over IPC.
+    fn normalize_and_track_inner(
+        &self,
+        raw_remove_ids: &[String],
+        raw_segments: Vec<TranscriptSegment>,
+    ) -> (TranscriptUpdate, Vec<TranscriptSegment>) {
         let mut tracked = self
             .emitted_children
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut remove_ids = Vec::new();
         let mut upsert_segments = Vec::with_capacity(raw_segments.len());
+        let mut changed_upserts = Vec::new();
 
         for removed_parent_id in raw_remove_ids {
             if let Some(entry) = tracked.remove(removed_parent_id) {
@@ -100,12 +115,27 @@ impl TauriBatchTranscriptionObserver {
 
         for raw_segment in raw_segments {
             if !raw_segment.is_final {
-                upsert_segments.push(raw_segment);
+                // Track non-final partial IDs so if the final output is empty or dropped by
+                // postprocessing, `finalize_segments` removes the ghost partial cleanly.
+                let entry = tracked.entry(raw_segment.id.clone()).or_default();
+                if !entry.active_ids.contains(&raw_segment.id) {
+                    entry.active_ids.push(raw_segment.id.clone());
+                }
+                entry.last_raw = None;
+                entry.last_output.clear();
+                upsert_segments.push(raw_segment.clone());
+                changed_upserts.push(raw_segment);
                 continue;
             }
 
             let parent_id = raw_segment.id.clone();
             let entry = tracked.entry(parent_id).or_default();
+            if entry.last_raw.as_ref() == Some(&raw_segment) {
+                upsert_segments.extend(entry.last_output.iter().cloned());
+                continue;
+            }
+
+            let raw_snapshot = raw_segment.clone();
             let mut extra_cursor = 0usize;
             let normalized = apply_timeline_normalization_with_id_generator(
                 vec![raw_segment],
@@ -131,26 +161,32 @@ impl TauriBatchTranscriptionObserver {
                 }
             }
             entry.active_ids = new_active_ids;
+            entry.last_raw = Some(raw_snapshot);
+            entry.last_output = processed.clone();
+            changed_upserts.extend(processed.iter().cloned());
             upsert_segments.extend(processed);
         }
 
         dedup_remove_ids(&mut remove_ids, &upsert_segments);
-        TranscriptUpdate {
-            remove_ids,
-            upsert_segments,
-        }
+        (
+            TranscriptUpdate {
+                remove_ids,
+                upsert_segments,
+            },
+            changed_upserts,
+        )
     }
 
     fn finalize_segments(
         &self,
         raw_segments: Vec<TranscriptSegment>,
-    ) -> (Vec<String>, Vec<TranscriptSegment>) {
+    ) -> (Vec<String>, Vec<TranscriptSegment>, Vec<TranscriptSegment>) {
         let final_parent_ids: HashSet<String> = raw_segments
             .iter()
             .filter(|seg| seg.is_final)
             .map(|seg| seg.id.clone())
             .collect();
-        let mut update = self.normalize_and_track_update(&[], raw_segments);
+        let (mut update, changed_upserts) = self.normalize_and_track_inner(&[], raw_segments);
 
         {
             let mut tracked = self
@@ -183,7 +219,7 @@ impl TauriBatchTranscriptionObserver {
         }
 
         dedup_remove_ids(&mut update.remove_ids, &update.upsert_segments);
-        (update.remove_ids, update.upsert_segments)
+        (update.remove_ids, update.upsert_segments, changed_upserts)
     }
 }
 
@@ -335,7 +371,7 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
         };
 
         let raw_count = segments.len();
-        let (stale_remove_ids, output) = observer.finalize_segments(segments);
+        let (stale_remove_ids, output, changed_upserts) = observer.finalize_segments(segments);
         let elapsed_ms = super::metrics::duration_to_ms(batch_started.elapsed());
         let audio_duration_ms = output
             .iter()
@@ -380,7 +416,7 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
         );
         observer.emit_raw_transcript_update(&TranscriptUpdate {
             remove_ids: stale_remove_ids,
-            upsert_segments: output.clone(),
+            upsert_segments: changed_upserts,
         });
         observer.on_progress(100.0);
         Ok(output)
@@ -549,9 +585,12 @@ mod tests {
         assert_eq!(streamed.upsert_segments[1].text, "第二句在这里。");
         assert_eq!(streamed.upsert_segments[2].text, "第三句在这里。");
 
-        // Finalize pass reuses the exact same child IDs & text (so streaming translations are preserved).
-        let (stale_ids, final_segments) = observer.finalize_segments(vec![raw_segment]);
+        // Finalize pass reuses the exact same child IDs & text (so streaming translations are preserved)
+        // and reports zero redundant changed_upserts.
+        let (stale_ids, final_segments, changed_upserts) =
+            observer.finalize_segments(vec![raw_segment]);
         assert!(stale_ids.is_empty());
+        assert!(changed_upserts.is_empty());
         assert_eq!(
             final_segments
                 .iter()
@@ -620,10 +659,16 @@ mod tests {
         let removed = observer.normalize_and_track_update(&["raw-2".to_string()], vec![]);
         assert_eq!(removed.remove_ids, raw2_children);
 
-        // Finalizing with empty segments cleans up remaining raw-1 children.
-        let (final_stale, final_out) = observer.finalize_segments(vec![]);
+        // Emit a non-final ghost partial that never produces a final segment.
+        let mut partial = make_seg("ghost-partial", "嗯");
+        partial.is_final = false;
+        let _ = observer.normalize_and_track_update(&[], vec![partial]);
+
+        // Finalizing with empty segments cleans up remaining raw-1 children AND ghost-partial.
+        let (final_stale, final_out, _) = observer.finalize_segments(vec![]);
         assert!(final_out.is_empty());
-        assert_eq!(final_stale.len(), 2);
+        assert_eq!(final_stale.len(), 3);
         assert!(final_stale.contains(&"raw-1".to_string()));
+        assert!(final_stale.contains(&"ghost-partial".to_string()));
     }
 }

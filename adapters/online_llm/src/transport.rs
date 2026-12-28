@@ -54,7 +54,7 @@ pub(crate) fn classify_llm_port_error(message: impl Into<String>) -> LlmPortErro
 pub(crate) fn reqwest_port_error(error: reqwest::Error) -> LlmPortError {
     let kind = if error.is_timeout() {
         LlmPortErrorKind::Timeout
-    } else if error.is_connect() || error.is_request() {
+    } else if error.is_connect() || error.is_request() || error.is_body() {
         LlmPortErrorKind::Network
     } else {
         LlmPortErrorKind::Protocol

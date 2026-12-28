@@ -1063,6 +1063,7 @@ impl BatchTranscriptionJob {
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
+        let segments_refined = aligner.is_some() || self.speaker_processing.is_some();
         let segments = if let Some(aligner) = aligner {
             observer.on_progress(progress_plan.asr_end);
             let aligned = match aligner.align_segments(&samples, 16000, &segments).await {
@@ -1105,10 +1106,12 @@ impl BatchTranscriptionJob {
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
-        observer.on_transcript_update(&TranscriptUpdate {
-            remove_ids: Vec::new(),
-            upsert_segments: segments.clone(),
-        });
+        if segments_refined {
+            observer.on_transcript_update(&TranscriptUpdate {
+                remove_ids: Vec::new(),
+                upsert_segments: segments.clone(),
+            });
+        }
         if let Some(writer) = audio_writer {
             tokio::select! {
                 result = writer.finish_async() => {
@@ -1236,56 +1239,54 @@ fn transcribe_samples(
                     segment.start_time,
                     segment.duration
                 );
-                continue;
+            } else {
+                let text = finalize_transcript_text(&cleaned_text, effective_punctuation);
+                if text.is_empty() {
+                    log::debug!(
+                        "[BatchASR] slice_skipped instance_id={diagnostic_id} start_s={:.3} duration_s={:.3} reason=empty_after_punctuation",
+                        segment.start_time,
+                        segment.duration
+                    );
+                } else {
+                    let timestamps_abs = result.timestamps.as_ref().map(|timestamps| {
+                        timestamps
+                            .iter()
+                            .map(|timestamp| *timestamp + segment.start_time)
+                            .collect::<Vec<_>>()
+                    });
+                    let durations = result
+                        .durations
+                        .filter(|d| !d.is_empty() && d.len() == result.tokens.len())
+                        .or_else(|| {
+                            timestamps_abs.as_ref().and_then(|timestamps| {
+                                synthesize_durations(timestamps, segment.end_time())
+                            })
+                        });
+
+                    let mut transcript_segment = TranscriptSegment {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        text,
+                        start: segment.start_time as f64,
+                        end: segment.end_time() as f64,
+                        is_final: true,
+                        timing: None,
+                        tokens: Some(result.tokens),
+                        timestamps: timestamps_abs,
+                        durations,
+                        translation: None,
+                        draft_translation: None,
+                        speaker: None,
+                        speaker_attribution: None,
+                    };
+
+                    ensure_transcript_segment_timing(&mut transcript_segment);
+                    observer.on_transcript_update(&TranscriptUpdate {
+                        remove_ids: Vec::new(),
+                        upsert_segments: vec![transcript_segment.clone()],
+                    });
+                    results.push(transcript_segment);
+                }
             }
-
-            let text = finalize_transcript_text(&cleaned_text, effective_punctuation);
-            if text.is_empty() {
-                log::debug!(
-                    "[BatchASR] slice_skipped instance_id={diagnostic_id} start_s={:.3} duration_s={:.3} reason=empty_after_punctuation",
-                    segment.start_time,
-                    segment.duration
-                );
-                continue;
-            }
-
-            let timestamps_abs = result.timestamps.as_ref().map(|timestamps| {
-                timestamps
-                    .iter()
-                    .map(|timestamp| *timestamp + segment.start_time)
-                    .collect::<Vec<_>>()
-            });
-            let durations = result
-                .durations
-                .filter(|d| !d.is_empty() && d.len() == result.tokens.len())
-                .or_else(|| {
-                    timestamps_abs
-                        .as_ref()
-                        .and_then(|timestamps| synthesize_durations(timestamps, segment.end_time()))
-                });
-
-            let mut transcript_segment = TranscriptSegment {
-                id: uuid::Uuid::new_v4().to_string(),
-                text,
-                start: segment.start_time as f64,
-                end: segment.end_time() as f64,
-                is_final: true,
-                timing: None,
-                tokens: Some(result.tokens),
-                timestamps: timestamps_abs,
-                durations,
-                translation: None,
-                draft_translation: None,
-                speaker: None,
-                speaker_attribution: None,
-            };
-
-            ensure_transcript_segment_timing(&mut transcript_segment);
-            observer.on_transcript_update(&TranscriptUpdate {
-                remove_ids: Vec::new(),
-                upsert_segments: vec![transcript_segment.clone()],
-            });
-            results.push(transcript_segment);
         } else {
             log::warn!(
                 "[BatchASR] slice_skipped instance_id={diagnostic_id} start_s={:.3} duration_s={:.3} reason=no_result",

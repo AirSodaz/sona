@@ -265,6 +265,49 @@ pub fn build_google_translate_free_candidate_urls(
     candidates
 }
 
+fn is_retryable_google_attempt_error(err: &GoogleTranslateFreeAttemptError) -> bool {
+    match err {
+        GoogleTranslateFreeAttemptError::HttpStatus { status, .. } => {
+            sona_core::network::is_retryable_http_status(status.as_u16())
+        }
+        GoogleTranslateFreeAttemptError::Port(port_err) => matches!(
+            port_err.kind,
+            LlmPortErrorKind::Network | LlmPortErrorKind::Timeout
+        ),
+        GoogleTranslateFreeAttemptError::Message(_) => false,
+    }
+}
+
+fn prefer_google_attempt_error(
+    previous: Option<GoogleTranslateFreeAttemptError>,
+    current: GoogleTranslateFreeAttemptError,
+) -> GoogleTranslateFreeAttemptError {
+    let Some(prev) = previous else {
+        return current;
+    };
+    let prev_retryable = is_retryable_google_attempt_error(&prev);
+    let cur_retryable = is_retryable_google_attempt_error(&current);
+    match (prev_retryable, cur_retryable) {
+        (true, false) => prev,
+        (true, true) => {
+            let prev_ra = match &prev {
+                GoogleTranslateFreeAttemptError::HttpStatus { retry_after, .. } => *retry_after,
+                _ => None,
+            };
+            let cur_ra = match &current {
+                GoogleTranslateFreeAttemptError::HttpStatus { retry_after, .. } => *retry_after,
+                _ => None,
+            };
+            match (prev_ra, cur_ra) {
+                (Some(p), Some(c)) if p > c => prev,
+                (Some(_), None) => prev,
+                _ => current,
+            }
+        }
+        _ => current,
+    }
+}
+
 pub async fn fetch_google_translate_free_translation(
     client: &Client,
     base_url: &LlmApiUrl,
@@ -297,9 +340,10 @@ pub async fn fetch_google_translate_free_translation(
                     sona_core::runtime::logging::redacted_endpoint(candidate_url.as_str()),
                     sona_core::runtime::logging::sanitize_log_text(&err.to_string())
                 );
-                last_error = Some(GoogleTranslateFreeAttemptError::Port(reqwest_port_error(
-                    err,
-                )));
+                last_error = Some(prefer_google_attempt_error(
+                    last_error,
+                    GoogleTranslateFreeAttemptError::Port(reqwest_port_error(err)),
+                ));
                 continue;
             }
         };
@@ -312,19 +356,23 @@ pub async fn fetch_google_translate_free_translation(
                 sona_core::runtime::logging::redacted_endpoint(candidate_url.as_str()),
                 status
             );
-            last_error = Some(GoogleTranslateFreeAttemptError::HttpStatus {
-                status,
-                retry_after,
-            });
+            last_error = Some(prefer_google_attempt_error(
+                last_error,
+                GoogleTranslateFreeAttemptError::HttpStatus {
+                    status,
+                    retry_after,
+                },
+            ));
             continue;
         }
 
         let body: Value = match response.json().await {
             Ok(b) => b,
             Err(err) => {
-                last_error = Some(GoogleTranslateFreeAttemptError::Port(reqwest_port_error(
-                    err,
-                )));
+                last_error = Some(prefer_google_attempt_error(
+                    last_error,
+                    GoogleTranslateFreeAttemptError::Port(reqwest_port_error(err)),
+                ));
                 continue;
             }
         };
@@ -332,7 +380,7 @@ pub async fn fetch_google_translate_free_translation(
         match extract_google_translate_free_translation(&body) {
             Ok(translation) => return Ok(translation),
             Err(err) => {
-                last_error = Some(err);
+                last_error = Some(prefer_google_attempt_error(last_error, err));
                 continue;
             }
         }

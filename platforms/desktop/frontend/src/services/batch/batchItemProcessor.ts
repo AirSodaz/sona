@@ -107,9 +107,42 @@ function isStreamTruncatedError(error: unknown): boolean {
   );
 }
 
+function normalizeResumeOverlapText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '')
+    .trim();
+}
+
+function isResumeOverlapDuplicate(
+  existingSegments: TranscriptSegment[],
+  candidate: TranscriptSegment
+): boolean {
+  const curNorm = normalizeResumeOverlapText(candidate.text);
+  if (!curNorm) return false;
+  const startIdx = Math.max(0, existingSegments.length - 10);
+  for (let i = existingSegments.length - 1; i >= startIdx; i -= 1) {
+    const prev = existingSegments[i];
+    if (!prev || prev.end < candidate.start - 0.5) {
+      continue;
+    }
+    if (candidate.start < prev.end - 0.15 && candidate.end <= prev.end + 0.5) {
+      const prevNorm = normalizeResumeOverlapText(prev.text);
+      if (
+        prevNorm &&
+        (prevNorm === curNorm || prevNorm.endsWith(curNorm) || curNorm.endsWith(prevNorm))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Merges newly resumed segments onto previously accumulated segments, removing duplicate
- * overlap segments around the seek-resume stitch boundary.
+ * overlap segments across a trailing sliding window around the seek-resume stitch boundary
+ * and guaranteeing chronological `(start, end)` ordering.
  */
 export function mergeResumedSegments(
   previous: TranscriptSegment[],
@@ -118,30 +151,19 @@ export function mergeResumedSegments(
   if (previous.length === 0) return resumed;
   if (resumed.length === 0) return previous;
 
-  const normalize = (text: string) =>
-    text
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}]+/gu, '')
-      .trim();
-
   const merged = [...previous];
+  const seenIds = new Set(previous.map((segment) => segment.id));
   for (const seg of resumed) {
-    const last = merged[merged.length - 1];
-    if (last && seg.start < last.end - 0.15 && seg.end <= last.end + 0.5) {
-      const prevNorm = normalize(last.text);
-      const curNorm = normalize(seg.text);
-      if (
-        curNorm &&
-        (prevNorm === curNorm || prevNorm.endsWith(curNorm) || curNorm.endsWith(prevNorm))
-      ) {
-        continue;
-      }
-    }
-    if (merged.some((existing) => existing.id === seg.id)) {
+    if (seenIds.has(seg.id)) {
       continue;
     }
+    if (isResumeOverlapDuplicate(merged, seg)) {
+      continue;
+    }
+    seenIds.add(seg.id);
     merged.push(seg);
   }
+  merged.sort((left, right) => left.start - right.start || left.end - right.end);
   return merged;
 }
 
@@ -701,9 +723,33 @@ export class BatchItemProcessor {
 
       const inputSource =
         downloadedEmbyPath || directStreamOverride?.url || item.streamUrl || item.filePath;
+      let accumulatedSegments: TranscriptSegment[] = [];
+      let outerRefreshRound = 0;
+      let highWaterResumeSeconds = 0;
+
+      const stripTranslations = (segment: TranscriptSegment): TranscriptSegment =>
+        segment.translation !== undefined || segment.draftTranslation !== undefined
+          ? { ...segment, translation: undefined, draftTranslation: undefined }
+          : segment;
+
+      const toRawBaselineSegments = (sourceSegments: TranscriptSegment[]): TranscriptSegment[] =>
+        sourceSegments.map((seg) => {
+          const raw = rawSegmentsById.get(seg.id);
+          if (raw) {
+            return {
+              ...seg,
+              text: raw.text,
+              translation: undefined,
+              draftTranslation: undefined,
+            };
+          }
+          return stripTranslations(seg);
+        });
+
       const runTranscribeAttempt = async (
         source: string,
-        streamOpts?: StreamInputOptions | null
+        streamOpts?: StreamInputOptions | null,
+        saveToPathOverride?: string
       ): Promise<TranscriptSegment[]> => {
         const onRemoveCb = (ids: string[]) => {
           if (callbacks.isCancelRequested()) return;
@@ -729,12 +775,15 @@ export class BatchItemProcessor {
               cleanText === segment.text ? segment : { ...segment, text: cleanText };
 
             if (callbacks.isCancelRequested()) return;
-            rawSegmentsById.set(
-              cleanSegment.id,
-              cleanSegment.translation !== undefined || cleanSegment.draftTranslation !== undefined
-                ? { ...cleanSegment, translation: undefined, draftTranslation: undefined }
-                : cleanSegment
-            );
+            // On resumed legs, skip overlap duplicates already captured in previous rounds
+            // so we don't duplicate them in live UI or waste LLM tokens re-translating them.
+            if (
+              accumulatedSegments.length > 0 &&
+              isResumeOverlapDuplicate(accumulatedSegments, cleanSegment)
+            ) {
+              return;
+            }
+            rawSegmentsById.set(cleanSegment.id, stripTranslations(cleanSegment));
             segmentBuffer.set(cleanSegment.id, cleanSegment);
             scheduler.push(cleanSegment);
             const now = Date.now();
@@ -745,7 +794,7 @@ export class BatchItemProcessor {
             }
           },
           language === 'auto' ? undefined : language,
-          audioJob?.audioAbsolutePath,
+          saveToPathOverride,
           config,
           (instanceId) => {
             if (instanceId) {
@@ -780,18 +829,31 @@ export class BatchItemProcessor {
         (isStream && expectedDurationSeconds !== undefined
           ? { expectedDurationSeconds }
           : undefined);
-      let accumulatedSegments: TranscriptSegment[] = [];
-      let outerRefreshRound = 0;
       let segments: TranscriptSegment[];
       let stoppedStream = false;
       try {
         while (true) {
           try {
-            const legSegments = await runTranscribeAttempt(activeSource, activeStreamInputOptions);
+            // Do not pass saveToPath on resumed legs so FFmpeg/File::create cannot truncate
+            // and overwrite the retained WAV captured during round 0.
+            const attemptSavePath =
+              outerRefreshRound === 0 ? audioJob?.audioAbsolutePath : undefined;
+            const legSegments = await runTranscribeAttempt(
+              activeSource,
+              activeStreamInputOptions,
+              attemptSavePath
+            );
+            const cleanedLegSegments =
+              effectiveReplacementSets.length > 0
+                ? legSegments.map((seg) => {
+                    const cleanText = applyTextReplacements(seg.text, effectiveReplacementSets);
+                    return cleanText === seg.text ? seg : { ...seg, text: cleanText };
+                  })
+                : legSegments;
             segments =
               accumulatedSegments.length > 0
-                ? mergeResumedSegments(accumulatedSegments, legSegments)
-                : legSegments;
+                ? mergeResumedSegments(accumulatedSegments, cleanedLegSegments)
+                : cleanedLegSegments;
             break;
           } catch (attemptErr) {
             flushSegmentBuffer();
@@ -810,55 +872,85 @@ export class BatchItemProcessor {
               !isTaskCancelError &&
               outerRefreshRound < OUTER_302_REFRESH_DELAYS_MS.length
             ) {
-              const priorSnapshot =
-                currentSegments.length > 0
-                  ? mergeResumedSegments(accumulatedSegments, currentSegments)
+              // Snapshot raw (unpolished, untranslated) baseline segments so scheduler.reconcile()
+              // matches existing completed polishes/translations instead of wiping and re-running them.
+              const rawCurrentBaseline = toRawBaselineSegments(currentSegments);
+              accumulatedSegments =
+                rawCurrentBaseline.length > 0
+                  ? mergeResumedSegments(accumulatedSegments, rawCurrentBaseline)
                   : accumulatedSegments;
-              accumulatedSegments = priorSnapshot;
 
               const parsedResume = parseStreamResumeSeconds(attemptErr);
               const maxPriorEnd = accumulatedSegments.reduce(
                 (maxEnd, seg) => Math.max(maxEnd, seg.end),
                 0
               );
-              const resumeBase = parsedResume ?? maxPriorEnd;
-              const resumeOffset = Math.max(0, resumeBase - OUTER_RESUME_OVERLAP_SECONDS);
-              const baseDelay = OUTER_302_REFRESH_DELAYS_MS[outerRefreshRound];
-              const jitteredDelay = this.ports.sleep
-                ? baseDelay
-                : Math.round(baseDelay * (0.5 + 0.5 * Math.random()));
-              outerRefreshRound += 1;
-
-              logger.warn('[BatchQueue] direct_stream_302_refresh_resume', {
-                ...diagnosticContext,
-                round: outerRefreshRound,
-                resumeOffsetSeconds: resumeOffset,
-                delayMs: jitteredDelay,
-                preservedSegments: accumulatedSegments.length,
-                error: attemptErr,
-              });
+              highWaterResumeSeconds = Math.max(
+                highWaterResumeSeconds,
+                parsedResume ?? 0,
+                maxPriorEnd
+              );
+              const resumeOffset = Math.max(
+                0,
+                highWaterResumeSeconds - OUTER_RESUME_OVERLAP_SECONDS
+              );
 
               callbacks.onInstanceIdAssigned(null);
-              const stillActive = await sleepCancellable(
-                jitteredDelay,
-                () => callbacks.isCancelRequested(),
-                this.ports.sleep
-              );
-              if (!stillActive) {
-                this.throwIfCancelRequested(callbacks);
-              }
+              let refreshed: Awaited<ReturnType<typeof resolveFn>> | null = null;
+              let lastResolveErr: unknown = null;
+              while (outerRefreshRound < OUTER_302_REFRESH_DELAYS_MS.length) {
+                const baseDelay = OUTER_302_REFRESH_DELAYS_MS[outerRefreshRound];
+                const jitteredDelay = this.ports.sleep
+                  ? baseDelay
+                  : Math.round(baseDelay * (0.5 + 0.5 * Math.random()));
+                outerRefreshRound += 1;
 
-              const refreshed = await resolveFn({
-                serverId: mediaContext.serverId,
-                itemId: mediaContext.itemId,
-                streamIndex: mediaContext.audioStreamIndex,
-                mediaSourceId: mediaContext.mediaSourceId,
-                container: mediaContext.container,
-                ffmpegEnabled: config.ffmpegEnabled ?? false,
-                ffmpegPath: config.ffmpegPath || undefined,
-                forOnlineAsr: batchAsr.engine === 'online',
-              });
-              this.throwIfCancelRequested(callbacks);
+                logger.warn('[BatchQueue] direct_stream_302_refresh_resume', {
+                  ...diagnosticContext,
+                  round: outerRefreshRound,
+                  resumeOffsetSeconds: resumeOffset,
+                  delayMs: jitteredDelay,
+                  preservedSegments: accumulatedSegments.length,
+                  error: lastResolveErr ?? attemptErr,
+                });
+
+                const stillActive = await sleepCancellable(
+                  jitteredDelay,
+                  () => callbacks.isCancelRequested(),
+                  this.ports.sleep
+                );
+                if (!stillActive) {
+                  this.throwIfCancelRequested(callbacks);
+                }
+
+                try {
+                  refreshed = await resolveFn({
+                    serverId: mediaContext.serverId,
+                    itemId: mediaContext.itemId,
+                    streamIndex: mediaContext.audioStreamIndex,
+                    mediaSourceId: mediaContext.mediaSourceId,
+                    container: mediaContext.container,
+                    ffmpegEnabled: config.ffmpegEnabled ?? false,
+                    ffmpegPath: config.ffmpegPath || undefined,
+                    forOnlineAsr: batchAsr.engine === 'online',
+                  });
+                  this.throwIfCancelRequested(callbacks);
+                  break;
+                } catch (resolveErr) {
+                  if (callbacks.isCancelRequested()) {
+                    throw resolveErr;
+                  }
+                  lastResolveErr = resolveErr;
+                  logger.warn('[BatchQueue] direct_stream_302_refresh_resolve_failed', {
+                    ...diagnosticContext,
+                    round: outerRefreshRound,
+                    error: resolveErr,
+                  });
+                }
+              }
+              if (!refreshed) {
+                throw lastResolveErr ?? attemptErr;
+              }
               if (refreshed.kind !== 'directStream') {
                 throw attemptErr;
               }
@@ -920,7 +1012,18 @@ export class BatchItemProcessor {
               callbacks.updateFilePath?.(fallbackPath);
               callbacks.updateStatus('processing', progressTracker.completeStage('download'));
               directStreamOverride = null;
-              segments = await runTranscribeAttempt(fallbackPath, null);
+              const fallbackSegments = await runTranscribeAttempt(
+                fallbackPath,
+                null,
+                audioJob?.audioAbsolutePath
+              );
+              segments =
+                effectiveReplacementSets.length > 0
+                  ? fallbackSegments.map((seg) => {
+                      const cleanText = applyTextReplacements(seg.text, effectiveReplacementSets);
+                      return cleanText === seg.text ? seg : { ...seg, text: cleanText };
+                    })
+                  : fallbackSegments;
               break;
             }
 
@@ -931,7 +1034,8 @@ export class BatchItemProcessor {
         flushSegmentBuffer();
         const isStream =
           !downloadedEmbyPath &&
-          (item.sourceType === 'url_stream' ||
+          (Boolean(directStreamOverride) ||
+            item.sourceType === 'url_stream' ||
             /^(https?|rtmp|rtsp):\/\//i.test(item.streamUrl || item.filePath));
         const isExplicitCancel = callbacks.isCancelRequested();
         const isTaskCancelError = extractErrorMessage(transcribeError).includes('Task cancelled');
@@ -956,37 +1060,12 @@ export class BatchItemProcessor {
         elapsedMs: Date.now() - startedAt,
       });
 
-      const cleanedSegments =
-        !stoppedStream && effectiveReplacementSets.length > 0
-          ? segments.map((seg) => {
-              const cleanText = applyTextReplacements(seg.text, effectiveReplacementSets);
-              return cleanText === seg.text ? seg : { ...seg, text: cleanText };
-            })
-          : segments;
+      const cleanedSegments = segments;
 
-      const buildInitialBaseline = (sourceSegments: TranscriptSegment[]): TranscriptSegment[] =>
-        sourceSegments.map((seg) => {
-          const raw = rawSegmentsById.get(seg.id);
-          if (raw) {
-            return {
-              ...seg,
-              text: raw.text,
-              translation: undefined,
-              draftTranslation: undefined,
-            };
-          }
-          return seg.translation !== undefined || seg.draftTranslation !== undefined
-            ? { ...seg, translation: undefined, draftTranslation: undefined }
-            : seg;
-        });
-
-      const initialSegments = stoppedStream
-        ? buildInitialBaseline(cleanedSegments)
-        : cleanedSegments.map((seg) =>
-            seg.translation !== undefined || seg.draftTranslation !== undefined
-              ? { ...seg, translation: undefined, draftTranslation: undefined }
-              : seg
-          );
+      const initialSegments =
+        stoppedStream || outerRefreshRound > 0
+          ? toRawBaselineSegments(cleanedSegments)
+          : cleanedSegments.map((seg) => stripTranslations(seg));
 
       if (!stoppedStream) scheduler.reconcile(cleanedSegments);
       setCurrentSegments(cleanedSegments.map((segment) => scheduler.apply(segment)));

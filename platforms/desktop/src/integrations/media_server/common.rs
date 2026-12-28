@@ -396,8 +396,10 @@ pub async fn extract_audio_from_direct_url(
             .arg("1")
             .arg("-reconnect_on_network_error")
             .arg("1")
+            .arg("-reconnect_on_http_error")
+            .arg("429,500,502,503,504")
             .arg("-reconnect_delay_max")
-            .arg("5")
+            .arg("10")
             .arg("-rw_timeout")
             .arg("15000000");
     }
@@ -1115,7 +1117,7 @@ pub async fn download_audio_stream_common(
     let retry_policy = sona_core::network::BackoffPolicy::new(
         Duration::from_millis(600),
         Duration::from_secs(6),
-        3,
+        2,
         sona_core::network::JitterMode::Equal,
     );
     let mut last_err = None;
@@ -1264,7 +1266,9 @@ pub async fn download_audio_stream_common(
             }
         }
 
-        tokio::time::sleep(Duration::from_millis(500 * (attempt + 1) as u64)).await;
+        if let Some(delay) = retry_policy.delay_for_attempt(attempt + 1) {
+            tokio::time::sleep(delay).await;
+        }
     }
 
     Err(last_err

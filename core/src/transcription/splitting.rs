@@ -233,18 +233,24 @@ pub fn regularize_start_only_windows(
 }
 
 fn looks_like_synthesized_durations(
+    tokens: &[String],
     timestamps: &[f32],
     durations: &[f32],
     segment_end: f64,
 ) -> bool {
-    if timestamps.is_empty() || timestamps.len() != durations.len() {
+    if timestamps.is_empty()
+        || timestamps.len() != durations.len()
+        || tokens.len() != timestamps.len()
+    {
         return false;
     }
 
     if timestamps.len() == 1 {
         let d = (durations[0] as f64).max(0.0);
         let expected = (segment_end - timestamps[0] as f64).max(0.0);
-        return d > 2.5 && (d - expected).abs() <= 0.015;
+        let weight = token_speech_weight(&tokens[0]).max(1.0);
+        let threshold = (weight * 1.2).max(3.5);
+        return d > threshold && (d - expected).abs() <= 0.015;
     }
 
     let mut checked = 0usize;
@@ -276,7 +282,7 @@ fn looks_like_synthesized_durations(
         return false;
     }
     positive_durs.sort_by(|a, b| a.total_cmp(b));
-    let median_dur = positive_durs[positive_durs.len() / 2];
+    let median_dur = positive_durs[(positive_durs.len() - 1) / 2];
 
     // Only treat durations as synthesized-with-swallowed-silence if virtually all durations
     // equal `next_ts - ts` AND there is a genuine outlier pause (>1.5s and >3x median).
@@ -284,6 +290,19 @@ fn looks_like_synthesized_durations(
         && max_dur > median_dur * 3.0
         && checked >= 2
         && exact_next_matches * 10 >= checked * 9
+}
+
+fn has_degenerate_timestamps(units: &[CanonicalUnit], safe_start: f64, safe_end: f64) -> bool {
+    if units.len() <= 1 || safe_end - safe_start <= 0.5 {
+        return false;
+    }
+    let first_start = units.first().map(|u| u.start).unwrap_or(safe_start);
+    let last_start = units.last().map(|u| u.start).unwrap_or(first_start);
+    if (last_start - first_start).abs() >= 1e-4 {
+        return false;
+    }
+    let max_end = units.iter().map(|u| u.end).fold(first_start, f64::max);
+    (max_end - first_start) < (safe_end - safe_start) * 0.5
 }
 
 fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
@@ -310,7 +329,7 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
                     && match segment.durations.as_deref() {
                         None => true,
                         Some(durs) if durs.len() != toks.len() => true,
-                        Some(durs) => looks_like_synthesized_durations(ts, durs, safe_end),
+                        Some(durs) => looks_like_synthesized_durations(toks, ts, durs, safe_end),
                     }
             });
 
@@ -382,6 +401,15 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
             prev_start = u.start;
         }
 
+        if has_degenerate_timestamps(&units, safe_start, safe_end) {
+            return SegmentTimingContext {
+                precision: TimingPrecision::SegmentOnly,
+                source: timing.source,
+                units: Vec::new(),
+                legacy_aligned_to_units: false,
+            };
+        }
+
         let precision = classify_units_precision(&units, units_look_start_only);
         let legacy_aligned_to_units = has_matching_legacy
             && segment
@@ -409,7 +437,7 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
             .filter(|d| d.len() == tokens.len());
         let is_start_only = match explicit_durations {
             None => true,
-            Some(durs) => looks_like_synthesized_durations(timestamps, durs, safe_end),
+            Some(durs) => looks_like_synthesized_durations(tokens, timestamps, durs, safe_end),
         };
 
         let windows: Vec<(f64, f64)> = if is_start_only {
@@ -438,6 +466,15 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
                 legacy_token_range: Some(idx..idx + 1),
             })
             .collect();
+
+        if has_degenerate_timestamps(&units, safe_start, safe_end) {
+            return SegmentTimingContext {
+                precision: TimingPrecision::SegmentOnly,
+                source: TranscriptTimingSource::Model,
+                units: Vec::new(),
+                legacy_aligned_to_units: false,
+            };
+        }
 
         let precision = classify_units_precision(&units, is_start_only);
         return SegmentTimingContext {
@@ -786,7 +823,7 @@ fn measure_acoustic_weights(plain_text: &str) -> (f64, f64) {
             pending_pause = 0.0;
             speech += 1.0;
             i += 1;
-        } else if ch.is_ascii_digit() {
+        } else if ch.is_numeric() {
             speech += pending_pause;
             pending_pause = 0.0;
             speech += 0.85;
@@ -809,8 +846,8 @@ fn measure_acoustic_weights(plain_text: &str) -> (f64, f64) {
             let is_decimal = ch == '.'
                 && i > 0
                 && i + 1 < chars.len()
-                && chars[i - 1].is_ascii_digit()
-                && chars[i + 1].is_ascii_digit();
+                && chars[i - 1].is_numeric()
+                && chars[i + 1].is_numeric();
             if !is_decimal {
                 pending_pause = pending_pause.max(1.6);
             }
@@ -1017,7 +1054,27 @@ fn slice_timing_for_range(
     }
 
     let first_unit = slice_anchors.first().unwrap().unit_idx;
-    let last_unit = slice_anchors.last().unwrap().unit_idx;
+    let last_anchor = slice_anchors.last().unwrap();
+    let mut last_unit = last_anchor.unit_idx;
+
+    // Include immediate trailing punctuation-only units that belong to this child slice.
+    let trailing_slice =
+        plain_text[last_anchor.text_byte_end.min(byte_range.end)..byte_range.end].trim();
+    if !trailing_slice.is_empty() {
+        let mut rem = trailing_slice;
+        while last_unit + 1 < ctx.units.len() {
+            let next_u = ctx.units[last_unit + 1].text.trim();
+            if !next_u.is_empty()
+                && !next_u.chars().any(|c| c.is_alphanumeric())
+                && let Some(rest) = rem.strip_prefix(next_u)
+            {
+                last_unit += 1;
+                rem = rest.trim_start();
+            } else {
+                break;
+            }
+        }
+    }
 
     let mut units = Vec::with_capacity(last_unit - first_unit + 1);
     for idx in first_unit..=last_unit {
@@ -1825,7 +1882,7 @@ where
         let (left_end, right_start) = resolve_split_boundary(
             &segment.text,
             split_byte,
-            starts[idx],
+            tight_start,
             tight_end,
             &ctx,
             anchors.as_deref(),
@@ -2455,5 +2512,89 @@ mod tests {
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].start, 10.0);
         assert_eq!(parts[0].end, 25.0);
+
+        // Fullwidth trailing digits are spoken speech and must not be trimmed as trailing silence.
+        let mut fullwidth = base_segment("今年２０２６", 10.0, 20.0);
+        fullwidth.timing = Some(TranscriptTiming {
+            level: TranscriptTimingLevel::Token,
+            source: TranscriptTimingSource::Model,
+            units: vec![
+                TranscriptTimingUnit {
+                    text: "今".into(),
+                    start: 10.0,
+                    end: 10.5,
+                },
+                TranscriptTimingUnit {
+                    text: "年".into(),
+                    start: 10.5,
+                    end: 11.0,
+                },
+            ],
+        });
+        let parts = split_segment_for_subtitles(fullwidth, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].end, 20.0);
+    }
+
+    #[test]
+    fn subtitle_segment_only_multi_sentence_split_distributes_timestamps_linearly() {
+        let text = "第一句测试。第二句测试。第三句测试。第四句测试。第五句测试。第六句测试。第七句测试。第八句测试。第九句测试。第十句测试。";
+        let seg = base_segment(text, 0.0, 30.0);
+        let mut counter = 1usize;
+        let parts = split_segment_for_subtitles(seg, &mut || {
+            counter += 1;
+            format!("seg-{counter}")
+        });
+
+        assert_eq!(parts.len(), 10);
+        for (i, part) in parts.iter().enumerate() {
+            let dur = part.end - part.start;
+            assert!(
+                dur > 2.0 && dur < 4.0,
+                "slice {i} expected ~3.0s duration, got {dur:.3}s ([{:.3}, {:.3}])",
+                part.start,
+                part.end
+            );
+            if i > 0 {
+                assert!(part.start >= parts[i - 1].end - 1e-6);
+            }
+        }
+        assert!((parts.last().unwrap().end - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn subtitle_two_token_vad_slice_tightens_and_slow_single_token_is_preserved() {
+        // 2-token utterance with synthesized 17.8s tail silence must tighten.
+        let mut two_tok = base_segment("はい", 90.0, 120.0);
+        two_tok.tokens = Some(vec!["は".into(), "い".into()]);
+        two_tok.timestamps = Some(vec![102.0, 102.2]);
+        two_tok.durations = Some(vec![0.2, 17.8]);
+        let parts = split_segment_for_subtitles(two_tok, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        assert!((parts[0].start - 101.9).abs() < 0.02);
+        assert!(
+            parts[0].end < 103.5,
+            "expected tightened end, got {}",
+            parts[0].end
+        );
+
+        // Genuine 2.6s slow/drawn-out single-token utterance must NOT be over-trimmed.
+        let mut slow_one = base_segment("えええー", 0.0, 2.6);
+        slow_one.tokens = Some(vec!["えええー".into()]);
+        slow_one.timestamps = Some(vec![0.0]);
+        slow_one.durations = Some(vec![2.6]);
+        let parts = split_segment_for_subtitles(slow_one, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        assert!((parts[0].end - 2.6).abs() < 1e-6);
+
+        // Degenerate identical timestamps must fall back to SegmentOnly without collapsing duration.
+        let mut degen = base_segment("你好世界", 10.0, 15.0);
+        degen.tokens = Some(vec!["你".into(), "好".into(), "世".into(), "界".into()]);
+        degen.timestamps = Some(vec![10.0, 10.0, 10.0, 10.0]);
+        degen.durations = None;
+        let parts = split_segment_for_subtitles(degen, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].start, 10.0);
+        assert_eq!(parts[0].end, 15.0);
     }
 }

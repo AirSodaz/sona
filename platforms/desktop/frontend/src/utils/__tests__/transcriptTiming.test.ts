@@ -53,4 +53,27 @@ describe('normalizeTranscriptSegment', () => {
 
     expect(renderedText).toBe('Hello, world');
   });
+
+  it('preserves Rust token-level timing on HTML-formatted segments', () => {
+    const segment: TranscriptSegment = {
+      id: 'seg-html',
+      text: '<p>In <b>2026</b></p>',
+      start: 0,
+      end: 2,
+      isFinal: true,
+      timing: {
+        level: 'token',
+        source: 'model',
+        units: [
+          { text: 'In', start: 0, end: 0.5 },
+          { text: '2026', start: 0.6, end: 1.8 },
+        ],
+      },
+    };
+
+    const normalized = normalizeTranscriptSegment(segment);
+    expect(normalized.timing?.level).toBe('token');
+    expect(normalized.timing?.units).toHaveLength(2);
+    expect(normalized.timing?.units[1]?.start).toBe(0.6);
+  });
 });
