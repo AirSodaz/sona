@@ -10,6 +10,7 @@ import {
   isVoiceTypingScopeName,
   parseYamlDictionary,
   removeTermFromYamlDictionary,
+  resolveEffectivePipelineReplacementSets,
   serializeToYamlDictionary,
   syncUnifiedSetsFromDictionary,
   updateTermInYamlDictionary,
@@ -18,6 +19,33 @@ import {
 } from '../yamlDictionaryParser';
 
 describe('yamlDictionaryParser', () => {
+  it('only adds distinct project rules after native or selected document rules', () => {
+    const legacy = [
+      {
+        id: 'enabled',
+        name: 'Global',
+        enabled: true,
+        ignoreCase: false,
+        rules: [{ id: 'a', from: 'A', to: 'AA' }],
+      },
+      {
+        id: 'disabled',
+        name: 'Off',
+        enabled: false,
+        ignoreCase: false,
+        rules: [{ id: 'b', from: 'B', to: 'BB' }],
+      },
+    ];
+    const pipeline = {
+      replacementSetIds: ['enabled', 'disabled'],
+      customTerms: ['A -> AA', 'B -> BB', 'B -> BB', 'C -> CC'],
+    };
+    const asr = resolveEffectivePipelineReplacementSets('', legacy, pipeline, null, 'asr');
+    expect(asr.flatMap((set) => set.rules.map((rule) => rule.from))).toEqual(['B', 'C']);
+    const document = resolveEffectivePipelineReplacementSets('', legacy, pipeline);
+    expect(document.flatMap((set) => set.rules.map((rule) => rule.from))).toEqual(['A', 'B', 'C']);
+  });
+
   const mockProjects = [
     { id: 'proj-1', name: 'Weekly Review' },
     { id: 'proj-2', name: 'Medical Research' },

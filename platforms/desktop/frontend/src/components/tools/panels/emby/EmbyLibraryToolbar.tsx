@@ -1,10 +1,12 @@
 import { Film, Tv } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Dropdown, type DropdownOption } from '../../../../components/Dropdown';
 import { SearchInput } from '../../../../components/ui/SearchInput';
 import type { EmbyLibrary } from '../../../../types/emby';
+import { FilterField, FilterMenu } from '../../../ui/FilterMenu';
+import type { MediaSortOrder, SubtitleFilter } from './useEmbySync';
 
 const supportedLanguageOptions: DropdownOption[] = [
   { value: 'zh-CN', label: '简体中文 (zh-CN)' },
@@ -22,13 +24,12 @@ export interface EmbyLibraryToolbarProps {
   onSearchChange: (term: string) => void;
   targetLanguage: string;
   onTargetLanguageChange: (lang: string) => void;
-  onlyMissingTargetSubtitles: boolean;
-  onOnlyMissingTargetSubtitlesChange: (onlyMissing: boolean) => void;
-  isAllSelected: boolean;
-  isIndeterminate: boolean;
-  selectedCount: number;
-  totalSelectableCount: number;
-  onToggleSelectAll: () => void;
+  filteredCount: number;
+  totalCount: number;
+  subtitleFilter: SubtitleFilter;
+  onSubtitleFilterChange: (value: SubtitleFilter) => void;
+  sortOrder: MediaSortOrder;
+  onSortOrderChange: (value: MediaSortOrder) => void;
 }
 
 export function EmbyLibraryToolbar({
@@ -39,22 +40,62 @@ export function EmbyLibraryToolbar({
   onSearchChange,
   targetLanguage,
   onTargetLanguageChange,
-  onlyMissingTargetSubtitles,
-  onOnlyMissingTargetSubtitlesChange,
-  isAllSelected,
-  isIndeterminate,
-  selectedCount,
-  totalSelectableCount,
-  onToggleSelectAll,
+  filteredCount,
+  totalCount,
+  subtitleFilter,
+  onSubtitleFilterChange,
+  sortOrder,
+  onSortOrderChange,
 }: EmbyLibraryToolbarProps): React.JSX.Element {
   const { t } = useTranslation();
-  const indeterminateRef = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const subtitleOptions = [
+    { value: 'all', label: t('emby.filter_all', { defaultValue: 'All' }) },
+    {
+      value: 'missing',
+      label: t('emby.status_missing_sub', { defaultValue: 'Missing Subtitles' }),
+    },
+    { value: 'present', label: t('emby.status_has_sub', { defaultValue: 'Has Subtitles' }) },
+  ];
+  const sortOptions = [
+    { value: 'title-asc', label: t('projects.sort_title_asc', { defaultValue: 'Title A-Z' }) },
+    { value: 'title-desc', label: t('emby.sort_title_desc', { defaultValue: 'Title Z-A' }) },
+    { value: 'added-desc', label: t('emby.sort_added_desc', { defaultValue: 'Recently added' }) },
+    { value: 'added-asc', label: t('emby.sort_added_asc', { defaultValue: 'Earliest added' }) },
+  ];
+
+  const activeLabels = [
+    subtitleFilter !== 'all' &&
+      subtitleOptions.find((option) => option.value === subtitleFilter)?.label,
+    sortOrder !== 'added-desc' && sortOptions.find((option) => option.value === sortOrder)?.label,
+  ].filter(Boolean);
 
   useEffect(() => {
-    if (indeterminateRef.current) {
-      indeterminateRef.current.indeterminate = isIndeterminate;
-    }
-  }, [isIndeterminate]);
+    if (!open) return;
+    const closeOutside = (event: Event) => {
+      const target = event.target;
+      // Dropdown options are rendered in a portal outside the filter panel.
+      if (target instanceof Element && target.closest('.dropdown-menu')) return;
+      if (target instanceof Node && !menuRef.current?.contains(target)) setOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [open]);
 
   return (
     <div className="emby-library-toolbar">
@@ -83,7 +124,7 @@ export function EmbyLibraryToolbar({
 
       {/* 2. Controls: Search (left) & Target Language (right) */}
       <div className="emby-library-controls">
-        <div className="emby-controls-row">
+        <div className="emby-search-controls">
           <SearchInput
             size="md"
             wrapperClassName="emby-search-box"
@@ -98,58 +139,50 @@ export function EmbyLibraryToolbar({
             clearLabel={t('common.clear_search', { defaultValue: 'Clear search' })}
           />
 
-          <div className="emby-toolbar-select-group">
-            <span className="emby-toolbar-label">
-              {t('emby.target_lang', { defaultValue: 'Target Language:' })}
-            </span>
-            <Dropdown
-              className="emby-dropdown"
-              options={supportedLanguageOptions}
-              value={targetLanguage}
-              onChange={onTargetLanguageChange}
-              aria-label={t('emby.target_lang', { defaultValue: 'Target Language:' })}
+          <FilterMenu
+            menuRef={menuRef}
+            triggerRef={triggerRef}
+            open={open}
+            onToggle={() => setOpen((value) => !value)}
+            onClear={() => {
+              onSubtitleFilterChange('all');
+              onSortOrderChange('added-desc');
+            }}
+            activeFilterCount={activeLabels.length}
+            visible={filteredCount}
+            total={totalCount}
+            hint={
+              activeLabels.join(' · ') ||
+              t('emby.filter_menu_hint', {
+                defaultValue: 'Filter by subtitle status and sort by title or date added.',
+              })
+            }
+          >
+            <FilterField
+              label={t('projects.sort_label', { defaultValue: 'Sort items' })}
+              options={sortOptions}
+              value={sortOrder}
+              onChange={onSortOrderChange}
             />
-          </div>
+            <FilterField
+              label={t('emby.subtitle_status', { defaultValue: 'Subtitle status' })}
+              options={subtitleOptions}
+              value={subtitleFilter}
+              onChange={onSubtitleFilterChange}
+            />
+          </FilterMenu>
         </div>
-
-        {/* 3. Subrow: Filter Zone (left) & Selection Zone (right) */}
-        <div className="emby-controls-subrow">
-          <div className="emby-filter-zone">
-            <label className="emby-toolbar-checkbox">
-              <input
-                type="checkbox"
-                className="emby-checkbox"
-                checked={onlyMissingTargetSubtitles}
-                onChange={(e) => onOnlyMissingTargetSubtitlesChange(e.target.checked)}
-              />
-              <span>
-                {t('emby.only_missing_target', {
-                  defaultValue: 'Only show items missing subtitles',
-                })}
-              </span>
-            </label>
-          </div>
-
-          <div className="emby-selection-zone">
-            <label className="emby-toolbar-checkbox">
-              <input
-                type="checkbox"
-                className="emby-checkbox"
-                ref={indeterminateRef}
-                checked={isAllSelected}
-                onChange={onToggleSelectAll}
-                disabled={totalSelectableCount === 0}
-              />
-              <span>{t('common.select_all', { defaultValue: 'Select All' })}</span>
-            </label>
-            <span className={`emby-selection-counter ${selectedCount > 0 ? 'has-selection' : ''}`}>
-              {t('emby.selected_counter', {
-                selected: selectedCount,
-                total: totalSelectableCount,
-                defaultValue: `Selected ${selectedCount} / ${totalSelectableCount} items`,
-              })}
-            </span>
-          </div>
+        <div className="emby-toolbar-select-group">
+          <span className="emby-toolbar-label">
+            {t('emby.target_lang', { defaultValue: 'Target Language:' })}
+          </span>
+          <Dropdown
+            className="emby-dropdown"
+            options={supportedLanguageOptions}
+            value={targetLanguage}
+            onChange={onTargetLanguageChange}
+            aria-label={t('emby.target_lang', { defaultValue: 'Target Language:' })}
+          />
         </div>
       </div>
     </div>

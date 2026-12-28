@@ -1,5 +1,6 @@
 use std::future::Future;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::transport::{
     LlmApiUrl, classify_llm_port_error, http_status_port_error, post_json_request,
@@ -27,6 +28,47 @@ const GOOGLE_TRANSLATE_FREE_SHARED_COOLDOWN_CAP_SECS: u64 = 5;
 const GOOGLE_TRANSLATE_FREE_COOLDOWN_STAGGER_MS: u64 = 200;
 
 static GOOGLE_TRANSLATE_FREE_COOLDOWN_GATE: SharedCooldownGate = SharedCooldownGate::new();
+
+// A successful fallback never reaches the outer retry loop. Remember 429s here
+// across batches, sharing quota between clients on the same origin, never queries.
+#[derive(Default)]
+struct GoogleOriginCooldowns {
+    deadlines: std::collections::HashMap<String, Instant>,
+}
+
+impl GoogleOriginCooldowns {
+    fn remaining(&self, origin: &str, now: Instant) -> Option<Duration> {
+        self.deadlines
+            .get(origin)?
+            .checked_duration_since(now)
+            .filter(|d| !d.is_zero())
+    }
+
+    // If every candidate is blocked, resume as soon as one origin is available.
+    // The other origins remain protected by their individual deadlines.
+    fn all_blocked_until_retry(&self, candidates: &[LlmApiUrl], now: Instant) -> Option<Duration> {
+        candidates.iter().try_fold(Duration::MAX, |earliest, url| {
+            let origin = url.reqwest_url().origin().ascii_serialization();
+            Some(earliest.min(self.remaining(&origin, now)?))
+        })
+    }
+
+    fn record(&mut self, origin: String, now: Instant, retry_after: Option<Duration>) {
+        const MAX_ORIGINS: usize = 64;
+        let wait = retry_after.unwrap_or(Duration::from_secs(
+            GOOGLE_TRANSLATE_FREE_SHARED_COOLDOWN_CAP_SECS,
+        ));
+        let deadline = now + wait;
+        self.deadlines.retain(|_, until| *until > now);
+        if let Some(until) = self.deadlines.get_mut(&origin) {
+            *until = (*until).max(deadline);
+        } else if self.deadlines.len() < MAX_ORIGINS {
+            self.deadlines.insert(origin, deadline);
+        }
+    }
+}
+
+static GOOGLE_ORIGINS: LazyLock<Mutex<GoogleOriginCooldowns>> = LazyLock::new(Mutex::default);
 
 pub fn google_translate_free_cooldown_gate() -> &'static SharedCooldownGate {
     &GOOGLE_TRANSLATE_FREE_COOLDOWN_GATE
@@ -328,9 +370,25 @@ pub async fn fetch_google_translate_free_translation(
     let mut last_error = None;
 
     for (index, candidate_url) in candidates.iter().enumerate() {
+        let url = candidate_url.reqwest_url();
+        let origin = url.origin().ascii_serialization();
+        let remaining = GOOGLE_ORIGINS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remaining(&origin, Instant::now());
+        if let Some(wait) = remaining {
+            last_error = Some(prefer_google_attempt_error(
+                last_error,
+                GoogleTranslateFreeAttemptError::HttpStatus {
+                    status: StatusCode::TOO_MANY_REQUESTS,
+                    retry_after: Some(wait),
+                },
+            ));
+            continue;
+        }
         let candidate = format!("{}/{}", index + 1, candidates.len());
         let response = match client
-            .get(candidate_url.reqwest_url())
+            .get(url)
             .header(USER_AGENT, GOOGLE_TRANSLATE_USER_AGENT)
             .header(ACCEPT, "*/*")
             .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9")
@@ -355,6 +413,12 @@ pub async fn fetch_google_translate_free_translation(
         if !response.status().is_success() {
             let status = response.status();
             let retry_after = parse_google_translate_free_retry_after(response.headers());
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                GOOGLE_ORIGINS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record(origin, Instant::now(), retry_after);
+            }
             log::info!(
                 "[LLM] google_translate_free candidate={candidate} endpoint={} returned status {}, trying next candidate if available",
                 sona_core::runtime::logging::redacted_endpoint(candidate_url.as_str()),
@@ -390,6 +454,16 @@ pub async fn fetch_google_translate_free_translation(
         }
     }
 
+    if let Some(wait) = GOOGLE_ORIGINS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .all_blocked_until_retry(&candidates, Instant::now())
+    {
+        return Err(GoogleTranslateFreeAttemptError::HttpStatus {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            retry_after: Some(wait),
+        });
+    }
     Err(last_error.unwrap_or_else(|| {
         GoogleTranslateFreeAttemptError::Message("All translation endpoints failed".to_string())
     }))
@@ -620,6 +694,41 @@ pub(crate) fn google_translate_free_port_error(
 #[cfg(test)]
 mod cooldown_tests {
     use super::*;
+
+    #[test]
+    fn fallback_success_does_not_clear_the_original_quota_window() {
+        let mut origins = GoogleOriginCooldowns::default();
+        let start = Instant::now();
+        let urls = build_google_translate_free_candidate_urls(
+            &LlmApiUrl::parse("https://example.org/translate_a/single").unwrap(),
+            "fr",
+            "private text",
+        );
+        let origin = |i: usize| urls[i].reqwest_url().origin().ascii_serialization();
+        origins.record(origin(0), start, Some(Duration::from_secs(10)));
+        origins.record(origin(0), start, None);
+        assert_eq!(origins.remaining(&origin(1), start), None);
+        assert_eq!(
+            origins.remaining(&origin(3), start + Duration::from_secs(9)),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(
+            origins.remaining(&origin(0), start + Duration::from_secs(10)),
+            None
+        );
+        assert_eq!(origins.deadlines.len(), 1);
+        assert_eq!(origins.all_blocked_until_retry(&urls, start), None);
+        origins.record(origin(1), start, Some(Duration::from_secs(2)));
+        origins.record(origin(2), start, None);
+        assert_eq!(
+            origins.all_blocked_until_retry(&urls, start),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            origins.all_blocked_until_retry(&urls, start + Duration::from_secs(2)),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn rechecks_cooldown_extended_during_sleep() {

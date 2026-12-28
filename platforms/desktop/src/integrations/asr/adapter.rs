@@ -54,6 +54,7 @@ struct TauriBatchTranscriptionObserver {
     normalization_options: TranscriptNormalizationOptions,
     postprocessor: TranscriptPostprocessor,
     emitted_children: Mutex<HashMap<String, TrackedRawSegment>>,
+    received_audio_ms: Mutex<Option<f64>>,
 }
 
 impl TauriBatchTranscriptionObserver {
@@ -81,7 +82,7 @@ impl TauriBatchTranscriptionObserver {
         raw_remove_ids: &[String],
         raw_segments: Vec<TranscriptSegment>,
     ) -> TranscriptUpdate {
-        let (update, _) = self.normalize_and_track_inner(raw_remove_ids, raw_segments);
+        let (update, _) = self.normalize_and_track_inner(raw_remove_ids, raw_segments, false);
         update
     }
 
@@ -92,6 +93,7 @@ impl TauriBatchTranscriptionObserver {
         &self,
         raw_remove_ids: &[String],
         raw_segments: Vec<TranscriptSegment>,
+        collect_changes: bool,
     ) -> (TranscriptUpdate, Vec<TranscriptSegment>) {
         let mut tracked = self
             .emitted_children
@@ -113,25 +115,40 @@ impl TauriBatchTranscriptionObserver {
             }
         }
 
+        let mut seen = (raw_segments.len() > 1).then(|| HashSet::with_capacity(raw_segments.len()));
         for raw_segment in raw_segments {
+            let repeated = seen
+                .as_mut()
+                .is_some_and(|ids| !ids.insert(raw_segment.id.clone()));
+            let entry = tracked.entry(raw_segment.id.clone()).or_default();
+            if entry.last_raw.as_ref() == Some(&raw_segment) {
+                if !repeated {
+                    upsert_segments.extend(entry.last_output.iter().cloned());
+                }
+                continue;
+            }
+            // Only an earlier occurrence in this update can have pending children here.
+            if repeated && !entry.active_ids.is_empty() {
+                let previous_ids: HashSet<_> = entry.active_ids.iter().collect();
+                upsert_segments.retain(|seg| !previous_ids.contains(&seg.id));
+                changed_upserts.retain(|seg: &TranscriptSegment| !previous_ids.contains(&seg.id));
+            }
             if !raw_segment.is_final {
                 // Track non-final partial IDs so if the final output is empty or dropped by
                 // postprocessing, `finalize_segments` removes the ghost partial cleanly.
-                let entry = tracked.entry(raw_segment.id.clone()).or_default();
-                if !entry.active_ids.contains(&raw_segment.id) {
-                    entry.active_ids.push(raw_segment.id.clone());
-                }
+                remove_ids.extend(
+                    entry
+                        .active_ids
+                        .drain(..)
+                        .filter(|id| id != &raw_segment.id),
+                );
+                entry.active_ids.push(raw_segment.id.clone());
                 entry.last_raw = None;
                 entry.last_output.clear();
-                upsert_segments.push(raw_segment.clone());
-                changed_upserts.push(raw_segment);
-                continue;
-            }
-
-            let parent_id = raw_segment.id.clone();
-            let entry = tracked.entry(parent_id).or_default();
-            if entry.last_raw.as_ref() == Some(&raw_segment) {
-                upsert_segments.extend(entry.last_output.iter().cloned());
+                if collect_changes {
+                    changed_upserts.push(raw_segment.clone());
+                }
+                upsert_segments.push(raw_segment);
                 continue;
             }
 
@@ -155,17 +172,6 @@ impl TauriBatchTranscriptionObserver {
             );
             let new_active_ids: Vec<String> = processed.iter().map(|seg| seg.id.clone()).collect();
 
-            // If this same batch contained an earlier update for the same parent_id, remove
-            // all of its superseded children from `upsert_segments`/`changed_upserts` before
-            // appending the latest `processed` children (preventing both duplicates and
-            // `dedup_remove_ids` suppressing orphaned IDs from the later shrinking update).
-            if !entry.last_output.is_empty() {
-                let previous_ids: HashSet<&str> =
-                    entry.last_output.iter().map(|s| s.id.as_str()).collect();
-                upsert_segments.retain(|seg| !previous_ids.contains(seg.id.as_str()));
-                changed_upserts.retain(|seg| !previous_ids.contains(seg.id.as_str()));
-            }
-
             for old_id in &entry.active_ids {
                 if !new_active_ids.contains(old_id) {
                     remove_ids.push(old_id.clone());
@@ -174,7 +180,9 @@ impl TauriBatchTranscriptionObserver {
             entry.active_ids = new_active_ids;
             entry.last_raw = Some(raw_snapshot);
             entry.last_output = processed.clone();
-            changed_upserts.extend(processed.iter().cloned());
+            if collect_changes {
+                changed_upserts.extend(processed.iter().cloned());
+            }
             upsert_segments.extend(processed);
         }
 
@@ -197,7 +205,7 @@ impl TauriBatchTranscriptionObserver {
             .filter(|seg| seg.is_final)
             .map(|seg| seg.id.clone())
             .collect();
-        let (mut update, changed_upserts) = self.normalize_and_track_inner(&[], raw_segments);
+        let (mut update, changed_upserts) = self.normalize_and_track_inner(&[], raw_segments, true);
 
         {
             let mut tracked = self
@@ -246,6 +254,13 @@ fn dedup_remove_ids(remove_ids: &mut Vec<String>, upsert_segments: &[TranscriptS
 impl BatchTranscriptionObserver for TauriBatchTranscriptionObserver {
     fn diagnostic_id(&self) -> Option<&str> {
         self.instance_id.as_deref()
+    }
+
+    fn on_audio_duration_ms(&self, duration_ms: f64) {
+        *self
+            .received_audio_ms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(duration_ms);
     }
 
     fn on_progress(&self, progress: f32) {
@@ -309,6 +324,7 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
             normalization_options,
             postprocessor,
             emitted_children: Mutex::new(HashMap::new()),
+            received_audio_ms: Mutex::default(),
         });
         observer.on_progress(0.0);
         log::info!(
@@ -384,11 +400,16 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
         let raw_count = segments.len();
         let (stale_remove_ids, output, changed_upserts) = observer.finalize_segments(segments);
         let elapsed_ms = super::metrics::duration_to_ms(batch_started.elapsed());
-        let audio_duration_ms = output
+        let last_segment_ms = output
             .iter()
             .map(|segment| segment.end)
             .fold(0.0_f64, f64::max)
             * 1000.0;
+        let audio_duration_ms = observer
+            .received_audio_ms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or(last_segment_ms);
         let memory_reading =
             sona_core::runtime::model_memory::ModelMemoryRegistry::global().sample_process_memory();
         let batch_metric = super::metrics::AsrInferenceMetric {
@@ -416,14 +437,11 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
             .await;
         super::metrics::log_inference_metric(&batch_metric);
         log::info!(
-            "[BatchASR] complete instance_id={} raw_segments={} output_segments={} last_end_s={:.3}",
+            "[BatchASR] complete instance_id={} raw_segments={} output_segments={} last_end_s={:.3} audio_duration_ms={audio_duration_ms:.2} elapsed_ms={elapsed_ms}",
             diagnostic_label(observer.diagnostic_id()),
             raw_count,
             output.len(),
-            output
-                .iter()
-                .map(|segment| segment.end)
-                .fold(0.0_f64, f64::max),
+            last_segment_ms / 1000.0,
         );
         observer.emit_raw_transcript_update(&TranscriptUpdate {
             remove_ids: stale_remove_ids,
@@ -516,6 +534,7 @@ mod tests {
             normalization_options: TranscriptNormalizationOptions::default(),
             postprocessor: TranscriptPostprocessor::default(),
             emitted_children: Mutex::new(HashMap::new()),
+            received_audio_ms: Mutex::default(),
         };
         let segment = TranscriptSegment {
             id: "segment-1".to_string(),
@@ -562,6 +581,7 @@ mod tests {
             },
             postprocessor: TranscriptPostprocessor::default(),
             emitted_children: Mutex::new(HashMap::new()),
+            received_audio_ms: Mutex::default(),
         };
         let raw_segment = TranscriptSegment {
             id: "raw-1".to_string(),
@@ -628,6 +648,7 @@ mod tests {
             },
             postprocessor: TranscriptPostprocessor::default(),
             emitted_children: Mutex::new(HashMap::new()),
+            received_audio_ms: Mutex::default(),
         };
 
         let make_seg = |id: &str, text: &str| TranscriptSegment {
@@ -696,6 +717,7 @@ mod tests {
             },
             postprocessor: TranscriptPostprocessor::default(),
             emitted_children: Mutex::new(HashMap::new()),
+            received_audio_ms: Mutex::default(),
         };
         let make_seg = |text: &str| TranscriptSegment {
             id: "raw-1".to_string(),
@@ -716,6 +738,13 @@ mod tests {
         let update = observer
             .normalize_and_track_update(&[], vec![make_seg("一。二。三。"), make_seg("一。二。")]);
         assert_eq!(update.upsert_segments.len(), 2);
+        let mut partial = make_seg("partial");
+        partial.is_final = false;
+        let (_, final_segments, changes) =
+            observer.finalize_segments(vec![partial, make_seg("done"), make_seg("done")]);
+        assert_eq!(final_segments.len(), 1);
+        assert_eq!(changes, final_segments);
+        assert_eq!(final_segments[0].text, "done");
         assert_eq!(update.remove_ids.len(), 1);
         assert!(
             !update

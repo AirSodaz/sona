@@ -227,6 +227,26 @@ describe('PolishService', () => {
     await expect(polishService.polishSegments(segments)).rejects.toThrow('LLM Error');
   });
 
+  it('merges out-of-order polish deltas without dropping earlier rows or their metadata', async () => {
+    const segments = [
+      { id: '1', start: 0, end: 1, text: 'one', isFinal: true, translation: 'uno' },
+      { id: '2', start: 1, end: 2, text: 'two', isFinal: true },
+    ];
+    useTranscriptStore.setState({ segments, sourceHistoryId: null });
+    const job = { taskId: 'polish-task-id', taskType: 'polish', jobHistoryId: null };
+    const final = segments.map((s) => ({ ...s, text: s.text.toUpperCase() }));
+    mockListenToTranscriptLlmJobUpdates.mockImplementation(async (_id, _type, onUpdate) => {
+      await onUpdate({ ...job, segments: [final[1]] });
+      expect(useTranscriptStore.getState().segments).toMatchObject([segments[0], final[1]]);
+      await onUpdate({ ...job, segments: [{ ...final[0], translation: undefined }] });
+      expect(useTranscriptStore.getState().segments).toMatchObject(final);
+      return vi.fn();
+    });
+    vi.mocked(invoke).mockResolvedValue({ ...job, segments: final });
+    await polishService.polishTranscript();
+    expect(useTranscriptStore.getState().segments).toMatchObject(final);
+  });
+
   it('polishTranscript applies chunk events and updates progress', async () => {
     const segments: TranscriptSegment[] = [
       { id: '1', start: 0, end: 1, text: 'hello', isFinal: true },

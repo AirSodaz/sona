@@ -4,7 +4,7 @@ import type { AppConfig } from '../types/config';
 import type { TranslationSelection } from '../types/llmTask';
 import type { TranscriptSegment, TranscriptUpdate } from '../types/transcript';
 import { logger } from '../utils/logger';
-import { applyTextReplacements } from '../utils/textProcessing';
+import { compileTextReplacements } from '../utils/textProcessing';
 import { resolveEffectivePipelineReplacementSets } from '../utils/yamlDictionaryParser';
 import { getFeatureLlmConfig, isFeatureLlmConfigComplete } from './llm/configUtils';
 import {
@@ -46,7 +46,7 @@ function liveConfig(config: AppConfig): AppConfig {
 export class RecordingStream {
   private readonly scheduler: StreamingPostProcessingScheduler;
   private readonly unregister: () => void;
-  private readonly replacements;
+  private readonly replaceText;
   private readonly displayed = new Map<string, TranscriptSegment>();
   private readonly sources = new Map<string, TranscriptSegment>();
   private readonly edited = new Set<string>();
@@ -64,11 +64,14 @@ export class RecordingStream {
     projectId: string | null
   ) {
     this.config = liveConfig(config);
-    this.replacements = resolveEffectivePipelineReplacementSets(
-      config.dictionaryContent,
-      config.textReplacementSets,
-      pipeline,
-      projectId
+    this.replaceText = compileTextReplacements(
+      resolveEffectivePipelineReplacementSets(
+        config.dictionaryContent,
+        config.textReplacementSets,
+        pipeline,
+        projectId,
+        'asr'
+      )
     );
     this.scheduler = new StreamingPostProcessingScheduler({
       config: { ...this.config, polishPresetId: pipeline.polishPresetId || config.polishPresetId },
@@ -109,8 +112,8 @@ export class RecordingStream {
   }
 
   private clean(segment: TranscriptSegment) {
-    if (!segment.isFinal || !this.replacements.length) return segment;
-    const text = applyTextReplacements(segment.text, this.replacements);
+    if (!segment.isFinal) return segment;
+    const text = this.replaceText(segment.text);
     return text === segment.text ? segment : { ...segment, text };
   }
 
@@ -137,9 +140,13 @@ export class RecordingStream {
     }
     const current = useTranscriptStore.getState().sessions[this.id]?.segments;
     const upsertSegments: TranscriptSegment[] = [];
+    const byId =
+      current && update.upsertSegments.length > 1
+        ? new Map(current.map((segment) => [segment.id, segment]))
+        : undefined;
     for (const raw of update.upsertSegments) {
       if (this.displayed.has(raw.id)) {
-        const existing = current?.find((item) => item.id === raw.id);
+        const existing = byId ? byId.get(raw.id) : current?.findLast((item) => item.id === raw.id);
         if (!existing || !this.unchanged(existing)) continue;
       }
       const source = this.clean(raw);
@@ -164,7 +171,8 @@ export class RecordingStream {
     if (!session) return;
     const changed = new Set(ids);
     const upsertSegments: TranscriptSegment[] = [];
-    for (const current of session.segments) {
+    for (let index = session.segments.length - 1; index >= 0 && changed.size; index--) {
+      const current = session.segments[index];
       if (!changed.delete(current.id) || !this.unchanged(current)) continue;
       const next = this.scheduler.apply(current);
       if (next === current) continue;
@@ -174,7 +182,10 @@ export class RecordingStream {
     // Deleted rows should not reach the translation stage either.
     this.scheduler.remove(changed);
     if (upsertSegments.length)
-      applyTranscriptUpdateToSession(this.id, { removeIds: [], upsertSegments });
+      applyTranscriptUpdateToSession(this.id, {
+        removeIds: [],
+        upsertSegments: upsertSegments.reverse(),
+      });
   }
 
   async finish(segments: TranscriptSegment[]) {

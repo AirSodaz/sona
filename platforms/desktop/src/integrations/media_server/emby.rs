@@ -385,7 +385,7 @@ impl MediaServerClient for EmbyClient {
             ("IncludeItemTypes", "Movie,Episode"),
             (
                 "Fields",
-                "MediaStreams,RunTimeTicks,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container",
+                "MediaStreams,RunTimeTicks,DateCreated,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container",
             ),
             ("StartIndex", &start_str),
             ("Limit", &limit_str),

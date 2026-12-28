@@ -520,6 +520,86 @@ describe('useEmbySync', () => {
     expect(mediaServerService.saveMediaServerProfile).not.toHaveBeenCalled();
   });
 
+  it('sorts movies and seasons locally without changing the selection or server order', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Library' },
+    ]);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    const items = [
+      { ...base, id: 'x', name: 'Unknown' },
+      { ...base, id: '10', name: 'Film 10', dateCreated: '2026-01-02T00:00:00.1234567Z' },
+      { ...base, id: '2', name: 'Film 2', dateCreated: '2026-01-02T03:00:00+08:00' },
+      { ...base, id: 'b', seriesName: 'B', name: 'Pilot', dateCreated: '2025-12-31T00:00:00Z' },
+      {
+        ...base,
+        id: 'a2',
+        seriesName: 'A',
+        episodeIndex: 2,
+        name: 'Alpha',
+        dateCreated: '2026-01-04T00:00:00Z',
+      },
+      {
+        ...base,
+        id: 'a1',
+        seriesName: 'A',
+        episodeIndex: 1,
+        name: 'Beta',
+        dateCreated: '2026-01-01T00:00:00Z',
+      },
+      {
+        ...base,
+        id: 'a3',
+        seriesName: 'A',
+        episodeIndex: 3,
+        name: 'Charlie',
+        dateCreated: 'invalid',
+      },
+    ];
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: items.length,
+      items,
+    });
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => expect(result.current.items).toHaveLength(items.length));
+    expect(result.current.sortOrder).toBe('added-desc');
+    const movies = () => result.current.groupedEpisodes.standalone.map((item) => item.id);
+    const seasons = () =>
+      result.current.groupedEpisodes.groups.map(([, episodes]) => episodes.map((item) => item.id));
+    act(() => {
+      result.current.toggleItemSelection('10');
+      result.current.setSortOrder('title-asc');
+    });
+    expect(movies()).toEqual(['2', '10', 'x']);
+    expect(seasons()).toEqual([['a2', 'a1', 'a3'], ['b']]);
+    act(() => result.current.setSortOrder('title-desc'));
+    expect(movies()).toEqual(['x', '10', '2']);
+    act(() => result.current.setSortOrder('added-desc'));
+    expect(movies()).toEqual(['10', '2', 'x']);
+    expect(seasons()).toEqual([['a2', 'a1', 'a3'], ['b']]);
+    act(() => result.current.setSortOrder('added-asc'));
+    expect(movies()).toEqual(['2', '10', 'x']);
+    expect(seasons()).toEqual([['b'], ['a1', 'a2', 'a3']]);
+    expect(result.current.items.map((item) => item.id)).toEqual([
+      'x',
+      '10',
+      '2',
+      'b',
+      'a2',
+      'a1',
+      'a3',
+    ]);
+    expect(result.current.selectedItemIds).toEqual(new Set(['10']));
+    expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(1);
+  });
+
   it('stores overwriteExistingExternal=false on mediaServerContext when overwrite is disabled', async () => {
     saveEmbyToolOverrides({ overwriteExistingExternal: false });
     vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);

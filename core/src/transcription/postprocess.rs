@@ -134,7 +134,7 @@ impl TranscriptPostprocessor {
                     return None;
                 }
                 segment.text = strip_model_control_tags(&segment.text);
-                segment.text = self.apply_text_replacements(&segment.text);
+                self.replace_in_place(&mut segment.text);
                 Some(segment)
             })
             .collect()
@@ -155,7 +155,7 @@ impl TranscriptPostprocessor {
                 continue;
             }
             segment.text = strip_model_control_tags(&segment.text);
-            segment.text = self.apply_text_replacements(&segment.text);
+            self.replace_in_place(&mut segment.text);
             upsert_segments.push(segment);
         }
 
@@ -166,15 +166,20 @@ impl TranscriptPostprocessor {
     }
 
     pub fn apply_text_replacements(&self, text: &str) -> String {
-        if text.is_empty() || self.rules.is_empty() {
-            return text.to_string();
-        }
+        let mut output = text.to_owned();
+        self.replace_in_place(&mut output);
+        output
+    }
 
-        self.rules.iter().fold(text.to_string(), |current, rule| {
-            rule.regex
-                .replace_all(&current, NoExpand(rule.replacement.as_str()))
-                .into_owned()
-        })
+    fn replace_in_place(&self, text: &mut String) {
+        for rule in &self.rules {
+            if let std::borrow::Cow::Owned(replaced) = rule
+                .regex
+                .replace_all(text, NoExpand(rule.replacement.as_str()))
+            {
+                *text = replaced;
+            }
+        }
     }
 }
 

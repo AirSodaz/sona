@@ -192,8 +192,13 @@ describe('ToolMediaServerSyncPanel', () => {
     act(() => useBatchQueueStore.setState({ queueItems: [] }));
     expect(screen.getByText('Has Subtitles')).toBeDefined();
     expect(screen.getByText('All have subtitles')).toBeDefined();
-    fireEvent.click(screen.getByLabelText('Only show items missing subtitles'));
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitle status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Missing Subtitles' }));
     expect(screen.queryByText('Pilot')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitle status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Has Subtitles' }));
+    expect(screen.getByText('Pilot')).toBeDefined();
     expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(1);
   });
 

@@ -96,7 +96,7 @@ pub fn spawn_capture_worker_task(
                         Some(CaptureEvent::Chunk(chunk)) => {
                             drain_capture_worker_chunk(
                                 &worker_source,
-                                &chunk,
+                                chunk,
                                 &mut writers,
                                 &mut sequence,
                                 sample_cursor.as_ref(),
@@ -131,7 +131,7 @@ pub fn spawn_capture_worker_task(
 
 pub(crate) async fn drain_capture_worker_chunk(
     worker_source: &CaptureWorkerSource<'_>,
-    chunk: &[f32],
+    chunk: Vec<f32>,
     writers: &mut HashMap<String, CaptureWriterState>,
     sequence: &mut u64,
     sample_cursor: &AtomicU64,
@@ -140,14 +140,10 @@ pub(crate) async fn drain_capture_worker_chunk(
     if chunk.is_empty() {
         return false;
     }
-    let mut max_abs = 0.0_f32;
-    for &sample in chunk {
-        let abs_val = sample.abs();
-        if abs_val > max_abs {
-            max_abs = abs_val;
-        }
-    }
     if last_peak_emit.elapsed() >= std::time::Duration::from_millis(50) {
+        let max_abs = chunk
+            .iter()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
         let peak_i16 = (max_abs.clamp(0.0, 1.0) * 32767.0) as i16;
         let _ = worker_source.emitter.emit(
             worker_source.key.kind.peak_event(),
@@ -158,7 +154,7 @@ pub(crate) async fn drain_capture_worker_chunk(
 
     for writer in writers.values_mut() {
         if !writer.paused
-            && let Err(error) = writer.writer.write_samples(chunk)
+            && let Err(error) = writer.writer.write_samples(&chunk)
             && let Some(suppressed) = writer.log_throttler.should_log(std::time::Instant::now())
         {
             if suppressed > 0 {
@@ -173,7 +169,7 @@ pub(crate) async fn drain_capture_worker_chunk(
 
     *sequence = sequence.saturating_add(1);
     let start_sample = sample_cursor.fetch_add(chunk.len() as u64, Ordering::AcqRel);
-    let frame = AsrAudioFrame::new(*sequence, start_sample, chunk.to_vec());
+    let frame = AsrAudioFrame::new(*sequence, start_sample, chunk);
     feed_capture_audio(
         worker_source.audio_state,
         worker_source.asr_state,
@@ -192,7 +188,7 @@ pub(crate) async fn feed_capture_audio(
     source: &LiveSourceEpoch,
     frame: AsrAudioFrame,
 ) {
-    let instance_ids = {
+    {
         let registry = match audio_state.registry.lock() {
             Ok(registry) => registry,
             Err(_) => return,
@@ -203,16 +199,18 @@ pub(crate) async fn feed_capture_audio(
         if &capture.source != source {
             return;
         }
-        capture.active_instances()
-    };
-
-    if instance_ids.is_empty() {
-        return;
+        if !capture
+            .instance_ids
+            .iter()
+            .any(|id| !capture.paused_instances.contains(id))
+        {
+            return;
+        }
     }
 
     if let Err(error) = asr_state
         .live_coordinator()
-        .feed_source(source, frame.clone())
+        .feed_source(source, frame)
         .await
         && !error.message.contains("retired")
     {

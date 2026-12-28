@@ -1,49 +1,38 @@
 import { Check, Download } from 'lucide-react';
 import type React from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Dropdown, type DropdownOption } from '../../../../components/Dropdown';
-import type { EmbySubtitleMode } from '../../../../types/batchQueue';
 import { Button } from '../../../ui/Button';
 
 export interface EmbySubmitBarProps {
   selectedCount: number;
-  subtitleMode: EmbySubtitleMode;
-  onSubtitleModeChange: (mode: EmbySubtitleMode) => void;
-  overwriteExistingExternal: boolean;
-  onOverwriteExistingExternalChange: (overwrite: boolean) => void;
+  totalSelectableCount: number;
+  onToggleSelectAll: (checked: boolean) => void;
   onSubmitBatch: () => void;
   submittedNotice?: string | null;
-  isSubmitting?: boolean;
+  disabled?: boolean;
 }
 
 export function EmbySubmitBar({
   selectedCount,
-  subtitleMode,
-  onSubtitleModeChange,
-  overwriteExistingExternal,
-  onOverwriteExistingExternalChange,
+  totalSelectableCount,
+  onToggleSelectAll,
   onSubmitBatch,
   submittedNotice,
-  isSubmitting = false,
+  disabled = false,
 }: EmbySubmitBarProps): React.JSX.Element {
   const { t } = useTranslation();
 
-  const subtitleModeOptions: DropdownOption[] = [
-    {
-      value: 'bilingual',
-      label: t('emby.mode_bilingual', { defaultValue: 'Bilingual Subtitles' }),
-    },
-    {
-      value: 'pure_translation',
-      label: t('emby.mode_pure', { defaultValue: 'Translation Only' }),
-    },
-    {
-      value: 'separate_tracks',
-      label: t('emby.mode_separate', {
-        defaultValue: 'Separate Original & Translation Tracks',
-      }),
-    },
-  ];
+  const isAllSelected = totalSelectableCount > 0 && selectedCount === totalSelectableCount;
+  const isIndeterminate = selectedCount > 0 && !isAllSelected;
+  const indeterminateRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (indeterminateRef.current) {
+      indeterminateRef.current.indeterminate = isIndeterminate;
+    }
+  }, [isIndeterminate]);
+
   return (
     <div className="emby-submit-bar-wrapper">
       {submittedNotice && (
@@ -54,35 +43,25 @@ export function EmbySubmitBar({
       )}
 
       <div className="emby-submit-bar">
-        <div className="emby-submit-controls">
-          <div className="emby-submit-control-item">
-            <span className="emby-submit-label">
-              {t('emby.subtitle_mode', { defaultValue: 'Subtitle Mode:' })}
-            </span>
-            <Dropdown
-              className="emby-dropdown"
-              options={subtitleModeOptions}
-              value={subtitleMode}
-              disabled={isSubmitting}
-              onChange={(val) => onSubtitleModeChange(val as EmbySubtitleMode)}
-              aria-label={t('emby.subtitle_mode', { defaultValue: 'Subtitle Mode:' })}
-            />
-          </div>
-
-          <label className="emby-submit-checkbox">
+        <div className="emby-selection-zone">
+          <label className="emby-select-all">
             <input
               type="checkbox"
               className="emby-checkbox"
-              checked={overwriteExistingExternal}
-              disabled={isSubmitting}
-              onChange={(e) => onOverwriteExistingExternalChange(e.target.checked)}
+              ref={indeterminateRef}
+              checked={isAllSelected}
+              onChange={(event) => onToggleSelectAll(event.target.checked)}
+              disabled={disabled || totalSelectableCount === 0}
             />
-            <span>
-              {t('emby.overwrite_external', {
-                defaultValue: 'Overwrite existing external subtitle of same language',
-              })}
-            </span>
+            <span>{t('common.select_all', { defaultValue: 'Select All' })}</span>
           </label>
+          <span className={`emby-selection-counter ${selectedCount > 0 ? 'has-selection' : ''}`}>
+            {t('emby.selected_counter', {
+              selected: selectedCount,
+              total: totalSelectableCount,
+              defaultValue: `Selected ${selectedCount} / ${totalSelectableCount} items`,
+            })}
+          </span>
         </div>
 
         <div className="emby-submit-action">
@@ -91,7 +70,7 @@ export function EmbySubmitBar({
             size="sm"
             className="emby-submit-btn"
             leftIcon={<Download size={14} />}
-            disabled={selectedCount === 0 || isSubmitting}
+            disabled={selectedCount === 0 || disabled}
             onClick={onSubmitBatch}
           >
             <span>

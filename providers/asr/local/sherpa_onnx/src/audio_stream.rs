@@ -1,6 +1,6 @@
 use sona_core::audio::wav::BackgroundWavWriter;
 use sona_core::ports::asr::{
-    AsrPortError, AsrPortErrorKind, pcm_s16le_bytes_to_f32, resolve_ffmpeg_path,
+    AsrPortError, AsrPortErrorKind, pcm_s16le_bytes_to_f32_into, resolve_ffmpeg_path,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -720,6 +720,20 @@ impl AudioStreamReader {
         &mut self,
         chunk_size: usize,
     ) -> Result<Option<Vec<f32>>, AsrPortError> {
+        let mut samples = Vec::new();
+        let present = self
+            .next_samples_into(chunk_size, &mut Vec::new(), &mut samples)
+            .await?;
+        Ok(present.then_some(samples))
+    }
+
+    pub(crate) async fn next_samples_into(
+        &mut self,
+        chunk_size: usize,
+        buf: &mut Vec<u8>,
+        output: &mut Vec<f32>,
+    ) -> Result<bool, AsrPortError> {
+        output.clear();
         match self {
             AudioStreamReader::Ffmpeg {
                 child,
@@ -736,9 +750,9 @@ impl AudioStreamReader {
                 ..
             } => {
                 if chunk_size == 0 {
-                    return Ok(Some(Vec::new()));
+                    return Ok(true);
                 }
-                let mut buf = vec![0u8; chunk_size * 2];
+                buf.resize(chunk_size * 2, 0);
                 let mut offset = 0;
                 if let Some(byte) = carryover_byte.take() {
                     buf[0] = byte;
@@ -810,7 +824,7 @@ impl AudioStreamReader {
                             )));
                         }
                     }
-                    return Ok(None);
+                    return Ok(false);
                 }
                 let total_bytes = offset;
                 let usable_bytes = total_bytes - (total_bytes % 2);
@@ -818,7 +832,8 @@ impl AudioStreamReader {
                     *carryover_byte = Some(buf[total_bytes - 1]);
                 }
 
-                let samples = pcm_s16le_bytes_to_f32(&buf[..usable_bytes]);
+                pcm_s16le_bytes_to_f32_into(&buf[..usable_bytes], output);
+                let samples = output;
                 // Clear a previously latched transport-error generation if FFmpeg's built-in
                 // reconnect recovered and streamed >=15s of clean uninterrupted audio afterwards.
                 // Using a monotonic counter avoids any TOCTOU race with concurrent stderr updates.
@@ -845,7 +860,7 @@ impl AudioStreamReader {
                         }
                     }
                 }
-                Ok(Some(samples))
+                Ok(true)
             }
             AudioStreamReader::InMemory {
                 samples,
@@ -855,11 +870,12 @@ impl AudioStreamReader {
                 ..
             } => {
                 if *position >= samples.len() {
-                    return Ok(None);
+                    return Ok(false);
                 }
 
                 let end = (*position + chunk_size).min(samples.len());
-                let slice = samples[*position..end].to_vec();
+                let slice = &samples[*position..end];
+                output.extend_from_slice(slice);
                 *position = end;
 
                 if let Some(writer) = wav_writer.as_ref() {
@@ -874,7 +890,7 @@ impl AudioStreamReader {
                     }
                 }
 
-                Ok(Some(slice))
+                Ok(true)
             }
         }
     }

@@ -342,6 +342,7 @@ impl LlamaBatchTranscriptionJob {
             .inspect_err(|error| log::error!("Failed to start retained audio writer: {error}"))
             .ok()
         });
+        observer.on_audio_duration_ms(samples.len() as f64 * 1000.0 / sample_rate as f64);
         observer.on_progress(10.0);
         let diagnostic_id = diagnostic_label(observer.diagnostic_id());
         log::info!(

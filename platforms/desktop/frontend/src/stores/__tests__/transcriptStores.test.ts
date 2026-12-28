@@ -279,6 +279,30 @@ describe('Transcript Stores', () => {
     );
   });
 
+  it('keeps the selected ID and index across retiming, duplicate upserts and removals', () => {
+    const a = { id: 'a', text: 'a', start: 0, end: 1, isFinal: true };
+    const b = { id: 'b', text: 'b', start: 1, end: 3, isFinal: true };
+    openTranscriptSession({ segments: [], sourceHistoryId: null });
+    applyTranscriptUpdate({ removeIds: [], upsertSegments: [a, b] }, 'b');
+    applyTranscriptUpdate({
+      removeIds: [],
+      upsertSegments: [
+        { ...a, start: 1, end: 2 },
+        { ...a, start: 1, end: 4 },
+      ],
+    });
+    expect(useTranscriptSessionStore.getState().segments.map((s) => s.id)).toEqual(['b', 'a']);
+    expect(useTranscriptPlaybackStore.getState()).toMatchObject({
+      activeSegmentId: 'b',
+      activeSegmentIndex: 0,
+    });
+    applyTranscriptUpdate({ removeIds: ['b'], upsertSegments: [] });
+    expect(useTranscriptPlaybackStore.getState()).toMatchObject({
+      activeSegmentId: null,
+      activeSegmentIndex: -1,
+    });
+  });
+
   it('effective config store falls back to global settings for metadata-only Tags', async () => {
     useConfigStore.setState((state) => ({
       ...state,

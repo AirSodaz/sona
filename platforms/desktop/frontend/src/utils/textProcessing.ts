@@ -1,54 +1,38 @@
 import type { TextReplacementRule, TextReplacementRuleSet } from '../types/config';
 
-/**
- * Applies enabled text replacement rules from multiple rule sets to a given text string.
- * Rules are gathered from all enabled sets and applied sequentially.
- * Within each set, longer 'from' strings are applied first.
- *
- * @param text The input text to process.
- * @param sets Array of text replacement rule sets.
- * @returns The processed text with replacements applied.
- */
+/** Compile once per job. Expand time-dependent macros when applying a rule. */
+export function compileTextReplacements(sets: TextReplacementRuleSet[] = []) {
+  const rules = sets
+    .filter((set) => set.enabled)
+    .flatMap((set) =>
+      set.rules.filter((rule) => rule.from).map((rule) => ({ ...rule, ignoreCase: set.ignoreCase }))
+    )
+    .sort((a, b) => b.from.length - a.from.length)
+    .map((rule) => {
+      const escapedFrom = rule.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const flags = rule.ignoreCase ? 'gi' : 'g';
+      const regex = new RegExp(escapedFrom, flags);
+      const target = rule.to || '';
+      return { regex, target, dynamic: target.includes('{') };
+    });
+
+  return (text: string): string => {
+    if (!text) return text;
+    let result = text;
+    for (const { regex, target, dynamic } of rules) {
+      result = result.replace(regex, dynamic ? expandTextMacros(target) : target);
+    }
+    return result;
+  };
+}
+
 export function applyTextReplacements(
   text: string,
   sets: TextReplacementRuleSet[] | undefined
 ): string {
-  if (!text || !sets || sets.length === 0) {
-    return text;
-  }
-
-  let result = text;
-
-  // Gather all rules from enabled sets
-  const enabledSets = sets.filter((set) => set.enabled && set.rules.length > 0);
-  if (enabledSets.length === 0) {
-    return text;
-  }
-
-  // To prevent partial matches across different sets, we flatten and sort all rules by length
-  const allActiveRules = enabledSets
-    .flatMap((set) =>
-      set.rules
-        .filter((rule) => rule.from)
-        .map((rule) => ({
-          from: rule.from,
-          to: rule.to,
-          ignoreCase: set.ignoreCase,
-        }))
-    )
-    .sort((a, b) => b.from.length - a.from.length);
-
-  for (const rule of allActiveRules) {
-    // Use a global regular expression with proper escaping to replace all occurrences.
-    const escapedFrom = rule.from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const flags = rule.ignoreCase ? 'gi' : 'g';
-    const regex = new RegExp(escapedFrom, flags);
-    const target = expandTextMacros(rule.to || '');
-    result = result.replace(regex, target);
-  }
-
-  return result;
+  return compileTextReplacements(sets)(text);
 }
+
 /**
  * Expands dynamic macro placeholders like {date}, {today}, {time}, {datetime}, {year}.
  */

@@ -104,6 +104,8 @@ pub struct EmbyMediaItem {
     pub episode_index: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_ticks: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_created: Option<String>,
     #[serde(default)]
     pub media_streams: Vec<EmbyStreamInfo>,
     #[serde(default)]

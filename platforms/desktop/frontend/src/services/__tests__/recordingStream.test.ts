@@ -87,46 +87,63 @@ describe('recording stream', () => {
     }
   });
 
-  it('buildInitialSegments applies dictionary replacements to a promoted non-final last segment', () => {
-    const settings = addLlmModel(undefined, { provider: 'local', model: 'test.gguf' });
-    const stream = new RecordingStream(
-      id,
-      {
-        ...DEFAULT_CONFIG,
-        dictionaryContent: 'global:\n  - sona -> Sona\n',
-        llmSettings: setFeatureModelSelection(settings, 'polish', settings.modelOrder[0]),
-      },
-      {
-        ...DEFAULT_PROJECT_PIPELINE,
-        isProjectPipeline: true,
-        enabled: true,
-        autoPolish: true,
-        autoPolishFrequency: 1,
-      },
-      null
-    );
-    try {
-      // Partial segment arrives before stop (isFinal: false -> stored without dictionary cleaning)
-      stream.prepare({
-        removeIds: [],
-        upsertSegments: [{ id: 'last', start: 0, end: 1, text: 'hello sona', isFinal: false }],
-      });
-      // Stop promotes the segment to isFinal: true without another prepare() call
-      const promoted = [
+  it.each([
+    {
+      dictionaryContent: 'global:\n  - sona -> sonasona\n',
+      input: 'hello sonasona',
+      expected: 'hello sonasona',
+      customTerms: [],
+    },
+    {
+      dictionaryContent: '',
+      input: 'hello sona',
+      expected: 'hello Sona',
+      customTerms: ['sona -> Sona'],
+    },
+  ])(
+    'promotes partials with native dictionary or pipeline-only terms: $input',
+    ({ dictionaryContent, input, expected, customTerms }) => {
+      const settings = addLlmModel(undefined, { provider: 'local', model: 'test.gguf' });
+      const stream = new RecordingStream(
+        id,
         {
-          id: 'last',
-          start: 0,
-          end: 1,
-          text: 'hello sona',
-          isFinal: true,
-          translation: '你好 Sona',
+          ...DEFAULT_CONFIG,
+          dictionaryContent,
+          llmSettings: setFeatureModelSelection(settings, 'polish', settings.modelOrder[0]),
         },
-      ];
-      const initial = stream.buildInitialSegments(promoted);
-      expect(initial[0].text).toBe('hello Sona');
-      expect(initial[0].translation).toBeUndefined();
-    } finally {
-      stream.cancel();
+        {
+          ...DEFAULT_PROJECT_PIPELINE,
+          customTerms,
+          isProjectPipeline: true,
+          enabled: true,
+          autoPolish: true,
+          autoPolishFrequency: 1,
+        },
+        null
+      );
+      try {
+        // Live ASR applies the native dictionary even to partials.
+        stream.prepare({
+          removeIds: [],
+          upsertSegments: [{ id: 'last', start: 0, end: 1, text: input, isFinal: false }],
+        });
+        // Stop promotes the segment to isFinal: true without another prepare() call
+        const promoted = [
+          {
+            id: 'last',
+            start: 0,
+            end: 1,
+            text: input,
+            isFinal: true,
+            translation: '你好 Sona',
+          },
+        ];
+        const initial = stream.buildInitialSegments(promoted);
+        expect(initial[0].text).toBe(expected);
+        expect(initial[0].translation).toBeUndefined();
+      } finally {
+        stream.cancel();
+      }
     }
-  });
+  );
 });

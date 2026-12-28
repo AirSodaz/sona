@@ -369,7 +369,7 @@ impl EmbyClient {
             ("IncludeItemTypes", "Movie,Episode"),
             (
                 "Fields",
-                "MediaStreams,RunTimeTicks,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container",
+                "MediaStreams,RunTimeTicks,DateCreated,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container",
             ),
             ("StartIndex", &start_str),
             ("Limit", &limit_str),
@@ -539,6 +539,10 @@ impl EmbyClient {
                     season_index,
                     episode_index,
                     runtime_ticks,
+                    date_created: raw
+                        .get("DateCreated")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                     media_streams,
                     has_chinese_subtitles,
                     has_embedded_chinese,

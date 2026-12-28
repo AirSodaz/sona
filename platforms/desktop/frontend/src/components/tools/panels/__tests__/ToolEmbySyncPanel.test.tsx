@@ -190,7 +190,7 @@ describe('ToolEmbySyncPanel', () => {
     expect(screen.getByText('Plugin Guide')).toBeDefined();
   });
 
-  it('filters items when checking only missing target subtitles', async () => {
+  it('filters by target subtitle status and selects only matching items', async () => {
     render(<ToolEmbySyncPanel />);
 
     await waitFor(() => {
@@ -198,8 +198,9 @@ describe('ToolEmbySyncPanel', () => {
       expect(screen.getByText('绝命毒师 Pilot')).toBeDefined();
     });
 
-    const filterCheckbox = screen.getByLabelText(/Only show items missing/i);
-    fireEvent.click(filterCheckbox);
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitle status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Missing Subtitles' }));
 
     // Inception has Chinese subtitles, so it should be filtered out
     expect(screen.queryByText('盗梦空间 Inception')).toBeNull();
@@ -207,6 +208,18 @@ describe('ToolEmbySyncPanel', () => {
     expect(screen.getByText('绝命毒师 Pilot')).toBeDefined();
     // Episode 2 has external Chinese subtitles, so it should be filtered out
     expect(screen.queryByText('绝命毒师 Cat in the Bag')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select All' }));
+    expect(screen.getByText('Selected 1 / 1 items')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitle status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Has Subtitles' }));
+    expect(screen.getByText('Selected 0 / 2 items')).toBeDefined();
+    expect(screen.queryByText('绝命毒师 Pilot')).toBeNull();
+    expect(screen.getByText('盗梦空间 Inception')).toBeDefined();
+    expect(screen.getByText('绝命毒师 Cat in the Bag')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitle status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'All' }));
+    expect(screen.getByText('Selected 0 / 3 items')).toBeDefined();
   });
 
   it('treats embedded and external subtitles equally as present (binary check)', async () => {
@@ -392,14 +405,13 @@ describe('ToolEmbySyncPanel', () => {
     expect(refreshBtn.getAttribute('title')).toBeNull();
   });
 
-  it('handles master checkbox select-all and toggle behavior in the toolbar', async () => {
+  it('handles master checkbox select-all and toggle behavior in the submit bar', async () => {
     render(<ToolEmbySyncPanel />);
 
     await waitFor(() => {
       expect(screen.getByText('盗梦空间 Inception')).toBeDefined();
     });
 
-    // Master checkbox in toolbar
     const masterCheckbox = screen.getByRole('checkbox', {
       name: /Select All/i,
     }) as HTMLInputElement;

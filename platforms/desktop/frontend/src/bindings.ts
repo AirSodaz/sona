@@ -5813,6 +5813,10 @@ export type RustTauriCommandContractMap = {
 		args: { limit?: number | null; offset?: number | null } | undefined;
 		result: HistoryItemRecord[];
 	};
+	"history_get_item": {
+		args: { historyId: string };
+		result: HistoryItemRecord | null;
+	};
 	"history_query_workspace": {
 		args: HistoryWorkspaceQueryRequest;
 		result: HistoryWorkspaceQueryResult;

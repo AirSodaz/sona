@@ -457,6 +457,49 @@ function resolveHistoryKey(historyId: string | undefined, get: StoreGet): string
   );
 }
 
+function mergeTranscriptUpdate(
+  session: SessionData,
+  update: TranscriptUpdate,
+  activeId?: string | null
+) {
+  const { removeIds, upsertSegments } = normalizeTranscriptUpdate(update);
+  const removed = new Set(removeIds);
+  const segments = removed.size
+    ? session.segments.filter((segment) => !removed.has(segment.id))
+    : session.segments.slice();
+  const compare = (a: TranscriptSegment, b: TranscriptSegment) =>
+    a.start - b.start || a.end - b.end;
+  // Small live updates usually replace the last partial. Index larger refinement batches once.
+  const positions = upsertSegments.length > 1 ? new Map<string, number>() : undefined;
+  if (positions)
+    segments.forEach((segment, index) => {
+      positions.set(segment.id, index);
+    });
+  let needsSort = false;
+  for (const next of upsertSegments) {
+    const index = positions
+      ? (positions.get(next.id) ?? -1)
+      : segments.findLastIndex((segment) => segment.id === next.id);
+    if (index === -1) {
+      if (segments.length && compare(segments[segments.length - 1], next) > 0) needsSort = true;
+      positions?.set(next.id, segments.length);
+      segments.push(next);
+    } else {
+      if (compare(segments[index], next) !== 0) needsSort = true;
+      segments[index] = next;
+    }
+  }
+  if (needsSort) segments.sort(compare);
+  let activeSegmentId = activeId === undefined ? session.activeSegmentId : activeId;
+  const activeSegmentIndex = activeSegmentId
+    ? segments[session.activeSegmentIndex]?.id === activeSegmentId
+      ? session.activeSegmentIndex
+      : segments.findIndex((segment) => segment.id === activeSegmentId)
+    : -1;
+  if (activeId === undefined && activeSegmentIndex < 0) activeSegmentId = null;
+  return { segments, activeSegmentId, activeSegmentIndex };
+}
+
 function calculateSegmentUpdate(
   segments: TranscriptSegment[],
   segment: TranscriptSegment
@@ -1341,96 +1384,16 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
         },
       };
     }),
-  applyTranscriptUpdate: (update, activeSegmentIdParam) => {
-    updateActiveSession(set, (session) => {
-      const normalizedUpdate = normalizeTranscriptUpdate(update);
-      const removeIds = new Set(normalizedUpdate.removeIds);
-      const nextSegments =
-        removeIds.size > 0
-          ? session.segments.filter((s) => !removeIds.has(s.id))
-          : [...session.segments];
-
-      let needsSort = false;
-      normalizedUpdate.upsertSegments.forEach((seg) => {
-        const existingIndex = nextSegments.findIndex((c) => c.id === seg.id);
-        if (existingIndex !== -1) {
-          if (nextSegments[existingIndex].start !== seg.start) {
-            needsSort = true;
-          }
-          nextSegments[existingIndex] = seg;
-        } else {
-          nextSegments.push(seg);
-          needsSort = true;
-        }
-      });
-      if (needsSort) {
-        nextSegments.sort((a, b) => a.start - b.start || a.end - b.end);
-      }
-
-      let nextActiveId = session.activeSegmentId;
-      let nextActiveIndex = -1;
-      if (activeSegmentIdParam !== undefined) {
-        nextActiveId = activeSegmentIdParam;
-        nextActiveIndex = nextActiveId ? nextSegments.findIndex((s) => s.id === nextActiveId) : -1;
-      } else if (nextActiveId && removeIds.has(nextActiveId)) {
-        const activeIndex = nextSegments.findIndex((s) => s.id === nextActiveId);
-        if (activeIndex === -1) nextActiveId = null;
-        else nextActiveIndex = activeIndex;
-      }
-      return {
-        segments: nextSegments,
-        activeSegmentId: nextActiveId,
-        activeSegmentIndex: nextActiveIndex,
-      };
-    });
+  applyTranscriptUpdate: (update, activeSegmentId) => {
+    updateActiveSession(set, (session) => mergeTranscriptUpdate(session, update, activeSegmentId));
   },
-  applyTranscriptUpdateToSession: (sessionId, update, activeSegmentIdParam) => {
+  applyTranscriptUpdateToSession: (sessionId, update, activeSegmentId) => {
     set((state: TranscriptStore) => {
       const session = state.sessions[sessionId] || DEFAULT_SESSION_DATA;
-      const normalizedUpdate = normalizeTranscriptUpdate(update);
-      const removeIds = new Set(normalizedUpdate.removeIds);
-      const nextSegments =
-        removeIds.size > 0
-          ? session.segments.filter((s) => !removeIds.has(s.id))
-          : [...session.segments];
-
-      let needsSort = false;
-      normalizedUpdate.upsertSegments.forEach((seg) => {
-        const existingIndex = nextSegments.findIndex((c) => c.id === seg.id);
-        if (existingIndex !== -1) {
-          if (nextSegments[existingIndex].start !== seg.start) {
-            needsSort = true;
-          }
-          nextSegments[existingIndex] = seg;
-        } else {
-          nextSegments.push(seg);
-          needsSort = true;
-        }
-      });
-      if (needsSort) {
-        nextSegments.sort((a, b) => a.start - b.start || a.end - b.end);
-      }
-
-      let nextActiveId = session.activeSegmentId;
-      let nextActiveIndex = -1;
-      if (activeSegmentIdParam !== undefined) {
-        nextActiveId = activeSegmentIdParam;
-        nextActiveIndex = nextActiveId ? nextSegments.findIndex((s) => s.id === nextActiveId) : -1;
-      } else if (nextActiveId && removeIds.has(nextActiveId)) {
-        const activeIndex = nextSegments.findIndex((s) => s.id === nextActiveId);
-        if (activeIndex === -1) nextActiveId = null;
-        else nextActiveIndex = activeIndex;
-      }
-
       return {
         sessions: {
           ...state.sessions,
-          [sessionId]: {
-            ...session,
-            segments: nextSegments,
-            activeSegmentId: nextActiveId,
-            activeSegmentIndex: nextActiveIndex,
-          },
+          [sessionId]: { ...session, ...mergeTranscriptUpdate(session, update, activeSegmentId) },
         },
       };
     });

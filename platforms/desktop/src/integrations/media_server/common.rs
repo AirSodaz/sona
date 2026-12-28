@@ -1163,6 +1163,10 @@ pub fn parse_media_items(raw_items: &[Value]) -> Vec<MediaServerMediaItem> {
             season_index,
             episode_index,
             runtime_ticks,
+            date_created: raw
+                .get("DateCreated")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             media_streams,
             has_chinese_subtitles,
             has_embedded_chinese,
@@ -1628,6 +1632,18 @@ pub async fn download_audio_stream_common(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_items_preserve_optional_date_created_for_library_sorting() {
+        let date = "2026-01-12T07:30:12.1234567Z";
+        let items = parse_media_items(&[
+            serde_json::json!({"Id": "1", "DateCreated": date}),
+            serde_json::json!({"Id": "2"}),
+        ]);
+        let result = serde_json::to_value(items).unwrap();
+        assert_eq!(result[0]["dateCreated"], date);
+        assert!(result[1].get("dateCreated").is_none());
+    }
 
     #[test]
     fn test_normalize_server_url() {

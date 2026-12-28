@@ -44,6 +44,8 @@ export interface HistoryState {
    * @return A promise that resolves when the update is complete.
    */
   updateTranscript: (id: string, segments: TranscriptSegment[]) => Promise<void>;
+  /** Publish an already persisted transcript to sessions, auto-save and listeners. */
+  publishSystemTranscript: (id: string, segments: TranscriptSegment[]) => void;
   /**
    * Single canonical system writeback entry: persists segments to disk, updates history item metadata,
    * updates all resident transcript sessions linked to `historyId`, and rebaselines auto-save.
@@ -198,17 +200,21 @@ export const useHistoryStore = create<HistoryState>((set, get) => ({
     }
   },
 
+  publishSystemTranscript: (id, segments) => {
+    setSegmentsForHistory(id, segments);
+    getAutoSaveLifecycleHooks()?.rebaseline(id, segments);
+    for (const listener of get().transcriptUpdateListeners) {
+      listener(id, segments);
+    }
+  },
+
   commitSystemTranscriptUpdate: async (id, segments) => {
     try {
       const updatedItem = await historyService.updateTranscript(id, segments);
       set((state) => ({
         items: state.items.map((item) => (item.id === id ? { ...item, ...updatedItem } : item)),
       }));
-      setSegmentsForHistory(id, segments);
-      getAutoSaveLifecycleHooks()?.rebaseline(id, segments);
-      for (const listener of get().transcriptUpdateListeners) {
-        listener(id, segments);
-      }
+      get().publishSystemTranscript(id, segments);
       return updatedItem;
     } catch (error) {
       const errorMessage = extractErrorMessage(error);

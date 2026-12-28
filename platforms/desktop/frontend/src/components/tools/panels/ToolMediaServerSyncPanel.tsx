@@ -44,14 +44,17 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     libraries,
     selectedLibraryId,
     setSelectedLibraryId,
+    items,
     filteredItems,
     isLoadingItems,
     fetchItems,
 
     searchTerm,
     setSearchTerm,
-    onlyMissingTargetSubtitles,
-    setOnlyMissingTargetSubtitles,
+    subtitleFilter,
+    setSubtitleFilter,
+    sortOrder,
+    setSortOrder,
     targetLanguage,
     setTargetLanguage,
 
@@ -67,9 +70,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     clearSelection,
     audioTrackMap,
     handleAudioTrackChange,
-    subtitleMode,
     setSubtitleMode,
-    overwriteExistingExternal,
     setOverwriteExistingExternal,
 
     handleSubmitBatch,
@@ -87,18 +88,13 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     return selectableFilteredItems.filter((item) => selectedItemIds.has(item.id)).length;
   }, [selectableFilteredItems, selectedItemIds]);
 
-  const isAllSelected =
-    totalSelectableCount > 0 && selectedInFilteredCount === totalSelectableCount;
-  const isIndeterminate =
-    selectedInFilteredCount > 0 && selectedInFilteredCount < totalSelectableCount;
-
-  const handleToggleSelectAll = useCallback(() => {
-    if (isAllSelected) {
-      clearSelection();
-    } else {
-      selectAllFiltered(filteredItems);
-    }
-  }, [isAllSelected, clearSelection, selectAllFiltered, filteredItems]);
+  const handleToggleSelectAll = useCallback(
+    (checked: boolean) => {
+      if (checked) selectAllFiltered(selectableFilteredItems);
+      else clearSelection();
+    },
+    [clearSelection, selectAllFiltered, selectableFilteredItems]
+  );
 
   const isJellyfin =
     serverInfo?.serverType === 'jellyfin' || activeProfile?.serverType === 'jellyfin';
@@ -266,13 +262,12 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                 onSearchChange={setSearchTerm}
                 targetLanguage={targetLanguage}
                 onTargetLanguageChange={setTargetLanguage}
-                onlyMissingTargetSubtitles={onlyMissingTargetSubtitles}
-                onOnlyMissingTargetSubtitlesChange={setOnlyMissingTargetSubtitles}
-                isAllSelected={isAllSelected}
-                isIndeterminate={isIndeterminate}
-                selectedCount={selectedInFilteredCount}
-                totalSelectableCount={totalSelectableCount}
-                onToggleSelectAll={handleToggleSelectAll}
+                filteredCount={filteredItems.length}
+                totalCount={items.length}
+                subtitleFilter={subtitleFilter}
+                onSubtitleFilterChange={setSubtitleFilter}
+                sortOrder={sortOrder}
+                onSortOrderChange={setSortOrder}
               />
 
               <div className="emby-media-list-container">
@@ -333,7 +328,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                     )}
 
                     {/* TV Season Groups */}
-                    {Object.entries(groupedEpisodes.groups).map(([seasonKey, seasonItems]) => (
+                    {groupedEpisodes.groups.map(([seasonKey, seasonItems]) => (
                       <EmbySeasonGroup
                         key={seasonKey}
                         seasonKey={seasonKey}
@@ -355,10 +350,9 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
 
               <EmbySubmitBar
                 selectedCount={selectedInFilteredCount}
-                subtitleMode={subtitleMode}
-                onSubtitleModeChange={setSubtitleMode}
-                overwriteExistingExternal={overwriteExistingExternal}
-                onOverwriteExistingExternalChange={setOverwriteExistingExternal}
+                totalSelectableCount={totalSelectableCount}
+                onToggleSelectAll={handleToggleSelectAll}
+                disabled={isLoadingItems}
                 onSubmitBatch={handleSubmitBatch}
                 submittedNotice={submittedNotice}
               />

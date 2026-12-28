@@ -77,6 +77,7 @@ export interface MediaServerMediaItem {
   seasonIndex?: number;
   episodeIndex?: number;
   runtimeTicks?: number;
+  dateCreated?: string;
   mediaStreams: MediaServerStreamInfo[];
   hasChineseSubtitles: boolean;
   hasEmbeddedChinese: boolean;

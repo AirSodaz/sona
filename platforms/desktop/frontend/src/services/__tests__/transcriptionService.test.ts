@@ -338,7 +338,7 @@ describe('TranscriptionService voice typing diagnostics', () => {
       expect.objectContaining({
         asrRequest: expect.objectContaining({
           postprocessOptions: {
-            textReplacementSets: mocks.config.textReplacementSets,
+            textReplacementSets: [],
             dropFinalDotSegments: true,
           },
         }),

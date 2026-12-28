@@ -119,6 +119,7 @@ pub async fn start_shared_capture(
     let event_tx_for_stream = event_tx.clone();
 
     let pipeline_handle = tokio::task::spawn_blocking(move || {
+        let mut dropped_frames = 0_u64;
         LiveAudioCapturePipeline::start(
             &device_for_stream,
             &resolved_device_for_stream,
@@ -129,7 +130,10 @@ pub async fn start_shared_capture(
                     match event_tx_for_stream.try_send(CaptureEvent::Chunk(chunk)) {
                         Ok(()) => true,
                         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                            warn!("[Audio] Live capture buffer full; dropping frame");
+                            dropped_frames = dropped_frames.saturating_add(1);
+                            if dropped_frames.is_power_of_two() {
+                                warn!("[Audio] Live capture buffer full source={} dropped_frames={dropped_frames}", kind.label());
+                            }
                             true
                         }
                         Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,

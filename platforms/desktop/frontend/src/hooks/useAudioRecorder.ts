@@ -52,7 +52,7 @@ import { DEFAULT_SESSION_DATA, useTranscriptStore } from '../stores/transcriptSt
 import type { TranscriptSegment, TranscriptUpdate } from '../types/transcript';
 import { logger } from '../utils/logger';
 import { getResumeOnboardingStep } from '../utils/onboarding';
-import { applyTextReplacements } from '../utils/textProcessing';
+import { compileTextReplacements } from '../utils/textProcessing';
 import { resolveEffectivePipelineReplacementSets } from '../utils/yamlDictionaryParser';
 import { createAudioRecorderCapture, getSupportedMimeType } from './audioRecorder/capture';
 import { createRecordingPersistence } from './audioRecorder/persistence';
@@ -237,18 +237,17 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
                     snapshot.config.dictionaryContent,
                     snapshot.config.textReplacementSets,
                     snapshot.pipeline,
-                    snapshot.projectId
+                    snapshot.projectId,
+                    'asr'
                   )
                 : [];
               const hasTranslation = segments.some(
                 (seg) => seg.translation !== undefined || seg.draftTranslation !== undefined
               );
               if (replacementSets.length > 0 || hasTranslation) {
+                const replaceText = compileTextReplacements(replacementSets);
                 initialSegments = segments.map((seg) => {
-                  const text =
-                    replacementSets.length > 0
-                      ? applyTextReplacements(seg.text, replacementSets)
-                      : seg.text;
+                  const text = replaceText(seg.text);
                   if (
                     text === seg.text &&
                     seg.translation === undefined &&
@@ -491,6 +490,7 @@ export function useAudioRecorder({ inputSource, onSegment }: UseAudioRecorderPro
               historyId,
               sessionId: originSessionId,
               projectId: resolvedProjectId,
+              source: 'asr',
               segments,
               pipeline: stream
                 ? {

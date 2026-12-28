@@ -86,6 +86,21 @@ describe('transcriptionRequest helpers', () => {
     );
   });
 
+  it('uses the recording project and leaves voice typing replacements for commit', () => {
+    const appConfig = buildTestConfig({
+      streamingModelPath: '/models/streaming',
+      dictionaryContent: 'global:\n  - A -> AA\nprojects:\n  Alpha (id:p1):\n    - B -> BB\n',
+    });
+    const options = { appConfig, projectId: 'p1', language: 'en', enableItn: true };
+    const live = buildStreamingAsrRequest({ ...options, instanceId: 'record' });
+    expect(live.postprocessOptions.textReplacementSets[0].rules.map((rule) => rule.to)).toEqual([
+      'AA',
+      'BB',
+    ]);
+    const voice = buildStreamingAsrRequest({ ...options, instanceId: 'voice-typing' });
+    expect(voice.postprocessOptions.textReplacementSets).toEqual([]);
+  });
+
   it('disables timeline for non-record streaming instances', () => {
     const config = buildTestConfig({
       streamingModelPath: '/models/streaming',

@@ -76,8 +76,14 @@ export function buildStreamingAsrRequest({
   enableItn,
   projectId,
 }: StreamingRequestOptions): AsrTranscriptionRequest {
-  const request = resolveAsrTranscriptionRequest(appConfig, resolveStreamingSlot(instanceId), {
+  const slot = resolveStreamingSlot(instanceId);
+  const request = resolveAsrTranscriptionRequest(appConfig, slot, {
     language,
+    projectId,
+    // Voice typing applies the dictionary to the joined, formatted commit text.
+    ...(slot === 'voiceTyping'
+      ? { postprocessOptions: { textReplacementSets: [], dropFinalDotSegments: true } }
+      : {}),
   });
 
   return {

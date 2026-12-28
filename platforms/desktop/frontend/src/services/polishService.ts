@@ -192,6 +192,9 @@ export class PolishService {
             resolvedPresetId,
             config.polishCustomPresets
           );
+          // Rust emits only completed IDs during polish, then returns the full document.
+          const positions = new Map(latestSegments.map((segment, index) => [segment.id, index]));
+          let preview = latestSegments;
           const unlistenJobUpdates = await this.ports.listenToTranscriptLlmJobUpdates(
             taskId,
             'polish',
@@ -199,7 +202,17 @@ export class PolishService {
               if (ctx.isCancelled()) {
                 return;
               }
-              this.applyTranscriptJobUpdate(payload, ctx.target);
+              if (!payload.segments?.length) return;
+              let next = preview;
+              for (const { id, text } of payload.segments) {
+                const index = positions.get(id);
+                if (index === undefined || next[index].text === text) continue;
+                if (next === preview) next = preview.slice();
+                next[index] = { ...next[index], text };
+              }
+              if (preview === next) return;
+              preview = next;
+              this.applyTranscriptJobUpdate({ ...payload, segments: preview }, ctx.target);
             }
           );
           try {

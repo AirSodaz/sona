@@ -29,6 +29,7 @@ import {
   getScenarioVadModelPath,
   scenarioModelFieldKey,
 } from '../utils/scenarioModels';
+import { expandTextMacros } from '../utils/textProcessing';
 import {
   hasDictionaryTerms,
   resolveEffectiveHotwordsList,
@@ -183,7 +184,12 @@ export class AsrConfigService {
         config.dictionaryContent,
         config.textReplacementSets,
         projectId
-      ),
+      ).map((set) => ({
+        ...set,
+        rules: set.rules.map((rule) =>
+          rule.to?.includes('{') ? { ...rule, to: expandTextMacros(rule.to) } : rule
+        ),
+      })),
       dropFinalDotSegments: true,
     };
   };

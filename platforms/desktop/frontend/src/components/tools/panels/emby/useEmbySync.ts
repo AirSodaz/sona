@@ -87,6 +87,9 @@ function resolveInitialTargetLanguage(lang?: string): string {
   return 'zh-CN';
 }
 
+export type SubtitleFilter = 'all' | 'missing' | 'present';
+export type MediaSortOrder = 'title-asc' | 'title-desc' | 'added-asc' | 'added-desc';
+
 export interface UseEmbySyncReturn {
   // Connection
   // Multi-profile Management
@@ -125,14 +128,16 @@ export interface UseEmbySyncReturn {
   // Search & Language Filtering
   searchTerm: string;
   setSearchTerm: (term: string) => void;
-  onlyMissingTargetSubtitles: boolean;
-  setOnlyMissingTargetSubtitles: (onlyMissing: boolean) => void;
+  subtitleFilter: SubtitleFilter;
+  setSubtitleFilter: (filter: SubtitleFilter) => void;
+  sortOrder: MediaSortOrder;
+  setSortOrder: (order: MediaSortOrder) => void;
   targetLanguage: string;
   setTargetLanguage: (lang: string) => void;
 
   // Grouping & Expansion
   groupedEpisodes: {
-    groups: Record<string, EmbyMediaItem[]>;
+    groups: [string, EmbyMediaItem[]][];
     standalone: EmbyMediaItem[];
   };
   expandedSeasons: Set<string>;
@@ -187,7 +192,8 @@ export function useEmbySync(): UseEmbySyncReturn {
 
   // Filter & Search State
   const [searchTerm, setSearchTerm] = useState('');
-  const [onlyMissingTargetSubtitles, setOnlyMissingTargetSubtitles] = useState(false);
+  const [subtitleFilter, setSubtitleFilter] = useState<SubtitleFilter>('all');
+  const [sortOrder, setSortOrder] = useState<MediaSortOrder>('added-desc');
   const [targetLanguage, setTargetLanguage] = useState<string>(() =>
     resolveInitialTargetLanguage(i18n.language)
   );
@@ -271,9 +277,9 @@ export function useEmbySync(): UseEmbySyncReturn {
   // Clear stale selection on filter changes
   useEffect(() => {
     void targetLanguage;
-    void onlyMissingTargetSubtitles;
+    void subtitleFilter;
     setSelectedItemIds(new Set());
-  }, [targetLanguage, onlyMissingTargetSubtitles]);
+  }, [targetLanguage, subtitleFilter]);
 
   const syncProfilesFromBackend = useCallback(
     async (options?: {
@@ -822,35 +828,62 @@ export function useEmbySync(): UseEmbySyncReturn {
   }, [serverInfo, serverIds, selectedLibraryId, searchTerm]);
 
   const filteredItems = useMemo(() => {
-    let result = items;
-    if (onlyMissingTargetSubtitles) {
-      result = result.filter((item) => !itemHasTargetSubtitle(item, targetLanguage));
-    }
-    return result;
-  }, [items, onlyMissingTargetSubtitles, targetLanguage]);
+    if (subtitleFilter === 'all') return items;
+    return items.filter(
+      (item) => itemHasTargetSubtitle(item, targetLanguage) === (subtitleFilter === 'present')
+    );
+  }, [items, subtitleFilter, targetLanguage]);
 
-  // Group items by season for TV episodes or standalone for movies
   const groupedEpisodes = useMemo(() => {
-    const groups: Record<string, EmbyMediaItem[]> = {};
+    const seasons = new Map<string, EmbyMediaItem[]>();
     const standalone: EmbyMediaItem[] = [];
-
     for (const item of filteredItems) {
       if (item.seriesName || item.itemType?.toLowerCase() === 'episode') {
         const key = getSeasonGroupKey(item);
-        if (!groups[key]) groups[key] = [];
-        groups[key].push(item);
+        const episodes = seasons.get(key);
+        if (episodes) episodes.push(item);
+        else seasons.set(key, [item]);
       } else {
         standalone.push(item);
       }
     }
 
-    // Sort episodes inside each season group
-    for (const key of Object.keys(groups)) {
-      groups[key].sort((a, b) => (a.episodeIndex ?? 0) - (b.episodeIndex ?? 0));
+    const groups = Array.from(seasons);
+    const byEpisode = (a: EmbyMediaItem, b: EmbyMediaItem) =>
+      (a.episodeIndex ?? 0) - (b.episodeIndex ?? 0);
+    const direction = sortOrder === 'title-asc' || sortOrder === 'added-asc' ? 1 : -1;
+    if (sortOrder === 'title-asc' || sortOrder === 'title-desc') {
+      const collator = new Intl.Collator(i18n.language, { numeric: true, sensitivity: 'base' });
+      const compareTitle = (a: EmbyMediaItem, b: EmbyMediaItem) =>
+        direction * collator.compare(a.name, b.name);
+      standalone.sort(compareTitle);
+      groups.sort(([a], [b]) => direction * collator.compare(a, b));
+      for (const [, episodes] of groups) {
+        episodes.sort((a, b) => compareTitle(a, b) || byEpisode(a, b));
+      }
+    } else {
+      const added = new Map<string, number>();
+      for (const item of filteredItems) {
+        if (!item.dateCreated) continue;
+        const time = Date.parse(item.dateCreated);
+        if (Number.isFinite(time)) added.set(item.id, time);
+      }
+      const compareAdded = (a: EmbyMediaItem, b: EmbyMediaItem) => {
+        const left = added.get(a.id);
+        const right = added.get(b.id);
+        if (left === undefined) return right === undefined ? 0 : 1;
+        if (right === undefined) return -1;
+        return direction * (left - right);
+      };
+      standalone.sort(compareAdded);
+      for (const [, episodes] of groups) {
+        episodes.sort((a, b) => compareAdded(a, b) || byEpisode(a, b));
+      }
+      // Each season follows its first visible episode in the requested order.
+      groups.sort(([, a], [, b]) => compareAdded(a[0], b[0]));
     }
-
     return { groups, standalone };
-  }, [filteredItems]);
+  }, [filteredItems, sortOrder, i18n.language]);
 
   // Selection actions with queue lockout protection
   const toggleItemSelection = useCallback(
@@ -1145,8 +1178,10 @@ export function useEmbySync(): UseEmbySyncReturn {
 
     searchTerm,
     setSearchTerm,
-    onlyMissingTargetSubtitles,
-    setOnlyMissingTargetSubtitles,
+    subtitleFilter,
+    setSubtitleFilter,
+    sortOrder,
+    setSortOrder,
     targetLanguage,
     setTargetLanguage,
 
