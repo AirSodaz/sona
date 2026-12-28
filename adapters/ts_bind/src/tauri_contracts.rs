@@ -222,6 +222,11 @@ const RUST_OWNED_TAURI_COMMAND_CONTRACTS: &[TauriCommandContract] = &[
         "TranscriptSegment_Serialize[]",
     ),
     TauriCommandContract::new(
+        "history_split_transcript_segment",
+        "{ segment: TranscriptSegment_Deserialize; leftText: string; rightText: string; newSegmentId: string; leftTranslation?: string | null; rightTranslation?: string | null }",
+        "SplitTranscriptSegmentResult_Serialize",
+    ),
+    TauriCommandContract::new(
         "history_update_item_meta",
         "HistoryUpdateItemMetaRequest_Deserialize",
         "void",
@@ -334,7 +339,7 @@ mod tests {
     #[test]
     fn tauri_command_contract_registry_is_unique_and_complete_for_the_slice() {
         let contracts = rust_owned_tauri_command_contracts();
-        assert_eq!(contracts.len(), 69);
+        assert_eq!(contracts.len(), 70);
         let names = contracts
             .iter()
             .map(|contract| contract.command)
@@ -357,6 +362,7 @@ mod tests {
             "history_prepare_audio",
             "history_discard_audio",
             "history_commit_transcript_edit",
+            "history_split_transcript_segment",
             "history_open_folder",
             "open_third_party_notices",
         ] {

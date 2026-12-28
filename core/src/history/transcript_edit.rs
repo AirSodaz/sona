@@ -118,22 +118,15 @@ pub fn apply_transcript_edit(
                 ));
             }
 
-            let boundary = split_boundary(&original, &left_text, &right_text);
-            let mut left = original.clone();
-            left.text = left_text;
-            left.translation = left_translation;
-            left.draft_translation = None;
-            left.end = boundary;
-            reset_timing(&mut left);
-
-            let mut right = original;
-            right.id = new_segment_id;
-            right.text = right_text;
-            right.translation = right_translation;
-            right.draft_translation = None;
-            right.start = boundary;
-            reset_timing(&mut right);
-            segments.splice(index..=index, [left, right]);
+            let split = crate::transcription::splitting::split_transcript_segment(
+                original,
+                left_text,
+                right_text,
+                new_segment_id,
+                left_translation,
+                right_translation,
+            );
+            segments.splice(index..=index, [split.segment_left, split.segment_right]);
         }
     }
     Ok(segments)
@@ -156,35 +149,6 @@ fn find_segment_mut<'a>(
 ) -> Result<&'a mut TranscriptSegment, HistoryMutationError> {
     let index = find_segment_index(segments, segment_id)?;
     Ok(&mut segments[index])
-}
-
-fn split_boundary(segment: &TranscriptSegment, left_text: &str, right_text: &str) -> f64 {
-    let left_chars = left_text.chars().count();
-    let total_chars = left_chars + right_text.chars().count();
-    let ratio = if total_chars == 0 {
-        0.5
-    } else {
-        left_chars as f64 / total_chars as f64
-    };
-    let target = segment.start + (segment.end - segment.start).max(0.0) * ratio;
-    segment
-        .timing
-        .as_ref()
-        .filter(|timing| timing.units.len() > 1)
-        .and_then(|timing| {
-            timing
-                .units
-                .iter()
-                .take(timing.units.len() - 1)
-                .min_by(|left, right| {
-                    (left.end - target)
-                        .abs()
-                        .total_cmp(&(right.end - target).abs())
-                })
-                .map(|unit| unit.end)
-        })
-        .unwrap_or(target)
-        .clamp(segment.start, segment.end.max(segment.start))
 }
 
 fn reset_timing(segment: &mut TranscriptSegment) {

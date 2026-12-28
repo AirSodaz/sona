@@ -9,6 +9,7 @@
  */
 import { v4 as uuidv4 } from 'uuid';
 import { create, type StateCreator } from 'zustand';
+import { historyService } from '../services/historyService';
 import { documentMutationCoordinator } from '../services/task/documentMutationCoordinator';
 import type { EffectivePipelineSnapshot } from '../types/project';
 import { areSpeakerTagsEqual } from '../types/speakerNormalization';
@@ -1258,6 +1259,55 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       segments: nextSegments,
       editingSegmentId: newSegmentId,
     }));
+
+    // Reconcile authoritative precision-adaptive timestamps & timing units from Rust Core.
+    void historyService
+      .splitTranscriptSegment(
+        segment,
+        leftText,
+        rightText,
+        newSegmentId,
+        leftTranslation,
+        rightTranslation
+      )
+      .then((resolved) => {
+        if (!resolved) return;
+        updateSession(set, sessionId, (latestSession) => {
+          const leftIdx = latestSession.segments.findIndex((s) => s.id === id);
+          const rightIdx = latestSession.segments.findIndex((s) => s.id === newSegmentId);
+          if (leftIdx === -1 || rightIdx === -1) return {};
+          const currentLeft = latestSession.segments[leftIdx];
+          const currentRight = latestSession.segments[rightIdx];
+          // Skip reconciliation if user already edited either half or undid the split.
+          if (currentLeft.text !== leftText || currentRight.text !== rightText) {
+            return {};
+          }
+          const reconciled = [...latestSession.segments];
+          reconciled[leftIdx] = {
+            ...currentLeft,
+            start: resolved.segmentLeft.start,
+            end: resolved.segmentLeft.end,
+            timing: resolved.segmentLeft.timing,
+            tokens: resolved.segmentLeft.tokens,
+            timestamps: resolved.segmentLeft.timestamps,
+            durations: resolved.segmentLeft.durations,
+          };
+          reconciled[rightIdx] = {
+            ...currentRight,
+            start: resolved.segmentRight.start,
+            end: resolved.segmentRight.end,
+            timing: resolved.segmentRight.timing,
+            tokens: resolved.segmentRight.tokens,
+            timestamps: resolved.segmentRight.timestamps,
+            durations: resolved.segmentRight.durations,
+          };
+          return { segments: reconciled };
+        });
+      })
+      .catch(() => {
+        // Optimistic split remains active when Tauri IPC is unavailable (e.g. web/test mode).
+      });
+
     return newSegmentId;
   },
   splitTranscriptSegment: (id, leftText, rightText, leftTranslation, rightTranslation) =>

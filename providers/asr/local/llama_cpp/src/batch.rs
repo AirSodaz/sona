@@ -354,6 +354,7 @@ impl LlamaBatchTranscriptionJob {
         let add_special = true;
         let language_forced = self.language_prefill.is_some();
         let segment_total = audio_segments.len();
+        let segment_spans = build_weighted_segment_spans(&audio_segments);
         log::info!(
             "[BatchASR] segmentation instance_id={diagnostic_id} engine=llama-cpp mode={:?} slices={segment_total}",
             self.batch_segmentation_mode
@@ -361,12 +362,13 @@ impl LlamaBatchTranscriptionJob {
 
         let mut results = Vec::new();
         for (segment_index, segment) in audio_segments.into_iter().enumerate() {
+            let progress_span = segment_spans[segment_index];
             if observer.is_cancelled() {
                 return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
             }
             let (start_sample, end_sample) = segment_bounds(&segment, sample_rate, samples.len());
             if end_sample <= start_sample {
-                observer.on_progress(segment_completed_progress(segment_index, segment_total));
+                observer.on_progress(progress_span.completed());
                 continue;
             }
             let segment_samples = &samples[start_sample..end_sample];
@@ -381,7 +383,7 @@ impl LlamaBatchTranscriptionJob {
                 segment_samples,
                 &segment,
                 segment_index,
-                segment_total,
+                progress_span,
                 observer.as_ref(),
             ) {
                 Ok(result) => result,
@@ -420,7 +422,7 @@ impl LlamaBatchTranscriptionJob {
                         segment_samples,
                         &segment,
                         segment_index,
-                        segment_total,
+                        progress_span,
                         observer.as_ref(),
                     )?
                 }
@@ -437,7 +439,7 @@ impl LlamaBatchTranscriptionJob {
                     results.push(segment_result);
                 }
             }
-            observer.on_progress(segment_completed_progress(segment_index, segment_total));
+            observer.on_progress(progress_span.completed());
         }
 
         if let Some(writer) = audio_writer {
@@ -548,7 +550,7 @@ fn transcribe_segment(
     samples: &[f32],
     segment: &AudioSegmentRange,
     segment_index: usize,
-    segment_total: usize,
+    progress_span: WeightedSegmentSpan,
     observer: &dyn BatchTranscriptionObserver,
 ) -> Result<Option<TranscriptSegment>, AsrPortError> {
     let diagnostic_id = diagnostic_label(observer.diagnostic_id());
@@ -609,7 +611,7 @@ fn transcribe_segment(
                 format!("Failed to evaluate llama.cpp ASR audio: {error}"),
             )
         })?;
-    observer.on_progress(audio_ingest_progress(segment_index, segment_total));
+    observer.on_progress(progress_span.ingest());
 
     let mut sampler = LlamaSampler::greedy();
     let mut decoder = encoding_rs::UTF_8.new_decoder();
@@ -638,11 +640,7 @@ fn transcribe_segment(
         generated.push_str(&piece);
         generated_tokens = generated_tokens.saturating_add(1);
         if generated_tokens.is_multiple_of(8) {
-            observer.on_progress(llama_generation_progress(
-                generated_tokens,
-                segment_index,
-                segment_total,
-            ));
+            observer.on_progress(progress_span.generation(generated_tokens));
             emit_partial_transcript(observer, language_forced, &segment_id, segment, &generated);
         }
 
@@ -737,23 +735,70 @@ const BATCH_PROGRESS_SPAN: f32 = 85.0;
 const INGEST_FRACTION: f32 = 0.25;
 const TOKEN_SCALE: f32 = 160.0;
 
-/// Progress after audio ingestion for a segment completes.
-///
-/// Progress spans 10%..95% partitioned evenly across all segments.
-/// Within each segment's slice, audio ingestion accounts for the first 25%,
-/// and token generation accounts for the remaining 75%.
+#[derive(Clone, Copy, Debug)]
+struct WeightedSegmentSpan {
+    start: f32,
+    end: f32,
+}
+
+impl WeightedSegmentSpan {
+    fn ingest(self) -> f32 {
+        self.start + (self.end - self.start) * INGEST_FRACTION
+    }
+
+    fn generation(self, generated_tokens: usize) -> f32 {
+        let curve = (1.0 - (-(generated_tokens as f32) / TOKEN_SCALE).exp()).clamp(0.0, 1.0);
+        let frac = INGEST_FRACTION + (1.0 - INGEST_FRACTION) * curve;
+        (self.start + (self.end - self.start) * frac).min(self.end)
+    }
+
+    fn completed(self) -> f32 {
+        self.end
+    }
+}
+
+fn build_weighted_segment_spans(segments: &[AudioSegmentRange]) -> Vec<WeightedSegmentSpan> {
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    let total_duration: f32 = segments.iter().map(|seg| seg.duration.max(0.0)).sum();
+    let use_uniform = total_duration <= 0.0;
+    let count = segments.len() as f32;
+    let mut spans = Vec::with_capacity(segments.len());
+    let mut cursor = BATCH_PROGRESS_START;
+    for (idx, seg) in segments.iter().enumerate() {
+        let weight = if use_uniform {
+            1.0 / count
+        } else {
+            seg.duration.max(0.0) / total_duration
+        };
+        let end = if idx + 1 == segments.len() {
+            BATCH_PROGRESS_START + BATCH_PROGRESS_SPAN
+        } else {
+            (cursor + weight * BATCH_PROGRESS_SPAN).min(BATCH_PROGRESS_START + BATCH_PROGRESS_SPAN)
+        };
+        spans.push(WeightedSegmentSpan { start: cursor, end });
+        cursor = end;
+    }
+    spans
+}
+
+/// Progress after audio ingestion for a segment completes (uniform fallback helper).
+#[cfg(test)]
 fn audio_ingest_progress(segment_index: usize, segment_total: usize) -> f32 {
     let total = segment_total.max(1) as f32;
     let index = segment_index.min(segment_total.max(1) - 1) as f32;
     let seg_span = BATCH_PROGRESS_SPAN / total;
     let seg_start = BATCH_PROGRESS_START + index * seg_span;
-    seg_start + seg_span * INGEST_FRACTION
+    WeightedSegmentSpan {
+        start: seg_start,
+        end: seg_start + seg_span,
+    }
+    .ingest()
 }
 
-/// Progress during autoregressive token generation for a segment.
-///
-/// Progress advances monotonically within the segment's generation slice (25%..100% of the segment slice),
-/// asymptotically approaching the segment's completion boundary.
+/// Progress during autoregressive token generation for a segment (uniform fallback helper).
+#[cfg(test)]
 fn llama_generation_progress(
     generated_tokens: usize,
     segment_index: usize,
@@ -763,15 +808,15 @@ fn llama_generation_progress(
     let index = segment_index.min(segment_total.max(1) - 1) as f32;
     let seg_span = BATCH_PROGRESS_SPAN / total;
     let seg_start = BATCH_PROGRESS_START + index * seg_span;
-    let completion_curve = (1.0 - (-(generated_tokens as f32) / TOKEN_SCALE).exp()).clamp(0.0, 1.0);
-    let generation_fraction = INGEST_FRACTION + (1.0 - INGEST_FRACTION) * completion_curve;
-    (seg_start + seg_span * generation_fraction).min(seg_start + seg_span)
+    WeightedSegmentSpan {
+        start: seg_start,
+        end: seg_start + seg_span,
+    }
+    .generation(generated_tokens)
 }
 
-/// Progress when a segment has completely finished (both ingestion and generation).
-///
-/// Marks the segment's slice as 100% completed, guaranteeing that the next segment's
-/// audio ingest progress will be strictly greater.
+/// Progress when a segment has completely finished (uniform fallback helper).
+#[cfg(test)]
 fn segment_completed_progress(segment_index: usize, segment_total: usize) -> f32 {
     let total = segment_total.max(1) as f32;
     let index = segment_index.min(segment_total.max(1) - 1) as f32;
@@ -2023,9 +2068,10 @@ mod tests {
     use super::{
         EngineGpuBackends, GpuOffload, LlamaBatchTranscriptionJob, LlamaGpuBackend,
         MODEL_TYPE_CONFUCIUS4_R2T2, MODEL_TYPE_QWEN3_ASR, audio_ingest_progress,
-        llama_generation_progress, normalize_hotwords, parse_qwen3_asr_output,
-        parse_qwen3_asr_partial_output, qwen3_asr_language, resolve_gpu_offload, segment_bounds,
-        segment_completed_progress, truncate_hotwords, validate_supported_options,
+        build_weighted_segment_spans, llama_generation_progress, normalize_hotwords,
+        parse_qwen3_asr_output, parse_qwen3_asr_partial_output, qwen3_asr_language,
+        resolve_gpu_offload, segment_bounds, segment_completed_progress, truncate_hotwords,
+        validate_supported_options,
     };
     use sona_core::export::ExportFormat;
     use sona_core::ports::asr::{
@@ -2271,6 +2317,22 @@ mod tests {
             assert_eq!(segment_completed_progress(total - 1, total), 95.0);
             assert!(100.0 > last_progress);
         }
+    }
+
+    #[test]
+    fn weighted_segment_spans_scale_proportionally_to_audio_duration() {
+        let short = AudioSegmentRange::new(0..32_000, 16_000); // 2s
+        let long = AudioSegmentRange::new(32_000..512_000, 16_000); // 30s
+        let spans = build_weighted_segment_spans(&[short, long]);
+        assert_eq!(spans.len(), 2);
+        assert!((spans[0].start - 10.0).abs() < 1e-4);
+        // 2 / 32 * 85 = 5.3125 -> 15.3125%
+        assert!((spans[0].end - 15.3125).abs() < 1e-3);
+        assert!((spans[1].start - spans[0].end).abs() < 1e-4);
+        assert!((spans[1].end - 95.0).abs() < 1e-4);
+        assert!(spans[0].ingest() > spans[0].start);
+        assert!(spans[0].generation(16) > spans[0].ingest());
+        assert!(spans[0].completed() >= spans[0].generation(16));
     }
 
     #[test]
@@ -2593,6 +2655,7 @@ mod tests {
         let stream_opts = sona_core::ports::asr::StreamInputOptions {
             audio_stream_index: Some(1),
             user_agent: Some("Sona-Desktop/1.0".to_string()),
+            expected_duration_seconds: None,
         };
         configure_ffmpeg_decode_command(
             &mut http_cmd,

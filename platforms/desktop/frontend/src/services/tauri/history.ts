@@ -4,6 +4,7 @@ import type {
   HistoryItemMetaPatch_Serialize,
   HistoryItemRecord,
   HistoryWorkspaceScope,
+  SplitTranscriptSegmentResult_Serialize,
   TranscriptDiffResult_Serialize,
   TranscriptSnapshotRecord_Serialize,
 } from '../../bindings';
@@ -337,6 +338,31 @@ export async function historyRestoreTranscriptDiffRows(
     selectedRowIds: Array.from(selectedRowIds),
   });
   return segments.map(normalizeTranscriptSegment);
+}
+
+export async function historySplitTranscriptSegment(
+  segment: TranscriptSegment,
+  leftText: string,
+  rightText: string,
+  newSegmentId: string,
+  leftTranslation?: string | null,
+  rightTranslation?: string | null
+): Promise<{ segmentLeft: TranscriptSegment; segmentRight: TranscriptSegment }> {
+  const result: SplitTranscriptSegmentResult_Serialize = await invokeTauri(
+    TauriCommand.history.splitTranscriptSegment,
+    {
+      segment: toTranscriptSegmentTransport(segment),
+      leftText,
+      rightText,
+      newSegmentId,
+      leftTranslation: leftTranslation ?? null,
+      rightTranslation: rightTranslation ?? null,
+    }
+  );
+  return {
+    segmentLeft: normalizeTranscriptSegment(result.segmentLeft),
+    segmentRight: normalizeTranscriptSegment(result.segmentRight),
+  };
 }
 
 export async function historyUpdateItemMeta(

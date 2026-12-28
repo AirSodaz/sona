@@ -39,6 +39,7 @@ import { buildLocalNmtPostProcessReplacements } from '../task/taskTarget';
 import { remove } from '../tauri/platform/fs';
 import { transcriptionService } from '../transcriptionService';
 import { translationService } from '../translationService';
+import { BatchStageProgressTracker } from './batchProgressTracker';
 import { registerBatchTranslation } from './batchTranslationRuntime';
 
 export interface BatchItemProcessorCallbacks {
@@ -447,6 +448,24 @@ export class BatchItemProcessor {
       isCancelRequested: callbacks.isCancelRequested,
       translationService: this.ports.translationService,
     });
+    const buildProgressStageConfig = (withDownload: boolean) => ({
+      download: withDownload,
+      polishing: Boolean(pipeline.autoPolish && isFeatureLlmConfigComplete(config, 'polish')),
+      translating: Boolean(
+        (pipeline.autoTranslate || mediaContext) &&
+          isFeatureLlmConfigComplete(config, 'translation')
+      ),
+      summarizing: Boolean(pipeline.autoSummary && isFeatureLlmConfigComplete(config, 'summary')),
+      exporting: Boolean(
+        (pipeline.autoExport || Boolean(item.exportConfig)) &&
+          (item.exportConfig?.directory || pipeline.exportDirectory)
+      ),
+      uploading: Boolean(mediaContext),
+    });
+    const progressTracker = new BatchStageProgressTracker(
+      buildProgressStageConfig(Boolean(mediaContext && !item.filePath?.trim()))
+    );
+
     const unsubscribe = this.ports.subscribeToTasks?.(() => {
       if (callbacks.isCancelRequested()) scheduler.cancel();
     });
@@ -473,6 +492,9 @@ export class BatchItemProcessor {
         targetLanguage: target,
         autoTranslate: start || pipeline.autoTranslate,
       };
+      if (pipeline.autoTranslate || mediaContext) {
+        progressTracker.enableStage('translating');
+      }
       if (pairChanged) flushSegmentBuffer();
       scheduler.updateTranslation({
         enabled: Boolean(pipeline.autoTranslate || mediaContext),
@@ -486,6 +508,12 @@ export class BatchItemProcessor {
     try {
       this.ports.transcriptionService.setEnableITN(config.enableITN ?? false);
 
+      const expectedDurationSeconds =
+        typeof mediaContext?.expectedDurationSeconds === 'number' &&
+        Number.isFinite(mediaContext.expectedDurationSeconds) &&
+        mediaContext.expectedDurationSeconds > 0
+          ? mediaContext.expectedDurationSeconds
+          : undefined;
       const downloadFn = this.ports.downloadMediaServerAudio ?? downloadMediaServerAudio;
       const resolveFn =
         this.ports.resolveMediaServerAudioSource ??
@@ -515,12 +543,15 @@ export class BatchItemProcessor {
               });
               item.filePath = resolved.path;
               callbacks.updateFilePath?.(resolved.path);
+              callbacks.updateStatus('processing', progressTracker.completeStage('download'));
             } else {
+              progressTracker.resetForRetry(buildProgressStageConfig(false));
               directStreamOverride = {
                 url: resolved.url,
                 streamInputOptions: {
                   audioStreamIndex: resolved.audioStreamOrdinal ?? null,
                   userAgent: resolved.userAgent,
+                  ...(expectedDurationSeconds !== undefined ? { expectedDurationSeconds } : {}),
                 },
                 allowAudioFallback: resolved.allowAudioFallback,
               };
@@ -544,6 +575,7 @@ export class BatchItemProcessor {
             });
             item.filePath = downloadedPath;
             callbacks.updateFilePath?.(downloadedPath);
+            callbacks.updateStatus('processing', progressTracker.completeStage('download'));
           }
         } catch (downloadErr) {
           if (resolveFn) {
@@ -602,7 +634,7 @@ export class BatchItemProcessor {
         const baseArgs: Parameters<typeof this.ports.transcriptionService.transcribeFile> = [
           source,
           (progress) => {
-            callbacks.updateStatus('processing', progress);
+            callbacks.updateStatus('processing', progressTracker.report('transcribe', progress));
           },
           (segment) => {
             const cleanText =
@@ -658,14 +690,16 @@ export class BatchItemProcessor {
             )
           : this.ports.transcriptionService.transcribeFile(...baseArgs);
       };
+      const effectiveStreamInputOptions: StreamInputOptions | undefined =
+        directStreamOverride?.streamInputOptions ??
+        (isStream && expectedDurationSeconds !== undefined
+          ? { expectedDurationSeconds }
+          : undefined);
       let segments: TranscriptSegment[];
       let stoppedStream = false;
       try {
         try {
-          segments = await runTranscribeAttempt(
-            inputSource,
-            directStreamOverride?.streamInputOptions
-          );
+          segments = await runTranscribeAttempt(inputSource, effectiveStreamInputOptions);
         } catch (firstErr) {
           const isExplicitCancel = callbacks.isCancelRequested();
           const isTaskCancelError = extractErrorMessage(firstErr).includes('Task cancelled');
@@ -694,6 +728,7 @@ export class BatchItemProcessor {
             lastUpdateTime = 0;
             setCurrentSegments([]);
             callbacks.onInstanceIdAssigned(null);
+            progressTracker.resetForRetry(buildProgressStageConfig(true));
             callbacks.updateStatus('processing', 0);
             const fallbackPath = await downloadFn(
               mediaContext.itemId,
@@ -704,6 +739,7 @@ export class BatchItemProcessor {
             downloadedEmbyPath = fallbackPath;
             item.filePath = fallbackPath;
             callbacks.updateFilePath?.(fallbackPath);
+            callbacks.updateStatus('processing', progressTracker.completeStage('download'));
             directStreamOverride = null;
             segments = await runTranscribeAttempt(fallbackPath, null);
           } else {
@@ -773,8 +809,13 @@ export class BatchItemProcessor {
 
       if (!stoppedStream) scheduler.reconcile(cleanedSegments);
       setCurrentSegments(cleanedSegments.map((segment) => scheduler.apply(segment)));
-      await scheduler.drain((stage) =>
-        callbacks.updateStatus('processing', stage === 'polishing' ? 95 : 98, stage)
+      callbacks.updateStatus('processing', progressTracker.completeStage('transcribe'));
+      await scheduler.drain((stage, localProgress) =>
+        callbacks.updateStatus(
+          'processing',
+          progressTracker.report(stage, localProgress ?? 50),
+          stage
+        )
       );
       this.throwIfCancelRequested(callbacks);
       await ensureHistorySaved(initialSegments);
@@ -850,7 +891,7 @@ export class BatchItemProcessor {
           onProgress: (stage, progress) => {
             callbacks.updateStatus(
               'processing',
-              progress,
+              progressTracker.report(stage, progress),
               stage === 'summarizing' ? undefined : stage
             );
           },
@@ -889,6 +930,7 @@ export class BatchItemProcessor {
       if (mediaContext && currentSegments.length > 0) {
         const syncStartedAt = Date.now();
         try {
+          callbacks.updateStatus('processing', progressTracker.report('uploading', 0));
           logger.info('[BatchQueue] subtitle_sync_start', {
             ...diagnosticContext,
             ...this.transcriptDiagnostics(currentSegments),
@@ -905,6 +947,7 @@ export class BatchItemProcessor {
             { ...mediaContext, targetLanguage },
             { deleteExistingIndex: mediaContext.existingExternalSubtitleIndex }
           );
+          callbacks.updateStatus('processing', progressTracker.completeStage('uploading'));
           logger.info('[BatchQueue] subtitle_sync_complete', {
             ...diagnosticContext,
             elapsedMs: Date.now() - syncStartedAt,

@@ -192,7 +192,9 @@ describe('performSegmentSplit', () => {
       'new-id-456'
     );
 
-    expect(segmentLeft.end).toBe(3.0); // timestamp of 'Right'
+    // Left ends at 2.0s, Right starts at 3.0s (1.0s pause > 0.30s):
+    // tight speech bounds + 0.15s readable tail pad -> 2.15s, Right starts at 3.0s.
+    expect(segmentLeft.end).toBe(2.15);
     expect(segmentLeft.tokens).toEqual(['Left']);
     expect(segmentLeft.timestamps).toEqual([1.0]);
     expect(segmentLeft.durations).toEqual([1.0]);
@@ -223,6 +225,35 @@ describe('performSegmentSplit', () => {
 
     expect(segmentLeft.end).toBe(13.0); // 10.0 + 0.3 * 10
     expect(segmentRight.start).toBe(13.0);
+  });
+
+  it('never produces a zero-duration left half on segment-level timing (1 unit)', () => {
+    const segment: TranscriptSegment = {
+      id: 'seg-level-only',
+      start: 10.0,
+      end: 20.0,
+      text: '你好世界欢迎测试',
+      isFinal: true,
+      timing: {
+        level: 'segment',
+        source: 'derived',
+        units: [{ text: '你好世界欢迎测试', start: 10.0, end: 20.0 }],
+      },
+    };
+
+    const { segmentLeft, segmentRight } = performSegmentSplit(
+      segment,
+      4,
+      '你好世界欢迎测试',
+      '你好世界',
+      '欢迎测试',
+      'new-id-seg-level'
+    );
+
+    expect(segmentLeft.end).toBe(15.0);
+    expect(segmentRight.start).toBe(15.0);
+    expect(segmentLeft.timing?.level).toBe('segment');
+    expect(segmentRight.timing?.level).toBe('segment');
   });
   it('retains translation on segmentLeft and clears draftTranslation on split halves by default', () => {
     const segment: TranscriptSegment = {

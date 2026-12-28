@@ -13,6 +13,133 @@ use sona_core::transcription::transcript::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+const STREAM_PROGRESS_OPENED: f32 = 3.0;
+const STREAM_PROGRESS_ACTIVE_SPAN: f32 = 94.0; // 3%..97%
+const STREAM_PROGRESS_MAX_ACTIVE: f32 = 97.0;
+const UNKNOWN_DURATION_HALF_LIFE_SECONDS: f64 = 1800.0; // 30 min -> 50% of active range
+
+/// Coordinates monotonic stream transcription progress across the FFmpeg reader task
+/// and the asynchronous ASR worker task.
+///
+/// Progress is anchored to actual ASR-completed audio position rather than buffered read-ahead,
+/// advancing smoothly across non-speech silence gaps when no slices are queued.
+pub(crate) struct StreamProgressTracker {
+    expected_duration_ms: AtomicU64,
+    enqueued_slices: AtomicUsize,
+    completed_slices: AtomicUsize,
+    worker_audio_end_ms: AtomicU64,
+    reader_audio_ms: AtomicU64,
+    last_reported_bits: AtomicU32,
+}
+
+impl StreamProgressTracker {
+    pub(crate) fn new(expected_duration_seconds: Option<f64>) -> Self {
+        let initial_ms = expected_duration_seconds
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .map(|s| (s * 1000.0).round().max(1.0) as u64)
+            .unwrap_or(0);
+        Self {
+            expected_duration_ms: AtomicU64::new(initial_ms),
+            enqueued_slices: AtomicUsize::new(0),
+            completed_slices: AtomicUsize::new(0),
+            worker_audio_end_ms: AtomicU64::new(0),
+            reader_audio_ms: AtomicU64::new(0),
+            last_reported_bits: AtomicU32::new(STREAM_PROGRESS_OPENED.to_bits()),
+        }
+    }
+
+    pub(crate) fn update_detected_duration(&self, detected_seconds: Option<f64>) {
+        if self.expected_duration_ms.load(Ordering::Relaxed) > 0 {
+            return;
+        }
+        if let Some(secs) = detected_seconds.filter(|s| s.is_finite() && *s > 0.0) {
+            let ms = (secs * 1000.0).round().max(1.0) as u64;
+            let _ = self.expected_duration_ms.compare_exchange(
+                0,
+                ms,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    pub(crate) fn on_slice_enqueued(&self) {
+        self.enqueued_slices.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn on_reader_audio(&self, reader_seconds: f64) -> Option<f32> {
+        let ms = (reader_seconds.max(0.0) * 1000.0).round() as u64;
+        self.reader_audio_ms.fetch_max(ms, Ordering::Relaxed);
+        self.maybe_advance_progress()
+    }
+
+    pub(crate) fn on_slice_completed(&self, slice_end_seconds: f64) -> Option<f32> {
+        let ms = (slice_end_seconds.max(0.0) * 1000.0).round() as u64;
+        self.worker_audio_end_ms.fetch_max(ms, Ordering::Relaxed);
+        self.completed_slices.fetch_add(1, Ordering::Relaxed);
+        self.maybe_advance_progress()
+    }
+
+    pub(crate) fn effective_audio_seconds(&self) -> f64 {
+        let reader_ms = self.reader_audio_ms.load(Ordering::Relaxed);
+        let worker_ms = self.worker_audio_end_ms.load(Ordering::Relaxed);
+        let enqueued = self.enqueued_slices.load(Ordering::Relaxed);
+        let completed = self.completed_slices.load(Ordering::Relaxed);
+
+        if enqueued <= completed {
+            // Queue is caught up; silence/non-speech audio scanned by VAD counts as processed.
+            reader_ms.max(worker_ms) as f64 / 1000.0
+        } else {
+            // Slices are queued ahead of ASR inference: anchor strictly to worker completion,
+            // with only a tiny 5% read-ahead smoothing capped well behind the reader.
+            let ahead_ms = reader_ms.saturating_sub(worker_ms);
+            let effective_ms = worker_ms.saturating_add(ahead_ms / 20);
+            effective_ms as f64 / 1000.0
+        }
+    }
+
+    pub(crate) fn compute_raw_progress(&self) -> f32 {
+        let effective_s = self.effective_audio_seconds();
+        let total_ms = self.expected_duration_ms.load(Ordering::Relaxed);
+        if total_ms > 0 {
+            let total_s = total_ms as f64 / 1000.0;
+            let ratio = (effective_s / total_s).clamp(0.0, 1.0) as f32;
+            (STREAM_PROGRESS_OPENED + ratio * STREAM_PROGRESS_ACTIVE_SPAN)
+                .clamp(STREAM_PROGRESS_OPENED, STREAM_PROGRESS_MAX_ACTIVE)
+        } else {
+            // Unknown total duration (live stream): gentle hyperbolic curve anchored to
+            // ASR-completed audio time that stays responsive even across multi-hour streams.
+            let curve = (effective_s / (effective_s + UNKNOWN_DURATION_HALF_LIFE_SECONDS))
+                .clamp(0.0, 1.0) as f32;
+            (STREAM_PROGRESS_OPENED + curve * 92.0).clamp(STREAM_PROGRESS_OPENED, 95.0)
+        }
+    }
+
+    fn maybe_advance_progress(&self) -> Option<f32> {
+        let candidate = self.compute_raw_progress();
+        loop {
+            let prev_bits = self.last_reported_bits.load(Ordering::Relaxed);
+            let prev = f32::from_bits(prev_bits);
+            if candidate < prev + 0.5 {
+                return None;
+            }
+            if self
+                .last_reported_bits
+                .compare_exchange_weak(
+                    prev_bits,
+                    candidate.to_bits(),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                return Some(candidate);
+            }
+        }
+    }
+}
 
 use crate::audio_stream::{AudioStreamReader, AudioStreamSourceConfig, sanitize_stream_diagnostic};
 use crate::batch::{
@@ -247,15 +374,22 @@ impl StreamTranscriptionJob {
         };
         let diagnostic_id = diagnostic_label(observer.diagnostic_id());
         let started_at = std::time::Instant::now();
+        let expected_duration_seconds = self
+            .stream_input_options
+            .as_ref()
+            .and_then(|opts| opts.expected_duration_seconds)
+            .or_else(|| reader.detected_duration_seconds());
+        let progress_tracker = Arc::new(StreamProgressTracker::new(expected_duration_seconds));
         log::info!(
-            "[BatchStream] opened instance_id={} model_type={} segmentation={:?} ffmpeg={} sample_rate=16000 vad_configured={}",
+            "[BatchStream] opened instance_id={} model_type={} segmentation={:?} ffmpeg={} sample_rate=16000 vad_configured={} expected_duration_s={:?}",
             diagnostic_id,
             self.model_type,
             self.batch_segmentation_mode,
             self.ffmpeg_enabled,
             self.vad_model.is_some(),
+            expected_duration_seconds,
         );
-        observer.on_progress(5.0);
+        observer.on_progress(STREAM_PROGRESS_OPENED);
 
         if self.alignment_model.is_some() {
             log::warn!(
@@ -315,12 +449,14 @@ impl StreamTranscriptionJob {
         let worker_observer = Arc::clone(&observer);
         let output_segment_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let worker_count = Arc::clone(&output_segment_count);
+        let worker_progress = Arc::clone(&progress_tracker);
         let mut worker_handle = AbortOnDrop::new(tokio::spawn(async move {
             let mut segments = Vec::new();
             while let Some(task) = slice_rx.recv().await {
                 if worker_observer.is_cancelled() {
                     break;
                 }
+                let slice_end = task.start_time + task.duration;
                 if let Some(segment) = process_speech_slice(
                     task.samples,
                     task.start_time,
@@ -333,6 +469,9 @@ impl StreamTranscriptionJob {
                 {
                     worker_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     segments.push(segment);
+                }
+                if let Some(progress) = worker_progress.on_slice_completed(slice_end) {
+                    worker_observer.on_progress(progress);
                 }
             }
             segments
@@ -350,7 +489,6 @@ impl StreamTranscriptionJob {
         let mut total_samples_streamed: usize = 0;
         let mut chunk_buffer = Vec::new();
         let fixed_chunk_size = 16000 * 15; // 15 seconds
-        let mut last_reported_progress: f32 = 5.0;
         let mut stream_error = None;
         let mut slice_count = 0_usize;
         let mut next_audio_report = 16_000 * 60;
@@ -375,23 +513,23 @@ impl StreamTranscriptionJob {
                         }
                     };
 
+                    progress_tracker.update_detected_duration(reader.detected_duration_seconds());
                     total_samples_streamed += frame.len();
+                    let reader_seconds = total_samples_streamed as f64 / 16000.0;
                     if total_samples_streamed >= next_audio_report {
                         log::info!(
-                            "[BatchStream] audio_progress instance_id={} received_s={:.3} slices={} output_segments={} elapsed_ms={}",
+                            "[BatchStream] audio_progress instance_id={} received_s={:.3} slices={} output_segments={} progress_pct={:.1} elapsed_ms={}",
                             diagnostic_id,
-                            total_samples_streamed as f64 / 16000.0,
+                            reader_seconds,
                             slice_count,
                             output_segment_count.load(std::sync::atomic::Ordering::Relaxed),
+                            progress_tracker.compute_raw_progress(),
                             started_at.elapsed().as_millis(),
                         );
                         next_audio_report = total_samples_streamed + 16_000 * 60;
                     }
-                    let elapsed_seconds = total_samples_streamed as f32 / 16000.0;
-                    let progress = ((1.0 - (-elapsed_seconds / 300.0).exp()) * 85.0 + 5.0).clamp(5.0, 95.0);
-                    if progress - last_reported_progress >= 1.0 {
+                    if let Some(progress) = progress_tracker.on_reader_audio(reader_seconds) {
                         observer.on_progress(progress);
-                        last_reported_progress = progress;
                     }
 
                     if let Some(detector) = vad_detector.as_mut() {
@@ -401,6 +539,7 @@ impl StreamTranscriptionJob {
                             let start_time = start_sample as f64 / 16000.0;
                             let duration = seg_samples.len() as f64 / 16000.0;
                             slice_count += 1;
+                            progress_tracker.on_slice_enqueued();
                             if slice_tx
                                 .send(SpeechSliceTask {
                                     samples: seg_samples,
@@ -424,6 +563,7 @@ impl StreamTranscriptionJob {
                             let chunk_start =
                                 (total_samples_streamed - chunk_buffer.len()) as f64 / 16000.0;
                             slice_count += 1;
+                            progress_tracker.on_slice_enqueued();
                             if slice_tx
                                 .send(SpeechSliceTask {
                                     samples: std::mem::take(&mut chunk_buffer),
@@ -499,6 +639,7 @@ impl StreamTranscriptionJob {
                 let start_time = start_sample as f64 / 16000.0;
                 let duration = seg_samples.len() as f64 / 16000.0;
                 slice_count += 1;
+                progress_tracker.on_slice_enqueued();
                 let _ = slice_tx
                     .send(SpeechSliceTask {
                         samples: seg_samples,
@@ -517,6 +658,7 @@ impl StreamTranscriptionJob {
             let chunk_start =
                 total_samples_streamed.saturating_sub(chunk_buffer.len()) as f64 / 16000.0;
             slice_count += 1;
+            progress_tracker.on_slice_enqueued();
             let _ = slice_tx
                 .send(SpeechSliceTask {
                     samples: std::mem::take(&mut chunk_buffer),
@@ -834,5 +976,73 @@ mod tests {
         let flushed = buf.flush(&mut vad).unwrap();
         assert_eq!(flushed.0, 10);
         assert_eq!(flushed.1, vec![10.0, 11.0]);
+    }
+
+    #[test]
+    fn stream_progress_tracker_reflects_real_duration_for_long_media() {
+        // Mirrors appsona.log: 4.85h (17450s) media stream.
+        let tracker = StreamProgressTracker::new(Some(17_450.0));
+        // After 1500s (8.6% of media) processed by ASR, progress should be ~11%, NOT 89%!
+        tracker.on_slice_enqueued();
+        let _ = tracker.on_reader_audio(1500.0);
+        let pct_1500 = tracker.on_slice_completed(1500.0).unwrap();
+        assert!(
+            (pct_1500 - 11.08).abs() < 0.5,
+            "expected ~11% at 1500/17450s, got {pct_1500}"
+        );
+
+        // Halfway through (8725s) should be ~50%.
+        tracker.on_slice_enqueued();
+        let _ = tracker.on_reader_audio(8725.0);
+        let pct_half = tracker.on_slice_completed(8725.0).unwrap();
+        assert!(
+            (pct_half - 50.0).abs() < 0.5,
+            "expected ~50% at halfway, got {pct_half}"
+        );
+    }
+
+    #[test]
+    fn stream_progress_tracker_waits_for_worker_when_reader_races_ahead() {
+        let tracker = StreamProgressTracker::new(Some(1000.0));
+        // Reader buffers 500s ahead with 10 slices queued, worker has only finished 50s.
+        for _ in 0..10 {
+            tracker.on_slice_enqueued();
+        }
+        let _ = tracker.on_reader_audio(500.0);
+        let pct_while_queued = tracker.compute_raw_progress();
+        assert!(
+            pct_while_queued < 12.0,
+            "reader racing ahead should not inflate progress while worker is at 0s, got {pct_while_queued}"
+        );
+
+        let _ = tracker.on_slice_completed(400.0);
+        let pct_after_worker = tracker.compute_raw_progress();
+        assert!(pct_after_worker > 38.0);
+    }
+
+    #[test]
+    fn stream_progress_tracker_upgrades_to_late_ffmpeg_duration_monotonically() {
+        let tracker = StreamProgressTracker::new(None);
+        let _ = tracker.on_reader_audio(120.0);
+        let first = tracker.compute_raw_progress();
+        // FFmpeg reports exact 2000s duration after opening stream.
+        tracker.update_detected_duration(Some(2000.0));
+        // Even if raw ratio is slightly lower, reported progress must stay monotonic.
+        assert!(tracker.on_reader_audio(130.0).is_none_or(|p| p >= first));
+        let halfway = tracker.on_reader_audio(1000.0).unwrap();
+        assert!((halfway - 50.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn stream_progress_tracker_unknown_duration_stays_responsive_across_hours() {
+        let tracker = StreamProgressTracker::new(None);
+        let p_10m = tracker.on_reader_audio(600.0).unwrap();
+        let p_30m = tracker.on_reader_audio(1800.0).unwrap();
+        let p_2h = tracker.on_reader_audio(7200.0).unwrap();
+        let p_4h = tracker.on_reader_audio(14400.0).unwrap();
+        assert!(p_10m > 15.0 && p_10m < 35.0);
+        assert!(p_30m > p_10m && p_30m < 55.0);
+        assert!(p_2h > p_30m && p_2h < 82.0);
+        assert!(p_4h > p_2h && p_4h < 90.0);
     }
 }

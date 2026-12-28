@@ -4659,6 +4659,18 @@ export type SpeakerTag_Serialize = {
 	score?: number,
 };
 
+export type SplitTranscriptSegmentResult = SplitTranscriptSegmentResult_Serialize | SplitTranscriptSegmentResult_Deserialize;
+
+export type SplitTranscriptSegmentResult_Deserialize = {
+	segmentLeft: TranscriptSegment_Deserialize,
+	segmentRight: TranscriptSegment_Deserialize,
+};
+
+export type SplitTranscriptSegmentResult_Serialize = {
+	segmentLeft: TranscriptSegment_Serialize,
+	segmentRight: TranscriptSegment_Serialize,
+};
+
 export type StorageUsageCategories = StorageUsageCategories_Serialize | StorageUsageCategories_Deserialize;
 
 export type StorageUsageCategories_Deserialize = {
@@ -4700,6 +4712,8 @@ export type StreamInputOptions_Deserialize = {
 	audioStreamIndex?: number | null,
 	/**  Explicit HTTP User-Agent to forward to FFmpeg (e.g., to match a 302 redirect probe). */
 	userAgent?: string | null,
+	/**  Known media duration in seconds (e.g. from Emby/Jellyfin runtimeTicks) for real progress reporting. */
+	expectedDurationSeconds?: number | null,
 };
 
 export type StreamInputOptions_Serialize = {
@@ -4707,6 +4721,8 @@ export type StreamInputOptions_Serialize = {
 	audioStreamIndex?: number,
 	/**  Explicit HTTP User-Agent to forward to FFmpeg (e.g., to match a 302 redirect probe). */
 	userAgent?: string,
+	/**  Known media duration in seconds (e.g. from Emby/Jellyfin runtimeTicks) for real progress reporting. */
+	expectedDurationSeconds?: number,
 };
 
 export type SummarizeTranscriptRequest = SummarizeTranscriptRequest_Serialize | SummarizeTranscriptRequest_Deserialize;
@@ -5884,6 +5900,10 @@ export type RustTauriCommandContractMap = {
 	"history_restore_transcript_diff_rows": {
 		args: { rows: TranscriptDiffRow_Deserialize[]; selectedRowIds: string[] };
 		result: TranscriptSegment_Serialize[];
+	};
+	"history_split_transcript_segment": {
+		args: { segment: TranscriptSegment_Deserialize; leftText: string; rightText: string; newSegmentId: string; leftTranslation?: string | null; rightTranslation?: string | null };
+		result: SplitTranscriptSegmentResult_Serialize;
 	};
 	"history_update_item_meta": {
 		args: HistoryUpdateItemMetaRequest_Deserialize;

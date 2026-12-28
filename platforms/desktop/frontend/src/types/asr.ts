@@ -35,6 +35,7 @@ export type AsrTranscriptionRequestBase = {
 export type StreamInputOptions = {
   audioStreamIndex?: number | null;
   userAgent?: string | null;
+  expectedDurationSeconds?: number | null;
 };
 
 export type LocalAsrRequest = AsrTranscriptionRequestBase & {

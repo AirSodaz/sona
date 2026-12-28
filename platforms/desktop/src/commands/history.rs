@@ -493,6 +493,34 @@ pub fn history_restore_transcript_diff_rows(
 }
 
 #[tauri::command]
+pub fn history_split_transcript_segment(
+    segment: TranscriptSegment,
+    left_text: String,
+    right_text: String,
+    new_segment_id: String,
+    left_translation: Option<String>,
+    right_translation: Option<String>,
+) -> Result<sona_core::transcription::splitting::SplitTranscriptSegmentResult, String> {
+    validate_history_input(&segment)?;
+    let (resolved_left_translation, resolved_right_translation) =
+        if left_translation.is_none() && right_translation.is_none() {
+            (segment.translation.clone(), None)
+        } else {
+            (left_translation, right_translation)
+        };
+    let result = sona_core::transcription::splitting::split_transcript_segment(
+        segment,
+        left_text,
+        right_text,
+        new_segment_id,
+        resolved_left_translation,
+        resolved_right_translation,
+    );
+    validate_history_input(&result)?;
+    Ok(result)
+}
+
+#[tauri::command]
 pub async fn history_update_item_meta(
     services: State<'_, DesktopServices>,
     history_id: String,

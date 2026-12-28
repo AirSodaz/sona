@@ -379,7 +379,7 @@ pub trait AsrStreamingSession: Send + Sync {
     async fn feed_audio_frame(&self, frame: AsrAudioFrame) -> Result<(), AsrPortError>;
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "specta", derive(Type))]
 pub struct StreamInputOptions {
@@ -389,6 +389,10 @@ pub struct StreamInputOptions {
     /// Explicit HTTP User-Agent to forward to FFmpeg (e.g., to match a 302 redirect probe).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+    /// Known media duration in seconds (e.g. from Emby/Jellyfin runtimeTicks) for real progress reporting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "specta", specta(type = Option<specta_typescript::Number>))]
+    pub expected_duration_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone)]

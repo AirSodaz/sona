@@ -161,6 +161,7 @@ pub use sona_core::transcription::asr_metrics::{
 pub use sona_core::transcription::speaker::{
     SpeakerProcessingConfig, SpeakerProfile, SpeakerProfileSample,
 };
+pub use sona_core::transcription::splitting::SplitTranscriptSegmentResult;
 pub use sona_core::transcription::transcript::{
     SpeakerAttribution, SpeakerCandidate, SpeakerTag, TranscriptSegment, TranscriptTiming,
     TranscriptTimingLevel, TranscriptTimingSource, TranscriptTimingUnit, TranscriptUpdate,
@@ -936,6 +937,7 @@ pub fn desktop_types() -> specta::Types {
         .register::<TranscriptInlineDiffSpan>()
         .register::<TranscriptDiffRow>()
         .register::<TranscriptDiffResult>()
+        .register::<SplitTranscriptSegmentResult>()
         .register::<TranscriptSummaryRecordPayload>()
         .register::<HistorySummaryPayload>()
         .register::<AsrEngine>()
@@ -1256,6 +1258,7 @@ const EXPORTED_CORE_TYPE_NAMES: &[&str] = &[
     "TranscriptInlineDiffSpan",
     "TranscriptDiffRow",
     "TranscriptDiffResult",
+    "SplitTranscriptSegmentResult",
     "LlmGenerateSource",
     "LlmUsageCategory",
     "TokenUsage",
@@ -1469,6 +1472,7 @@ mod tests {
             "HistorySummaryPayload",
             "TranscriptSnapshotRecord",
             "TranscriptDiffResult",
+            "SplitTranscriptSegmentResult",
             "AsrEngine",
             "AsrMode",
             "BatchSegmentationMode",
@@ -2126,6 +2130,7 @@ mod tests {
         assert_specta_type::<TranscriptInlineDiffSpan>();
         assert_specta_type::<TranscriptDiffRow>();
         assert_specta_type::<TranscriptDiffResult>();
+        assert_specta_type::<SplitTranscriptSegmentResult>();
         assert_specta_type::<LlmGenerateSource>();
         assert_specta_type::<LlmUsageCategory>();
         assert_specta_type::<TokenUsage>();

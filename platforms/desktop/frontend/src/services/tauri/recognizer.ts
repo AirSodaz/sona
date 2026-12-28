@@ -102,6 +102,12 @@ export function normalizeAsrRequest(request: AsrTranscriptionRequest): CoreAsrTr
           streamInputOptions: {
             audioStreamIndex: request.streamInputOptions.audioStreamIndex ?? null,
             userAgent: request.streamInputOptions.userAgent ?? null,
+            expectedDurationSeconds:
+              typeof request.streamInputOptions.expectedDurationSeconds === 'number' &&
+              Number.isFinite(request.streamInputOptions.expectedDurationSeconds) &&
+              request.streamInputOptions.expectedDurationSeconds > 0
+                ? request.streamInputOptions.expectedDurationSeconds
+                : null,
           },
         }
       : {}),

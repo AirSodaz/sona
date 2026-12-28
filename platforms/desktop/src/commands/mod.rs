@@ -71,6 +71,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::history::history_load_transcript_snapshot,
         crate::commands::history::history_build_transcript_diff,
         crate::commands::history::history_restore_transcript_diff_rows,
+        crate::commands::history::history_split_transcript_segment,
         crate::commands::history::history_update_item_meta,
         crate::commands::history::history_update_project_assignments,
         crate::commands::history::history_reassign_project,
