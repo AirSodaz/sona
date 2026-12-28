@@ -1,3 +1,4 @@
+import { recordSubtitleUpload } from '../../stores/mediaServerSubtitleStore';
 import type { EmbyTaskContext } from '../../types/batchQueue';
 import type {
   EmbyConnectionConfig,
@@ -81,11 +82,12 @@ export async function uploadEmbySubtitle(
   deleteExistingExternalIndex?: number,
   allowOverwrite?: boolean
 ): Promise<void> {
-  return invokeTauri(TauriCommand.emby.uploadSubtitle, {
+  await invokeTauri(TauriCommand.emby.uploadSubtitle, {
     payload,
     deleteExistingExternalIndex,
     ...(allowOverwrite !== undefined ? { allowOverwrite } : {}),
   });
+  recordSubtitleUpload('default-emby', payload);
 }
 
 export async function syncEmbySubtitles(

@@ -13,7 +13,9 @@ export type EmbySubtitleMode = MediaServerSubtitleMode;
 export type EmbyServerInfo = MediaServerInfo;
 export type EmbyLibrary = MediaServerLibrary;
 export type EmbyStreamInfo = MediaServerStreamInfo;
-export type EmbyMediaItem = MediaServerMediaItem;
+export type EmbyMediaItem = MediaServerMediaItem & {
+  uploadedSubtitleLanguages?: string[];
+};
 export type EmbyItemListResult = MediaServerItemListResult;
 export type SubtitleUploadPayload = MediaServerSubtitleUploadPayload;
 export type EmbyToolOverrides = MediaServerToolOverrides;

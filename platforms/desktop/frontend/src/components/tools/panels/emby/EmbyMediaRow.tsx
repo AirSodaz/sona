@@ -4,7 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { Dropdown } from '../../../../components/Dropdown';
 import { Tooltip } from '../../../../components/ui/Tooltip';
 import type { EmbyMediaItem } from '../../../../types/emby';
-import { findBestAudioStream, getAudioTrackLabel, hasTargetSubtitle } from './embyLanguageUtils';
+import {
+  findBestAudioStream,
+  getAudioTrackLabel,
+  itemHasTargetSubtitle,
+} from './embyLanguageUtils';
 export function formatDurationTicks(ticks?: number): string {
   if (!ticks || ticks <= 0) return '';
   const seconds = Math.floor(ticks / 10_000_000);
@@ -44,7 +48,7 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
   const audios = streams.filter((s) => s.streamType?.toLowerCase() === 'audio');
   const bestAudio = findBestAudioStream(item.mediaStreams);
   const currentAudioIndex = selectedAudioIndex ?? bestAudio?.index ?? audios[0]?.index;
-  const hasSub = hasTargetSubtitle(streams, targetLanguage);
+  const hasSub = itemHasTargetSubtitle(item, targetLanguage);
   const duration = formatDurationTicks(item.runtimeTicks);
   return (
     <div className={`emby-media-row ${isSelected ? 'selected' : ''} ${isQueued ? 'queued' : ''}`}>

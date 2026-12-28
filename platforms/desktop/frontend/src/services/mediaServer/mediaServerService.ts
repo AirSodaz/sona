@@ -1,3 +1,4 @@
+import { recordSubtitleUpload } from '../../stores/mediaServerSubtitleStore';
 import type { MediaServerTaskContext } from '../../types/batchQueue';
 import type {
   MediaServerInfo,
@@ -180,12 +181,13 @@ export async function uploadMediaServerSubtitle(
   serverId?: string,
   allowOverwrite?: boolean
 ): Promise<void> {
-  return invokeTauri(TauriCommand.mediaServer.uploadSubtitle, {
+  await invokeTauri(TauriCommand.mediaServer.uploadSubtitle, {
     payload,
     deleteExistingExternalIndex,
     serverId,
     ...(allowOverwrite !== undefined ? { allowOverwrite } : {}),
   });
+  if (serverId) recordSubtitleUpload(serverId, payload);
 }
 
 export async function getMediaServerProcessingSettings(): Promise<MediaServerToolOverrides | null> {
@@ -413,6 +415,7 @@ export async function resyncMediaServerSubtitles(
         deleteExistingExternalIndex: plan.deleteExistingIndex,
         ...(plan.allowOverwrite !== undefined ? { allowOverwrite: plan.allowOverwrite } : {}),
       });
+      recordSubtitleUpload('default-emby', plan.payload);
     }
   }
 }

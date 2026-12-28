@@ -22,6 +22,11 @@ import {
 } from '../../../../services/mediaServer/mediaServerService';
 import { type AddEmbyItemEntry, useBatchQueueStore } from '../../../../stores/batchQueueStore';
 import { useConfigStore } from '../../../../stores/configStore';
+import {
+  reconcileSubtitleUploads,
+  uploadsBeforeAutoFetch,
+  useMediaServerSubtitleStore,
+} from '../../../../stores/mediaServerSubtitleStore';
 import { useProjectStore } from '../../../../stores/projectStore';
 import { useToolsStore } from '../../../../stores/toolsStore';
 import { useTranscriptStore } from '../../../../stores/transcriptStore';
@@ -39,7 +44,7 @@ import { extractErrorMessage } from '../../../../utils/errorUtils';
 import { logger } from '../../../../utils/logger';
 import {
   findBestAudioStream,
-  hasTargetSubtitle,
+  itemHasTargetSubtitle,
   matchSubtitleLanguage,
   normalizeLanguageCode,
 } from './embyLanguageUtils';
@@ -177,7 +182,7 @@ export function useEmbySync(): UseEmbySyncReturn {
   // Library & Browse State
   const [libraries, setLibraries] = useState<EmbyLibrary[]>([]);
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
-  const [items, setItems] = useState<EmbyMediaItem[]>([]);
+  const [serverItems, setItems] = useState<EmbyMediaItem[]>([]);
   const [isLoadingItems, setIsLoadingItems] = useState(false);
 
   // Filter & Search State
@@ -201,25 +206,42 @@ export function useEmbySync(): UseEmbySyncReturn {
   );
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
 
+  const serverIds = useMemo(() => {
+    const ids = new Set([activeProfile?.id ?? 'default-emby']);
+    if (serverInfo?.id) ids.add(serverInfo.id);
+    return ids;
+  }, [activeProfile?.id, serverInfo?.id]);
+  const uploads = useMediaServerSubtitleStore((state) => state.uploads);
+  const items = useMemo(() => {
+    const languages = new Map<string, string[]>();
+    for (const upload of uploads) {
+      if (!serverIds.has(upload.serverId)) continue;
+      const list = languages.get(upload.itemId) ?? [];
+      list.push(upload.language);
+      languages.set(upload.itemId, list);
+    }
+    return serverItems.map((item) => {
+      const uploadedSubtitleLanguages = languages.get(item.id);
+      return uploadedSubtitleLanguages ? { ...item, uploadedSubtitleLanguages } : item;
+    });
+  }, [serverItems, serverIds, uploads]);
+
   // Queue deduplication: find items currently pending or processing in batch queue
   const queueItems = useBatchQueueStore((state) => state.queueItems);
   const queuedItemIds = useMemo(() => {
     const set = new Set<string>();
-    const currentServerId = activeProfile?.id || serverInfo?.id;
     for (const item of queueItems) {
       const ctx = item.mediaServerContext ?? item.embyContext;
       if (
         ctx?.itemId &&
-        (!currentServerId ||
-          ctx.serverId === currentServerId ||
-          (serverInfo?.id && ctx.serverId === serverInfo.id)) &&
+        serverIds.has(ctx.serverId) &&
         (item.status === 'pending' || item.status === 'processing')
       ) {
         set.add(ctx.itemId);
       }
     }
     return set;
-  }, [queueItems, activeProfile?.id, serverInfo?.id]);
+  }, [queueItems, serverIds]);
 
   const configRef = useRef(config);
   configRef.current = config;
@@ -635,6 +657,7 @@ export function useEmbySync(): UseEmbySyncReturn {
     debounceTimerRef.current = window.setTimeout(async () => {
       debounceTimerRef.current = null;
       const seq = ++fetchSeqRef.current;
+      const beforeFetch = uploadsBeforeAutoFetch();
       setIsLoadingItems(true);
       try {
         const allowLegacyEmbyFallback =
@@ -672,6 +695,7 @@ export function useEmbySync(): UseEmbySyncReturn {
           });
         }
         if (cancelled || seq !== fetchSeqRef.current) return;
+        reconcileSubtitleUploads(beforeFetch, serverIds, new Set(res.items.map((item) => item.id)));
         setItems(res.items);
 
         setAudioTrackMap((prev) => {
@@ -714,13 +738,14 @@ export function useEmbySync(): UseEmbySyncReturn {
       clearTimeout(debounceTimerRef.current ?? undefined);
       debounceTimerRef.current = null;
     };
-  }, [serverInfo, selectedLibraryId, searchTerm]);
+  }, [serverInfo, serverIds, selectedLibraryId, searchTerm]);
 
   const fetchItems = useCallback(async () => {
     if (!serverInfo) return;
     clearTimeout(debounceTimerRef.current ?? undefined);
     debounceTimerRef.current = null;
     const seq = ++fetchSeqRef.current;
+    const beforeFetch = useMediaServerSubtitleStore.getState().uploads;
     setIsLoadingItems(true);
     setConnectionError(null);
     try {
@@ -759,6 +784,7 @@ export function useEmbySync(): UseEmbySyncReturn {
         });
       }
       if (seq !== fetchSeqRef.current) return;
+      reconcileSubtitleUploads(beforeFetch, serverIds, new Set(res.items.map((item) => item.id)));
       setItems(res.items);
       setConnectionError(null);
       setAudioTrackMap((prev) => {
@@ -793,12 +819,12 @@ export function useEmbySync(): UseEmbySyncReturn {
         setIsLoadingItems(false);
       }
     }
-  }, [serverInfo, selectedLibraryId, searchTerm]);
+  }, [serverInfo, serverIds, selectedLibraryId, searchTerm]);
 
   const filteredItems = useMemo(() => {
     let result = items;
     if (onlyMissingTargetSubtitles) {
-      result = result.filter((item) => !hasTargetSubtitle(item.mediaStreams, targetLanguage));
+      result = result.filter((item) => !itemHasTargetSubtitle(item, targetLanguage));
     }
     return result;
   }, [items, onlyMissingTargetSubtitles, targetLanguage]);
@@ -847,10 +873,7 @@ export function useEmbySync(): UseEmbySyncReturn {
       setSelectedItemIds((prev) => {
         const next = new Set(prev);
         for (const item of seasonItems) {
-          if (
-            !hasTargetSubtitle(item.mediaStreams, targetLanguage) &&
-            !queuedItemIds.has(item.id)
-          ) {
+          if (!itemHasTargetSubtitle(item, targetLanguage) && !queuedItemIds.has(item.id)) {
             next.add(item.id);
           }
         }
@@ -917,7 +940,7 @@ export function useEmbySync(): UseEmbySyncReturn {
       const sourceLanguage = overrides.asrLanguage || audioTrackLanguage;
 
       let existingExternalSubtitleIndex: number | undefined;
-      if (effectiveOverwrite) {
+      if (effectiveOverwrite && !item.uploadedSubtitleLanguages?.length) {
         const matchingExtSubs = (item.mediaStreams ?? []).filter(
           (s) =>
             s.streamType?.toLowerCase() === 'subtitle' &&

@@ -1,4 +1,4 @@
-import type { EmbyStreamInfo } from '../../../../types/emby';
+import type { EmbyMediaItem, EmbyStreamInfo } from '../../../../types/emby';
 
 /**
  * Normalizes 2-letter, 3-letter, or verbal language names to standard codes
@@ -340,6 +340,14 @@ export function hasTargetSubtitle(
   );
   return subtitleStreams.some((stream) =>
     matchSubtitleLanguage(stream.language, stream.displayTitle, targetLanguage)
+  );
+}
+
+export function itemHasTargetSubtitle(item: EmbyMediaItem, targetLanguage: string): boolean {
+  return (
+    item.uploadedSubtitleLanguages?.some((language) =>
+      matchSubtitleLanguage(language, undefined, targetLanguage)
+    ) || hasTargetSubtitle(item.mediaStreams, targetLanguage)
   );
 }
 

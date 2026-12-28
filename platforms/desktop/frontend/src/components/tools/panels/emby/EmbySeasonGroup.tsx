@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { EmbyMediaItem } from '../../../../types/emby';
 import { Button } from '../../../ui/Button';
 import { EmbyMediaRow } from './EmbyMediaRow';
-import { hasTargetSubtitle } from './embyLanguageUtils';
+import { itemHasTargetSubtitle } from './embyLanguageUtils';
 
 export interface EmbySeasonGroupProps {
   seasonKey: string;
@@ -37,16 +37,14 @@ export function EmbySeasonGroup({
   const { t } = useTranslation();
 
   const missingCount = useMemo(
-    () =>
-      seasonItems.filter((item) => !hasTargetSubtitle(item.mediaStreams, targetLanguage)).length,
+    () => seasonItems.filter((item) => !itemHasTargetSubtitle(item, targetLanguage)).length,
     [seasonItems, targetLanguage]
   );
 
   const selectableMissingCount = useMemo(
     () =>
       seasonItems.filter(
-        (item) =>
-          !hasTargetSubtitle(item.mediaStreams, targetLanguage) && !queuedItemIds.has(item.id)
+        (item) => !itemHasTargetSubtitle(item, targetLanguage) && !queuedItemIds.has(item.id)
       ).length,
     [seasonItems, targetLanguage, queuedItemIds]
   );
