@@ -441,8 +441,9 @@ where
     let mut attempts = 0usize;
 
     loop {
-        if let Some(gate) = cooldown_gate
-            && let Some(wait) = gate.remaining_wait(GOOGLE_TRANSLATE_FREE_COOLDOWN_STAGGER_MS)
+        // A concurrent request can extend the deadline while this worker sleeps.
+        while let Some(wait) = cooldown_gate
+            .and_then(|gate| gate.remaining_wait(GOOGLE_TRANSLATE_FREE_COOLDOWN_STAGGER_MS))
         {
             sleep_fn(wait).await;
         }
@@ -613,5 +614,38 @@ pub(crate) fn google_translate_free_port_error(
         }
         GoogleTranslateFreeAttemptError::Message(message) => classify_llm_port_error(message),
         GoogleTranslateFreeAttemptError::Port(error) => error,
+    }
+}
+
+#[cfg(test)]
+mod cooldown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rechecks_cooldown_extended_during_sleep() {
+        let gate = SharedCooldownGate::new();
+        gate.trigger(Duration::from_secs(1));
+        let mut waits = 0;
+        execute_google_translate_free_request_with_cooldown(
+            0,
+            "hello".into(),
+            "fr".into(),
+            |_, _| async { Ok("bonjour".to_string()) },
+            |wait| {
+                waits += 1;
+                let first = waits == 1;
+                let gate = &gate;
+                async move {
+                    tokio::time::sleep(wait).await;
+                    if first {
+                        gate.trigger(Duration::from_millis(50));
+                    }
+                }
+            },
+            Some(&gate),
+        )
+        .await
+        .unwrap();
+        assert!(waits >= 2);
     }
 }
