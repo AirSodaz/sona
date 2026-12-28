@@ -623,21 +623,34 @@ export class BatchItemProcessor {
       const resolveFn =
         this.ports.resolveMediaServerAudioSource ??
         (this.ports.downloadMediaServerAudio ? undefined : resolveMediaServerAudioSource);
+      const invokeResolveAudioSource = async () => {
+        if (!resolveFn || !mediaContext) {
+          throw new Error('Media server audio source resolver unavailable');
+        }
+        const resolveInstanceId = `media-resolve-${crypto.randomUUID()}`;
+        callbacks.onInstanceIdAssigned(resolveInstanceId);
+        try {
+          return await resolveFn({
+            serverId: mediaContext.serverId,
+            itemId: mediaContext.itemId,
+            streamIndex: mediaContext.audioStreamIndex,
+            mediaSourceId: mediaContext.mediaSourceId,
+            container: mediaContext.container,
+            ffmpegEnabled: config.ffmpegEnabled ?? false,
+            ffmpegPath: config.ffmpegPath || undefined,
+            forOnlineAsr: batchAsr.engine === 'online',
+            instanceId: resolveInstanceId,
+          });
+        } finally {
+          callbacks.onInstanceIdAssigned(null);
+        }
+      };
       if (mediaContext && !downloadedEmbyPath && !item.filePath?.trim()) {
         callbacks.updateStatus('processing', 0);
         logger.info('[BatchQueue] audio_download_start', diagnosticContext);
         try {
           if (resolveFn) {
-            const resolved = await resolveFn({
-              serverId: mediaContext.serverId,
-              itemId: mediaContext.itemId,
-              streamIndex: mediaContext.audioStreamIndex,
-              mediaSourceId: mediaContext.mediaSourceId,
-              container: mediaContext.container,
-              ffmpegEnabled: config.ffmpegEnabled ?? false,
-              ffmpegPath: config.ffmpegPath || undefined,
-              forOnlineAsr: batchAsr.engine === 'online',
-            });
+            const resolved = await invokeResolveAudioSource();
             if (resolved.kind === 'audioFile') {
               downloadedEmbyPath = resolved.path;
               logger.info('[BatchQueue] audio_download_complete', {
@@ -924,16 +937,7 @@ export class BatchItemProcessor {
                 }
 
                 try {
-                  refreshed = await resolveFn({
-                    serverId: mediaContext.serverId,
-                    itemId: mediaContext.itemId,
-                    streamIndex: mediaContext.audioStreamIndex,
-                    mediaSourceId: mediaContext.mediaSourceId,
-                    container: mediaContext.container,
-                    ffmpegEnabled: config.ffmpegEnabled ?? false,
-                    ffmpegPath: config.ffmpegPath || undefined,
-                    forOnlineAsr: batchAsr.engine === 'online',
-                  });
+                  refreshed = await invokeResolveAudioSource();
                   this.throwIfCancelRequested(callbacks);
                   break;
                 } catch (resolveErr) {

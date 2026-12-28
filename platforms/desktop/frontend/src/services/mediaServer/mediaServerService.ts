@@ -166,6 +166,7 @@ export async function resolveMediaServerAudioSource(params: {
   ffmpegEnabled?: boolean;
   ffmpegPath?: string;
   forOnlineAsr?: boolean;
+  instanceId?: string;
 }): Promise<ResolvedMediaServerAudioSource> {
   return invokeTauri(TauriCommand.mediaServer.resolveAudioSource, params);
 }

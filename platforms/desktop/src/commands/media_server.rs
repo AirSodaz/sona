@@ -817,10 +817,28 @@ async fn download_audio_fallback(
     )
 }
 
+async fn wait_for_resolve_cancel(cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match cancel_rx {
+        Some(rx) => {
+            if *rx.borrow() {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                if *rx.borrow() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command(rename_all = "camelCase")]
 pub async fn media_server_resolve_audio_source(
     registry: State<'_, MediaServerRegistry>,
+    services: State<'_, crate::services::DesktopServices>,
     server_id: Option<String>,
     item_id: String,
     stream_index: Option<i32>,
@@ -829,11 +847,12 @@ pub async fn media_server_resolve_audio_source(
     ffmpeg_enabled: Option<bool>,
     ffmpeg_path: Option<String>,
     for_online_asr: Option<bool>,
+    instance_id: Option<String>,
 ) -> Result<crate::integrations::media_server::ResolvedMediaServerAudioSource, String> {
     use crate::integrations::media_server::{
         DirectStreamProbeResult, MEDIA_SERVER_USER_AGENT, MediaServerStreamMode,
         ResolvedMediaServerAudioSource, build_video_stream_url, extract_audio_from_direct_url,
-        probe_direct_stream_redirect, resolve_audio_stream_ordinal,
+        probe_direct_stream_redirect_cancellable, resolve_audio_stream_ordinal,
     };
 
     let clean_id = item_id.trim();
@@ -850,6 +869,20 @@ pub async fn media_server_resolve_audio_source(
         return Err("Stream index cannot be negative".to_string());
     }
 
+    let cancel_registration = if let Some(id) = instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(services.asr.batch_cancel.register(id).await)
+    } else {
+        None
+    };
+    let mut cancel_rx = cancel_registration.as_ref().map(|(rx, _)| rx.clone());
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err("Task cancelled.".to_string());
+    }
+
     let client = registry
         .get(server_id.as_deref())
         .map_err(|e| e.to_string())?;
@@ -860,15 +893,17 @@ pub async fn media_server_resolve_audio_source(
     let ffmpeg_enabled = ffmpeg_enabled.unwrap_or(false);
 
     if stream_mode == MediaServerStreamMode::AudioStream {
-        return download_audio_fallback(
-            client.as_ref(),
-            clean_id,
-            stream_index,
-            &api_key,
-            "audio_stream",
-            None,
-        )
-        .await;
+        return tokio::select! {
+            res = download_audio_fallback(
+                client.as_ref(),
+                clean_id,
+                stream_index,
+                &api_key,
+                "audio_stream",
+                None,
+            ) => res,
+            _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+        };
     }
 
     let ffmpeg_res = resolve_usable_ffmpeg(ffmpeg_enabled, ffmpeg_path.as_deref());
@@ -883,15 +918,17 @@ pub async fn media_server_resolve_audio_source(
             log::info!(
                 "[MediaAudio] auto_fallback item_id={clean_id} reason=ffmpeg_unavailable detail={reason}"
             );
-            return download_audio_fallback(
-                client.as_ref(),
-                clean_id,
-                stream_index,
-                &api_key,
-                "audio_stream",
-                Some("ffmpeg_unavailable".to_string()),
-            )
-            .await;
+            return tokio::select! {
+                res = download_audio_fallback(
+                    client.as_ref(),
+                    clean_id,
+                    stream_index,
+                    &api_key,
+                    "audio_stream",
+                    Some("ffmpeg_unavailable".to_string()),
+                ) => res,
+                _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+            };
         }
     };
 
@@ -905,25 +942,33 @@ pub async fn media_server_resolve_audio_source(
     )
     .map_err(|e| sanitize_media_server_error(e, Some(&api_key)))?;
 
-    let probe =
-        probe_direct_stream_redirect(profile.allow_invalid_certs, &direct_url, &api_key).await;
+    let probe = probe_direct_stream_redirect_cancellable(
+        profile.allow_invalid_certs,
+        &direct_url,
+        &api_key,
+        cancel_rx.clone(),
+    )
+    .await;
 
     let (resolved_url, redirected) = match probe {
+        DirectStreamProbeResult::Cancelled => return Err("Task cancelled.".to_string()),
         DirectStreamProbeResult::Redirected { final_url, .. } => (final_url, true),
         DirectStreamProbeResult::DirectSameOrigin { final_url } => {
             if stream_mode == MediaServerStreamMode::Auto {
                 log::info!(
                     "[MediaAudio] auto_fallback item_id={clean_id} reason=no_cross_origin_redirect"
                 );
-                return download_audio_fallback(
-                    client.as_ref(),
-                    clean_id,
-                    stream_index,
-                    &api_key,
-                    "audio_stream",
-                    Some("no_cross_origin_redirect".to_string()),
-                )
-                .await;
+                return tokio::select! {
+                    res = download_audio_fallback(
+                        client.as_ref(),
+                        clean_id,
+                        stream_index,
+                        &api_key,
+                        "audio_stream",
+                        Some("no_cross_origin_redirect".to_string()),
+                    ) => res,
+                    _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                };
             }
             (final_url, false)
         }
@@ -942,15 +987,17 @@ pub async fn media_server_resolve_audio_source(
                     "[MediaAudio] auto_fallback item_id={clean_id} reason=probe_unavailable detail={}",
                     sanitize_media_server_error(&reason, Some(&api_key))
                 );
-                return download_audio_fallback(
-                    client.as_ref(),
-                    clean_id,
-                    stream_index,
-                    &api_key,
-                    "audio_stream",
-                    Some("probe_unavailable".to_string()),
-                )
-                .await;
+                return tokio::select! {
+                    res = download_audio_fallback(
+                        client.as_ref(),
+                        clean_id,
+                        stream_index,
+                        &api_key,
+                        "audio_stream",
+                        Some("probe_unavailable".to_string()),
+                    ) => res,
+                    _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                };
             }
             log::warn!(
                 "[MediaAudio] direct_probe_failed item_id={clean_id} detail={}; attempting original direct URL",
@@ -986,7 +1033,16 @@ pub async fn media_server_resolve_audio_source(
         );
         let mut streams_attempt = 0usize;
         let streams_result = loop {
-            match client.get_item_streams(clean_id).await {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return Err("Task cancelled.".to_string());
+            }
+            let fetch_res = tokio::select! {
+                res = client.get_item_streams(clean_id) => res,
+                _ = wait_for_resolve_cancel(&mut cancel_rx) => {
+                    return Err("Task cancelled.".to_string());
+                }
+            };
+            match fetch_res {
                 Ok(streams) => break Ok(streams),
                 Err(err) if is_retryable_streams_error(&err) => {
                     streams_attempt += 1;
@@ -995,7 +1051,12 @@ pub async fn media_server_resolve_audio_source(
                             "[MediaAudio] get_item_streams_retry item_id={clean_id} attempt={streams_attempt} delay_ms={}",
                             delay.as_millis()
                         );
-                        tokio::time::sleep(delay).await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {},
+                            _ = wait_for_resolve_cancel(&mut cancel_rx) => {
+                                return Err("Task cancelled.".to_string());
+                            }
+                        }
                         continue;
                     }
                     break Err(err);
@@ -1011,15 +1072,17 @@ pub async fn media_server_resolve_audio_source(
                         log::warn!(
                             "[MediaAudio] audio_ordinal_unavailable_auto_fallback item_id={clean_id} stream_index={stream_index:?}"
                         );
-                        return download_audio_fallback(
-                            client.as_ref(),
-                            clean_id,
-                            stream_index,
-                            &api_key,
-                            "audio_stream",
-                            Some("audio_ordinal_unavailable".to_string()),
-                        )
-                        .await;
+                        return tokio::select! {
+                            res = download_audio_fallback(
+                                client.as_ref(),
+                                clean_id,
+                                stream_index,
+                                &api_key,
+                                "audio_stream",
+                                Some("audio_ordinal_unavailable".to_string()),
+                            ) => res,
+                            _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                        };
                     }
                     return Err(format!(
                         "Selected audio track ({stream_index:?}) could not be mapped to an embedded stream for direct playback"
@@ -1043,15 +1106,17 @@ pub async fn media_server_resolve_audio_source(
                     log::warn!(
                         "[MediaAudio] failed_to_fetch_streams_auto_fallback item_id={clean_id} err={sanitized}"
                     );
-                    return download_audio_fallback(
-                        client.as_ref(),
-                        clean_id,
-                        stream_index,
-                        &api_key,
-                        "audio_stream",
-                        Some("audio_ordinal_unavailable".to_string()),
-                    )
-                    .await;
+                    return tokio::select! {
+                        res = download_audio_fallback(
+                            client.as_ref(),
+                            clean_id,
+                            stream_index,
+                            &api_key,
+                            "audio_stream",
+                            Some("audio_ordinal_unavailable".to_string()),
+                        ) => res,
+                        _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                    };
                 }
                 return Err(format!(
                     "Failed to inspect media streams to map selected audio track: {sanitized}"
@@ -1064,15 +1129,19 @@ pub async fn media_server_resolve_audio_source(
 
     if for_online_asr {
         let target_path = prepare_audio_download_path(clean_id, stream_index, None)?;
-        match extract_audio_from_direct_url(
-            &ffmpeg_bin,
-            &resolved_url,
-            MEDIA_SERVER_USER_AGENT,
-            audio_stream_ordinal,
-            &target_path,
-        )
-        .await
-        {
+        let extract_res = tokio::select! {
+            res = extract_audio_from_direct_url(
+                &ffmpeg_bin,
+                &resolved_url,
+                MEDIA_SERVER_USER_AGENT,
+                audio_stream_ordinal,
+                &target_path,
+            ) => res,
+            _ = wait_for_resolve_cancel(&mut cancel_rx) => {
+                return Err("Task cancelled.".to_string());
+            }
+        };
+        match extract_res {
             Ok(_) => {
                 return Ok(ResolvedMediaServerAudioSource::AudioFile {
                     path: target_path.to_string_lossy().to_string(),
@@ -1086,15 +1155,17 @@ pub async fn media_server_resolve_audio_source(
                     log::warn!(
                         "[MediaAudio] extract_failed_auto_fallback item_id={clean_id} err={sanitized}"
                     );
-                    return download_audio_fallback(
-                        client.as_ref(),
-                        clean_id,
-                        stream_index,
-                        &api_key,
-                        "audio_stream",
-                        Some("direct_extract_failed".to_string()),
-                    )
-                    .await;
+                    return tokio::select! {
+                        res = download_audio_fallback(
+                            client.as_ref(),
+                            clean_id,
+                            stream_index,
+                            &api_key,
+                            "audio_stream",
+                            Some("direct_extract_failed".to_string()),
+                        ) => res,
+                        _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                    };
                 }
                 return Err(sanitized);
             }

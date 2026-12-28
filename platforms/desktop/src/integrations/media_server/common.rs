@@ -93,6 +93,8 @@ pub enum DirectStreamProbeResult {
     TransientFailure {
         reason: String,
     },
+    /// Probe was cancelled before completing.
+    Cancelled,
     Unavailable {
         reason: String,
     },
@@ -160,6 +162,23 @@ fn build_no_redirect_probe_client(
     })
 }
 
+async fn wait_for_cancel_signal(cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match cancel_rx {
+        Some(rx) => {
+            if *rx.borrow() {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                if *rx.borrow() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 /// Probes a video stream URL with `GET` + `Range: bytes=0-0` and `redirect::Policy::none()`.
 /// Follows up to 5 same-origin redirects (including http->https upgrades) while keeping
 /// `X-Emby-Token` scoped to the origin host. Returns `Redirected` on the first cross-origin 3xx
@@ -169,6 +188,18 @@ pub async fn probe_direct_stream_redirect(
     initial_url: &str,
     api_key: &str,
 ) -> DirectStreamProbeResult {
+    probe_direct_stream_redirect_cancellable(allow_invalid_certs, initial_url, api_key, None).await
+}
+
+pub async fn probe_direct_stream_redirect_cancellable(
+    allow_invalid_certs: bool,
+    initial_url: &str,
+    api_key: &str,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> DirectStreamProbeResult {
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return DirectStreamProbeResult::Cancelled;
+    }
     let client = match build_no_redirect_probe_client(allow_invalid_certs) {
         Ok(c) => c,
         Err(e) => {
@@ -177,7 +208,20 @@ pub async fn probe_direct_stream_redirect(
             };
         }
     };
-    probe_direct_stream_redirect_with_client(&client, initial_url, api_key).await
+    let policy = sona_core::network::BackoffPolicy::new(
+        Duration::from_secs(1),
+        Duration::from_secs(8),
+        4,
+        sona_core::network::JitterMode::Equal,
+    );
+    probe_direct_stream_redirect_with_policy_cancellable(
+        &client,
+        initial_url,
+        api_key,
+        policy,
+        cancel_rx,
+    )
+    .await
 }
 
 pub async fn probe_direct_stream_redirect_with_client(
@@ -200,6 +244,23 @@ pub async fn probe_direct_stream_redirect_with_policy(
     api_key: &str,
     retry_policy: sona_core::network::BackoffPolicy,
 ) -> DirectStreamProbeResult {
+    probe_direct_stream_redirect_with_policy_cancellable(
+        client,
+        initial_url,
+        api_key,
+        retry_policy,
+        None,
+    )
+    .await
+}
+
+pub async fn probe_direct_stream_redirect_with_policy_cancellable(
+    client: &reqwest::Client,
+    initial_url: &str,
+    api_key: &str,
+    retry_policy: sona_core::network::BackoffPolicy,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> DirectStreamProbeResult {
     let origin = match reqwest::Url::parse(initial_url) {
         Ok(u) => u,
         Err(e) => {
@@ -213,6 +274,9 @@ pub async fn probe_direct_stream_redirect_with_policy(
     for hop in 0..=MAX_SAME_ORIGIN_REDIRECTS {
         let mut failed_attempts = 0usize;
         let resp = loop {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return DirectStreamProbeResult::Cancelled;
+            }
             let mut req = client
                 .get(current.clone())
                 .header(reqwest::header::RANGE, "bytes=0-0");
@@ -220,7 +284,14 @@ pub async fn probe_direct_stream_redirect_with_policy(
                 req = req.header("X-Emby-Token", api_key.trim());
             }
 
-            match req.send().await {
+            let send_result = tokio::select! {
+                res = req.send() => res,
+                _ = wait_for_cancel_signal(&mut cancel_rx) => {
+                    return DirectStreamProbeResult::Cancelled;
+                }
+            };
+
+            match send_result {
                 Ok(r) => {
                     let status = r.status();
                     if sona_core::network::is_retryable_http_status(status.as_u16()) {
@@ -231,7 +302,12 @@ pub async fn probe_direct_stream_redirect_with_policy(
                                 delay.as_millis()
                             );
                             drop(r);
-                            tokio::time::sleep(delay).await;
+                            tokio::select! {
+                                _ = tokio::time::sleep(delay) => {},
+                                _ = wait_for_cancel_signal(&mut cancel_rx) => {
+                                    return DirectStreamProbeResult::Cancelled;
+                                }
+                            }
                             continue;
                         }
                         return DirectStreamProbeResult::TransientFailure {
@@ -252,7 +328,12 @@ pub async fn probe_direct_stream_redirect_with_policy(
                             "[MediaAudio] probe_transient_error hop={hop} attempt={failed_attempts} retry_delay_ms={} detail={reason}",
                             delay.as_millis()
                         );
-                        tokio::time::sleep(delay).await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {},
+                            _ = wait_for_cancel_signal(&mut cancel_rx) => {
+                                return DirectStreamProbeResult::Cancelled;
+                            }
+                        }
                         continue;
                     }
                     return DirectStreamProbeResult::TransientFailure { reason };
@@ -1639,5 +1720,56 @@ mod tests {
             exhausted,
             DirectStreamProbeResult::TransientFailure { reason } if reason.contains("503")
         ));
+    }
+
+    #[tokio::test]
+    async fn test_probe_cancels_immediately_during_backoff_sleep() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let _server = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let long_backoff = sona_core::network::BackoffPolicy::new(
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            3,
+            sona_core::network::JitterMode::None,
+        );
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let _ = tx.send(true);
+        });
+
+        let started = std::time::Instant::now();
+        let result = probe_direct_stream_redirect_with_policy_cancellable(
+            &client,
+            &format!("{base}/Videos/1/stream.mkv?Static=true"),
+            "tok",
+            long_backoff,
+            Some(rx),
+        )
+        .await;
+        assert_eq!(result, DirectStreamProbeResult::Cancelled);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel should interrupt 30s backoff immediately, took {:?}",
+            started.elapsed()
+        );
     }
 }

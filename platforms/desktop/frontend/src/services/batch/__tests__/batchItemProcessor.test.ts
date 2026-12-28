@@ -2358,4 +2358,63 @@ describe('BatchItemProcessor', () => {
     const savedSegments = savedCall?.[1] as TranscriptSegment[];
     expect(savedSegments.map((s) => s.id)).toEqual(['s1', 's2', 'r3']);
   });
+
+  it('registers and clears a cancellable instanceId during media server audio source resolution', async () => {
+    const onInstanceIdAssigned = vi.fn();
+    let capturedInstanceId: string | undefined;
+    const resolveMock = vi.fn().mockImplementation(async (params: { instanceId?: string }) => {
+      capturedInstanceId = params.instanceId;
+      return {
+        kind: 'directStream',
+        url: 'https://cdn.example/signed',
+        audioStreamOrdinal: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        redirected: true,
+        allowAudioFallback: true,
+      };
+    });
+
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-resolve-cancel-id',
+      filename: 'Movie',
+      filePath: '',
+      sourceType: 'url_stream',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-1',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'item-42',
+        itemName: 'Movie',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned,
+      },
+    });
+
+    expect(capturedInstanceId).toMatch(/^media-resolve-/);
+    expect(onInstanceIdAssigned).toHaveBeenNthCalledWith(1, capturedInstanceId);
+    expect(onInstanceIdAssigned).toHaveBeenNthCalledWith(2, null);
+  });
 });
