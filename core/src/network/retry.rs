@@ -61,6 +61,9 @@ impl BackoffPolicy {
         random_unit: f64,
     ) -> Option<Duration> {
         let cap = self.capped_delay(failed_attempt)?;
+        if cap.is_zero() {
+            return Some(Duration::ZERO);
+        }
         let cap_ms = cap.as_millis() as f64;
         let u = random_unit.clamp(0.0, 1.0);
         let jittered_ms = match self.jitter {
@@ -95,7 +98,7 @@ impl BackoffPolicy {
                             (next_unit_random() * 250.0).round() as u64
                         }
                     };
-                    Some(clamped + Duration::from_millis(stagger_ms))
+                    Some(clamped.saturating_add(Duration::from_millis(stagger_ms)))
                 } else {
                     Some(backoff)
                 }
@@ -248,10 +251,10 @@ fn next_unit_random() -> f64 {
         x ^= x >> 12;
         x ^= x << 25;
         x ^= x >> 27;
-        let next = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
-        match STATE.compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed) {
+        match STATE.compare_exchange_weak(prev, x, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => {
-                let top53 = next >> 11;
+                let out = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+                let top53 = out >> 11;
                 return (top53 as f64) / ((1u64 << 53) as f64);
             }
             Err(actual) => prev = actual,

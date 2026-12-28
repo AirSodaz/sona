@@ -243,8 +243,16 @@ pub(crate) fn normalize_timing_units_impl(
     segment_start: f64,
     segment_end: f64,
 ) -> Vec<(String, f64, f64)> {
-    let safe_start = segment_start.max(0.0);
-    let safe_end = segment_end.max(safe_start);
+    let safe_start = if segment_start.is_finite() {
+        segment_start.max(0.0)
+    } else {
+        0.0
+    };
+    let safe_end = if segment_end.is_finite() {
+        segment_end.max(safe_start)
+    } else {
+        safe_start
+    };
 
     let unit_count = units.len();
 
@@ -256,9 +264,14 @@ pub(crate) fn normalize_timing_units_impl(
                 return None;
             }
 
-            let s = start.max(safe_start).min(safe_end);
+            let s = if start.is_finite() {
+                start.max(safe_start).min(safe_end)
+            } else {
+                safe_start
+            };
             let fallback_end = if index + 1 == unit_count { safe_end } else { s };
-            let e = end.max(fallback_end).min(safe_end).max(s);
+            let raw_end = if end.is_finite() { end } else { fallback_end };
+            let e = raw_end.min(safe_end).max(s);
 
             Some((text, s, e))
         })
@@ -662,6 +675,11 @@ mod tests {
         assert_eq!(timing.units.len(), 1);
         assert_eq!(timing.units[0].text.as_ptr(), text_ptr);
         assert_eq!(timing.units[0].start, 1.0);
+        assert_eq!(timing.units[0].end, 2.0);
+
+        segment.timing.as_mut().unwrap().units[0].end = f64::NAN;
+        ensure_transcript_segment_timing(&mut segment);
+        let timing = segment.timing.as_ref().unwrap();
         assert_eq!(timing.units[0].end, 3.0);
 
         segment.timing.as_mut().unwrap().units[0].text.clear();

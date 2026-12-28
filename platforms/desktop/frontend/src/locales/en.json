@@ -3799,6 +3799,7 @@
     "not_connected": "Not Connected",
     "connected": "Connected",
     "connecting": "Connecting...",
+    "token_ready": "Token acquired and ready",
     "subtitle": "Detect missing subtitles in Emby and Jellyfin media libraries, transcribe audio offline, and auto-complete subtitles",
     "pulling_audio": "Fetching audio track...",
     "server_settings": "Server Settings",

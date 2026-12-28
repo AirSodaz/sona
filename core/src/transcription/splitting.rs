@@ -92,6 +92,15 @@ struct SegmentTimingContext {
     legacy_aligned_to_units: bool,
 }
 
+fn safe_clamp(value: f64, min: f64, max: f64) -> f64 {
+    let lo = if min.is_finite() { min } else { 0.0 };
+    let hi = if max.is_finite() { max.max(lo) } else { lo };
+    if !value.is_finite() {
+        return lo;
+    }
+    value.clamp(lo, hi)
+}
+
 /// Strips simple HTML tags and decodes common HTML entities so rich-text desktop segments
 /// can be aligned accurately against plain timing units.
 pub fn strip_html_to_plain_text(input: &str) -> String {
@@ -100,14 +109,24 @@ pub fn strip_html_to_plain_text(input: &str) -> String {
     }
 
     let mut stripped = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => stripped.push(ch),
-            _ => {}
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<'
+            && let Some(next_b) = bytes.get(i + 1).copied()
+            && (next_b.is_ascii_alphabetic() || next_b == b'/' || next_b == b'!')
+            && let Some(rel_close) = input[i + 1..].find('>')
+        {
+            let close_idx = i + 1 + rel_close;
+            // Ensure no nested unclosed '<' inside the candidate tag.
+            if !input[i + 1..close_idx].contains('<') {
+                i = close_idx + 1;
+                continue;
+            }
         }
+        let ch = input[i..].chars().next().unwrap();
+        stripped.push(ch);
+        i += ch.len_utf8();
     }
 
     if !stripped.contains('&') {
@@ -184,15 +203,23 @@ pub fn regularize_start_only_windows(
         return Vec::new();
     }
 
-    let safe_start = segment_start.max(0.0);
-    let safe_end = segment_end.max(safe_start);
+    let safe_start = if segment_start.is_finite() {
+        segment_start.max(0.0)
+    } else {
+        0.0
+    };
+    let safe_end = if segment_end.is_finite() {
+        segment_end.max(safe_start)
+    } else {
+        safe_start
+    };
 
     // Estimate median speaking rate (seconds per acoustic weight) from non-pause intervals.
     let mut rates = Vec::with_capacity(n);
     for i in 0..n {
-        let ts = (timestamps[i] as f64).clamp(safe_start, safe_end);
+        let ts = safe_clamp(timestamps[i] as f64, safe_start, safe_end);
         let next_ts = if i + 1 < n {
-            (timestamps[i + 1] as f64).clamp(ts, safe_end)
+            safe_clamp(timestamps[i + 1] as f64, ts, safe_end)
         } else {
             safe_end
         };
@@ -207,14 +234,14 @@ pub fn regularize_start_only_windows(
         0.22
     } else {
         rates.sort_by(|a, b| a.total_cmp(b));
-        rates[rates.len() / 2].clamp(0.08, 0.45)
+        safe_clamp(rates[rates.len() / 2], 0.08, 0.45)
     };
 
     let mut windows = Vec::with_capacity(n);
     for i in 0..n {
-        let start = (timestamps[i] as f64).clamp(safe_start, safe_end);
+        let start = safe_clamp(timestamps[i] as f64, safe_start, safe_end);
         let next_start = if i + 1 < n {
-            (timestamps[i + 1] as f64).clamp(start, safe_end)
+            safe_clamp(timestamps[i + 1] as f64, start, safe_end)
         } else {
             safe_end
         };
@@ -301,8 +328,31 @@ fn has_degenerate_timestamps(units: &[CanonicalUnit], safe_start: f64, safe_end:
     if (last_start - first_start).abs() >= 1e-4 {
         return false;
     }
+    // Identical start timestamps across all units: if every non-final unit has zero span
+    // (e.g. from `synthesize_durations` giving `[0, 0, ..., segment_dur]`), the token
+    // timestamps carry no intra-segment timing information.
+    let all_non_final_zero_span = units[..units.len() - 1]
+        .iter()
+        .all(|u| (u.end - u.start).abs() < 1e-4);
+    if all_non_final_zero_span {
+        return true;
+    }
     let max_end = units.iter().map(|u| u.end).fold(first_start, f64::max);
     (max_end - first_start) < (safe_end - safe_start) * 0.5
+}
+
+fn canonicalize_unit_monotonicity(units: &mut [CanonicalUnit], safe_start: f64, safe_end: f64) {
+    let mut prev_start = safe_start;
+    for i in 0..units.len() {
+        let s = safe_clamp(units[i].start, prev_start, safe_end);
+        let e = safe_clamp(units[i].end, s, safe_end);
+        units[i].start = s;
+        units[i].end = e;
+        if i > 0 && units[i - 1].end > s {
+            units[i - 1].end = s.max(units[i - 1].start);
+        }
+        prev_start = s;
+    }
 }
 
 fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
@@ -368,8 +418,8 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
                 .iter()
                 .enumerate()
                 .map(|(idx, u)| {
-                    let s = u.start.clamp(safe_start, safe_end);
-                    let e = u.end.clamp(s, safe_end);
+                    let s = safe_clamp(u.start, safe_start, safe_end);
+                    let e = safe_clamp(u.end, s, safe_end);
                     CanonicalUnit {
                         text: u.text.clone(),
                         start: s,
@@ -389,17 +439,8 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
                 .collect()
         };
 
-        // Ensure monotonic starts in canonical units.
-        let mut prev_start = safe_start;
-        for u in &mut units {
-            if u.start < prev_start {
-                u.start = prev_start;
-            }
-            if u.end < u.start {
-                u.end = u.start;
-            }
-            prev_start = u.start;
-        }
+        // Ensure monotonic non-overlapping starts/ends in canonical units.
+        canonicalize_unit_monotonicity(&mut units, safe_start, safe_end);
 
         if has_degenerate_timestamps(&units, safe_start, safe_end) {
             return SegmentTimingContext {
@@ -448,14 +489,19 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
                 .iter()
                 .enumerate()
                 .map(|(i, ts)| {
-                    let s = (*ts as f64).clamp(safe_start, safe_end);
-                    let e = (s + (durs[i] as f64).max(0.0)).clamp(s, safe_end);
+                    let s = safe_clamp(*ts as f64, safe_start, safe_end);
+                    let dur = if durs[i].is_finite() {
+                        (durs[i] as f64).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let e = safe_clamp(s + dur, s, safe_end);
                     (s, e)
                 })
                 .collect()
         };
 
-        let units: Vec<CanonicalUnit> = tokens
+        let mut units: Vec<CanonicalUnit> = tokens
             .iter()
             .zip(windows)
             .enumerate()
@@ -466,6 +512,8 @@ fn extract_timing_context(segment: &TranscriptSegment) -> SegmentTimingContext {
                 legacy_token_range: Some(idx..idx + 1),
             })
             .collect();
+
+        canonicalize_unit_monotonicity(&mut units, safe_start, safe_end);
 
         if has_degenerate_timestamps(&units, safe_start, safe_end) {
             return SegmentTimingContext {
@@ -875,17 +923,25 @@ pub fn resolve_boundary_with_gap_policy(
     min_time: f64,
     max_time: f64,
 ) -> (f64, f64) {
-    let safe_min = min_time.max(0.0);
-    let safe_max = max_time.max(safe_min);
-    let l = left_speech_end.clamp(safe_min, safe_max);
-    let r = right_speech_start.clamp(l, safe_max);
+    let safe_min = if min_time.is_finite() {
+        min_time.max(0.0)
+    } else {
+        0.0
+    };
+    let safe_max = if max_time.is_finite() {
+        max_time.max(safe_min)
+    } else {
+        safe_min
+    };
+    let l = safe_clamp(left_speech_end, safe_min, safe_max);
+    let r = safe_clamp(right_speech_start, l, safe_max);
     let gap = r - l;
 
     if gap > GAP_PRESERVE_THRESHOLD_SECONDS {
         let left_end = (l + MAX_TAIL_PAD_SECONDS).min(r);
         (left_end, r)
     } else {
-        let join = (l + gap * 0.5).clamp(safe_min, safe_max);
+        let join = safe_clamp(l + gap * 0.5, safe_min, safe_max);
         (join, join)
     }
 }
@@ -1053,13 +1109,42 @@ fn slice_timing_for_range(
         return None;
     }
 
-    let first_unit = slice_anchors.first().unwrap().unit_idx;
+    let slice_raw = &plain_text[byte_range.clone()];
+    let leading_ws = slice_raw.len() - slice_raw.trim_start().len();
+    let trailing_ws = slice_raw.len() - slice_raw.trim_end().len();
+    let trimmed_start = byte_range.start + leading_ws;
+    let trimmed_end = byte_range.end.saturating_sub(trailing_ws);
+    if trimmed_start >= trimmed_end {
+        return None;
+    }
+    let expected_text = &plain_text[trimmed_start..trimmed_end];
+
+    let first_anchor = slice_anchors.first().unwrap();
+    let mut first_unit = first_anchor.unit_idx;
     let last_anchor = slice_anchors.last().unwrap();
     let mut last_unit = last_anchor.unit_idx;
 
+    // Include immediate leading punctuation-only units that belong to this child slice.
+    let leading_slice =
+        plain_text[trimmed_start..first_anchor.text_byte_start.max(trimmed_start)].trim();
+    if !leading_slice.is_empty() {
+        let mut rem = leading_slice;
+        while first_unit > 0 {
+            let prev_u = ctx.units[first_unit - 1].text.trim();
+            if !prev_u.is_empty()
+                && !prev_u.chars().any(|c| c.is_alphanumeric())
+                && let Some(rest) = rem.strip_suffix(prev_u)
+            {
+                first_unit -= 1;
+                rem = rest.trim_end();
+            } else {
+                break;
+            }
+        }
+    }
+
     // Include immediate trailing punctuation-only units that belong to this child slice.
-    let trailing_slice =
-        plain_text[last_anchor.text_byte_end.min(byte_range.end)..byte_range.end].trim();
+    let trailing_slice = plain_text[last_anchor.text_byte_end.min(trimmed_end)..trimmed_end].trim();
     if !trailing_slice.is_empty() {
         let mut rem = trailing_slice;
         while last_unit + 1 < ctx.units.len() {
@@ -1079,16 +1164,60 @@ fn slice_timing_for_range(
     let mut units = Vec::with_capacity(last_unit - first_unit + 1);
     for idx in first_unit..=last_unit {
         let u = &ctx.units[idx];
-        // If this boundary unit was partially split across children, trim its text to the
-        // portion belonging to this child slice.
         let unit_text = if idx == first_unit || idx == last_unit {
             let unit_anchors_in_slice: Vec<&&AlignedCharAnchor> =
                 slice_anchors.iter().filter(|a| a.unit_idx == idx).collect();
             if let (Some(first_a), Some(last_a)) =
                 (unit_anchors_in_slice.first(), unit_anchors_in_slice.last())
-                && (first_a.unit_char_pos > 0 || last_a.unit_char_pos + 1 < last_a.unit_char_total)
             {
-                plain_text[first_a.text_byte_start..last_a.text_byte_end].to_string()
+                let span_start = if idx == first_unit {
+                    if first_a.unit_char_pos > 0 {
+                        first_a.text_byte_start
+                    } else {
+                        trimmed_start
+                    }
+                } else {
+                    first_a.text_byte_start
+                };
+                let span_end = if idx == last_unit {
+                    if last_a.unit_char_pos + 1 < last_a.unit_char_total {
+                        last_a.text_byte_end
+                    } else {
+                        trimmed_end
+                    }
+                } else {
+                    last_a.text_byte_end
+                };
+
+                if first_a.unit_char_pos > 0 || last_a.unit_char_pos + 1 < last_a.unit_char_total {
+                    plain_text[span_start.max(trimmed_start)..span_end.min(trimmed_end)].to_string()
+                } else if idx == first_unit && idx == last_unit {
+                    expected_text.to_string()
+                } else if idx == last_unit {
+                    // Clip any cross-boundary trailing punctuation (e.g. `「` in `句。「`) to `trimmed_end`.
+                    let avail = &plain_text[first_a.text_byte_start..trimmed_end];
+                    if u.text.len() > avail.len() && u.text.starts_with(avail) {
+                        avail.to_string()
+                    } else if u.text.len() > avail.len() {
+                        // Unit also carries leading punctuation before first_a; strip only cross-boundary suffix.
+                        let trimmed_u = u.text.trim_end();
+                        if let Some(pos) = trimmed_u.find(avail) {
+                            trimmed_u[..pos + avail.len()].to_string()
+                        } else {
+                            avail.to_string()
+                        }
+                    } else {
+                        u.text.clone()
+                    }
+                } else {
+                    // idx == first_unit && idx < last_unit: clip any leading cross-boundary prefix.
+                    let avail_prefix = &plain_text[trimmed_start..last_a.text_byte_end];
+                    if u.text.len() > avail_prefix.len() && u.text.ends_with(avail_prefix) {
+                        avail_prefix.to_string()
+                    } else {
+                        u.text.clone()
+                    }
+                }
             } else {
                 u.text.clone()
             }
@@ -1099,8 +1228,8 @@ fn slice_timing_for_range(
         if unit_text.is_empty() {
             continue;
         }
-        let s = u.start.clamp(child_start, child_end);
-        let e = u.end.clamp(s, child_end);
+        let s = safe_clamp(u.start, child_start, child_end);
+        let e = safe_clamp(u.end, s, child_end);
         units.push(TranscriptTimingUnit {
             text: unit_text,
             start: s,
@@ -1110,6 +1239,36 @@ fn slice_timing_for_range(
 
     if units.is_empty() {
         return None;
+    }
+
+    // Preserve any leading/trailing slice punctuation (e.g. `「` split off a merged CJK unit)
+    // so concatenated unit text stays exact with the child segment text.
+    let joined: String = units.iter().map(|u| u.text.as_str()).collect();
+    if joined != expected_text {
+        if let Some(rest) = expected_text.strip_suffix(&joined)
+            && !rest.is_empty()
+            && !rest.chars().any(|c| c.is_alphanumeric())
+        {
+            units[0].text.insert_str(0, rest);
+        } else if let Some(rest) = expected_text.strip_prefix(&joined)
+            && !rest.is_empty()
+            && !rest.chars().any(|c| c.is_alphanumeric())
+        {
+            units.last_mut().unwrap().text.push_str(rest);
+        } else if let Some(pos) = expected_text.find(&joined) {
+            let prefix = &expected_text[..pos];
+            let suffix = &expected_text[pos + joined.len()..];
+            if !prefix.chars().any(|c| c.is_alphanumeric())
+                && !suffix.chars().any(|c| c.is_alphanumeric())
+            {
+                if !prefix.is_empty() {
+                    units[0].text.insert_str(0, prefix);
+                }
+                if !suffix.is_empty() {
+                    units.last_mut().unwrap().text.push_str(suffix);
+                }
+            }
+        }
     }
 
     Some(TranscriptTiming {
@@ -1361,8 +1520,15 @@ fn ends_with_abbreviation(prefix: &str) -> bool {
     if stripped.is_empty() {
         return false;
     }
-    // Single-letter initials like "U.S." / "A."
+    // Single-letter initials like "U.S." / "A." or dotted abbreviations like "e.g." / "i.e." / "U.S.A."
     if stripped.len() == 1 && stripped.chars().all(|c| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    if stripped.contains('.')
+        && stripped
+            .split('.')
+            .all(|part| part.len() == 1 && part.chars().all(|c| c.is_ascii_alphabetic()))
+    {
         return true;
     }
     let lower = stripped.to_ascii_lowercase();
@@ -1370,8 +1536,8 @@ fn ends_with_abbreviation(prefix: &str) -> bool {
 }
 
 /// Finds Pass 1 hard sentence break byte offsets in `text`:
-/// - Strong punctuation (with abbreviation, decimal/version, and closing-quote guards)
-/// - Major acoustic pauses (`>= HARD_PAUSE_SPLIT_SECONDS`) between aligned units
+/// - Strong punctuation (with abbreviation, decimal/version, domain/filename, and closing-quote guards)
+/// - Major acoustic pauses (`>= HARD_PAUSE_SPLIT_SECONDS`) between non-trivial word-boundary units
 fn find_hard_break_offsets(
     text: &str,
     ctx: &SegmentTimingContext,
@@ -1403,24 +1569,33 @@ fn find_hard_break_offsets(
                 && chars[i - 1].1.is_ascii_digit()
                 && chars[end_i].1.is_ascii_digit();
 
-            // Abbreviation guard (e.g. "Dr. Lee", "Mr. Smith", "U.S.")
+            // Abbreviation guard (e.g. "Dr. Lee", "Mr. Smith", "U.S.A.", "e.g.")
             let is_abbrev = punct_str == "." && ends_with_abbreviation(&text[..byte_idx]);
 
-            if !is_decimal && !is_abbrev {
-                // Attach immediate closing quotes/brackets to the sentence.
-                while end_i < chars.len() && is_closing_wrapper_char(chars[end_i].1) {
-                    end_i += 1;
-                }
-                let break_byte = if end_i < chars.len() {
-                    chars[end_i].0
+            // Domain / filename / dotted identifier guard (e.g. "example.com", "main.rs"):
+            // an ASCII sentence period must be followed (after closing wrappers) by EOF, whitespace, or CJK.
+            let mut after_wrappers = end_i;
+            while after_wrappers < chars.len() && is_closing_wrapper_char(chars[after_wrappers].1) {
+                after_wrappers += 1;
+            }
+            let is_embedded_ascii_dot = punct_str == "."
+                && after_wrappers < chars.len()
+                && !chars[after_wrappers].1.is_whitespace()
+                && !is_cjk_char(chars[after_wrappers].1);
+
+            if !is_decimal && !is_abbrev && !is_embedded_ascii_dot {
+                let break_byte = if after_wrappers < chars.len() {
+                    chars[after_wrappers].0
                 } else {
                     text.len()
                 };
                 if break_byte > 0 && break_byte < text.len() {
                     breaks.push(break_byte);
                 }
+                i = after_wrappers;
+            } else {
+                i = end_i;
             }
-            i = end_i;
         } else {
             i += 1;
         }
@@ -1429,12 +1604,28 @@ fn find_hard_break_offsets(
     // Also detect major acoustic pauses (>= 1.0s) in token-level timing when both sides are non-trivial.
     if let Some(anchors) = anchors
         && ctx.precision != TimingPrecision::SegmentOnly
+        && anchors.len() >= 4
     {
-        for pair in anchors.windows(2) {
+        for (pair_idx, pair) in anchors.windows(2).enumerate() {
             let a = pair[0];
             let b = pair[1];
             if a.unit_idx >= b.unit_idx {
                 continue;
+            }
+            // Require at least 2 alphanumeric anchors on each side to avoid 1-char orphans.
+            let left_count = pair_idx + 1;
+            let right_count = anchors.len() - left_count;
+            if left_count < 2 || right_count < 2 {
+                continue;
+            }
+            // Never split inside an unbroken ASCII/Latin word (BPE subwords with no separator).
+            if a.text_byte_end == b.text_byte_start {
+                let a_ch = text[a.text_byte_start..a.text_byte_end].chars().next();
+                let b_ch = text[b.text_byte_start..b.text_byte_end].chars().next();
+                if matches!((a_ch, b_ch), (Some(lc), Some(rc)) if lc.is_ascii_alphanumeric() && rc.is_ascii_alphanumeric())
+                {
+                    continue;
+                }
             }
             let gap = max_inter_unit_gap(&ctx.units, a.unit_idx, b.unit_idx);
             if gap >= HARD_PAUSE_SPLIT_SECONDS {
@@ -1467,12 +1658,30 @@ fn max_inter_unit_gap(units: &[CanonicalUnit], left_unit_idx: usize, right_unit_
     max_gap
 }
 
+fn is_opening_wrapper_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '(' | '['
+            | '{'
+            | '\u{201C}' // “
+            | '\u{2018}' // ‘
+            | '\u{300C}' // 「
+            | '\u{300E}' // 『
+            | '\u{FF08}' // （
+            | '\u{300A}' // 《
+            | '\u{3010}' // 【
+            | '\u{3014}' // 〔
+    )
+}
+
 fn choose_clean_break_byte(text: &str, left_end: usize, right_start: usize) -> usize {
     let clamped_l = left_end.min(text.len());
     let clamped_r = right_start.clamp(clamped_l, text.len());
     let between = &text[clamped_l..clamped_r];
-    // Keep trailing punctuation attached to left, split before leading whitespace of right.
-    let trimmed_right = between.trim_end();
+    // Keep trailing punctuation attached to left, but leave leading whitespace and
+    // opening quotes/brackets attached to the right child.
+    let trimmed_right =
+        between.trim_end_matches(|ch: char| ch.is_whitespace() || is_opening_wrapper_char(ch));
     clamped_l + trimmed_right.len()
 }
 
@@ -1503,8 +1712,10 @@ fn pause_at_byte_offset(
     if ctx.precision == TimingPrecision::SegmentOnly || ctx.units.is_empty() {
         return 0.0;
     }
-    let left = anchors.iter().rfind(|a| a.text_byte_end <= byte_offset);
-    let right = anchors.iter().find(|a| a.text_byte_start >= byte_offset);
+    let left_idx = anchors.partition_point(|a| a.text_byte_end <= byte_offset);
+    let left = left_idx.checked_sub(1).and_then(|idx| anchors.get(idx));
+    let right_idx = anchors.partition_point(|a| a.text_byte_start < byte_offset);
+    let right = anchors.get(right_idx);
     match (left, right) {
         (Some(la), Some(ra)) if la.unit_idx < ra.unit_idx => {
             max_inter_unit_gap(&ctx.units, la.unit_idx, ra.unit_idx)
@@ -1563,6 +1774,20 @@ fn balanced_dp_split_clause(
         };
 
         if is_weak_split_char(ch) {
+            // Guard against splitting inside formatted numbers ("1,000,000"), times ("12:30"),
+            // or URL schemes ("https://...").
+            let is_numeric_comma_or_colon = matches!(ch, ',' | ':')
+                && i > 0
+                && i + 1 < chars.len()
+                && chars[i - 1].1.is_ascii_digit()
+                && chars[i + 1].1.is_ascii_digit();
+            let is_url_scheme_colon =
+                ch == ':' && i + 2 < chars.len() && chars[i + 1].1 == '/' && chars[i + 2].1 == '/';
+            if is_numeric_comma_or_colon || is_url_scheme_colon {
+                i += 1;
+                continue;
+            }
+
             let mut end_i = i + 1;
             while end_i < chars.len()
                 && (is_weak_split_char(chars[end_i].1) || is_closing_wrapper_char(chars[end_i].1))
@@ -1606,10 +1831,13 @@ fn balanced_dp_split_clause(
             continue;
         }
 
-        // For CJK text without spaces, allow breaking after a CJK char or at CJK/non-CJK transitions.
+        // For spaceless CJK scripts (ideographs/kana, excluding space-delimited Hangul),
+        // allow breaking after a CJK char or at CJK/non-CJK transitions.
         if next_abs > trimmed_start
             && next_abs < trimmed_end
-            && (is_cjk_char(ch) || (i + 1 < chars.len() && is_cjk_char(chars[i + 1].1)))
+            && (crate::text::cjk::is_cjk_ideograph_or_kana(ch)
+                || (i + 1 < chars.len()
+                    && crate::text::cjk::is_cjk_ideograph_or_kana(chars[i + 1].1)))
             && !is_closing_wrapper_char(chars.get(i + 1).map(|c| c.1).unwrap_or(' '))
             && !is_weak_split_char(chars.get(i + 1).map(|c| c.1).unwrap_or(' '))
         {
@@ -1668,10 +1896,45 @@ fn balanced_dp_split_clause(
     let target_len = total_len as f64 / num_lines as f64;
 
     let m = merged.len();
-    // Precompute trimmed char count prefix to keep DP O(M^2) fast.
+    // Precompute O(1) trimmed char-count indices for each candidate boundary so DP stays O(M * max_len).
+    let mut start_after_ws = vec![0usize; m];
+    let mut end_before_ws = vec![0usize; m];
+    {
+        let mut char_idx = 0usize;
+        let mut cand_k = 0usize;
+        let mut non_ws_end_char = 0usize;
+        let mut next_non_ws_from: Vec<usize> = vec![total_len; chars.len() + 1];
+        let mut next_non_ws = total_len;
+        for idx in (0..chars.len()).rev() {
+            if !chars[idx].1.is_whitespace() {
+                next_non_ws = idx;
+            }
+            next_non_ws_from[idx] = next_non_ws;
+        }
+
+        for &(rel_byte, ch) in &chars {
+            let abs_byte = trimmed_start + rel_byte;
+            while cand_k < m && merged[cand_k].byte_offset <= abs_byte {
+                start_after_ws[cand_k] = next_non_ws_from[char_idx];
+                end_before_ws[cand_k] = non_ws_end_char;
+                cand_k += 1;
+            }
+            char_idx += 1;
+            if !ch.is_whitespace() {
+                non_ws_end_char = char_idx;
+            }
+        }
+        while cand_k < m {
+            start_after_ws[cand_k] = total_len;
+            end_before_ws[cand_k] = non_ws_end_char;
+            cand_k += 1;
+        }
+    }
+
     let mut dp = vec![f64::INFINITY; m];
     let mut prev = vec![0usize; m];
     dp[0] = 0.0;
+    let prune_len = max_len.saturating_mul(2).max(max_len + 16);
 
     for j in 1..m {
         let is_end = j + 1 == m;
@@ -1685,13 +1948,15 @@ fn balanced_dp_split_clause(
             }
         };
 
-        for i in 0..j {
-            if !dp[i].is_finite() {
+        for i in (0..j).rev() {
+            let len = end_before_ws[j].saturating_sub(start_after_ws[i]);
+            if len == 0 {
                 continue;
             }
-            let slice = full_text[merged[i].byte_offset..merged[j].byte_offset].trim();
-            let len = slice.chars().count();
-            if len == 0 {
+            if len > prune_len && dp[j].is_finite() {
+                break;
+            }
+            if !dp[i].is_finite() {
                 continue;
             }
 
@@ -1847,6 +2112,29 @@ where
         ));
     }
 
+    // Merge punctuation-only slices into an adjacent slice so standalone punctuation
+    // (e.g. `"..."` in `"Hello! ... World!"`) never collapses to a 0-duration subtitle.
+    let mut merged_ranges: Vec<Range<usize>> = Vec::with_capacity(final_ranges.len());
+    for range in final_ranges {
+        let has_alnum = segment.text[range.clone()]
+            .chars()
+            .any(|c| c.is_alphanumeric());
+        if !has_alnum && let Some(prev) = merged_ranges.last_mut() {
+            prev.end = range.end;
+        } else {
+            merged_ranges.push(range);
+        }
+    }
+    if merged_ranges.len() >= 2
+        && !segment.text[merged_ranges[0].clone()]
+            .chars()
+            .any(|c| c.is_alphanumeric())
+    {
+        let first_start = merged_ranges.remove(0).start;
+        merged_ranges[0].start = first_start;
+    }
+    let final_ranges = merged_ranges;
+
     let (tight_start, tight_end) = tighten_bounds_to_anchors(
         &segment.text,
         segment.start,
@@ -1864,8 +2152,8 @@ where
             segment.end = tight_end;
             if let Some(timing) = segment.timing.as_mut() {
                 for unit in &mut timing.units {
-                    unit.start = unit.start.clamp(tight_start, tight_end);
-                    unit.end = unit.end.clamp(unit.start, tight_end);
+                    unit.start = safe_clamp(unit.start, tight_start, tight_end);
+                    unit.end = safe_clamp(unit.end, unit.start, tight_end);
                 }
             }
         }
@@ -2596,5 +2884,124 @@ mod tests {
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].start, 10.0);
         assert_eq!(parts[0].end, 15.0);
+    }
+
+    #[test]
+    fn degenerate_identical_timestamps_with_synthesized_durations_do_not_collapse_to_zero() {
+        let mut seg = base_segment("你好。世界。", 10.0, 15.0);
+        seg.tokens = Some(vec!["你".into(), "好".into(), "世".into(), "界".into()]);
+        seg.timestamps = Some(vec![10.0, 10.0, 10.0, 10.0]);
+        seg.durations = Some(vec![0.0, 0.0, 0.0, 5.0]);
+        crate::transcription::transcript::ensure_transcript_segment_timing(&mut seg);
+
+        let mut next = 1usize;
+        let parts = split_segment_for_subtitles(seg, &mut || {
+            next += 1;
+            format!("seg-{next}")
+        });
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].end > parts[0].start + 1.0);
+        assert!(parts[1].end > parts[1].start + 1.0);
+    }
+
+    #[test]
+    fn nan_timestamps_and_literal_less_than_do_not_panic_or_truncate() {
+        assert_eq!(
+            strip_html_to_plain_text("x < 5 and y > 2"),
+            "x < 5 and y > 2"
+        );
+        assert_eq!(
+            strip_html_to_plain_text("<b>bold</b> &amp; ok"),
+            "bold & ok"
+        );
+
+        let mut seg = base_segment("Hello world. Next line.", 0.0, 6.0);
+        seg.tokens = Some(vec![
+            "Hello".into(),
+            "world".into(),
+            "Next".into(),
+            "line".into(),
+        ]);
+        seg.timestamps = Some(vec![f32::NAN, 0.4, 3.0, 3.5]);
+        seg.durations = Some(vec![f32::NAN, 0.5, 0.5, 0.5]);
+        let mut next = 1usize;
+        let parts = split_segment_for_subtitles(seg, &mut || {
+            next += 1;
+            format!("seg-{next}")
+        });
+        assert_eq!(parts.len(), 2);
+    }
+
+    #[test]
+    fn punctuation_guards_preserve_domains_abbreviations_numbers_and_quotes() {
+        let seg = base_segment(
+            "Visit example.com or check main.rs, e.g. U.S.A. today.",
+            0.0,
+            5.0,
+        );
+        let parts = split_segment_for_subtitles(seg, &mut || panic!("should not hard-split"));
+        assert_eq!(parts.len(), 1);
+
+        // Cross-boundary CJK quotes preserve exact timing unit text match on both children.
+        let mut quoted = base_segment("第一句。「第二句。」", 0.0, 6.0);
+        quoted.tokens = Some(vec![
+            "第".into(),
+            "一".into(),
+            "句".into(),
+            "第".into(),
+            "二".into(),
+            "句".into(),
+        ]);
+        quoted.timestamps = Some(vec![0.0, 0.5, 1.0, 3.0, 3.5, 4.0]);
+        quoted.durations = Some(vec![0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+        crate::transcription::transcript::ensure_transcript_segment_timing(&mut quoted);
+        let mut next = 1usize;
+        let parts = split_segment_for_subtitles(quoted, &mut || {
+            next += 1;
+            format!("seg-{next}")
+        });
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].text, "第一句。");
+        assert_eq!(parts[1].text, "「第二句。」");
+        for part in &parts {
+            let joined: String = part
+                .timing
+                .as_ref()
+                .expect("timing preserved")
+                .units
+                .iter()
+                .map(|u| u.text.as_str())
+                .collect();
+            assert_eq!(joined, part.text);
+        }
+    }
+
+    #[test]
+    fn trailing_silence_tightening_survives_ensure_transcript_segment_timing() {
+        let mut seg = base_segment("Hello world", 0.0, 10.0);
+        seg.timing = Some(TranscriptTiming {
+            level: TranscriptTimingLevel::Token,
+            source: TranscriptTimingSource::Model,
+            units: vec![
+                TranscriptTimingUnit {
+                    text: "Hello ".into(),
+                    start: 0.5,
+                    end: 1.0,
+                },
+                TranscriptTimingUnit {
+                    text: "world".into(),
+                    start: 1.0,
+                    end: 1.6,
+                },
+            ],
+        });
+        crate::transcription::transcript::ensure_transcript_segment_timing(&mut seg);
+        let parts = split_segment_for_subtitles(seg, &mut || panic!("should not split"));
+        assert_eq!(parts.len(), 1);
+        assert!(
+            parts[0].end < 2.0,
+            "expected trailing silence tightened near 1.75s, got {}",
+            parts[0].end
+        );
     }
 }

@@ -58,14 +58,25 @@ impl Drop for BatchCancelGuard {
 #[derive(Default, Clone)]
 pub(crate) struct BatchCancelRegistry {
     senders: Arc<std::sync::Mutex<HashMap<String, Arc<watch::Sender<bool>>>>>,
+    /// Tracks cancellation requests that arrived before `register(instance_id)` ran
+    /// (e.g., user clicked cancel while Tauri IPC / event listener setup was in flight).
+    pre_cancelled: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
 }
+
+const PRE_CANCEL_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl BatchCancelRegistry {
     #[cfg(test)]
     pub fn new() -> Self {
         Self {
             senders: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            pre_cancelled: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    fn prune_pre_cancelled(map: &mut HashMap<String, std::time::Instant>) {
+        let now = std::time::Instant::now();
+        map.retain(|_, ts| now.saturating_duration_since(*ts) < PRE_CANCEL_TTL);
     }
 
     /// Register a new cancellation channel for `instance_id`.
@@ -73,10 +84,22 @@ impl BatchCancelRegistry {
     /// Returns the receiver that the processor should watch along with a
     /// RAII `BatchCancelGuard` that removes the registration automatically on drop.
     pub async fn register(&self, instance_id: &str) -> (watch::Receiver<bool>, BatchCancelGuard) {
+        let already_cancelled = self
+            .pre_cancelled
+            .lock()
+            .map(|mut map| {
+                Self::prune_pre_cancelled(&mut map);
+                map.remove(instance_id).is_some()
+            })
+            .unwrap_or(false);
+
         if let Ok(mut senders) = self.senders.lock() {
             if let Some(existing_tx) = senders.get(instance_id)
                 && Arc::strong_count(existing_tx) > 1
             {
+                if already_cancelled {
+                    let _ = existing_tx.send(true);
+                }
                 let rx = existing_tx.subscribe();
                 let guard = BatchCancelGuard {
                     senders: Arc::clone(&self.senders),
@@ -85,7 +108,7 @@ impl BatchCancelRegistry {
                 };
                 return (rx, guard);
             }
-            let (tx, rx) = watch::channel(false);
+            let (tx, rx) = watch::channel(already_cancelled);
             let tx = Arc::new(tx);
             senders.insert(instance_id.to_string(), tx.clone());
             let guard = BatchCancelGuard {
@@ -95,7 +118,7 @@ impl BatchCancelRegistry {
             };
             (rx, guard)
         } else {
-            let (tx, rx) = watch::channel(false);
+            let (tx, rx) = watch::channel(already_cancelled);
             (
                 rx,
                 BatchCancelGuard {
@@ -110,6 +133,8 @@ impl BatchCancelRegistry {
     /// Send the cancellation signal for `instance_id`.
     ///
     /// Returns `true` if a live registration was found, `false` otherwise.
+    /// When no live registration exists yet, records a short-lived tombstone so a
+    /// racing `register(instance_id)` call starts in the cancelled state.
     pub async fn cancel(&self, instance_id: &str) -> bool {
         let senders = self.senders.lock().ok();
         if let Some(senders) = senders
@@ -118,6 +143,12 @@ impl BatchCancelRegistry {
             let _ = tx.send(true);
             true
         } else {
+            if !instance_id.trim().is_empty()
+                && let Ok(mut pre) = self.pre_cancelled.lock()
+            {
+                Self::prune_pre_cancelled(&mut pre);
+                pre.insert(instance_id.to_string(), std::time::Instant::now());
+            }
             false
         }
     }
@@ -384,6 +415,20 @@ mod tests {
         drop(pre_guard);
         assert!(registry.has_active_tasks().await);
         drop(worker_guard);
+        assert!(!registry.has_active_tasks().await);
+    }
+
+    #[tokio::test]
+    async fn cancel_before_register_is_preserved_via_tombstone() {
+        let registry = BatchCancelRegistry::new();
+        assert!(!registry.cancel("media-resolve-race").await);
+
+        let (rx, guard) = registry.register("media-resolve-race").await;
+        assert!(
+            *rx.borrow(),
+            "registration following an earlier cancel must start cancelled"
+        );
+        drop(guard);
         assert!(!registry.has_active_tasks().await);
     }
 }

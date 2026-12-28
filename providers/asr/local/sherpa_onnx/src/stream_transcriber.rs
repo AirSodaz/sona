@@ -54,7 +54,7 @@ pub(crate) fn evaluate_stream_end(
             expired_link: has_expired_link_error,
         };
     }
-    if has_fatal_transport_error {
+    if has_fatal_transport_error || has_expired_link_error {
         let near_end = expected_duration_seconds.is_some_and(|_| {
             shortfall.is_some_and(|gap| gap <= STREAM_TRANSPORT_ERR_SHORTFALL_SECONDS)
         });
@@ -83,6 +83,25 @@ pub(crate) fn stream_truncated_error(resume_at_seconds: f64, detail: &str) -> As
     .with_code("STREAM_TRUNCATED")
 }
 
+fn is_seekable_stream_url(url: &str, expected_duration_seconds: Option<f64>) -> bool {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("rtsp://") || lower.starts_with("rtmp://") {
+        return false;
+    }
+    let path = lower
+        .split('?')
+        .next()
+        .unwrap_or(&lower)
+        .split('#')
+        .next()
+        .unwrap_or(&lower);
+    if path.ends_with(".m3u8") && expected_duration_seconds.is_none() {
+        return false;
+    }
+    true
+}
+
 /// Removes duplicate or heavily overlapping segments created across a seek-resume overlap
 /// window (inspecting a trailing sliding window rather than only the single last element)
 /// and guarantees chronological `(start, end)` ordering.
@@ -99,27 +118,34 @@ pub(crate) fn deduplicate_resumed_segments(
     let mut out: Vec<TranscriptSegment> = Vec::with_capacity(segments.len());
     for seg in segments {
         let cur_norm = normalize_text(&seg.text);
+        let mut action_replace_idx: Option<usize> = None;
         let mut is_duplicate = false;
         if !cur_norm.is_empty() {
-            for prev in out.iter().rev().take(8) {
+            let start_scan = out.len().saturating_sub(8);
+            for idx in (start_scan..out.len()).rev() {
+                let prev = &out[idx];
                 if prev.end < seg.start - 0.5 {
-                    break;
+                    continue;
                 }
                 let overlaps = seg.start < prev.end - 0.15 && seg.end <= prev.end + 0.35;
                 if overlaps {
                     let prev_norm = normalize_text(&prev.text);
-                    if !prev_norm.is_empty()
-                        && (prev_norm == cur_norm
-                            || prev_norm.ends_with(&cur_norm)
-                            || cur_norm.ends_with(&prev_norm))
-                    {
-                        is_duplicate = true;
-                        break;
+                    if !prev_norm.is_empty() {
+                        if prev_norm == cur_norm || prev_norm.ends_with(&cur_norm) {
+                            is_duplicate = true;
+                            break;
+                        }
+                        if cur_norm.ends_with(&prev_norm) && cur_norm.len() > prev_norm.len() {
+                            action_replace_idx = Some(idx);
+                            break;
+                        }
                     }
                 }
             }
         }
-        if !is_duplicate {
+        if let Some(replace_idx) = action_replace_idx {
+            out[replace_idx] = seg;
+        } else if !is_duplicate {
             out.push(seg);
         }
     }
@@ -189,6 +215,13 @@ impl StreamProgressTracker {
         let ms = (reader_seconds.max(0.0) * 1000.0).round() as u64;
         self.reader_audio_ms.fetch_max(ms, Ordering::Relaxed);
         self.maybe_advance_progress()
+    }
+
+    pub(crate) fn set_initial_audio_offset(&self, offset_seconds: f64) {
+        let ms = (offset_seconds.max(0.0) * 1000.0).round() as u64;
+        self.reader_audio_ms.fetch_max(ms, Ordering::Relaxed);
+        self.worker_audio_end_ms.fetch_max(ms, Ordering::Relaxed);
+        let _ = self.maybe_advance_progress();
     }
 
     pub(crate) fn on_slice_completed(&self, slice_end_seconds: f64) -> Option<f32> {
@@ -508,8 +541,7 @@ impl StreamTranscriptionJob {
             .or_else(|| reader.detected_duration_seconds());
         let progress_tracker = Arc::new(StreamProgressTracker::new(expected_duration_seconds));
         if initial_start_offset_s > 0.0 {
-            let _ = progress_tracker.on_reader_audio(initial_start_offset_s);
-            let _ = progress_tracker.on_slice_completed(initial_start_offset_s);
+            progress_tracker.set_initial_audio_offset(initial_start_offset_s);
         }
         log::info!(
             "[BatchStream] opened instance_id={} model_type={} segmentation={:?} ffmpeg={} sample_rate=16000 vad_configured={} expected_duration_s={:?} start_offset_s={:.3}",
@@ -644,6 +676,7 @@ impl StreamTranscriptionJob {
         );
         let mut verified_silent_shortfall = false;
         let mut consecutive_shortfall_probes: usize = 0;
+        let mut total_shortfall_probes: usize = 0;
         let mut last_shortfall_probe_s: f64 = initial_start_offset_s;
 
         'stream_sessions: loop {
@@ -837,19 +870,17 @@ impl StreamTranscriptionJob {
                         break 'stream_sessions;
                     }
 
-                    // Gate silent-shortfall probes through retry_budget + probe cap so a broken
-                    // server returning tiny clean-EOF chunks cannot trigger an unbounded FFmpeg loop.
+                    // Gate silent-shortfall probes through retry_budget + monotonic total probe cap
+                    // so a server silently closing every >=30s cannot trigger an unbounded loop.
                     const MAX_CONSECUTIVE_SHORTFALL_PROBES: usize = 3;
                     consecutive_shortfall_probes += 1;
+                    total_shortfall_probes += 1;
                     last_shortfall_probe_s = high_water_s;
-                    let backoff = if consecutive_shortfall_probes == 1 {
-                        // First probe verifies genuine early EOF immediately while still counting
-                        // against the overall recovery budget if probes repeat.
-                        if retry_budget.total_recoveries() >= STREAM_INNER_MAX_TOTAL_RECOVERIES {
-                            None
-                        } else {
-                            Some(std::time::Duration::ZERO)
-                        }
+                    let backoff = if total_shortfall_probes > STREAM_INNER_MAX_TOTAL_RECOVERIES {
+                        None
+                    } else if consecutive_shortfall_probes == 1 && total_shortfall_probes == 1 {
+                        // First-ever shortfall probe verifies genuine early EOF immediately.
+                        Some(std::time::Duration::ZERO)
                     } else if consecutive_shortfall_probes <= MAX_CONSECUTIVE_SHORTFALL_PROBES {
                         retry_budget.record_failure()
                     } else {
@@ -966,6 +997,9 @@ impl StreamTranscriptionJob {
                     }
                 }
                 StreamEndClassification::Interrupted { expired_link } => {
+                    // Clear any pending silent-shortfall verification state so an Interrupted
+                    // resume that subsequently returns 0 samples cannot be misread as verified EOF.
+                    verified_silent_shortfall = false;
                     // Flush any buffered speech captured before the break, and ALWAYS reset VAD.
                     if let Some(detector) = vad_detector.as_mut() {
                         if let Some((rel_start, seg_samples)) = vad_ring.flush(detector.as_mut()) {
@@ -1077,14 +1111,20 @@ impl StreamTranscriptionJob {
                         break 'stream_sessions;
                     };
 
-                    // Always compute seek point from monotonic `high_water_s` so consecutive
-                    // 0-sample failures never walk backwards into already-transcribed audio.
-                    let resume_s = (high_water_s - STREAM_RESUME_OVERLAP_SECONDS)
-                        .max(initial_start_offset_s)
-                        .max(0.0);
+                    // Only seek with `-ss` on seekable VOD/file streams; live protocols (RTSP/RTMP/live HLS)
+                    // should reconnect from live head while advancing `segment_base_sample` monotonically.
+                    let seekable = is_seekable_stream_url(&self.url, expected_duration_seconds);
+                    let resume_s = if seekable {
+                        (high_water_s - STREAM_RESUME_OVERLAP_SECONDS)
+                            .max(initial_start_offset_s)
+                            .max(0.0)
+                    } else {
+                        0.0
+                    };
                     log::warn!(
-                        "[BatchStream] seek_resume_scheduled instance_id={} resume_s={:.3} high_water_s={:.3} consecutive_attempt={} total_recoveries={} backoff_ms={} detail={}",
+                        "[BatchStream] seek_resume_scheduled instance_id={} seekable={} resume_s={:.3} high_water_s={:.3} consecutive_attempt={} total_recoveries={} backoff_ms={} detail={}",
                         diagnostic_id,
+                        seekable,
                         resume_s,
                         high_water_s,
                         retry_budget.consecutive_failures(),
@@ -1100,7 +1140,7 @@ impl StreamTranscriptionJob {
                         _ = tokio::time::sleep(backoff) => {},
                         _ = wait_for_cancellation(observer.as_ref()) => {
                             if let Some(writer) = preserved_wav {
-                                let _ = writer.finish_async().await;
+                                let _ = tokio::task::spawn_blocking(move || drop(writer)).await;
                             }
                             break 'stream_sessions;
                         }
@@ -1108,13 +1148,17 @@ impl StreamTranscriptionJob {
 
                     if observer.is_cancelled() {
                         if let Some(writer) = preserved_wav {
-                            let _ = writer.finish_async().await;
+                            let _ = tokio::task::spawn_blocking(move || drop(writer)).await;
                         }
                         break 'stream_sessions;
                     }
 
-                    let next_base_sample = (resume_s * 16000.0).round() as usize;
-                    let wav_skip_samples = high_water_sample.saturating_sub(next_base_sample);
+                    let (next_base_sample, wav_skip_samples) = if seekable {
+                        let base = (resume_s * 16000.0).round() as usize;
+                        (base, high_water_sample.saturating_sub(base))
+                    } else {
+                        (high_water_sample, 0)
+                    };
                     segment_base_sample = next_base_sample;
                     attempt_samples_read = 0;
 
@@ -1122,7 +1166,7 @@ impl StreamTranscriptionJob {
                         res = AudioStreamReader::open(build_stream_config(resume_s, None)) => res,
                         _ = wait_for_cancellation(observer.as_ref()) => {
                             if let Some(writer) = preserved_wav {
-                                let _ = writer.finish_async().await;
+                                let _ = tokio::task::spawn_blocking(move || drop(writer)).await;
                             }
                             break 'stream_sessions;
                         }
@@ -1161,7 +1205,7 @@ impl StreamTranscriptionJob {
 
         if observer.is_cancelled() {
             worker_handle.abort();
-            reader.finish().await;
+            reader.cancel().await;
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
 
@@ -1169,12 +1213,12 @@ impl StreamTranscriptionJob {
         if total_new_samples_read == 0 && initial_start_offset_s == 0.0 {
             if let Some(err) = terminal_stream_error {
                 worker_handle.abort();
-                reader.finish().await;
+                reader.cancel().await;
                 return Err(err);
             }
             worker_handle.abort();
             let err_msg = reader.take_stderr_output().await;
-            reader.finish().await;
+            reader.cancel().await;
             let msg = err_msg
                 .map(|msg| sanitize_stream_diagnostic(&msg))
                 .unwrap_or_else(|| "No audio data received from stream".to_string());

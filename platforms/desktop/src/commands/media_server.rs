@@ -851,8 +851,9 @@ pub async fn media_server_resolve_audio_source(
 ) -> Result<crate::integrations::media_server::ResolvedMediaServerAudioSource, String> {
     use crate::integrations::media_server::{
         DirectStreamProbeResult, MEDIA_SERVER_USER_AGENT, MediaServerStreamMode,
-        ResolvedMediaServerAudioSource, build_video_stream_url, extract_audio_from_direct_url,
-        probe_direct_stream_redirect_cancellable, resolve_audio_stream_ordinal,
+        ResolvedMediaServerAudioSource, build_video_stream_url,
+        extract_audio_from_direct_url_cancellable, probe_direct_stream_redirect_cancellable,
+        resolve_audio_stream_ordinal,
     };
 
     let clean_id = item_id.trim();
@@ -979,6 +980,13 @@ pub async fn media_server_resolve_audio_source(
             );
             return Err(format!(
                 "Media server direct stream probe failed due to a transient network error: {sanitized}"
+            ));
+        }
+        DirectStreamProbeResult::Rejected { reason } => {
+            let sanitized = sanitize_media_server_error(&reason, Some(&api_key));
+            log::warn!("[MediaAudio] probe_rejected item_id={clean_id} detail={sanitized}");
+            return Err(format!(
+                "Media server direct stream probe rejected: {sanitized}"
             ));
         }
         DirectStreamProbeResult::Unavailable { reason } => {
@@ -1129,18 +1137,19 @@ pub async fn media_server_resolve_audio_source(
 
     if for_online_asr {
         let target_path = prepare_audio_download_path(clean_id, stream_index, None)?;
-        let extract_res = tokio::select! {
-            res = extract_audio_from_direct_url(
-                &ffmpeg_bin,
-                &resolved_url,
-                MEDIA_SERVER_USER_AGENT,
-                audio_stream_ordinal,
-                &target_path,
-            ) => res,
-            _ = wait_for_resolve_cancel(&mut cancel_rx) => {
-                return Err("Task cancelled.".to_string());
-            }
-        };
+        let extract_res = extract_audio_from_direct_url_cancellable(
+            &ffmpeg_bin,
+            &resolved_url,
+            MEDIA_SERVER_USER_AGENT,
+            audio_stream_ordinal,
+            &target_path,
+            cancel_rx.clone(),
+        )
+        .await;
+        if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            let _ = tokio::fs::remove_file(&target_path).await;
+            return Err("Task cancelled.".to_string());
+        }
         match extract_res {
             Ok(_) => {
                 return Ok(ResolvedMediaServerAudioSource::AudioFile {
@@ -1151,11 +1160,17 @@ pub async fn media_server_resolve_audio_source(
             }
             Err(e) => {
                 let sanitized = sanitize_media_server_error(e, Some(&api_key));
-                if stream_mode == MediaServerStreamMode::Auto {
+                if sanitized.contains("Task cancelled") {
+                    let _ = tokio::fs::remove_file(&target_path).await;
+                    return Err("Task cancelled.".to_string());
+                }
+                if stream_mode == MediaServerStreamMode::Auto && !redirected {
                     log::warn!(
                         "[MediaAudio] extract_failed_auto_fallback item_id={clean_id} err={sanitized}"
                     );
                     return tokio::select! {
+                        biased;
+                        _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
                         res = download_audio_fallback(
                             client.as_ref(),
                             clean_id,
@@ -1164,7 +1179,6 @@ pub async fn media_server_resolve_audio_source(
                             "audio_stream",
                             Some("direct_extract_failed".to_string()),
                         ) => res,
-                        _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
                     };
                 }
                 return Err(sanitized);

@@ -301,6 +301,9 @@ impl LlamaBatchTranscriptionJob {
         self,
         observer: Arc<dyn BatchTranscriptionObserver>,
     ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
+        if observer.is_cancelled() {
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+        }
         let gpu_backend = resolve_asr_gpu_offload(self.gpu_offload);
         let backend = backend()?;
         let (mut model, mut mtmd, mut used_gpu) = init_inference_with_fallback(
@@ -360,13 +363,20 @@ impl LlamaBatchTranscriptionJob {
             self.batch_segmentation_mode
         );
 
+        let initial_start_offset_s = self
+            .stream_input_options
+            .as_ref()
+            .and_then(|opts| opts.start_offset_seconds)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.0) as f32;
         let mut results = Vec::new();
-        for (segment_index, segment) in audio_segments.into_iter().enumerate() {
+        for (segment_index, mut segment) in audio_segments.into_iter().enumerate() {
             let progress_span = segment_spans[segment_index];
             if observer.is_cancelled() {
                 return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
             }
             let (start_sample, end_sample) = segment_bounds(&segment, sample_rate, samples.len());
+            segment.start_time += initial_start_offset_s;
             if end_sample <= start_sample {
                 observer.on_progress(progress_span.completed());
                 continue;
@@ -647,20 +657,30 @@ fn transcribe_segment(
         }
 
         let mut batch = LlamaBatch::new(1, 1);
-        batch
-            .add(token, token_position, &[0], true)
-            .map_err(|error| {
-                AsrPortError::new(
-                    AsrPortErrorKind::Runtime,
-                    format!("Failed to prepare llama.cpp decode batch: {error}"),
-                )
-            })?;
-        context.decode(&mut batch).map_err(|error| {
-            AsrPortError::new(
+        if let Err(error) = batch.add(token, token_position, &[0], true) {
+            if emitted_partial {
+                observer.on_transcript_update(&TranscriptUpdate {
+                    remove_ids: vec![segment_id],
+                    upsert_segments: Vec::new(),
+                });
+            }
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Runtime,
+                format!("Failed to prepare llama.cpp decode batch: {error}"),
+            ));
+        }
+        if let Err(error) = context.decode(&mut batch) {
+            if emitted_partial {
+                observer.on_transcript_update(&TranscriptUpdate {
+                    remove_ids: vec![segment_id],
+                    upsert_segments: Vec::new(),
+                });
+            }
+            return Err(AsrPortError::new(
                 AsrPortErrorKind::Runtime,
                 format!("llama.cpp token generation failed: {error}"),
-            )
-        })?;
+            ));
+        }
     }
 
     if generated_tokens >= generation_limit {
@@ -893,6 +913,12 @@ fn configure_ffmpeg_decode_command(
         } else if lower.starts_with("rtmp://") {
             command.arg("-rw_timeout").arg("15000000");
         }
+        if let Some(offset_s) = stream_input_options
+            .and_then(|opts| opts.start_offset_seconds)
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            command.arg("-ss").arg(format!("{offset_s:.3}"));
+        }
         command.arg("-i").arg(trimmed).arg("-vn");
         if let Some(idx) = stream_input_options.and_then(|opts| opts.audio_stream_index) {
             command.arg("-map").arg(format!("0:a:{idx}"));
@@ -956,7 +982,7 @@ fn read_ffmpeg_pcm_stream(
     target_label: &str,
     max_pcm_bytes: Option<usize>,
     observer: Option<&dyn BatchTranscriptionObserver>,
-) -> Result<Vec<f32>, AsrPortError> {
+) -> Result<(Vec<f32>, String), AsrPortError> {
     let stdout = child.stdout.take().ok_or_else(|| {
         let _ = child.kill();
         let _ = child.wait();
@@ -1013,7 +1039,7 @@ fn read_ffmpeg_pcm_stream(
     loop {
         if observer.is_some_and(|obs| obs.is_cancelled()) {
             terminate_ffmpeg_child(&mut child, chunk_rx, stdout_handle, stderr_handle);
-            return Err(AsrPortError::runtime("Task cancelled."));
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
 
         match chunk_rx.recv_timeout(Duration::from_millis(100)) {
@@ -1064,7 +1090,23 @@ fn read_ffmpeg_pcm_stream(
         ));
     }
 
-    Ok(samples)
+    Ok((samples, sanitized_stderr))
+}
+
+fn is_ffmpeg_fatal_network_stderr(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("tls fatal alert")
+        || lower.contains("connection reset by peer")
+        || lower.contains("unexpected eof")
+        || lower.contains("end of file")
+        || lower.contains("http error 401")
+        || lower.contains("http error 403")
+        || lower.contains("http error 410")
+        || lower.contains("server returned 401")
+        || lower.contains("server returned 403")
+        || lower.contains("server returned 410")
+        || lower.contains("i/o error")
+        || lower.contains("timed out")
 }
 
 fn decode_audio_input(
@@ -1076,7 +1118,7 @@ fn decode_audio_input(
     observer: Option<&dyn BatchTranscriptionObserver>,
 ) -> Result<Vec<f32>, AsrPortError> {
     if observer.is_some_and(|obs| obs.is_cancelled()) {
-        return Err(AsrPortError::runtime("Task cancelled."));
+        return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
     }
     let path_str = path.to_string_lossy();
     let is_url = sona_core::history::is_network_url(&path_str);
@@ -1156,8 +1198,41 @@ fn decode_audio_input(
         } else {
             None
         };
-        let samples =
+        let (samples, sanitized_stderr) =
             read_ffmpeg_pcm_stream(child, &ffmpeg_path, &target_label, max_pcm_bytes, observer)?;
+
+        if is_url {
+            let offset_s = stream_input_options
+                .and_then(|opts| opts.start_offset_seconds)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.0);
+            let decoded_s = samples.len() as f64 / sample_rate.max(1) as f64;
+            let reached_s = offset_s + decoded_s;
+            let expected_s = stream_input_options
+                .and_then(|opts| opts.expected_duration_seconds)
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let shortfall = expected_s.map(|exp| (exp - reached_s).max(0.0));
+            let has_fatal_stderr = is_ffmpeg_fatal_network_stderr(&sanitized_stderr);
+            let near_end = shortfall.is_some_and(|gap| gap <= 5.0);
+            let severe_shortfall = expected_s
+                .zip(shortfall)
+                .is_some_and(|(exp, gap)| exp > 30.0 && gap > (exp * 0.05).max(15.0));
+            if (has_fatal_stderr && !near_end) || severe_shortfall {
+                let detail = if !sanitized_stderr.is_empty() {
+                    sanitized_stderr
+                } else {
+                    format!(
+                        "decoded {:.1}s of expected {:.1}s",
+                        reached_s,
+                        expected_s.unwrap_or(0.0)
+                    )
+                };
+                return Err(AsrPortError::runtime(format!(
+                    "Stream truncated at {reached_s:.3}s ({detail}) [resume_at_s={reached_s:.3}]"
+                ))
+                .with_code("STREAM_TRUNCATED"));
+            }
+        }
 
         if samples.is_empty() {
             return Err(AsrPortError::invalid_request(format!(

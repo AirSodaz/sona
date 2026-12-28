@@ -33,14 +33,16 @@ pub enum AudioStreamReader {
         child: Box<tokio::process::Child>,
         stdout: tokio::io::BufReader<tokio::process::ChildStdout>,
         stderr_task: Option<tokio::task::JoinHandle<String>>,
+        cached_stderr: Option<String>,
+        sample_rate: u32,
         wav_writer: Option<BackgroundWavWriter>,
         wav_skip_samples: usize,
         carryover_byte: Option<u8>,
         audio_mapping: String,
         detected_duration_ms: Arc<AtomicU64>,
-        fatal_transport_error: Arc<AtomicBool>,
         fatal_transport_error_count: Arc<AtomicU64>,
         last_seen_transport_error_count: u64,
+        cleared_transport_error_count: u64,
         clean_samples_since_transport_error: usize,
         expired_link_error: Arc<AtomicBool>,
     },
@@ -337,13 +339,17 @@ impl AudioStreamReader {
         }
     }
 
-    /// Returns true if FFmpeg stderr observed a fatal network/TLS/IO transport interruption.
+    /// Returns true if FFmpeg stderr observed a fatal network/TLS/IO transport interruption
+    /// that has not been superseded by >=15s of clean recovered audio.
     pub fn has_fatal_transport_error(&self) -> bool {
         match self {
             Self::Ffmpeg {
-                fatal_transport_error,
+                fatal_transport_error_count,
+                cleared_transport_error_count,
                 ..
-            } => fatal_transport_error.load(Ordering::Relaxed),
+            } => {
+                fatal_transport_error_count.load(Ordering::Acquire) > *cleared_transport_error_count
+            }
             Self::InMemory { .. } => false,
         }
     }
@@ -353,7 +359,7 @@ impl AudioStreamReader {
         match self {
             Self::Ffmpeg {
                 expired_link_error, ..
-            } => expired_link_error.load(Ordering::Relaxed),
+            } => expired_link_error.load(Ordering::Acquire),
             Self::InMemory { .. } => false,
         }
     }
@@ -387,12 +393,14 @@ impl AudioStreamReader {
         }
     }
 
-    /// Reports EOF/process diagnostics before `finish` discards stderr.
+    /// Reports EOF/process diagnostics before `finish` discards stderr, preserving the
+    /// collected diagnostic text for `take_stderr_output`.
     pub async fn log_end_state(&mut self, diagnostic_id: &str) {
         match self {
             Self::Ffmpeg {
                 child,
                 stderr_task,
+                cached_stderr,
                 audio_mapping,
                 ..
             } => {
@@ -409,10 +417,12 @@ impl AudioStreamReader {
                         .await
                     {
                         Ok(Ok(stderr)) if !stderr.trim().is_empty() => {
+                            let trimmed = stderr.trim().to_string();
                             log::warn!(
                                 "[BatchStream] decoder_stderr instance_id={diagnostic_id} detail={}",
-                                sanitize_stream_diagnostic(&stderr)
+                                sanitize_stream_diagnostic(&trimmed)
                             );
+                            *cached_stderr = Some(trimmed);
                         }
                         Err(_) => {
                             task.abort();
@@ -507,8 +517,6 @@ impl AudioStreamReader {
 
             let detected_duration_ms = Arc::new(AtomicU64::new(0));
             let duration_sink = Arc::clone(&detected_duration_ms);
-            let fatal_transport_error = Arc::new(AtomicBool::new(false));
-            let transport_err_sink = Arc::clone(&fatal_transport_error);
             let fatal_transport_error_count = Arc::new(AtomicU64::new(0));
             let transport_err_count_sink = Arc::clone(&fatal_transport_error_count);
             let expired_link_error = Arc::new(AtomicBool::new(false));
@@ -520,6 +528,7 @@ impl AudioStreamReader {
                     let mut line_pending = String::new();
                     let mut diagnostic_collected = String::new();
                     const MAX_STDERR_BYTES: usize = 64 * 1024;
+                    const MAX_PENDING_LINE_BYTES: usize = 16 * 1024;
                     let mut process_line = |line: &str| {
                         if duration_sink.load(Ordering::Relaxed) == 0
                             && let Some(secs) = parse_ffmpeg_duration_seconds(line)
@@ -528,11 +537,10 @@ impl AudioStreamReader {
                             duration_sink.store(ms, Ordering::Relaxed);
                         }
                         if is_ffmpeg_fatal_transport_error(line) {
-                            transport_err_sink.store(true, Ordering::Relaxed);
-                            transport_err_count_sink.fetch_add(1, Ordering::Relaxed);
+                            transport_err_count_sink.fetch_add(1, Ordering::Release);
                         }
                         if is_ffmpeg_expired_link_error(line) {
-                            expired_err_sink.store(true, Ordering::Relaxed);
+                            expired_err_sink.store(true, Ordering::Release);
                         }
                         if is_ffmpeg_diagnostic_line(line) {
                             if !diagnostic_collected.is_empty() {
@@ -561,6 +569,10 @@ impl AudioStreamReader {
                             line_pending.drain(0..=pos);
                             process_line(&line);
                         }
+                        if line_pending.len() > MAX_PENDING_LINE_BYTES {
+                            let line = std::mem::take(&mut line_pending);
+                            process_line(&line);
+                        }
                     }
                     if !line_pending.trim().is_empty() {
                         process_line(&line_pending);
@@ -573,14 +585,16 @@ impl AudioStreamReader {
                 child: Box::new(child),
                 stdout: tokio::io::BufReader::new(stdout),
                 stderr_task,
+                cached_stderr: None,
+                sample_rate: sample_rate.max(1),
                 wav_writer,
                 wav_skip_samples: 0,
                 carryover_byte: None,
                 audio_mapping,
                 detected_duration_ms,
-                fatal_transport_error,
                 fatal_transport_error_count,
                 last_seen_transport_error_count: 0,
+                cleared_transport_error_count: 0,
                 clean_samples_since_transport_error: 0,
                 expired_link_error,
             })
@@ -610,7 +624,11 @@ impl AudioStreamReader {
 
             let client = cached_stream_http_client()?;
 
-            let mut response = client.get(trimmed_url).send().await.map_err(|e| {
+            let mut request = client.get(trimmed_url);
+            if let Some(ua) = config.user_agent.map(str::trim).filter(|s| !s.is_empty()) {
+                request = request.header(reqwest::header::USER_AGENT, ua);
+            }
+            let mut response = request.send().await.map_err(|e| {
                 AsrPortError::new(
                     AsrPortErrorKind::InvalidRequest,
                     format!(
@@ -707,15 +725,19 @@ impl AudioStreamReader {
                 child,
                 stdout,
                 stderr_task,
+                sample_rate,
                 wav_writer,
                 wav_skip_samples,
                 carryover_byte,
-                fatal_transport_error,
                 fatal_transport_error_count,
                 last_seen_transport_error_count,
+                cleared_transport_error_count,
                 clean_samples_since_transport_error,
                 ..
             } => {
+                if chunk_size == 0 {
+                    return Ok(Some(Vec::new()));
+                }
                 let mut buf = vec![0u8; chunk_size * 2];
                 let mut offset = 0;
                 if let Some(byte) = carryover_byte.take() {
@@ -797,17 +819,19 @@ impl AudioStreamReader {
                 }
 
                 let samples = pcm_s16le_bytes_to_f32(&buf[..usable_bytes]);
-                // Clear a previously latched transport-error flag if FFmpeg's built-in reconnect
-                // recovered and streamed >=15s of clean uninterrupted audio afterwards.
-                let err_count = fatal_transport_error_count.load(Ordering::Relaxed);
+                // Clear a previously latched transport-error generation if FFmpeg's built-in
+                // reconnect recovered and streamed >=15s of clean uninterrupted audio afterwards.
+                // Using a monotonic counter avoids any TOCTOU race with concurrent stderr updates.
+                let err_count = fatal_transport_error_count.load(Ordering::Acquire);
                 if err_count != *last_seen_transport_error_count {
                     *last_seen_transport_error_count = err_count;
                     *clean_samples_since_transport_error = 0;
-                } else if err_count > 0 && fatal_transport_error.load(Ordering::Relaxed) {
+                } else if err_count > *cleared_transport_error_count {
                     *clean_samples_since_transport_error =
                         clean_samples_since_transport_error.saturating_add(samples.len());
-                    if *clean_samples_since_transport_error >= 16_000 * 15 {
-                        fatal_transport_error.store(false, Ordering::Relaxed);
+                    let recovery_threshold = (*sample_rate as usize).saturating_mul(15);
+                    if *clean_samples_since_transport_error >= recovery_threshold {
+                        *cleared_transport_error_count = err_count;
                     }
                 }
                 if let Some(writer) = wav_writer.as_ref() {
@@ -858,8 +882,16 @@ impl AudioStreamReader {
     pub async fn take_stderr_output(&mut self) -> Option<String> {
         match self {
             AudioStreamReader::Ffmpeg {
-                stderr_task, child, ..
+                stderr_task,
+                cached_stderr,
+                child,
+                ..
             } => {
+                if let Some(cached) = cached_stderr.take()
+                    && !cached.is_empty()
+                {
+                    return Some(cached);
+                }
                 let _ = child.start_kill();
                 if let Some(task) = stderr_task.take() {
                     let _ =
@@ -879,6 +911,33 @@ impl AudioStreamReader {
         }
     }
 
+    /// Terminates the reader without finalizing the retained WAV file (cancelling and removing
+    /// any partial WAV on a blocking thread so async worker threads are never blocked).
+    pub async fn cancel(&mut self) {
+        match self {
+            AudioStreamReader::Ffmpeg {
+                child,
+                wav_writer,
+                stderr_task,
+                ..
+            } => {
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+                if let Some(writer) = wav_writer.take() {
+                    let _ = tokio::task::spawn_blocking(move || drop(writer)).await;
+                }
+                if let Some(task) = stderr_task.take() {
+                    task.abort();
+                }
+            }
+            AudioStreamReader::InMemory { wav_writer, .. } => {
+                if let Some(writer) = wav_writer.take() {
+                    let _ = tokio::task::spawn_blocking(move || drop(writer)).await;
+                }
+            }
+        }
+    }
+
     pub async fn finish(&mut self) {
         match self {
             AudioStreamReader::Ffmpeg {
@@ -888,7 +947,7 @@ impl AudioStreamReader {
                 ..
             } => {
                 let _ = child.start_kill();
-                let _ = child.wait().await;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
                 if let Some(writer) = wav_writer.take()
                     && let Err(error) = writer.finish_async().await
                 {

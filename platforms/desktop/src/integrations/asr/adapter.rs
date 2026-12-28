@@ -136,9 +136,10 @@ impl TauriBatchTranscriptionObserver {
             }
 
             let raw_snapshot = raw_segment.clone();
+            let postprocessed = self.postprocessor.process_segments(vec![raw_segment]);
             let mut extra_cursor = 0usize;
-            let normalized = apply_timeline_normalization_with_id_generator(
-                vec![raw_segment],
+            let processed = apply_timeline_normalization_with_id_generator(
+                postprocessed,
                 self.normalization_options,
                 || {
                     let id = if let Some(existing) = entry.allocated_extra_ids.get(extra_cursor) {
@@ -152,7 +153,6 @@ impl TauriBatchTranscriptionObserver {
                     id
                 },
             );
-            let processed = self.postprocessor.process_segments(normalized);
             let new_active_ids: Vec<String> = processed.iter().map(|seg| seg.id.clone()).collect();
 
             for old_id in &entry.active_ids {

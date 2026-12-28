@@ -489,13 +489,37 @@ pub fn emby_get_config(
 ) -> Result<Option<EmbyConnectionConfig>, String> {
     let mut config = services.config.load()?;
     if let Some(cfg) = config.as_mut() {
-        let target_id = cfg
+        let active_id = cfg
             .get("activeMediaServerId")
             .or_else(|| cfg.get("active_media_server_id"))
             .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("default-emby")
-            .to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let active_is_emby = active_id.as_deref().is_some_and(|id| {
+            id == "default-emby"
+                || cfg
+                    .get("mediaServers")
+                    .or_else(|| cfg.get("media_servers"))
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|servers| {
+                        servers.iter().any(|item| {
+                            item.get("id")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|s| s.trim() == id)
+                                && item
+                                    .get("serverType")
+                                    .or_else(|| item.get("server_type"))
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|t| t.eq_ignore_ascii_case("emby"))
+                        })
+                    })
+        });
+        let target_id = if active_is_emby {
+            active_id.unwrap_or_else(|| "default-emby".to_string())
+        } else {
+            "default-emby".to_string()
+        };
         if let Ok(Some(fields)) = services
             .credentials
             .get_fields_sync(sona_core::sync::CredentialCategory::MediaServer, &target_id)

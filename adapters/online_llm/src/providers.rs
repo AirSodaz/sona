@@ -218,17 +218,18 @@ pub fn build_google_translate_free_candidate_urls(
     text: &str,
 ) -> Vec<LlmApiUrl> {
     let encoded = urlencoding::encode(text);
+    let encoded_target = urlencoding::encode(target_language.trim());
     let base_str = base_url.as_str();
     let mut candidates = Vec::with_capacity(4);
 
     if base_str.contains("translate_a/t") {
         if let Ok(url) = base_url.with_query(&format!(
-            "client=dict-chrome-ex&sl=auto&tl={target_language}&q={encoded}"
+            "client=dict-chrome-ex&sl=auto&tl={encoded_target}&q={encoded}"
         )) {
             candidates.push(url);
         }
         if let Ok(url) = LlmApiUrl::parse(&format!(
-            "https://translate.googleapis.com/translate_a/single?client=at&sl=auto&tl={target_language}&dt=t&q={encoded}"
+            "https://translate.googleapis.com/translate_a/single?client=at&sl=auto&tl={encoded_target}&dt=t&q={encoded}"
         )) {
             candidates.push(url);
         }
@@ -236,25 +237,25 @@ pub fn build_google_translate_free_candidate_urls(
         // Standard endpoint candidate chain:
         // 1. client=at on base_url (solves 429 on client=gtx)
         if let Ok(url) = base_url.with_query(&format!(
-            "client=at&sl=auto&tl={target_language}&dt=t&q={encoded}"
+            "client=at&sl=auto&tl={encoded_target}&dt=t&q={encoded}"
         )) {
             candidates.push(url);
         }
         // 2. clients5.google.com Chrome extension fallback
         if let Ok(url) = LlmApiUrl::parse(&format!(
-            "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl={target_language}&q={encoded}"
+            "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl={encoded_target}&q={encoded}"
         )) {
             candidates.push(url);
         }
         // 3. translate.google.com fallback with client=at
         if let Ok(url) = LlmApiUrl::parse(&format!(
-            "https://translate.google.com/translate_a/single?client=at&sl=auto&tl={target_language}&dt=t&q={encoded}"
+            "https://translate.google.com/translate_a/single?client=at&sl=auto&tl={encoded_target}&dt=t&q={encoded}"
         )) {
             candidates.push(url);
         }
         // 4. legacy client=gtx on base_url
         if let Ok(url) = base_url.with_query(&format!(
-            "client=gtx&sl=auto&tl={target_language}&dt=t&q={encoded}"
+            "client=gtx&sl=auto&tl={encoded_target}&dt=t&q={encoded}"
         )) {
             candidates.push(url);
         }
@@ -272,7 +273,10 @@ fn is_retryable_google_attempt_error(err: &GoogleTranslateFreeAttemptError) -> b
         }
         GoogleTranslateFreeAttemptError::Port(port_err) => matches!(
             port_err.kind,
-            LlmPortErrorKind::Network | LlmPortErrorKind::Timeout
+            LlmPortErrorKind::Network
+                | LlmPortErrorKind::Timeout
+                | LlmPortErrorKind::RateLimited
+                | LlmPortErrorKind::Unavailable
         ),
         GoogleTranslateFreeAttemptError::Message(_) => false,
     }
@@ -596,6 +600,7 @@ pub(crate) fn google_translate_free_port_error(
             let kind = match status {
                 StatusCode::UNAUTHORIZED => LlmPortErrorKind::Authentication,
                 StatusCode::FORBIDDEN => LlmPortErrorKind::Permission,
+                StatusCode::REQUEST_TIMEOUT => LlmPortErrorKind::Timeout,
                 StatusCode::TOO_MANY_REQUESTS => LlmPortErrorKind::RateLimited,
                 status if status.is_server_error() => LlmPortErrorKind::Unavailable,
                 _ => LlmPortErrorKind::Protocol,

@@ -251,7 +251,7 @@ export class BatchQueueCoordinator {
     } catch (error) {
       const message = extractErrorMessage(error);
       const isCancelled =
-        message.includes('Task cancelled') ||
+        /task cancelled/i.test(message) ||
         this.ports.isTaskLedgerCancelRequested(this.ports.createBatchTaskLedgerId(itemId));
 
       if (isCancelled) {

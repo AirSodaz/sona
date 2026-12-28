@@ -807,6 +807,8 @@ where
         &self,
         request: LlmCompletionRequest,
     ) -> Result<LlmCompletionResponse, LlmRuntimeError> {
+        let provider_handles_retries = request.config.strategy
+            == sona_core::llm::tasks::LlmProviderStrategy::GoogleTranslateFree;
         let mut failed_attempts = 0u32;
         loop {
             let result = LlmRuntimeService::new(&self.runtime, self.runtime.clone())
@@ -818,6 +820,9 @@ where
                     return Ok(response);
                 }
                 Err(error) => {
+                    if provider_handles_retries {
+                        return Err(error);
+                    }
                     failed_attempts += 1;
                     let Some(delay) = llm_task_retry_delay(&error, failed_attempts) else {
                         return Err(error);
@@ -895,12 +900,17 @@ where
         &self,
         request: LlmTranslationRequest,
     ) -> Result<Vec<String>, LlmRuntimeError> {
+        let provider_handles_retries = request.config.strategy
+            == sona_core::llm::tasks::LlmProviderStrategy::GoogleTranslateFree;
         let mut failed_attempts = 0u32;
         loop {
             match self.runtime.translate_batch(request.clone()).await {
                 Ok(result) => return Ok(result),
                 Err(error) => {
                     let runtime_error = LlmRuntimeError::from(error);
+                    if provider_handles_retries {
+                        return Err(runtime_error);
+                    }
                     failed_attempts += 1;
                     let Some(delay) = llm_task_retry_delay(&runtime_error, failed_attempts) else {
                         return Err(runtime_error);

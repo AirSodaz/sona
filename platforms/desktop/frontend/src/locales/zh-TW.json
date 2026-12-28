@@ -3799,6 +3799,7 @@
     "not_connected": "未連線",
     "connected": "已連線",
     "connecting": "連線中...",
+    "token_ready": "已取得存取權杖並就緒",
     "subtitle": "檢測 Emby 和 Jellyfin 媒體庫缺少的字幕，離線轉錄音訊並自動補全字幕",
     "pulling_audio": "正在拉取音訊軌...",
     "server_settings": "伺服器設定",

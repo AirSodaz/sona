@@ -3799,6 +3799,7 @@
     "not_connected": "未接続",
     "connected": "接続済み",
     "connecting": "接続中...",
+    "token_ready": "トークンを取得しました",
     "subtitle": "Emby および Jellyfin メディアライブラリの字幕欠落を検出し、音声をオフライン文字起こしして自動補完",
     "pulling_audio": "音声を抽出中...",
     "server_settings": "サーバー設定",

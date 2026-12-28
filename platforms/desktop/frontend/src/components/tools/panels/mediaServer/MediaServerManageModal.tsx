@@ -14,7 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -71,8 +71,10 @@ export function MediaServerManageModal({
   // Operation status states
   const [isTesting, setIsTesting] = useState<boolean>(false);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<MediaServerInfo | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const formSessionRef = useRef<number>(0);
 
   // List connection test status map: profileId -> { status, message }
   const [serverStatusMap, setServerStatusMap] = useState<
@@ -80,6 +82,7 @@ export function MediaServerManageModal({
   >({});
 
   const resetForm = useCallback(() => {
+    formSessionRef.current += 1;
     setServerType('emby');
     setServerUrl('');
     setName('');
@@ -92,6 +95,9 @@ export function MediaServerManageModal({
     setStreamMode('auto');
     setFormError(null);
     setTestResult(null);
+    setIsTesting(false);
+    setIsLoggingIn(false);
+    setIsSaving(false);
   }, []);
 
   useEffect(() => {
@@ -111,6 +117,7 @@ export function MediaServerManageModal({
   };
 
   const startEditServer = (profile: MediaServerProfile) => {
+    formSessionRef.current += 1;
     setEditingId(profile.id);
     setServerType(profile.serverType);
     setServerUrl(profile.serverUrl);
@@ -124,6 +131,9 @@ export function MediaServerManageModal({
     setPassword('');
     setFormError(null);
     setTestResult(null);
+    setIsTesting(false);
+    setIsLoggingIn(false);
+    setIsSaving(false);
     setIsEditing(true);
   };
 
@@ -183,6 +193,7 @@ export function MediaServerManageModal({
 
     setFormError(null);
     setIsLoggingIn(true);
+    const session = formSessionRef.current;
 
     try {
       const loginPayload = {
@@ -194,6 +205,7 @@ export function MediaServerManageModal({
       };
 
       const result = await loginMediaServer(loginPayload);
+      if (formSessionRef.current !== session) return;
       setApiKey(result.accessToken);
       if (result.userId) {
         setAdminUserId(result.userId);
@@ -212,6 +224,7 @@ export function MediaServerManageModal({
           createdAt: Date.now(),
           updatedAt: Date.now(),
         });
+        if (formSessionRef.current !== session) return;
         setTestResult(info);
         if (!name.trim() && info.serverName) {
           setName(info.serverName);
@@ -220,9 +233,12 @@ export function MediaServerManageModal({
         // Token acquired successfully; info fetch was optional
       }
     } catch (err: unknown) {
+      if (formSessionRef.current !== session) return;
       setFormError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsLoggingIn(false);
+      if (formSessionRef.current === session) {
+        setIsLoggingIn(false);
+      }
     }
   };
 
@@ -239,6 +255,7 @@ export function MediaServerManageModal({
     setFormError(null);
     setIsTesting(true);
     setTestResult(null);
+    const session = formSessionRef.current;
 
     try {
       const tempProfile: MediaServerProfile = {
@@ -247,7 +264,7 @@ export function MediaServerManageModal({
         serverType,
         serverUrl: serverUrl.trim(),
         apiKey: apiKey.trim(),
-        username: username.trim() || undefined,
+        username: authMethod === 'login' ? username.trim() || undefined : undefined,
         adminUserId: adminUserId.trim() || undefined,
         allowInvalidCerts,
         streamMode,
@@ -256,18 +273,23 @@ export function MediaServerManageModal({
       };
 
       const info = await testMediaServerConnection(tempProfile);
+      if (formSessionRef.current !== session) return;
       setTestResult(info);
       if (!name.trim()) {
         setName(info.serverName || `${serverType === 'jellyfin' ? 'Jellyfin' : 'Emby'} Server`);
       }
     } catch (err: unknown) {
+      if (formSessionRef.current !== session) return;
       setFormError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsTesting(false);
+      if (formSessionRef.current === session) {
+        setIsTesting(false);
+      }
     }
   };
 
   const handleSaveProfile = async () => {
+    if (isSaving) return;
     if (!serverUrl.trim() || !apiKey.trim()) {
       setFormError(
         t('media_server.error_url_key_required', {
@@ -277,6 +299,10 @@ export function MediaServerManageModal({
       return;
     }
 
+    const session = formSessionRef.current;
+    setIsSaving(true);
+    setFormError(null);
+
     const profileToSave: MediaServerProfile = {
       id: editingId || uuidv4(),
       name:
@@ -285,7 +311,7 @@ export function MediaServerManageModal({
       serverType,
       serverUrl: serverUrl.trim().replace(/\/+$/, ''),
       apiKey: apiKey.trim(),
-      username: username.trim() || undefined,
+      username: authMethod === 'login' ? username.trim() || undefined : undefined,
       adminUserId: adminUserId.trim() || undefined,
       allowInvalidCerts,
       streamMode,
@@ -299,10 +325,18 @@ export function MediaServerManageModal({
     try {
       await saveMediaServerProfile(profileToSave);
       await onProfilesUpdated();
-      setIsEditing(false);
-      setEditingId(null);
+      if (formSessionRef.current === session) {
+        setIsEditing(false);
+        setEditingId(null);
+      }
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : String(err));
+      if (formSessionRef.current === session) {
+        setFormError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (formSessionRef.current === session) {
+        setIsSaving(false);
+      }
     }
   };
 
@@ -368,7 +402,12 @@ export function MediaServerManageModal({
                     : t('media_server.test_connection', { defaultValue: 'Test Connection' })}
                 </span>
               </Button>
-              <Button tier="primary" onClick={handleSaveProfile}>
+              <Button
+                tier="primary"
+                loading={isSaving}
+                disabled={isSaving}
+                onClick={handleSaveProfile}
+              >
                 {t('common.save', { defaultValue: 'Save Server' })}
               </Button>
             </>

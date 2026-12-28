@@ -42,7 +42,44 @@ impl ProxyAwareHttpClient {
         connect_timeout: std::time::Duration,
         timeout: std::time::Duration,
     ) -> Result<reqwest::Client, String> {
+        let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("too many redirects");
+            }
+            let Some(origin) = attempt.previous().first() else {
+                return attempt.follow();
+            };
+            let prev = attempt.previous().last().unwrap_or(origin);
+            let next = attempt.url();
+            let same_host = origin
+                .host_str()
+                .zip(next.host_str())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+            if !same_host {
+                // Stop cross-origin redirects so custom auth headers (X-Emby-Token,
+                // X-MediaBrowser-Token, X-Emby-Authorization) are never sent to third-party hosts.
+                return attempt.stop();
+            }
+            let is_downgrade = (origin.scheme().eq_ignore_ascii_case("https")
+                || prev.scheme().eq_ignore_ascii_case("https"))
+                && next.scheme().eq_ignore_ascii_case("http");
+            if is_downgrade {
+                return attempt.stop();
+            }
+            let same_origin_or_upgrade = (origin.scheme().eq_ignore_ascii_case(next.scheme())
+                && origin.port_or_known_default() == next.port_or_known_default())
+                || (origin.scheme().eq_ignore_ascii_case("http")
+                    && next.scheme().eq_ignore_ascii_case("https")
+                    && origin.port().is_none()
+                    && next.port().is_none());
+            if same_origin_or_upgrade {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        });
         let builder = reqwest::Client::builder()
+            .redirect(redirect_policy)
             .connect_timeout(connect_timeout)
             .timeout(timeout)
             .user_agent(user_agent)

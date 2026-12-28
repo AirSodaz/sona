@@ -74,6 +74,8 @@ export function normalizeAsrRequest(request: AsrTranscriptionRequest): CoreAsrTr
       ...common,
       engine: 'online',
       onlineProvider: request.onlineProvider,
+      ...(request.ffmpegEnabled !== undefined ? { ffmpegEnabled: request.ffmpegEnabled } : {}),
+      ...(request.ffmpegPath !== undefined ? { ffmpegPath: request.ffmpegPath } : {}),
     };
   }
 

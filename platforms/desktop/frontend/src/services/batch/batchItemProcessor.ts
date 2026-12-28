@@ -326,8 +326,20 @@ export class BatchItemProcessor {
       allowAudioFallback: boolean;
       redirected: boolean;
     } | null = null;
+    const preExistingHistoryWithSegments = Boolean(item.historyId) && item.segments.length > 0;
     let savedHistoryId: string | null = item.historyId || null;
     let milestonesRecorded = false;
+    let cancelLatched = false;
+    const isCancelRequested = (): boolean => {
+      if (callbacks.isCancelRequested()) {
+        cancelLatched = true;
+      }
+      return cancelLatched;
+    };
+    const latchedCallbacks: BatchItemProcessorCallbacks = {
+      ...callbacks,
+      isCancelRequested,
+    };
 
     if (mediaContext && item.historyId) {
       useMediaServerHistoryStore.getState().setContext(item.historyId, mediaContext);
@@ -545,12 +557,17 @@ export class BatchItemProcessor {
           : undefined,
       onUpdated: (ids) => {
         flushSegmentBuffer(ids);
+        // On retry of an item that already had a saved non-empty transcript, avoid overwriting
+        // the prior saved transcript with partial streaming segments before ASR finishes.
+        if (transcribing && preExistingHistoryWithSegments) {
+          return;
+        }
         void persistHistorySnapshot().catch((error) =>
           logger.warn('[BatchQueue] Preview save failed:', error)
         );
       },
       onError: (error) => logger.warn('[BatchQueue] Streaming post-processing failed:', error),
-      isCancelRequested: callbacks.isCancelRequested,
+      isCancelRequested,
       translationService: this.ports.translationService,
     });
     const buildProgressStageConfig = (withDownload: boolean) => ({
@@ -627,10 +644,11 @@ export class BatchItemProcessor {
         if (!resolveFn || !mediaContext) {
           throw new Error('Media server audio source resolver unavailable');
         }
+        this.throwIfCancelRequested(latchedCallbacks);
         const resolveInstanceId = `media-resolve-${crypto.randomUUID()}`;
         callbacks.onInstanceIdAssigned(resolveInstanceId);
         try {
-          return await resolveFn({
+          const resolved = await resolveFn({
             serverId: mediaContext.serverId,
             itemId: mediaContext.itemId,
             streamIndex: mediaContext.audioStreamIndex,
@@ -641,6 +659,13 @@ export class BatchItemProcessor {
             forOnlineAsr: batchAsr.engine === 'online',
             instanceId: resolveInstanceId,
           });
+          if (isCancelRequested()) {
+            if (resolved.kind === 'audioFile' && resolved.path) {
+              await this.removeTempFile(resolved.path);
+            }
+            throw new Error('Task cancelled.');
+          }
+          return resolved;
         } finally {
           callbacks.onInstanceIdAssigned(null);
         }
@@ -956,6 +981,9 @@ export class BatchItemProcessor {
                 throw lastResolveErr ?? attemptErr;
               }
               if (refreshed.kind !== 'directStream') {
+                if (refreshed.path) {
+                  await this.removeTempFile(refreshed.path);
+                }
                 throw attemptErr;
               }
               directStreamOverride = {
@@ -1010,8 +1038,9 @@ export class BatchItemProcessor {
                 mediaContext.audioStreamIndex,
                 mediaContext.serverId
               );
-              this.throwIfCancelRequested(callbacks);
+              // Track temp path BEFORE cancellation check so `finally` always cleans it up.
               downloadedEmbyPath = fallbackPath;
+              this.throwIfCancelRequested(latchedCallbacks);
               item.filePath = fallbackPath;
               callbacks.updateFilePath?.(fallbackPath);
               callbacks.updateStatus('processing', progressTracker.completeStage('download'));
@@ -1041,8 +1070,8 @@ export class BatchItemProcessor {
           (Boolean(directStreamOverride) ||
             item.sourceType === 'url_stream' ||
             /^(https?|rtmp|rtsp):\/\//i.test(item.streamUrl || item.filePath));
-        const isExplicitCancel = callbacks.isCancelRequested();
-        const isTaskCancelError = extractErrorMessage(transcribeError).includes('Task cancelled');
+        const isExplicitCancel = isCancelRequested();
+        const isTaskCancelError = /task cancelled/i.test(extractErrorMessage(transcribeError));
         if (isStream && !isExplicitCancel && isTaskCancelError && currentSegments.length > 0) {
           // No final ASR list on graceful stop: this preview is already cleaned and may be polished.
           stoppedStream = true;
@@ -1240,8 +1269,8 @@ export class BatchItemProcessor {
         (Boolean(directStreamOverride) ||
           item.sourceType === 'url_stream' ||
           /^(https?|rtmp|rtsp):\/\//i.test(item.streamUrl || item.filePath));
-      const isExplicitCancel = callbacks.isCancelRequested();
-      const isTaskCancelError = extractErrorMessage(error).includes('Task cancelled');
+      const isExplicitCancel = isCancelRequested();
+      const isTaskCancelError = /task cancelled/i.test(extractErrorMessage(error));
       const isCancelled = isExplicitCancel || isTaskCancelError;
       const logTaskFailed = isCancelled ? logger.warn : logger.error;
       logTaskFailed('[BatchQueue] task_failed', {

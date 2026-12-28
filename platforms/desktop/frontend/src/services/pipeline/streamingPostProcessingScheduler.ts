@@ -237,7 +237,7 @@ export class StreamingPostProcessingScheduler {
         this.activeDrainStage = 'polishing';
         this.emitDrainProgress('polishing');
         await this.polish.drain();
-        progress?.('polishing', 100);
+        this.emitDrainProgress('polishing');
       }
       if (
         this.translator &&
@@ -246,7 +246,7 @@ export class StreamingPostProcessingScheduler {
         this.activeDrainStage = 'translating';
         this.emitDrainProgress('translating');
         await this.translator.drain();
-        progress?.('translating', 100);
+        this.emitDrainProgress('translating');
       }
     } finally {
       this.activeDrainStage = undefined;

@@ -3799,6 +3799,7 @@
     "not_connected": "연결되지 않음",
     "connected": "연결됨",
     "connecting": "연결 중...",
+    "token_ready": "토큰을 가져왔으며 준비되었습니다",
     "subtitle": "Emby 및 Jellyfin 미디어 라이브러리에서 누락된 자막을 감지하고 오프라인 음성 인식으로 자동 완성",
     "pulling_audio": "오디오 트랙 가져오는 중...",
     "server_settings": "서버 설정",

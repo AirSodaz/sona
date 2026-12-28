@@ -398,7 +398,10 @@ function createOperationsFromTransport(
     purgeItems: (ids) => transport.invoke(TauriCommand.history.purgeItems, { ids }),
     restoreItems: (ids) => transport.invoke(TauriCommand.history.restoreItems, { ids }),
     trashItems: (ids, deletedAt) =>
-      transport.invoke(TauriCommand.history.trashItems, { ids, deletedAt }),
+      transport.invoke(TauriCommand.history.trashItems, {
+        ids,
+        deletedAt: deletedAt ?? Date.now(),
+      }),
     deleteSummary: (historyId) =>
       transport.invoke(TauriCommand.history.deleteSummary, { historyId }),
     createTranscriptSnapshot: (historyId, reason, segments, options) =>

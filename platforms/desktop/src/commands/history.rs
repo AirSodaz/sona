@@ -502,6 +502,16 @@ pub fn history_split_transcript_segment(
     right_translation: Option<String>,
 ) -> Result<sona_core::transcription::splitting::SplitTranscriptSegmentResult, String> {
     validate_history_input(&segment)?;
+    if left_text.trim().is_empty() || right_text.trim().is_empty() {
+        return Err("Split text must not be empty.".to_string());
+    }
+    let trimmed_new_id = new_segment_id.trim();
+    if trimmed_new_id.is_empty() {
+        return Err("New segment id must not be empty.".to_string());
+    }
+    if trimmed_new_id == segment.id.trim() {
+        return Err("New segment id must differ from the original segment id.".to_string());
+    }
     let (resolved_left_translation, resolved_right_translation) =
         if left_translation.is_none() && right_translation.is_none() {
             (segment.translation.clone(), None)
@@ -512,7 +522,7 @@ pub fn history_split_transcript_segment(
         segment,
         left_text,
         right_text,
-        new_segment_id,
+        trimmed_new_id.to_string(),
         resolved_left_translation,
         resolved_right_translation,
     );

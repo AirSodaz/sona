@@ -3799,6 +3799,7 @@
     "not_connected": "未连接",
     "connected": "已连接",
     "connecting": "连接中...",
+    "token_ready": "已获取访问令牌并就绪",
     "subtitle": "检测 Emby 和 Jellyfin 媒体库缺少的字幕，离线转录音频并自动补全字幕",
     "pulling_audio": "正在拉取音轨...",
     "server_settings": "服务器设置",

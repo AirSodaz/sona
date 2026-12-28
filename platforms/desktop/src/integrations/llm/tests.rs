@@ -422,7 +422,13 @@ fn parse_google_translate_free_retry_after_clamps_seconds() {
 
     assert_eq!(
         parse_google_translate_free_retry_after(&headers),
-        Some(Duration::from_secs(5))
+        Some(Duration::from_secs(9))
+    );
+
+    headers.insert(RETRY_AFTER, reqwest::header::HeaderValue::from_static("30"));
+    assert_eq!(
+        parse_google_translate_free_retry_after(&headers),
+        Some(Duration::from_secs(15))
     );
 }
 
@@ -840,7 +846,7 @@ async fn run_google_translate_free_requests_in_order_fails_chunk_when_retries_ex
 
     assert_eq!(err.kind, LlmPortErrorKind::RateLimited);
     assert!(err.message.contains("429 Too Many Requests"));
-    assert!(err.message.contains("after 3 attempts"));
+    assert!(err.message.contains("after 5 attempts"));
 }
 
 #[test]
