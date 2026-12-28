@@ -155,7 +155,9 @@ export class PipelineExecutionEngine {
               '[PipelineExecutionEngine] Polish model is not configured, skipping auto-polish.'
             );
           } else {
-            onProgress?.('polishing', 96);
+            onProgress?.('polishing', 0);
+            const polishTotal = Math.max(1, currentSegments.length);
+            const polishedIds = new Set<string>();
             const polishConfig: AppConfig = {
               ...globalConfig,
               polishPresetId: pipeline.polishPresetId || globalConfig.polishPresetId,
@@ -178,6 +180,13 @@ export class PipelineExecutionEngine {
                       : segment
                   );
                 }
+                for (const item of polishedChunk) {
+                  polishedIds.add(item.id);
+                }
+                onProgress?.(
+                  'polishing',
+                  Math.min(100, Math.round((polishedIds.size / polishTotal) * 100))
+                );
                 await onSegmentsUpdated?.(currentSegments);
               },
               undefined,
@@ -186,6 +195,7 @@ export class PipelineExecutionEngine {
                 cancelCheck: isCancelRequested,
               }
             );
+            onProgress?.('polishing', 100);
             await this.persistUpdatedSegments(historyId, currentSegments);
           }
         }
@@ -212,7 +222,7 @@ export class PipelineExecutionEngine {
                 '[PipelineExecutionEngine] All segments already translated, skipping auto-translate.'
               );
             } else {
-              onProgress?.('translating', 98);
+              onProgress?.('translating', 0);
               const translateConfig: AppConfig = {
                 ...globalConfig,
                 translationLanguage: pipeline.targetLanguage || globalConfig.translationLanguage,
@@ -226,6 +236,8 @@ export class PipelineExecutionEngine {
                 untranslatedSegments.length === currentSegments.length
                   ? currentSegments
                   : untranslatedSegments;
+              const translateTotal = Math.max(1, segmentsToTranslate.length);
+              const translatedIds = new Set<string>();
               await this.ports.translationService.translateSegmentsWithConfig(
                 translateConfig,
                 segmentsToTranslate,
@@ -233,6 +245,13 @@ export class PipelineExecutionEngine {
                   currentSegments = this.ports.translationService.applyTranslationsInMemory(
                     currentSegments,
                     translatedChunk
+                  );
+                  for (const item of translatedChunk) {
+                    translatedIds.add(item.id);
+                  }
+                  onProgress?.(
+                    'translating',
+                    Math.min(100, Math.round((translatedIds.size / translateTotal) * 100))
                   );
                   await onSegmentsUpdated?.(currentSegments);
                 },
@@ -244,6 +263,7 @@ export class PipelineExecutionEngine {
                   ...(sourceLanguage ? { sourceLanguage } : {}),
                 }
               );
+              onProgress?.('translating', 100);
               await this.persistUpdatedSegments(historyId, currentSegments);
             }
           }
@@ -263,7 +283,7 @@ export class PipelineExecutionEngine {
           '[PipelineExecutionEngine] Summary model is not configured, skipping auto-summary.'
         );
       } else {
-        onProgress?.('summarizing', 99);
+        onProgress?.('summarizing', 0);
         const templateId = pipeline.summaryTemplateId || globalConfig.summaryTemplateId;
         try {
           await this.ports.summaryService.retrySummaryTranscriptJob({
@@ -276,6 +296,7 @@ export class PipelineExecutionEngine {
             allowWhenSummaryDisabled: true,
           });
           await this.ports.summaryService.persistSummary(historyId);
+          onProgress?.('summarizing', 100);
         } catch (error) {
           logger.warn('[PipelineExecutionEngine] Auto-summary failed, continuing.', error);
         }
@@ -285,7 +306,7 @@ export class PipelineExecutionEngine {
     // 4. Auto Export
     if (pipeline.autoExport && pipeline.exportDirectory) {
       this.throwIfCancelled(isCancelRequested);
-      onProgress?.('exporting', 100);
+      onProgress?.('exporting', 0);
       const format = (pipeline.exportFormat as ExportFormat) || 'txt';
       const mode: ExportMode =
         exportMode ?? pipeline.exportMode ?? (pipeline.autoTranslate ? 'bilingual' : 'original');
@@ -300,6 +321,7 @@ export class PipelineExecutionEngine {
         format,
         mode,
       });
+      onProgress?.('exporting', 100);
       onExportComplete?.(exportedPath);
     }
 

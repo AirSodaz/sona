@@ -1,5 +1,4 @@
 use hound::{SampleFormat, WavSpec, WavWriter};
-use sherpa_onnx::{SileroVadModelConfig, VadModelConfig};
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 pub use sona_core::ports::asr::{
     find_available_ffmpeg, find_available_ffmpeg_from_exe, pcm_i16_to_f32, pcm_s16le_bytes_to_f32,
@@ -8,7 +7,6 @@ pub use sona_core::ports::asr::{
 };
 use std::path::{Path, PathBuf};
 
-pub(crate) type VadConfig = VadModelConfig;
 #[derive(Debug, Clone, Copy)]
 pub struct VadDetectorOptions {
     pub threshold: f32,
@@ -162,6 +160,26 @@ pub async fn extract_and_resample_audio_with_options(
     ffmpeg_enabled: bool,
     custom_ffmpeg_path: Option<&Path>,
 ) -> Result<Vec<f32>, AsrPortError> {
+    extract_and_resample_audio_with_options_cancellable(
+        filepath,
+        target_sample_rate,
+        ffmpeg_enabled,
+        custom_ffmpeg_path,
+        None,
+    )
+    .await
+}
+
+pub async fn extract_and_resample_audio_with_options_cancellable(
+    filepath: &Path,
+    target_sample_rate: u32,
+    ffmpeg_enabled: bool,
+    custom_ffmpeg_path: Option<&Path>,
+    observer: Option<&dyn sona_core::ports::asr::BatchTranscriptionObserver>,
+) -> Result<Vec<f32>, AsrPortError> {
+    if observer.is_some_and(|obs| obs.is_cancelled()) {
+        return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+    }
     if ffmpeg_enabled {
         let ffmpeg_path = match resolve_ffmpeg_path(custom_ffmpeg_path) {
             Ok(path) if path.is_file() => path,
@@ -195,7 +213,16 @@ pub async fn extract_and_resample_audio_with_options(
             }
         };
 
-        run_ffmpeg_extract_and_resample(filepath, target_sample_rate, &ffmpeg_path).await
+        if let Some(obs) = observer {
+            tokio::select! {
+                res = run_ffmpeg_extract_and_resample(filepath, target_sample_rate, &ffmpeg_path) => res,
+                _ = crate::stream_transcriber::wait_for_cancellation(obs) => {
+                    Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"))
+                }
+            }
+        } else {
+            run_ffmpeg_extract_and_resample(filepath, target_sample_rate, &ffmpeg_path).await
+        }
     } else {
         let path_buf = filepath.to_path_buf();
         let builtin_result = tokio::task::spawn_blocking(move || {
@@ -229,6 +256,7 @@ async fn run_ffmpeg_extract_and_resample(
     ffmpeg_path: &Path,
 ) -> Result<Vec<f32>, AsrPortError> {
     let mut command = tokio::process::Command::new(ffmpeg_path);
+    command.kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
     {
@@ -395,6 +423,7 @@ async fn run_ffmpeg_extract_slice(
     ffmpeg_path: &Path,
 ) -> Result<Vec<f32>, AsrPortError> {
     let mut command = tokio::process::Command::new(ffmpeg_path);
+    command.kill_on_drop(true);
 
     #[cfg(target_os = "windows")]
     {
@@ -439,27 +468,6 @@ async fn run_ffmpeg_extract_slice(
     }
 
     Ok(pcm_s16le_bytes_to_f32(&output.stdout))
-}
-
-pub(crate) fn create_vad_config(
-    vad_model: &Path,
-    options: VadDetectorOptions,
-) -> Result<VadConfig, AsrPortError> {
-    let model_path = resolve_model_onnx_path(vad_model)?;
-    let silero_vad = SileroVadModelConfig {
-        model: Some(model_path.to_string_lossy().to_string()),
-        threshold: options.threshold,
-        min_silence_duration: options.min_silence_duration,
-        min_speech_duration: options.min_speech_duration,
-        window_size: options.window_size,
-        max_speech_duration: options.max_speech_duration,
-    };
-    Ok(VadConfig {
-        silero_vad,
-        sample_rate: options.sample_rate,
-        num_threads: options.num_threads,
-        ..Default::default()
-    })
 }
 
 #[cfg(test)]
@@ -556,23 +564,6 @@ mod tests {
         assert_eq!(options.threshold, 0.50);
         assert_eq!(options.min_silence_duration, 0.5);
         assert_eq!(options.min_speech_duration, 0.15);
-    }
-    #[test]
-    fn create_vad_config_applies_max_speech_duration() {
-        use super::{VadDetectorOptions, create_vad_config};
-        let root = std::env::temp_dir().join(format!("sona-vad-model-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let onnx_path = root.join("silero_vad.onnx");
-        fs::write(&onnx_path, "onnx").unwrap();
-
-        let options = VadDetectorOptions {
-            max_speech_duration: 25.0,
-            ..Default::default()
-        };
-        let config = create_vad_config(&onnx_path, options).unwrap();
-        assert_eq!(config.silero_vad.max_speech_duration, 25.0);
-
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

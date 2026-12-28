@@ -224,6 +224,7 @@ struct LlamaBatchTranscriptionJob {
     punct_engines: PunctuationEngineSet,
     ffmpeg_enabled: bool,
     ffmpeg_path: Option<PathBuf>,
+    stream_input_options: Option<sona_core::ports::asr::StreamInputOptions>,
 }
 
 impl LlamaBatchTranscriptionJob {
@@ -292,6 +293,7 @@ impl LlamaBatchTranscriptionJob {
             punct_engines: punct_engines.clone(),
             ffmpeg_enabled: plan.ffmpeg_enabled,
             ffmpeg_path: plan.ffmpeg_path.map(PathBuf::from),
+            stream_input_options: plan.stream_input_options,
         })
     }
 
@@ -299,6 +301,9 @@ impl LlamaBatchTranscriptionJob {
         self,
         observer: Arc<dyn BatchTranscriptionObserver>,
     ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
+        if observer.is_cancelled() {
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
+        }
         let gpu_backend = resolve_asr_gpu_offload(self.gpu_offload);
         let backend = backend()?;
         let (mut model, mut mtmd, mut used_gpu) = init_inference_with_fallback(
@@ -324,6 +329,7 @@ impl LlamaBatchTranscriptionJob {
             sample_rate,
             self.ffmpeg_enabled,
             self.ffmpeg_path.as_deref(),
+            self.stream_input_options.as_ref(),
             Some(observer.as_ref()),
         )?;
         let samples = Arc::new(samples);
@@ -351,19 +357,75 @@ impl LlamaBatchTranscriptionJob {
         let add_special = true;
         let language_forced = self.language_prefill.is_some();
         let segment_total = audio_segments.len();
+        let segment_spans = build_weighted_segment_spans(&audio_segments);
         log::info!(
             "[BatchASR] segmentation instance_id={diagnostic_id} engine=llama-cpp mode={:?} slices={segment_total}",
             self.batch_segmentation_mode
         );
 
+        let initial_start_offset_s = self
+            .stream_input_options
+            .as_ref()
+            .and_then(|opts| opts.start_offset_seconds)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.0) as f32;
+        struct MonotonicObserver {
+            inner: Arc<dyn BatchTranscriptionObserver>,
+            max_progress_bits: std::sync::atomic::AtomicU32,
+        }
+        impl BatchTranscriptionObserver for MonotonicObserver {
+            fn diagnostic_id(&self) -> Option<&str> {
+                self.inner.diagnostic_id()
+            }
+            fn on_progress(&self, progress: f32) {
+                let clamped = if progress.is_finite() {
+                    progress.clamp(0.0, 100.0)
+                } else {
+                    return;
+                };
+                let mut current_bits = self
+                    .max_progress_bits
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                loop {
+                    let current = f32::from_bits(current_bits);
+                    if clamped < current {
+                        return;
+                    }
+                    match self.max_progress_bits.compare_exchange_weak(
+                        current_bits,
+                        clamped.to_bits(),
+                        std::sync::atomic::Ordering::Relaxed,
+                        std::sync::atomic::Ordering::Relaxed,
+                    ) {
+                        Ok(_) => {
+                            self.inner.on_progress(clamped);
+                            return;
+                        }
+                        Err(actual) => current_bits = actual,
+                    }
+                }
+            }
+            fn on_transcript_update(&self, update: &TranscriptUpdate) {
+                self.inner.on_transcript_update(update);
+            }
+            fn is_cancelled(&self) -> bool {
+                self.inner.is_cancelled()
+            }
+        }
+        let progress_observer = MonotonicObserver {
+            inner: Arc::clone(&observer),
+            max_progress_bits: std::sync::atomic::AtomicU32::new(10.0_f32.to_bits()),
+        };
         let mut results = Vec::new();
-        for (segment_index, segment) in audio_segments.into_iter().enumerate() {
+        for (segment_index, mut segment) in audio_segments.into_iter().enumerate() {
+            let progress_span = segment_spans[segment_index];
             if observer.is_cancelled() {
                 return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
             }
             let (start_sample, end_sample) = segment_bounds(&segment, sample_rate, samples.len());
+            segment.start_time += initial_start_offset_s;
             if end_sample <= start_sample {
-                observer.on_progress(segment_completed_progress(segment_index, segment_total));
+                progress_observer.on_progress(progress_span.completed());
                 continue;
             }
             let segment_samples = &samples[start_sample..end_sample];
@@ -378,8 +440,8 @@ impl LlamaBatchTranscriptionJob {
                 segment_samples,
                 &segment,
                 segment_index,
-                segment_total,
-                observer.as_ref(),
+                progress_span,
+                &progress_observer,
             ) {
                 Ok(result) => result,
                 Err(error)
@@ -417,8 +479,8 @@ impl LlamaBatchTranscriptionJob {
                         segment_samples,
                         &segment,
                         segment_index,
-                        segment_total,
-                        observer.as_ref(),
+                        progress_span,
+                        &progress_observer,
                     )?
                 }
                 Err(error) => return Err(error),
@@ -434,7 +496,7 @@ impl LlamaBatchTranscriptionJob {
                     results.push(segment_result);
                 }
             }
-            observer.on_progress(segment_completed_progress(segment_index, segment_total));
+            progress_observer.on_progress(progress_span.completed());
         }
 
         if let Some(writer) = audio_writer {
@@ -491,7 +553,7 @@ impl LlamaBatchTranscriptionJob {
         }
 
         if observer.is_cancelled() {
-            return Err(AsrPortError::runtime("Task cancelled."));
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
         let detection_samples = sona_core::audio::resample_mono_to_target(
             samples,
@@ -545,7 +607,7 @@ fn transcribe_segment(
     samples: &[f32],
     segment: &AudioSegmentRange,
     segment_index: usize,
-    segment_total: usize,
+    progress_span: WeightedSegmentSpan,
     observer: &dyn BatchTranscriptionObserver,
 ) -> Result<Option<TranscriptSegment>, AsrPortError> {
     let diagnostic_id = diagnostic_label(observer.diagnostic_id());
@@ -606,7 +668,7 @@ fn transcribe_segment(
                 format!("Failed to evaluate llama.cpp ASR audio: {error}"),
             )
         })?;
-    observer.on_progress(audio_ingest_progress(segment_index, segment_total));
+    observer.on_progress(progress_span.ingest());
 
     let mut sampler = LlamaSampler::greedy();
     let mut decoder = encoding_rs::UTF_8.new_decoder();
@@ -614,13 +676,14 @@ fn transcribe_segment(
     let mut piece = String::new();
     let mut generated = String::new();
     let segment_id = uuid::Uuid::new_v4().to_string();
+    let mut emitted_partial = false;
     let mut generated_tokens = 0usize;
     let available = context.n_ctx().saturating_sub(n_past.max(0) as u32) as usize;
     let generation_limit = MAX_GENERATED_TOKENS.min(available);
     let generation_end = n_past.saturating_add(i32::try_from(generation_limit).unwrap_or(i32::MAX));
     for token_position in n_past..generation_end {
         if observer.is_cancelled() {
-            return Err(AsrPortError::runtime("Task cancelled."));
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
         let token = sampler.sample(&context, -1);
         if model.vocab().is_eog(token) {
@@ -635,29 +698,36 @@ fn transcribe_segment(
         generated.push_str(&piece);
         generated_tokens = generated_tokens.saturating_add(1);
         if generated_tokens.is_multiple_of(8) {
-            observer.on_progress(llama_generation_progress(
-                generated_tokens,
-                segment_index,
-                segment_total,
-            ));
+            observer.on_progress(progress_span.generation(generated_tokens));
             emit_partial_transcript(observer, language_forced, &segment_id, segment, &generated);
+            emitted_partial = true;
         }
 
         let mut batch = LlamaBatch::new(1, 1);
-        batch
-            .add(token, token_position, &[0], true)
-            .map_err(|error| {
-                AsrPortError::new(
-                    AsrPortErrorKind::Runtime,
-                    format!("Failed to prepare llama.cpp decode batch: {error}"),
-                )
-            })?;
-        context.decode(&mut batch).map_err(|error| {
-            AsrPortError::new(
+        if let Err(error) = batch.add(token, token_position, &[0], true) {
+            if emitted_partial {
+                observer.on_transcript_update(&TranscriptUpdate {
+                    remove_ids: vec![segment_id],
+                    upsert_segments: Vec::new(),
+                });
+            }
+            return Err(AsrPortError::new(
+                AsrPortErrorKind::Runtime,
+                format!("Failed to prepare llama.cpp decode batch: {error}"),
+            ));
+        }
+        if let Err(error) = context.decode(&mut batch) {
+            if emitted_partial {
+                observer.on_transcript_update(&TranscriptUpdate {
+                    remove_ids: vec![segment_id],
+                    upsert_segments: Vec::new(),
+                });
+            }
+            return Err(AsrPortError::new(
                 AsrPortErrorKind::Runtime,
                 format!("llama.cpp token generation failed: {error}"),
-            )
-        })?;
+            ));
+        }
     }
 
     if generated_tokens >= generation_limit {
@@ -669,6 +739,12 @@ fn transcribe_segment(
     }
     let text = parse_qwen3_asr_output(&generated);
     if text.is_empty() {
+        if emitted_partial {
+            observer.on_transcript_update(&TranscriptUpdate {
+                remove_ids: vec![segment_id],
+                upsert_segments: Vec::new(),
+            });
+        }
         log::debug!(
             "[BatchASR] slice_skipped instance_id={diagnostic_id} engine=llama-cpp start_s={:.3} duration_s={:.3} reason=empty_recognition",
             segment.start_time,
@@ -734,23 +810,70 @@ const BATCH_PROGRESS_SPAN: f32 = 85.0;
 const INGEST_FRACTION: f32 = 0.25;
 const TOKEN_SCALE: f32 = 160.0;
 
-/// Progress after audio ingestion for a segment completes.
-///
-/// Progress spans 10%..95% partitioned evenly across all segments.
-/// Within each segment's slice, audio ingestion accounts for the first 25%,
-/// and token generation accounts for the remaining 75%.
+#[derive(Clone, Copy, Debug)]
+struct WeightedSegmentSpan {
+    start: f32,
+    end: f32,
+}
+
+impl WeightedSegmentSpan {
+    fn ingest(self) -> f32 {
+        self.start + (self.end - self.start) * INGEST_FRACTION
+    }
+
+    fn generation(self, generated_tokens: usize) -> f32 {
+        let curve = (1.0 - (-(generated_tokens as f32) / TOKEN_SCALE).exp()).clamp(0.0, 1.0);
+        let frac = INGEST_FRACTION + (1.0 - INGEST_FRACTION) * curve;
+        (self.start + (self.end - self.start) * frac).min(self.end)
+    }
+
+    fn completed(self) -> f32 {
+        self.end
+    }
+}
+
+fn build_weighted_segment_spans(segments: &[AudioSegmentRange]) -> Vec<WeightedSegmentSpan> {
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    let total_duration: f32 = segments.iter().map(|seg| seg.duration.max(0.0)).sum();
+    let use_uniform = total_duration <= 0.0;
+    let count = segments.len() as f32;
+    let mut spans = Vec::with_capacity(segments.len());
+    let mut cursor = BATCH_PROGRESS_START;
+    for (idx, seg) in segments.iter().enumerate() {
+        let weight = if use_uniform {
+            1.0 / count
+        } else {
+            seg.duration.max(0.0) / total_duration
+        };
+        let end = if idx + 1 == segments.len() {
+            BATCH_PROGRESS_START + BATCH_PROGRESS_SPAN
+        } else {
+            (cursor + weight * BATCH_PROGRESS_SPAN).min(BATCH_PROGRESS_START + BATCH_PROGRESS_SPAN)
+        };
+        spans.push(WeightedSegmentSpan { start: cursor, end });
+        cursor = end;
+    }
+    spans
+}
+
+/// Progress after audio ingestion for a segment completes (uniform fallback helper).
+#[cfg(test)]
 fn audio_ingest_progress(segment_index: usize, segment_total: usize) -> f32 {
     let total = segment_total.max(1) as f32;
     let index = segment_index.min(segment_total.max(1) - 1) as f32;
     let seg_span = BATCH_PROGRESS_SPAN / total;
     let seg_start = BATCH_PROGRESS_START + index * seg_span;
-    seg_start + seg_span * INGEST_FRACTION
+    WeightedSegmentSpan {
+        start: seg_start,
+        end: seg_start + seg_span,
+    }
+    .ingest()
 }
 
-/// Progress during autoregressive token generation for a segment.
-///
-/// Progress advances monotonically within the segment's generation slice (25%..100% of the segment slice),
-/// asymptotically approaching the segment's completion boundary.
+/// Progress during autoregressive token generation for a segment (uniform fallback helper).
+#[cfg(test)]
 fn llama_generation_progress(
     generated_tokens: usize,
     segment_index: usize,
@@ -760,15 +883,15 @@ fn llama_generation_progress(
     let index = segment_index.min(segment_total.max(1) - 1) as f32;
     let seg_span = BATCH_PROGRESS_SPAN / total;
     let seg_start = BATCH_PROGRESS_START + index * seg_span;
-    let completion_curve = (1.0 - (-(generated_tokens as f32) / TOKEN_SCALE).exp()).clamp(0.0, 1.0);
-    let generation_fraction = INGEST_FRACTION + (1.0 - INGEST_FRACTION) * completion_curve;
-    (seg_start + seg_span * generation_fraction).min(seg_start + seg_span)
+    WeightedSegmentSpan {
+        start: seg_start,
+        end: seg_start + seg_span,
+    }
+    .generation(generated_tokens)
 }
 
-/// Progress when a segment has completely finished (both ingestion and generation).
-///
-/// Marks the segment's slice as 100% completed, guaranteeing that the next segment's
-/// audio ingest progress will be strictly greater.
+/// Progress when a segment has completely finished (uniform fallback helper).
+#[cfg(test)]
 fn segment_completed_progress(segment_index: usize, segment_total: usize) -> f32 {
     let total = segment_total.max(1) as f32;
     let index = segment_index.min(segment_total.max(1) - 1) as f32;
@@ -799,6 +922,7 @@ fn configure_ffmpeg_decode_command(
     path: &Path,
     sample_rate: u32,
     is_url: bool,
+    stream_input_options: Option<&sona_core::ports::asr::StreamInputOptions>,
 ) {
     command.arg("-loglevel").arg("error");
     if is_url {
@@ -807,6 +931,13 @@ fn configure_ffmpeg_decode_command(
         let lower = trimmed.to_ascii_lowercase();
         command.arg("-nostdin");
         if lower.starts_with("http://") || lower.starts_with("https://") {
+            if let Some(ua) = stream_input_options
+                .and_then(|opts| opts.user_agent.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                command.arg("-user_agent").arg(ua);
+            }
             command
                 .arg("-reconnect")
                 .arg("1")
@@ -829,7 +960,16 @@ fn configure_ffmpeg_decode_command(
         } else if lower.starts_with("rtmp://") {
             command.arg("-rw_timeout").arg("15000000");
         }
+        if let Some(offset_s) = stream_input_options
+            .and_then(|opts| opts.start_offset_seconds)
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            command.arg("-ss").arg(format!("{offset_s:.3}"));
+        }
         command.arg("-i").arg(trimmed).arg("-vn");
+        if let Some(idx) = stream_input_options.and_then(|opts| opts.audio_stream_index) {
+            command.arg("-map").arg(format!("0:a:{idx}"));
+        }
     } else {
         command.arg("-i").arg(path);
     }
@@ -889,7 +1029,7 @@ fn read_ffmpeg_pcm_stream(
     target_label: &str,
     max_pcm_bytes: Option<usize>,
     observer: Option<&dyn BatchTranscriptionObserver>,
-) -> Result<Vec<f32>, AsrPortError> {
+) -> Result<(Vec<f32>, String), AsrPortError> {
     let stdout = child.stdout.take().ok_or_else(|| {
         let _ = child.kill();
         let _ = child.wait();
@@ -946,7 +1086,7 @@ fn read_ffmpeg_pcm_stream(
     loop {
         if observer.is_some_and(|obs| obs.is_cancelled()) {
             terminate_ffmpeg_child(&mut child, chunk_rx, stdout_handle, stderr_handle);
-            return Err(AsrPortError::runtime("Task cancelled."));
+            return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
 
         match chunk_rx.recv_timeout(Duration::from_millis(100)) {
@@ -997,7 +1137,63 @@ fn read_ffmpeg_pcm_stream(
         ));
     }
 
-    Ok(samples)
+    Ok((samples, sanitized_stderr))
+}
+
+fn is_ffmpeg_fatal_network_stderr(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("tls fatal alert")
+        || lower.contains("connection reset by peer")
+        || lower.contains("unexpected eof")
+        || lower.contains("ended prematurely")
+        || lower.contains("end of file")
+        || lower.contains("http error 401")
+        || lower.contains("http error 403")
+        || lower.contains("http error 410")
+        || lower.contains("server returned 401")
+        || lower.contains("server returned 403")
+        || lower.contains("server returned 410")
+        || lower.contains("i/o error")
+        || lower.contains("timed out")
+}
+
+fn validate_stream_decode(
+    decoded_s: f64,
+    sanitized_stderr: String,
+    stream_input_options: Option<&sona_core::ports::asr::StreamInputOptions>,
+) -> Result<(), AsrPortError> {
+    let offset_s = stream_input_options
+        .and_then(|opts| opts.start_offset_seconds)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.0);
+    let reached_s = offset_s + decoded_s;
+    let expected_s = stream_input_options
+        .and_then(|opts| opts.expected_duration_seconds)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let shortfall = expected_s.map(|exp| (exp - reached_s).max(0.0));
+    let has_fatal_stderr = is_ffmpeg_fatal_network_stderr(&sanitized_stderr);
+    let near_end = shortfall.is_some_and(|gap| gap <= 5.0);
+    let severe_shortfall = expected_s
+        .zip(shortfall)
+        .is_some_and(|(exp, gap)| exp > 30.0 && gap > (exp * 0.05).max(15.0));
+    if (has_fatal_stderr && !near_end) || severe_shortfall {
+        let detail = if !sanitized_stderr.is_empty() {
+            sanitized_stderr
+        } else {
+            format!(
+                "decoded {:.1}s of expected {:.1}s",
+                reached_s,
+                expected_s.unwrap_or(0.0)
+            )
+        };
+        // Decoding precedes inference. This entire PCM buffer is discarded on
+        // error, so the only safe retry cursor is the start of this attempt.
+        return Err(AsrPortError::runtime(format!(
+            "Stream truncated at {reached_s:.3}s ({detail}) [resume_at_s={offset_s:.3}]"
+        ))
+        .with_code("STREAM_TRUNCATED"));
+    }
+    Ok(())
 }
 
 fn decode_audio_input(
@@ -1005,10 +1201,11 @@ fn decode_audio_input(
     sample_rate: u32,
     ffmpeg_enabled: bool,
     custom_ffmpeg_path: Option<&Path>,
+    stream_input_options: Option<&sona_core::ports::asr::StreamInputOptions>,
     observer: Option<&dyn BatchTranscriptionObserver>,
 ) -> Result<Vec<f32>, AsrPortError> {
     if observer.is_some_and(|obs| obs.is_cancelled()) {
-        return Err(AsrPortError::runtime("Task cancelled."));
+        return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
     }
     let path_str = path.to_string_lossy();
     let is_url = sona_core::history::is_network_url(&path_str);
@@ -1061,7 +1258,13 @@ fn decode_audio_input(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        configure_ffmpeg_decode_command(&mut command, path, sample_rate, is_url);
+        configure_ffmpeg_decode_command(
+            &mut command,
+            path,
+            sample_rate,
+            is_url,
+            stream_input_options,
+        );
 
         let child = command.spawn().map_err(|error| {
             AsrPortError::new(
@@ -1082,8 +1285,16 @@ fn decode_audio_input(
         } else {
             None
         };
-        let samples =
+        let (samples, sanitized_stderr) =
             read_ffmpeg_pcm_stream(child, &ffmpeg_path, &target_label, max_pcm_bytes, observer)?;
+
+        if is_url {
+            validate_stream_decode(
+                samples.len() as f64 / sample_rate.max(1) as f64,
+                sanitized_stderr,
+                stream_input_options,
+            )?;
+        }
 
         if samples.is_empty() {
             return Err(AsrPortError::invalid_request(format!(
@@ -2002,9 +2213,10 @@ mod tests {
     use super::{
         EngineGpuBackends, GpuOffload, LlamaBatchTranscriptionJob, LlamaGpuBackend,
         MODEL_TYPE_CONFUCIUS4_R2T2, MODEL_TYPE_QWEN3_ASR, audio_ingest_progress,
-        llama_generation_progress, normalize_hotwords, parse_qwen3_asr_output,
-        parse_qwen3_asr_partial_output, qwen3_asr_language, resolve_gpu_offload, segment_bounds,
-        segment_completed_progress, truncate_hotwords, validate_supported_options,
+        build_weighted_segment_spans, llama_generation_progress, normalize_hotwords,
+        parse_qwen3_asr_output, parse_qwen3_asr_partial_output, qwen3_asr_language,
+        resolve_gpu_offload, segment_bounds, segment_completed_progress, truncate_hotwords,
+        validate_supported_options,
     };
     use sona_core::export::ExportFormat;
     use sona_core::ports::asr::{
@@ -2050,6 +2262,7 @@ mod tests {
             output_target: OutputTarget::Stdout,
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
             quiet: true,
         }
     }
@@ -2249,6 +2462,22 @@ mod tests {
             assert_eq!(segment_completed_progress(total - 1, total), 95.0);
             assert!(100.0 > last_progress);
         }
+    }
+
+    #[test]
+    fn weighted_segment_spans_scale_proportionally_to_audio_duration() {
+        let short = AudioSegmentRange::new(0..32_000, 16_000); // 2s
+        let long = AudioSegmentRange::new(32_000..512_000, 16_000); // 30s
+        let spans = build_weighted_segment_spans(&[short, long]);
+        assert_eq!(spans.len(), 2);
+        assert!((spans[0].start - 10.0).abs() < 1e-4);
+        // 2 / 32 * 85 = 5.3125 -> 15.3125%
+        assert!((spans[0].end - 15.3125).abs() < 1e-3);
+        assert!((spans[1].start - spans[0].end).abs() < 1e-4);
+        assert!((spans[1].end - 95.0).abs() < 1e-4);
+        assert!(spans[0].ingest() > spans[0].start);
+        assert!(spans[0].generation(16) > spans[0].ingest());
+        assert!(spans[0].completed() >= spans[0].generation(16));
     }
 
     #[test]
@@ -2468,7 +2697,7 @@ mod tests {
         write_minimal_test_wav(&wav_path, 16000, 1600);
 
         let missing_path = std::path::Path::new("C:/nonexistent/ffmpeg.exe");
-        let result = decode_audio_input(&wav_path, 16000, true, Some(missing_path), None);
+        let result = decode_audio_input(&wav_path, 16000, true, Some(missing_path), None, None);
         let error = result.unwrap_err();
         assert_eq!(error.kind, AsrPortErrorKind::InvalidRequest);
         assert!(
@@ -2487,7 +2716,7 @@ mod tests {
             std::env::temp_dir().join(format!("llama-test-invalid-{}.xyz", uuid::Uuid::new_v4()));
         std::fs::write(&invalid_path, b"not a valid audio file").unwrap();
 
-        let result = decode_audio_input(&invalid_path, 16000, false, None, None);
+        let result = decode_audio_input(&invalid_path, 16000, false, None, None, None);
         let error = result.unwrap_err();
         assert_eq!(error.kind, AsrPortErrorKind::InvalidRequest);
         assert!(
@@ -2506,7 +2735,7 @@ mod tests {
             std::env::temp_dir().join(format!("llama-test-builtin-{}.wav", uuid::Uuid::new_v4()));
         write_minimal_test_wav(&wav_path, 16000, 1600);
 
-        let result = decode_audio_input(&wav_path, 16000, false, None, None);
+        let result = decode_audio_input(&wav_path, 16000, false, None, None, None);
         assert!(result.is_ok());
         let samples = result.unwrap();
         assert_eq!(samples.len(), 1600);
@@ -2519,7 +2748,7 @@ mod tests {
         use super::decode_audio_input;
         let stream_url =
             std::path::Path::new("https://user:secret@example.com/audio/stream.mp3?api_key=abc");
-        let error = decode_audio_input(stream_url, 16000, false, None, None).unwrap_err();
+        let error = decode_audio_input(stream_url, 16000, false, None, None, None).unwrap_err();
         assert_eq!(error.kind, AsrPortErrorKind::InvalidRequest);
         assert!(
             error.message.contains("requires FFmpeg"),
@@ -2528,6 +2757,21 @@ mod tests {
         );
         assert!(!error.message.contains("secret"));
         assert!(!error.message.contains("api_key=abc"));
+    }
+
+    #[test]
+    fn truncated_decode_retries_from_the_start_of_discarded_pcm() {
+        let opts = sona_core::ports::asr::StreamInputOptions {
+            start_offset_seconds: Some(42.0),
+            expected_duration_seconds: Some(3600.0),
+            ..Default::default()
+        };
+        let err = super::validate_stream_decode(300.0, String::new(), Some(&opts)).unwrap_err();
+        assert!(err.to_string().contains("[resume_at_s=42.000]"));
+        let err = super::validate_stream_decode(300.0, "File ended prematurely".into(), None)
+            .unwrap_err();
+        assert!(err.to_string().contains("[resume_at_s=0.000]"));
+        assert!(super::validate_stream_decode(3558.0, String::new(), Some(&opts)).is_ok());
     }
 
     #[test]
@@ -2540,6 +2784,7 @@ mod tests {
             Path::new("  rtsp://127.0.0.1:554/live  "),
             16000,
             true,
+            None,
         );
         let rtsp_args: Vec<String> = rtsp_cmd
             .get_args()
@@ -2565,6 +2810,33 @@ mod tests {
         let vn_pos = rtsp_args.iter().position(|a| a == "-vn").unwrap();
         assert_eq!(rtsp_args[i_pos + 1], "rtsp://127.0.0.1:554/live");
         assert!(vn_pos > i_pos);
+
+        let mut http_cmd = std::process::Command::new("ffmpeg");
+        let stream_opts = sona_core::ports::asr::StreamInputOptions {
+            audio_stream_index: Some(1),
+            user_agent: Some("Sona-Desktop/1.0".to_string()),
+            expected_duration_seconds: None,
+            start_offset_seconds: None,
+        };
+        configure_ffmpeg_decode_command(
+            &mut http_cmd,
+            Path::new("https://cdn.example.com/media?sig=1"),
+            16000,
+            true,
+            Some(&stream_opts),
+        );
+        let http_args: Vec<String> = http_cmd
+            .get_args()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
+        let ua_pos = http_args.iter().position(|a| a == "-user_agent").unwrap();
+        let http_i_pos = http_args.iter().position(|a| a == "-i").unwrap();
+        let http_vn_pos = http_args.iter().position(|a| a == "-vn").unwrap();
+        let map_pos = http_args.iter().position(|a| a == "-map").unwrap();
+        assert_eq!(http_args[ua_pos + 1], "Sona-Desktop/1.0");
+        assert!(ua_pos < http_i_pos);
+        assert!(map_pos > http_vn_pos);
+        assert_eq!(http_args[map_pos + 1], "0:a:1");
     }
 
     #[test]
@@ -2582,7 +2854,8 @@ mod tests {
 
         let observer = CancelledObserver;
         let stream_url = std::path::Path::new("https://example.com/audio/stream.mp3");
-        let error = decode_audio_input(stream_url, 16000, true, None, Some(&observer)).unwrap_err();
+        let error =
+            decode_audio_input(stream_url, 16000, true, None, None, Some(&observer)).unwrap_err();
         assert_eq!(error.kind, AsrPortErrorKind::Runtime);
         assert!(error.message.contains("Task cancelled"));
     }
@@ -2682,6 +2955,7 @@ mod tests {
             punct_engines: empty_punct_engines(),
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
         };
 
         let samples = vec![0.1_f32; 24_000];

@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::common::{
-    check_plugin_response_body_helper, download_audio_stream_common, normalize_server_url,
-    parse_admin_user_id, parse_login_response, parse_media_items, parse_media_streams,
+    check_plugin_response_body_helper, download_audio_stream_common, fetch_item_streams_common,
+    normalize_server_url, parse_admin_user_id, parse_login_response, parse_media_items,
     validate_item_id,
 };
 use super::traits::MediaServerClient;
@@ -448,42 +448,43 @@ impl MediaServerClient for EmbyClient {
         item_id: &str,
     ) -> Result<Vec<MediaServerStreamInfo>, MediaServerError> {
         let client = self.http_client()?;
-        let clean_id = validate_item_id(item_id)?;
-        let url = self.url(&format!("/Items/{clean_id}"));
-        let req = self.apply_auth(client.get(&url).query(&[
-            ("Fields", "MediaStreams"),
-            ("api_key", &self.profile.api_key),
-        ]));
-        let resp = req.send().await.map_err(|e| {
-            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
-                &e.without_url().to_string(),
-            ))
-        })?;
-
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED
-            || resp.status() == reqwest::StatusCode::FORBIDDEN
+        let configured_user_id = self
+            .profile
+            .admin_user_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let initial = fetch_item_streams_common(
+            &client,
+            &self.base_url,
+            &self.profile.api_key,
+            item_id,
+            configured_user_id,
+            None,
+        )
+        .await;
+        match initial {
+            Ok(streams) if !streams.is_empty() => return Ok(streams),
+            Err(MediaServerError::Unauthorized) => return Err(MediaServerError::Unauthorized),
+            Ok(_) if configured_user_id.is_some() => return Ok(Vec::new()),
+            _ => {}
+        }
+        let user_id = self.resolve_admin_user_id().await;
+        if let Some(uid) = user_id
+            .as_deref()
+            .filter(|uid| Some(*uid) != configured_user_id)
         {
-            return Err(MediaServerError::Unauthorized);
+            return fetch_item_streams_common(
+                &client,
+                &self.base_url,
+                &self.profile.api_key,
+                item_id,
+                Some(uid),
+                None,
+            )
+            .await;
         }
-
-        if !resp.status().is_success() {
-            return Err(MediaServerError::ServerError(format!(
-                "Failed to get item details: HTTP {}",
-                resp.status()
-            )));
-        }
-
-        let raw: Value = resp
-            .json()
-            .await
-            .map_err(|e| MediaServerError::ServerError(format!("Invalid item JSON: {e}")))?;
-
-        if let Some(streams_val) = raw.get("MediaStreams") {
-            let (streams, _, _) = parse_media_streams(streams_val);
-            Ok(streams)
-        } else {
-            Ok(Vec::new())
-        }
+        initial
     }
 
     async fn download_audio_stream(
@@ -675,8 +676,9 @@ impl MediaServerClient for EmbyClient {
             )));
         }
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        let item_url = self.url(&format!("/Items/{clean_id}"));
+        let item_url = self.url("/Items");
         let poll_req = self.apply_auth(client.get(&item_url).query(&[
+            ("Ids", clean_id),
             ("Fields", "MediaStreams"),
             ("api_key", &self.profile.api_key),
         ]));
@@ -700,6 +702,7 @@ mod tests {
             username: Some("admin".to_string()),
             admin_user_id: Some("user123".to_string()),
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };

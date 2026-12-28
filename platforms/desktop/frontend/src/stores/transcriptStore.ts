@@ -9,6 +9,7 @@
  */
 import { v4 as uuidv4 } from 'uuid';
 import { create, type StateCreator } from 'zustand';
+import { historyService } from '../services/historyService';
 import { documentMutationCoordinator } from '../services/task/documentMutationCoordinator';
 import type { EffectivePipelineSnapshot } from '../types/project';
 import { areSpeakerTagsEqual } from '../types/speakerNormalization';
@@ -22,11 +23,7 @@ import type {
   TranscriptUpdate,
 } from '../types/transcript';
 import { needsWordBoundarySpace } from '../utils/cjkTypography';
-import {
-  findSegmentAndIndexForTime,
-  performSegmentSplit,
-  stripHtmlTags,
-} from '../utils/segmentUtils';
+import { findSegmentAndIndexForTime, performSegmentSplit } from '../utils/segmentUtils';
 import { extractPlainTextFromHtml } from '../utils/transcriptTextUtils';
 import {
   normalizeTranscriptSegment,
@@ -1231,8 +1228,8 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
     const session = state.sessions[sessionId] || DEFAULT_SESSION_DATA;
     const segment = session.segments.find((s) => s.id === id);
     if (!segment) return null;
-    const plainText = stripHtmlTags(leftText) + stripHtmlTags(rightText);
-    const caretOffset = stripHtmlTags(leftText).length;
+    const plainText = extractPlainTextFromHtml(leftText) + extractPlainTextFromHtml(rightText);
+    const caretOffset = extractPlainTextFromHtml(leftText).length;
     const newSegmentId = uuidv4();
     const { segmentLeft, segmentRight } = performSegmentSplit(
       segment,
@@ -1258,6 +1255,55 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       segments: nextSegments,
       editingSegmentId: newSegmentId,
     }));
+
+    // Reconcile authoritative precision-adaptive timestamps & timing units from Rust Core.
+    void historyService
+      .splitTranscriptSegment(
+        segment,
+        leftText,
+        rightText,
+        newSegmentId,
+        leftTranslation,
+        rightTranslation
+      )
+      .then((resolved) => {
+        if (!resolved) return;
+        updateSession(set, sessionId, (latestSession) => {
+          const leftIdx = latestSession.segments.findIndex((s) => s.id === id);
+          const rightIdx = latestSession.segments.findIndex((s) => s.id === newSegmentId);
+          if (leftIdx === -1 || rightIdx === -1) return {};
+          const currentLeft = latestSession.segments[leftIdx];
+          const currentRight = latestSession.segments[rightIdx];
+          // Skip reconciliation if user already edited either half or undid the split.
+          if (currentLeft.text !== leftText || currentRight.text !== rightText) {
+            return {};
+          }
+          const reconciled = [...latestSession.segments];
+          reconciled[leftIdx] = {
+            ...currentLeft,
+            start: resolved.segmentLeft.start,
+            end: resolved.segmentLeft.end,
+            timing: resolved.segmentLeft.timing,
+            tokens: resolved.segmentLeft.tokens,
+            timestamps: resolved.segmentLeft.timestamps,
+            durations: resolved.segmentLeft.durations,
+          };
+          reconciled[rightIdx] = {
+            ...currentRight,
+            start: resolved.segmentRight.start,
+            end: resolved.segmentRight.end,
+            timing: resolved.segmentRight.timing,
+            tokens: resolved.segmentRight.tokens,
+            timestamps: resolved.segmentRight.timestamps,
+            durations: resolved.segmentRight.durations,
+          };
+          return { segments: reconciled };
+        });
+      })
+      .catch(() => {
+        // Optimistic split remains active when Tauri IPC is unavailable (e.g. web/test mode).
+      });
+
     return newSegmentId;
   },
   splitTranscriptSegment: (id, leftText, rightText, leftTranslation, rightTranslation) =>
@@ -1299,16 +1345,27 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
     updateActiveSession(set, (session) => {
       const normalizedUpdate = normalizeTranscriptUpdate(update);
       const removeIds = new Set(normalizedUpdate.removeIds);
-      let nextSegments =
+      const nextSegments =
         removeIds.size > 0
           ? session.segments.filter((s) => !removeIds.has(s.id))
           : [...session.segments];
 
+      let needsSort = false;
       normalizedUpdate.upsertSegments.forEach((seg) => {
         const existingIndex = nextSegments.findIndex((c) => c.id === seg.id);
-        if (existingIndex !== -1) nextSegments[existingIndex] = seg;
-        else nextSegments = [...nextSegments, seg].sort((a, b) => a.start - b.start);
+        if (existingIndex !== -1) {
+          if (nextSegments[existingIndex].start !== seg.start) {
+            needsSort = true;
+          }
+          nextSegments[existingIndex] = seg;
+        } else {
+          nextSegments.push(seg);
+          needsSort = true;
+        }
       });
+      if (needsSort) {
+        nextSegments.sort((a, b) => a.start - b.start || a.end - b.end);
+      }
 
       let nextActiveId = session.activeSegmentId;
       let nextActiveIndex = -1;
@@ -1332,16 +1389,27 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       const session = state.sessions[sessionId] || DEFAULT_SESSION_DATA;
       const normalizedUpdate = normalizeTranscriptUpdate(update);
       const removeIds = new Set(normalizedUpdate.removeIds);
-      let nextSegments =
+      const nextSegments =
         removeIds.size > 0
           ? session.segments.filter((s) => !removeIds.has(s.id))
           : [...session.segments];
 
+      let needsSort = false;
       normalizedUpdate.upsertSegments.forEach((seg) => {
         const existingIndex = nextSegments.findIndex((c) => c.id === seg.id);
-        if (existingIndex !== -1) nextSegments[existingIndex] = seg;
-        else nextSegments = [...nextSegments, seg].sort((a, b) => a.start - b.start);
+        if (existingIndex !== -1) {
+          if (nextSegments[existingIndex].start !== seg.start) {
+            needsSort = true;
+          }
+          nextSegments[existingIndex] = seg;
+        } else {
+          nextSegments.push(seg);
+          needsSort = true;
+        }
       });
+      if (needsSort) {
+        nextSegments.sort((a, b) => a.start - b.start || a.end - b.end);
+      }
 
       let nextActiveId = session.activeSegmentId;
       let nextActiveIndex = -1;

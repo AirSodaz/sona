@@ -32,6 +32,11 @@ export class StreamingPostProcessingScheduler {
   private translator?: StreamingTranslationScheduler;
   private selection: TranslationSelection;
   private closed = false;
+  private drainProgressCallback?: (
+    stage: 'polishing' | 'translating',
+    localProgress: number
+  ) => void;
+  private activeDrainStage?: 'polishing' | 'translating';
 
   constructor(private readonly options: Options) {
     this.selection = options.translation;
@@ -75,6 +80,9 @@ export class StreamingPostProcessingScheduler {
           if (revision?.ready) revision.ready = { ...revision.ready, translation };
         }
         this.notify(items.map((item) => item.id));
+        if (this.activeDrainStage === 'translating') {
+          this.emitDrainProgress('translating');
+        }
       },
     });
     return translator;
@@ -191,6 +199,9 @@ export class StreamingPostProcessingScheduler {
     }
     if (!ready.length) return;
     if (this.polish) this.notify(ready.map((segment) => segment.id));
+    if (this.activeDrainStage === 'polishing') {
+      this.emitDrainProgress('polishing');
+    }
     for (const segment of ready) {
       // A subscriber may have removed a user-edited segment while applying the rewrite.
       if (this.revisions.get(segment.id)?.ready === segment) this.translator?.push(segment);
@@ -198,17 +209,48 @@ export class StreamingPostProcessingScheduler {
     if (this.polish) this.translator?.flush(true);
   }
 
-  async drain(progress?: (stage: 'polishing' | 'translating') => void) {
-    if (this.polish && (this.polish.queueLength || this.polish.activeConcurrencyCount)) {
-      progress?.('polishing');
-      await this.polish.drain();
+  private emitDrainProgress(stage: 'polishing' | 'translating') {
+    if (!this.drainProgressCallback) return;
+    const total = this.revisions.size;
+    if (total === 0) {
+      this.drainProgressCallback(stage, 100);
+      return;
     }
-    if (
-      this.translator &&
-      (this.translator.queueLength || this.translator.activeConcurrencyCount)
-    ) {
-      progress?.('translating');
-      await this.translator.drain();
+    let completed = 0;
+    for (const revision of this.revisions.values()) {
+      if (stage === 'polishing') {
+        if (revision.ready) completed += 1;
+      } else if (revision.ready?.translation?.trim()) {
+        completed += 1;
+      }
+    }
+    const pct = Math.min(100, Math.round((completed / total) * 100));
+    this.drainProgressCallback(stage, pct);
+  }
+
+  async drain(progress?: (stage: 'polishing' | 'translating', localProgress?: number) => void) {
+    this.drainProgressCallback = progress
+      ? (stage, localProgress) => progress(stage, localProgress)
+      : undefined;
+    try {
+      if (this.polish && (this.polish.queueLength || this.polish.activeConcurrencyCount)) {
+        this.activeDrainStage = 'polishing';
+        this.emitDrainProgress('polishing');
+        await this.polish.drain();
+        this.emitDrainProgress('polishing');
+      }
+      if (
+        this.translator &&
+        (this.translator.queueLength || this.translator.activeConcurrencyCount)
+      ) {
+        this.activeDrainStage = 'translating';
+        this.emitDrainProgress('translating');
+        await this.translator.drain();
+        this.emitDrainProgress('translating');
+      }
+    } finally {
+      this.activeDrainStage = undefined;
+      this.drainProgressCallback = undefined;
     }
   }
 

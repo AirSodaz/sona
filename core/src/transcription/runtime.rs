@@ -84,6 +84,7 @@ pub struct BatchTranscribePlan {
     pub quiet: bool,
     pub ffmpeg_enabled: bool,
     pub ffmpeg_path: Option<String>,
+    pub stream_input_options: Option<crate::ports::asr::StreamInputOptions>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -187,6 +188,7 @@ impl LiveTranscribePlan {
                 enable_partial_decoding: self.enable_partial_decoding,
                 ffmpeg_enabled: None,
                 ffmpeg_path: None,
+                stream_input_options: None,
             },
         };
         crate::ports::asr::StreamingInferenceSpec::from_request(&request)
@@ -538,6 +540,7 @@ pub fn resolve_batch_transcribe_plan_with_install_checker_and_models_dir_status(
             .or(config.ffmpeg_path)
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty()),
+        stream_input_options: None,
     })
 }
 
@@ -605,7 +608,7 @@ fn resolve_local_transcribe_settings(
         ));
     }
     let vad_buffer = settings.vad_buffer.unwrap_or(DEFAULT_VAD_BUFFER_SIZE);
-    if vad_buffer <= 0.0 {
+    if !vad_buffer.is_finite() || vad_buffer <= 0.0 {
         return Err(RuntimeValidationError::new(
             validation_subject,
             "vad_buffer must be greater than 0",

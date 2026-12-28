@@ -1,4 +1,4 @@
-use crate::audio::extract_and_resample_audio_with_options;
+use crate::audio::extract_and_resample_audio_with_options_cancellable;
 use crate::gpu::{
     GpuAccelerationPlan, GpuFallbackNotice, is_int8_model, resolve_gpu_acceleration_plan,
 };
@@ -655,7 +655,15 @@ where
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
         let cache_key = base_key.with_provider_and_epoch(provider.clone(), current_epoch);
-        match get_or_create_offline_recognizer(cache_key, usage) {
+        let load_res =
+            tokio::task::spawn_blocking(move || get_or_create_offline_recognizer(cache_key, usage))
+                .await
+                .map_err(|join_err| {
+                    AsrPortError::runtime(format!(
+                        "Sherpa-ONNX offline recognizer load task panicked: {join_err}"
+                    ))
+                })?;
+        match load_res {
             Ok(acquired) => {
                 active_provider = provider;
                 active_recognizer = Some(acquired);
@@ -858,6 +866,7 @@ pub(crate) struct BatchTranscriptionJob {
     aligner_engines: AlignerEngineSet,
     ffmpeg_enabled: bool,
     ffmpeg_path: Option<PathBuf>,
+    stream_input_options: Option<sona_core::ports::asr::StreamInputOptions>,
 }
 
 impl BatchTranscriptionJob {
@@ -906,6 +915,7 @@ impl BatchTranscriptionJob {
             aligner_engines: aligner_engines.clone(),
             ffmpeg_enabled: plan.ffmpeg_enabled,
             ffmpeg_path: plan.ffmpeg_path.map(PathBuf::from),
+            stream_input_options: plan.stream_input_options,
         })
     }
 
@@ -946,10 +956,29 @@ impl BatchTranscriptionJob {
             );
             None
         } else {
-            get_or_create_aligner(&self.aligner_engines, self.alignment_model.as_deref())?
+            let aligner_engines = self.aligner_engines.clone();
+            let alignment_model = self.alignment_model.clone();
+            tokio::task::spawn_blocking(move || {
+                get_or_create_aligner(&aligner_engines, alignment_model.as_deref())
+            })
+            .await
+            .map_err(|join_err| {
+                AsrPortError::runtime(format!(
+                    "Sherpa-ONNX aligner load task panicked: {join_err}"
+                ))
+            })??
         };
-        let punctuation =
-            get_or_create_punctuation(&self.punct_engines, self.punctuation_model.as_deref())?;
+        let punct_engines = self.punct_engines.clone();
+        let punctuation_model = self.punctuation_model.clone();
+        let punctuation = tokio::task::spawn_blocking(move || {
+            get_or_create_punctuation(&punct_engines, punctuation_model.as_deref())
+        })
+        .await
+        .map_err(|join_err| {
+            AsrPortError::runtime(format!(
+                "Sherpa-ONNX punctuation load task panicked: {join_err}"
+            ))
+        })??;
 
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
@@ -993,14 +1022,20 @@ impl BatchTranscriptionJob {
         observer: Arc<dyn BatchTranscriptionObserver>,
         fail_on_speaker_error: bool,
     ) -> Result<(Vec<TranscriptSegment>, Option<String>), AsrPortError> {
-        let raw_samples = extract_and_resample_audio_with_options(
+        let progress_plan = LocalBatchProgressPlan::new(
+            aligner.is_some(),
+            self.speaker_processing.is_some(),
+            self.save_to_path.is_some(),
+        );
+        let raw_samples = extract_and_resample_audio_with_options_cancellable(
             &self.input_path,
             16000,
             self.ffmpeg_enabled,
             self.ffmpeg_path.as_deref(),
+            Some(observer.as_ref()),
         )
         .await?;
-        observer.on_progress(5.0);
+        observer.on_progress(progress_plan.decode_end);
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
@@ -1029,6 +1064,8 @@ impl BatchTranscriptionJob {
         let vad_buffer = self.vad_buffer;
         let batch_segmentation_mode = self.batch_segmentation_mode;
         let observer_clone = Arc::clone(&observer);
+        let asr_start_pct = progress_plan.vad_end;
+        let asr_end_pct = progress_plan.asr_end;
 
         let segments = tokio::task::spawn_blocking(move || {
             transcribe_samples(
@@ -1040,6 +1077,8 @@ impl BatchTranscriptionJob {
                 vad_model_clone.as_deref(),
                 vad_buffer,
                 batch_segmentation_mode,
+                asr_start_pct,
+                asr_end_pct,
                 observer_clone.as_ref(),
             )
         })
@@ -1052,9 +1091,10 @@ impl BatchTranscriptionJob {
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
+        let segments_refined = aligner.is_some() || self.speaker_processing.is_some();
         let segments = if let Some(aligner) = aligner {
-            observer.on_progress(92.0);
-            match aligner.align_segments(&samples, 16000, &segments).await {
+            observer.on_progress(progress_plan.asr_end);
+            let aligned = match aligner.align_segments(&samples, 16000, &segments).await {
                 Ok(aligned) => aligned,
                 Err(err) => {
                     log::warn!(
@@ -1062,19 +1102,33 @@ impl BatchTranscriptionJob {
                     );
                     segments
                 }
-            }
+            };
+            observer.on_progress(progress_plan.align_end);
+            aligned
         } else {
             segments
         };
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
-        let (segments, speaker_warning) =
-            match crate::speaker_processing::annotate_segments_with_speakers(
-                &samples,
-                &segments,
-                self.speaker_processing.as_ref(),
-            ) {
+        let (segments, speaker_warning) = if self.speaker_processing.is_some() {
+            let samples_for_speaker = Arc::clone(&samples);
+            let segments_for_speaker = segments.clone();
+            let speaker_cfg = self.speaker_processing.clone();
+            let speaker_res = tokio::task::spawn_blocking(move || {
+                crate::speaker_processing::annotate_segments_with_speakers(
+                    &samples_for_speaker,
+                    &segments_for_speaker,
+                    speaker_cfg.as_ref(),
+                )
+            })
+            .await
+            .map_err(|join_err| {
+                AsrPortError::runtime(format!(
+                    "Sherpa-ONNX speaker diarization task panicked: {join_err}"
+                ))
+            })?;
+            match speaker_res {
                 Ok(annotated) => (annotated, None),
                 Err(error) if !fail_on_speaker_error => {
                     let message =
@@ -1085,14 +1139,22 @@ impl BatchTranscriptionJob {
                     (segments, Some(message))
                 }
                 Err(error) => return Err(error),
-            };
+            }
+        } else {
+            (segments, None)
+        };
+        if self.speaker_processing.is_some() {
+            observer.on_progress(progress_plan.speaker_end);
+        }
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
-        observer.on_transcript_update(&TranscriptUpdate {
-            remove_ids: Vec::new(),
-            upsert_segments: segments.clone(),
-        });
+        if segments_refined {
+            observer.on_transcript_update(&TranscriptUpdate {
+                remove_ids: Vec::new(),
+                upsert_segments: segments.clone(),
+            });
+        }
         if let Some(writer) = audio_writer {
             tokio::select! {
                 result = writer.finish_async() => {
@@ -1105,8 +1167,54 @@ impl BatchTranscriptionJob {
                 }
             }
         }
-        observer.on_progress(98.0);
+        observer.on_progress(progress_plan.finalize_end);
         Ok((segments, speaker_warning))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LocalBatchProgressPlan {
+    decode_end: f32,
+    vad_end: f32,
+    asr_end: f32,
+    align_end: f32,
+    speaker_end: f32,
+    finalize_end: f32,
+}
+
+impl LocalBatchProgressPlan {
+    fn new(has_aligner: bool, has_speaker: bool, has_save_audio: bool) -> Self {
+        let decode_end = 8.0;
+        let vad_end = 12.0;
+        let finalize_span = if has_save_audio { 2.0 } else { 0.0 };
+        let align_span = if has_aligner { 8.0 } else { 0.0 };
+        let speaker_span = if has_speaker { 8.0 } else { 0.0 };
+        let finalize_end = 100.0;
+        let speaker_end = finalize_end - finalize_span;
+        let align_end = speaker_end - speaker_span;
+        let asr_end = align_end - align_span;
+        Self {
+            decode_end,
+            vad_end,
+            asr_end,
+            align_end,
+            speaker_end,
+            finalize_end,
+        }
+    }
+
+    fn asr_progress(
+        asr_start: f32,
+        asr_end: f32,
+        completed_speech_s: f32,
+        total_speech_s: f32,
+    ) -> f32 {
+        let ratio = if total_speech_s > 0.0 {
+            (completed_speech_s / total_speech_s).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        asr_start + ratio * (asr_end - asr_start)
     }
 }
 
@@ -1120,6 +1228,8 @@ fn transcribe_samples(
     vad_model: Option<&Path>,
     vad_buffer: f32,
     batch_segmentation_mode: BatchSegmentationMode,
+    asr_start_pct: f32,
+    asr_end_pct: f32,
     observer: &dyn BatchTranscriptionObserver,
 ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
     let is_funasr_nano = recognizer.model_type() == "funasr-nano";
@@ -1139,6 +1249,7 @@ fn transcribe_samples(
         vad_engine.as_deref(),
         &vad_options,
     );
+    observer.on_progress(asr_start_pct);
     let effective_punctuation = if is_funasr_nano { None } else { punctuation };
     let diagnostic_id = diagnostic_label(observer.diagnostic_id());
     log::info!(
@@ -1150,7 +1261,8 @@ fn transcribe_samples(
         samples.len() as f64 / 16000.0,
     );
 
-    let total_duration = samples.len() as f32 / 16_000.0;
+    let total_speech_duration: f32 = audio_segments.iter().map(|seg| seg.duration.max(0.0)).sum();
+    let mut completed_speech_duration: f32 = 0.0;
     let mut results = Vec::new();
     for segment in audio_segments {
         log::debug!(
@@ -1170,56 +1282,54 @@ fn transcribe_samples(
                     segment.start_time,
                     segment.duration
                 );
-                continue;
+            } else {
+                let text = finalize_transcript_text(&cleaned_text, effective_punctuation);
+                if text.is_empty() {
+                    log::debug!(
+                        "[BatchASR] slice_skipped instance_id={diagnostic_id} start_s={:.3} duration_s={:.3} reason=empty_after_punctuation",
+                        segment.start_time,
+                        segment.duration
+                    );
+                } else {
+                    let timestamps_abs = result.timestamps.as_ref().map(|timestamps| {
+                        timestamps
+                            .iter()
+                            .map(|timestamp| *timestamp + segment.start_time)
+                            .collect::<Vec<_>>()
+                    });
+                    let durations = result
+                        .durations
+                        .filter(|d| !d.is_empty() && d.len() == result.tokens.len())
+                        .or_else(|| {
+                            timestamps_abs.as_ref().and_then(|timestamps| {
+                                synthesize_durations(timestamps, segment.end_time())
+                            })
+                        });
+
+                    let mut transcript_segment = TranscriptSegment {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        text,
+                        start: segment.start_time as f64,
+                        end: segment.end_time() as f64,
+                        is_final: true,
+                        timing: None,
+                        tokens: Some(result.tokens),
+                        timestamps: timestamps_abs,
+                        durations,
+                        translation: None,
+                        draft_translation: None,
+                        speaker: None,
+                        speaker_attribution: None,
+                    };
+
+                    ensure_transcript_segment_timing(&mut transcript_segment);
+                    observer.on_transcript_update(&TranscriptUpdate {
+                        remove_ids: Vec::new(),
+                        upsert_segments: vec![transcript_segment.clone()],
+                    });
+                    results.push(transcript_segment);
+                }
             }
-
-            let text = finalize_transcript_text(&cleaned_text, effective_punctuation);
-            if text.is_empty() {
-                log::debug!(
-                    "[BatchASR] slice_skipped instance_id={diagnostic_id} start_s={:.3} duration_s={:.3} reason=empty_after_punctuation",
-                    segment.start_time,
-                    segment.duration
-                );
-                continue;
-            }
-
-            let timestamps_abs = result.timestamps.as_ref().map(|timestamps| {
-                timestamps
-                    .iter()
-                    .map(|timestamp| *timestamp + segment.start_time)
-                    .collect::<Vec<_>>()
-            });
-            let durations = result
-                .durations
-                .filter(|d| !d.is_empty() && d.len() == result.tokens.len())
-                .or_else(|| {
-                    timestamps_abs
-                        .as_ref()
-                        .and_then(|timestamps| synthesize_durations(timestamps, segment.end_time()))
-                });
-
-            let mut transcript_segment = TranscriptSegment {
-                id: uuid::Uuid::new_v4().to_string(),
-                text,
-                start: segment.start_time as f64,
-                end: segment.end_time() as f64,
-                is_final: true,
-                timing: None,
-                tokens: Some(result.tokens),
-                timestamps: timestamps_abs,
-                durations,
-                translation: None,
-                draft_translation: None,
-                speaker: None,
-                speaker_attribution: None,
-            };
-
-            ensure_transcript_segment_timing(&mut transcript_segment);
-            observer.on_transcript_update(&TranscriptUpdate {
-                remove_ids: Vec::new(),
-                upsert_segments: vec![transcript_segment.clone()],
-            });
-            results.push(transcript_segment);
         } else {
             log::warn!(
                 "[BatchASR] slice_skipped instance_id={diagnostic_id} start_s={:.3} duration_s={:.3} reason=no_result",
@@ -1227,12 +1337,13 @@ fn transcribe_samples(
                 segment.duration
             );
         }
-        let processed = if total_duration > 0.0 {
-            (segment.end_time() / total_duration).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        observer.on_progress(5.0 + processed * 90.0);
+        completed_speech_duration += segment.duration.max(0.0);
+        observer.on_progress(LocalBatchProgressPlan::asr_progress(
+            asr_start_pct,
+            asr_end_pct,
+            completed_speech_duration,
+            total_speech_duration,
+        ));
     }
 
     Ok(results)
@@ -1340,6 +1451,7 @@ impl From<BatchTranscriptionJob> for crate::stream_transcriber::StreamTranscript
             aligner_engines: job.aligner_engines,
             ffmpeg_enabled: job.ffmpeg_enabled,
             ffmpeg_path: job.ffmpeg_path,
+            stream_input_options: job.stream_input_options,
         }
     }
 }
@@ -1376,6 +1488,7 @@ mod tests {
             quiet: true,
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
         };
 
         let error = LocalBatchAsrAdapter::default()
@@ -1414,6 +1527,7 @@ mod tests {
             quiet: true,
             ffmpeg_enabled: false,
             ffmpeg_path: None,
+            stream_input_options: None,
         };
 
         let vad_engines = VadEngineSet::default();
@@ -1453,6 +1567,7 @@ mod tests {
             export_format: ExportFormat::Json,
             output_target: OutputTarget::Stdout,
             quiet: true,
+            stream_input_options: None,
         };
         plan.engine = sona_core::ports::asr::LocalAsrEngine::LlamaCpp;
 
@@ -1706,5 +1821,42 @@ mod tests {
             "sensevoice",
             Path::new("C:/models/sherpa-onnx-sense-voice")
         ));
+    }
+
+    #[test]
+    fn local_batch_progress_plan_is_monotonic_for_all_optional_stages() {
+        for has_aligner in [false, true] {
+            for has_speaker in [false, true] {
+                for has_save_audio in [false, true] {
+                    let plan =
+                        LocalBatchProgressPlan::new(has_aligner, has_speaker, has_save_audio);
+                    assert!(plan.decode_end > 0.0);
+                    assert!(plan.vad_end > plan.decode_end);
+                    assert!(plan.asr_end > plan.vad_end);
+                    assert!(plan.align_end >= plan.asr_end);
+                    assert!(plan.speaker_end >= plan.align_end);
+                    assert!(plan.finalize_end >= plan.speaker_end);
+                    assert!((plan.finalize_end - 100.0).abs() < f32::EPSILON);
+
+                    let half = LocalBatchProgressPlan::asr_progress(
+                        plan.vad_end,
+                        plan.asr_end,
+                        50.0,
+                        100.0,
+                    );
+                    assert!(half > plan.vad_end && half < plan.asr_end);
+                    let full = LocalBatchProgressPlan::asr_progress(
+                        plan.vad_end,
+                        plan.asr_end,
+                        100.0,
+                        100.0,
+                    );
+                    assert!((full - plan.asr_end).abs() < 1e-5);
+                    if has_aligner {
+                        assert!(plan.align_end > plan.asr_end);
+                    }
+                }
+            }
+        }
     }
 }

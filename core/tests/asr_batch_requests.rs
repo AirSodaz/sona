@@ -33,6 +33,7 @@ fn local_batch_transcription_request_is_a_core_owned_runtime_contract() {
         engine: LocalAsrEngine::SherpaOnnx,
         ffmpeg_enabled: true,
         ffmpeg_path: Some("C:/custom/ffmpeg.exe".to_string()),
+        stream_input_options: None,
     };
 
     let cloned = request.clone();

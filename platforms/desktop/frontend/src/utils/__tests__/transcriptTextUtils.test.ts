@@ -134,6 +134,16 @@ describe('transcriptTextUtils', () => {
     );
   });
 
+  it('escapes quotes and ignores data-class when sanitizing class attributes', () => {
+    expect(sanitizeTranscriptHtml('<span class=\'a" onclick="alert(1)\'>x</span>')).toBe(
+      '<span class="a&quot; onclick=&quot;alert(1)">x</span>'
+    );
+    expect(sanitizeTranscriptHtml('<span class=a"onclick="alert(1)>x</span>')).toBe(
+      '<span class="a">x</span>'
+    );
+    expect(sanitizeTranscriptHtml('<span data-class="evil">x</span>')).toBe('<span>x</span>');
+  });
+
   it('falls back to the last token with normalized text when trailing tokens normalize empty', () => {
     const result = alignTextToTimedTokens('Hello extra', [
       { text: 'hello', timing: { timestamp: 5 } },

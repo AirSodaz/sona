@@ -24,6 +24,7 @@ vi.mock('../../mediaServer/mediaServerService', () => ({
     .mockImplementation((itemId: string, _streamIndex?: number, serverId?: string) => {
       return Promise.resolve(`/tmp/downloaded_${serverId}_${itemId}.mp3`);
     }),
+  resolveMediaServerAudioSource: vi.fn(),
   syncMediaServerSubtitles: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -92,6 +93,7 @@ describe('End-to-End Media Server Queue Multi-Profile Routing', () => {
       summaryService: {
         persistSummary: vi.fn().mockResolvedValue(undefined),
       } as unknown as BatchItemProcessorPorts['summaryService'],
+      downloadMediaServerAudio,
     } as unknown as BatchItemProcessorPorts;
 
     processor = new BatchItemProcessor(mockPorts);

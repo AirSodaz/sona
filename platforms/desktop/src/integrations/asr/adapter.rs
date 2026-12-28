@@ -10,8 +10,13 @@ use sona_core::ports::asr::{
     validate_local_asr_mode,
 };
 use sona_core::runtime::logging::diagnostic_label;
+use sona_core::transcription::postprocess::{
+    TranscriptNormalizationOptions, TranscriptPostprocessor,
+};
 use sona_core::transcription::runtime::{BatchTranscribePlan, OutputTarget};
-use std::sync::Arc;
+use sona_core::transcription::transcript::apply_timeline_normalization_with_id_generator;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DesktopLocalProviderAdapter;
@@ -33,11 +38,209 @@ impl AsrProviderAdapter for DesktopLocalProviderAdapter {
 
 pub struct LocalAsrBatchProcessor;
 
+#[derive(Default)]
+struct TrackedRawSegment {
+    allocated_extra_ids: Vec<String>,
+    active_ids: Vec<String>,
+    last_raw: Option<TranscriptSegment>,
+    last_output: Vec<TranscriptSegment>,
+}
+
 struct TauriBatchTranscriptionObserver {
     emitter: Arc<dyn crate::platform::event::EventEmitterPort>,
     progress_path: String,
     instance_id: Option<String>,
     cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    normalization_options: TranscriptNormalizationOptions,
+    postprocessor: TranscriptPostprocessor,
+    emitted_children: Mutex<HashMap<String, TrackedRawSegment>>,
+}
+
+impl TauriBatchTranscriptionObserver {
+    fn emit_raw_transcript_update(&self, update: &TranscriptUpdate) {
+        let Some(instance_id) = self.instance_id.as_deref() else {
+            return;
+        };
+        if update.remove_ids.is_empty() && update.upsert_segments.is_empty() {
+            return;
+        }
+        let payload = match serde_json::to_value(update) {
+            Ok(payload) => payload,
+            Err(error) => {
+                log::warn!("[ASR] failed to serialize batch transcript update: {error}");
+                return;
+            }
+        };
+        let _ = self
+            .emitter
+            .emit(&super::recognizer_output_event(instance_id), payload);
+    }
+
+    fn normalize_and_track_update(
+        &self,
+        raw_remove_ids: &[String],
+        raw_segments: Vec<TranscriptSegment>,
+    ) -> TranscriptUpdate {
+        let (update, _) = self.normalize_and_track_inner(raw_remove_ids, raw_segments);
+        update
+    }
+
+    /// Normalizes incoming raw segments while caching unchanged final outputs per parent ID.
+    /// Returns `(full_update, changed_upserts)` so `finalize_segments` can avoid re-running DP
+    /// or re-broadcasting already-emitted identical segments over IPC.
+    fn normalize_and_track_inner(
+        &self,
+        raw_remove_ids: &[String],
+        raw_segments: Vec<TranscriptSegment>,
+    ) -> (TranscriptUpdate, Vec<TranscriptSegment>) {
+        let mut tracked = self
+            .emitted_children
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut remove_ids = Vec::new();
+        let mut upsert_segments = Vec::with_capacity(raw_segments.len());
+        let mut changed_upserts = Vec::new();
+
+        for removed_parent_id in raw_remove_ids {
+            if let Some(entry) = tracked.remove(removed_parent_id) {
+                if entry.active_ids.is_empty() {
+                    remove_ids.push(removed_parent_id.clone());
+                } else {
+                    remove_ids.extend(entry.active_ids);
+                }
+            } else {
+                remove_ids.push(removed_parent_id.clone());
+            }
+        }
+
+        for raw_segment in raw_segments {
+            if !raw_segment.is_final {
+                // Track non-final partial IDs so if the final output is empty or dropped by
+                // postprocessing, `finalize_segments` removes the ghost partial cleanly.
+                let entry = tracked.entry(raw_segment.id.clone()).or_default();
+                if !entry.active_ids.contains(&raw_segment.id) {
+                    entry.active_ids.push(raw_segment.id.clone());
+                }
+                entry.last_raw = None;
+                entry.last_output.clear();
+                upsert_segments.push(raw_segment.clone());
+                changed_upserts.push(raw_segment);
+                continue;
+            }
+
+            let parent_id = raw_segment.id.clone();
+            let entry = tracked.entry(parent_id).or_default();
+            if entry.last_raw.as_ref() == Some(&raw_segment) {
+                upsert_segments.extend(entry.last_output.iter().cloned());
+                continue;
+            }
+
+            let raw_snapshot = raw_segment.clone();
+            let postprocessed = self.postprocessor.process_segments(vec![raw_segment]);
+            let mut extra_cursor = 0usize;
+            let processed = apply_timeline_normalization_with_id_generator(
+                postprocessed,
+                self.normalization_options,
+                || {
+                    let id = if let Some(existing) = entry.allocated_extra_ids.get(extra_cursor) {
+                        existing.clone()
+                    } else {
+                        let created = uuid::Uuid::new_v4().to_string();
+                        entry.allocated_extra_ids.push(created.clone());
+                        created
+                    };
+                    extra_cursor += 1;
+                    id
+                },
+            );
+            let new_active_ids: Vec<String> = processed.iter().map(|seg| seg.id.clone()).collect();
+
+            // If this same batch contained an earlier update for the same parent_id, remove
+            // all of its superseded children from `upsert_segments`/`changed_upserts` before
+            // appending the latest `processed` children (preventing both duplicates and
+            // `dedup_remove_ids` suppressing orphaned IDs from the later shrinking update).
+            if !entry.last_output.is_empty() {
+                let previous_ids: HashSet<&str> =
+                    entry.last_output.iter().map(|s| s.id.as_str()).collect();
+                upsert_segments.retain(|seg| !previous_ids.contains(seg.id.as_str()));
+                changed_upserts.retain(|seg| !previous_ids.contains(seg.id.as_str()));
+            }
+
+            for old_id in &entry.active_ids {
+                if !new_active_ids.contains(old_id) {
+                    remove_ids.push(old_id.clone());
+                }
+            }
+            entry.active_ids = new_active_ids;
+            entry.last_raw = Some(raw_snapshot);
+            entry.last_output = processed.clone();
+            changed_upserts.extend(processed.iter().cloned());
+            upsert_segments.extend(processed);
+        }
+
+        dedup_remove_ids(&mut remove_ids, &upsert_segments);
+        (
+            TranscriptUpdate {
+                remove_ids,
+                upsert_segments,
+            },
+            changed_upserts,
+        )
+    }
+
+    fn finalize_segments(
+        &self,
+        raw_segments: Vec<TranscriptSegment>,
+    ) -> (Vec<String>, Vec<TranscriptSegment>, Vec<TranscriptSegment>) {
+        let final_parent_ids: HashSet<String> = raw_segments
+            .iter()
+            .filter(|seg| seg.is_final)
+            .map(|seg| seg.id.clone())
+            .collect();
+        let (mut update, changed_upserts) = self.normalize_and_track_inner(&[], raw_segments);
+
+        {
+            let mut tracked = self
+                .emitted_children
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let dropped_parents: Vec<String> = tracked
+                .keys()
+                .filter(|parent_id| !final_parent_ids.contains(*parent_id))
+                .cloned()
+                .collect();
+            for parent_id in dropped_parents {
+                if let Some(entry) = tracked.remove(&parent_id) {
+                    update.remove_ids.extend(entry.active_ids);
+                }
+            }
+        }
+
+        if self.normalization_options.enable_timeline {
+            update.upsert_segments.sort_by(|left, right| {
+                left.start
+                    .partial_cmp(&right.start)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        left.end
+                            .partial_cmp(&right.end)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            });
+        }
+
+        dedup_remove_ids(&mut update.remove_ids, &update.upsert_segments);
+        (update.remove_ids, update.upsert_segments, changed_upserts)
+    }
+}
+
+fn dedup_remove_ids(remove_ids: &mut Vec<String>, upsert_segments: &[TranscriptSegment]) {
+    if remove_ids.is_empty() {
+        return;
+    }
+    let active_upserts: HashSet<&str> = upsert_segments.iter().map(|s| s.id.as_str()).collect();
+    let mut seen = HashSet::with_capacity(remove_ids.len());
+    remove_ids.retain(|id| !active_upserts.contains(id.as_str()) && seen.insert(id.clone()));
 }
 
 impl BatchTranscriptionObserver for TauriBatchTranscriptionObserver {
@@ -53,19 +256,12 @@ impl BatchTranscriptionObserver for TauriBatchTranscriptionObserver {
     }
 
     fn on_transcript_update(&self, update: &TranscriptUpdate) {
-        let Some(instance_id) = self.instance_id.as_deref() else {
+        if self.instance_id.is_none() {
             return;
-        };
-        let payload = match serde_json::to_value(update) {
-            Ok(payload) => payload,
-            Err(error) => {
-                log::warn!("[ASR] failed to serialize batch transcript update: {error}");
-                return;
-            }
-        };
-        let _ = self
-            .emitter
-            .emit(&super::recognizer_output_event(instance_id), payload);
+        }
+        let normalized_update =
+            self.normalize_and_track_update(&update.remove_ids, update.upsert_segments.clone());
+        self.emit_raw_transcript_update(&normalized_update);
     }
 
     fn is_cancelled(&self) -> bool {
@@ -103,11 +299,16 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
         };
 
         let progress_path = request.file_path.to_string_lossy().into_owned();
+        let normalization_options = request.normalization_options;
+        let postprocessor = request.postprocessor.clone();
         let observer = Arc::new(TauriBatchTranscriptionObserver {
             emitter,
             progress_path,
             instance_id: request.instance_id.clone(),
             cancel_rx: cancel_registration.as_ref().map(|(_, rx, _)| rx.clone()),
+            normalization_options,
+            postprocessor,
+            emitted_children: Mutex::new(HashMap::new()),
         });
         observer.on_progress(0.0);
         log::info!(
@@ -126,8 +327,6 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
             },
         );
 
-        let normalization_options = request.normalization_options;
-        let postprocessor = request.postprocessor.clone();
         let plan = BatchTranscribePlan {
             input_path: request.file_path,
             save_to_path: request.save_to_path,
@@ -151,6 +350,7 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
             quiet: true,
             ffmpeg_enabled: request.ffmpeg_enabled,
             ffmpeg_path: request.ffmpeg_path,
+            stream_input_options: request.stream_input_options,
         };
         let transcriber =
             sona_application::local_asr::LocalBatchTranscriberRouter::new(state.registry.clone());
@@ -182,9 +382,7 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
         };
 
         let raw_count = segments.len();
-        let normalized =
-            super::transcript::apply_timeline_normalization(segments, normalization_options);
-        let output = postprocessor.process_segments(normalized);
+        let (stale_remove_ids, output, changed_upserts) = observer.finalize_segments(segments);
         let elapsed_ms = super::metrics::duration_to_ms(batch_started.elapsed());
         let audio_duration_ms = output
             .iter()
@@ -227,9 +425,9 @@ impl AsrBatchProcessor for LocalAsrBatchProcessor {
                 .map(|segment| segment.end)
                 .fold(0.0_f64, f64::max),
         );
-        observer.on_transcript_update(&TranscriptUpdate {
-            remove_ids: Vec::new(),
-            upsert_segments: output.clone(),
+        observer.emit_raw_transcript_update(&TranscriptUpdate {
+            remove_ids: stale_remove_ids,
+            upsert_segments: changed_upserts,
         });
         observer.on_progress(100.0);
         Ok(output)
@@ -315,6 +513,9 @@ mod tests {
             progress_path: "C:/audio/demo.wav".to_string(),
             instance_id: Some("batch-1".to_string()),
             cancel_rx: None,
+            normalization_options: TranscriptNormalizationOptions::default(),
+            postprocessor: TranscriptPostprocessor::default(),
+            emitted_children: Mutex::new(HashMap::new()),
         };
         let segment = TranscriptSegment {
             id: "segment-1".to_string(),
@@ -346,5 +547,181 @@ mod tests {
         );
         assert_eq!(emitted[1].0, "recognizer-output-batch-1");
         assert_eq!(emitted[1].1["upsertSegments"][0]["text"], "partial");
+    }
+
+    #[test]
+    fn batch_observer_splits_subtitles_in_real_time_with_stable_child_ids() {
+        let emitter = Arc::new(MockEventEmitter::new());
+        let observer = TauriBatchTranscriptionObserver {
+            emitter: emitter.clone(),
+            progress_path: "https://example.com/stream.mkv".to_string(),
+            instance_id: Some("batch-sub".to_string()),
+            cancel_rx: None,
+            normalization_options: TranscriptNormalizationOptions {
+                enable_timeline: true,
+            },
+            postprocessor: TranscriptPostprocessor::default(),
+            emitted_children: Mutex::new(HashMap::new()),
+        };
+        let raw_segment = TranscriptSegment {
+            id: "raw-1".to_string(),
+            text: "第一句在这里。第二句在这里。第三句在这里。".to_string(),
+            start: 0.0,
+            end: 12.0,
+            is_final: true,
+            timing: None,
+            tokens: None,
+            timestamps: None,
+            durations: None,
+            translation: None,
+            draft_translation: None,
+            speaker: None,
+            speaker_attribution: None,
+        };
+
+        // Streaming pass immediately emits 3 subtitle-sized children.
+        observer.on_transcript_update(&TranscriptUpdate {
+            remove_ids: Vec::new(),
+            upsert_segments: vec![raw_segment.clone()],
+        });
+
+        let streamed: TranscriptUpdate = {
+            let emitted = emitter.emitted.lock().unwrap();
+            assert_eq!(emitted.len(), 1);
+            serde_json::from_value(emitted[0].1.clone()).unwrap()
+        };
+        assert_eq!(streamed.upsert_segments.len(), 3);
+        assert_eq!(streamed.upsert_segments[0].id, "raw-1");
+        assert_eq!(streamed.upsert_segments[0].text, "第一句在这里。");
+        assert_eq!(streamed.upsert_segments[1].text, "第二句在这里。");
+        assert_eq!(streamed.upsert_segments[2].text, "第三句在这里。");
+
+        // Finalize pass reuses the exact same child IDs & text (so streaming translations are preserved)
+        // and reports zero redundant changed_upserts.
+        let (stale_ids, final_segments, changed_upserts) =
+            observer.finalize_segments(vec![raw_segment]);
+        assert!(stale_ids.is_empty());
+        assert!(changed_upserts.is_empty());
+        assert_eq!(
+            final_segments
+                .iter()
+                .map(|s| (&s.id, &s.text))
+                .collect::<Vec<_>>(),
+            streamed
+                .upsert_segments
+                .iter()
+                .map(|s| (&s.id, &s.text))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn batch_observer_removes_orphaned_children_on_refinement_or_parent_removal() {
+        let emitter = Arc::new(MockEventEmitter::new());
+        let observer = TauriBatchTranscriptionObserver {
+            emitter: emitter.clone(),
+            progress_path: "C:/audio/demo.wav".to_string(),
+            instance_id: Some("batch-prune".to_string()),
+            cancel_rx: None,
+            normalization_options: TranscriptNormalizationOptions {
+                enable_timeline: true,
+            },
+            postprocessor: TranscriptPostprocessor::default(),
+            emitted_children: Mutex::new(HashMap::new()),
+        };
+
+        let make_seg = |id: &str, text: &str| TranscriptSegment {
+            id: id.to_string(),
+            text: text.to_string(),
+            start: 0.0,
+            end: 9.0,
+            is_final: true,
+            timing: None,
+            tokens: None,
+            timestamps: None,
+            durations: None,
+            translation: None,
+            draft_translation: None,
+            speaker: None,
+            speaker_attribution: None,
+        };
+
+        // Initial emit splits raw-1 into 3 children and raw-2 into 2 children.
+        let first = observer.normalize_and_track_update(
+            &[],
+            vec![
+                make_seg("raw-1", "一。二。三。"),
+                make_seg("raw-2", "四。五。"),
+            ],
+        );
+        assert_eq!(first.upsert_segments.len(), 5);
+        let raw1_third_child = first.upsert_segments[2].id.clone();
+        let raw2_children: Vec<String> = first.upsert_segments[3..5]
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+
+        // Refining raw-1 to only 2 sentences removes the orphaned 3rd child ID.
+        let refined = observer.normalize_and_track_update(&[], vec![make_seg("raw-1", "一。二。")]);
+        assert_eq!(refined.upsert_segments.len(), 2);
+        assert_eq!(refined.remove_ids, vec![raw1_third_child]);
+
+        // Removing parent raw-2 expands to all of its tracked child IDs.
+        let removed = observer.normalize_and_track_update(&["raw-2".to_string()], vec![]);
+        assert_eq!(removed.remove_ids, raw2_children);
+
+        // Emit a non-final ghost partial that never produces a final segment.
+        let mut partial = make_seg("ghost-partial", "嗯");
+        partial.is_final = false;
+        let _ = observer.normalize_and_track_update(&[], vec![partial]);
+
+        // Finalizing with empty segments cleans up remaining raw-1 children AND ghost-partial.
+        let (final_stale, final_out, _) = observer.finalize_segments(vec![]);
+        assert!(final_out.is_empty());
+        assert_eq!(final_stale.len(), 3);
+        assert!(final_stale.contains(&"raw-1".to_string()));
+        assert!(final_stale.contains(&"ghost-partial".to_string()));
+    }
+
+    #[test]
+    fn batch_observer_handles_duplicate_parent_shrinking_in_single_update() {
+        let emitter = Arc::new(MockEventEmitter::new());
+        let observer = TauriBatchTranscriptionObserver {
+            emitter,
+            progress_path: "C:/audio/demo.wav".to_string(),
+            instance_id: Some("batch-dup".to_string()),
+            cancel_rx: None,
+            normalization_options: TranscriptNormalizationOptions {
+                enable_timeline: true,
+            },
+            postprocessor: TranscriptPostprocessor::default(),
+            emitted_children: Mutex::new(HashMap::new()),
+        };
+        let make_seg = |text: &str| TranscriptSegment {
+            id: "raw-1".to_string(),
+            text: text.to_string(),
+            start: 0.0,
+            end: 9.0,
+            is_final: true,
+            timing: None,
+            tokens: None,
+            timestamps: None,
+            durations: None,
+            translation: None,
+            draft_translation: None,
+            speaker: None,
+            speaker_attribution: None,
+        };
+
+        let update = observer
+            .normalize_and_track_update(&[], vec![make_seg("一。二。三。"), make_seg("一。二。")]);
+        assert_eq!(update.upsert_segments.len(), 2);
+        assert_eq!(update.remove_ids.len(), 1);
+        assert!(
+            !update
+                .upsert_segments
+                .iter()
+                .any(|seg| seg.id == update.remove_ids[0])
+        );
     }
 }

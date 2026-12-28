@@ -114,11 +114,18 @@ export const useTaskLedgerStore = create<TaskLedgerState>((set, get) => ({
   },
 
   upsertTask: async (record, options) => {
-    set((state) => ({
-      tasks: mergeTask(state.tasks, record),
-      updatedAt: record.updatedAt,
-      error: null,
-    }));
+    set((state) => {
+      const cancelRequestedIds = new Set(state.cancelRequestedIds);
+      if (record.status !== 'cancelRequested' && record.status !== 'cancelled') {
+        cancelRequestedIds.delete(record.id);
+      }
+      return {
+        tasks: mergeTask(state.tasks, record),
+        updatedAt: record.updatedAt,
+        error: null,
+        cancelRequestedIds,
+      };
+    });
 
     if (options?.transient) {
       return;

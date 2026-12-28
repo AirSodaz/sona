@@ -3799,6 +3799,7 @@
     "not_connected": "연결되지 않음",
     "connected": "연결됨",
     "connecting": "연결 중...",
+    "token_ready": "토큰을 가져왔으며 준비되었습니다",
     "subtitle": "Emby 및 Jellyfin 미디어 라이브러리에서 누락된 자막을 감지하고 오프라인 음성 인식으로 자동 완성",
     "pulling_audio": "오디오 트랙 가져오는 중...",
     "server_settings": "서버 설정",
@@ -3913,7 +3914,14 @@
     "resync_no_segments": "{{server}}에 다시 동기화할 수 없습니다: 전사 세그먼트가 없습니다.",
     "resync_success": "{{server}}에 자막을 성공적으로 동기화했습니다.",
     "error_url_user_required": "서버 URL과 사용자 이름을 입력해야 합니다",
-    "error_url_key_required": "서버 URL과 API 키/토큰을 입력해야 합니다"
+    "error_url_key_required": "서버 URL과 API 키/토큰을 입력해야 합니다",
+    "stream_mode": "스트림 가져오기 모드",
+    "stream_mode_auto": "자동 감지 (302)",
+    "stream_mode_audio": "오디오 스트림",
+    "stream_mode_direct": "직접 스트림",
+    "stream_mode_auto_hint": "교차 출처 302 클라우드 드라이브 리디렉션을 감지하고 FFmpeg가 활성화된 경우 직접 스트리밍합니다. 그렇지 않으면 트랜스코딩된 오디오 스트림으로 대체됩니다.",
+    "stream_mode_audio_hint": "항상 서버에서 트랜스코딩된 MP3 오디오 스트림을 가져옵니다. 302 리디렉션이 없는 로컬 NAS 서버에 적합합니다.",
+    "stream_mode_direct_hint": "서버 트랜스코딩을 피하기 위해 항상 직접 비디오 스트림 URL을 사용합니다. 설정에서 FFmpeg를 활성화해야 합니다."
   },
   "retranscribe": {
     "title": "다시 전사",

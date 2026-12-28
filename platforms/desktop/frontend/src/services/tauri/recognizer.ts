@@ -74,6 +74,8 @@ export function normalizeAsrRequest(request: AsrTranscriptionRequest): CoreAsrTr
       ...common,
       engine: 'online',
       onlineProvider: request.onlineProvider,
+      ...(request.ffmpegEnabled !== undefined ? { ffmpegEnabled: request.ffmpegEnabled } : {}),
+      ...(request.ffmpegPath !== undefined ? { ffmpegPath: request.ffmpegPath } : {}),
     };
   }
 
@@ -97,6 +99,26 @@ export function normalizeAsrRequest(request: AsrTranscriptionRequest): CoreAsrTr
     enablePartialDecoding: request.enablePartialDecoding ?? null,
     ffmpegEnabled: request.ffmpegEnabled ?? null,
     ffmpegPath: request.ffmpegPath ?? null,
+    ...(request.streamInputOptions
+      ? {
+          streamInputOptions: {
+            audioStreamIndex: request.streamInputOptions.audioStreamIndex ?? null,
+            userAgent: request.streamInputOptions.userAgent ?? null,
+            expectedDurationSeconds:
+              typeof request.streamInputOptions.expectedDurationSeconds === 'number' &&
+              Number.isFinite(request.streamInputOptions.expectedDurationSeconds) &&
+              request.streamInputOptions.expectedDurationSeconds > 0
+                ? request.streamInputOptions.expectedDurationSeconds
+                : null,
+            startOffsetSeconds:
+              typeof request.streamInputOptions.startOffsetSeconds === 'number' &&
+              Number.isFinite(request.streamInputOptions.startOffsetSeconds) &&
+              request.streamInputOptions.startOffsetSeconds > 0
+                ? request.streamInputOptions.startOffsetSeconds
+                : null,
+          },
+        }
+      : {}),
   };
 }
 

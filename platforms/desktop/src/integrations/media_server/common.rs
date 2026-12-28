@@ -8,6 +8,749 @@ use super::types::{
     MediaServerError, MediaServerLoginResult, MediaServerMediaItem, MediaServerStreamInfo,
 };
 
+pub const MEDIA_SERVER_USER_AGENT: &str = "Sona-Desktop/1.0";
+const MAX_SAME_ORIGIN_REDIRECTS: usize = 5;
+
+/// Computes the 0-based ordinal index among embedded (non-external) audio streams
+/// for FFmpeg `-map 0:a:<ordinal>`.
+pub fn resolve_audio_stream_ordinal(
+    streams: &[MediaServerStreamInfo],
+    target_stream_index: Option<i32>,
+) -> Option<u32> {
+    let target = target_stream_index?;
+    let mut embedded_audio: Vec<&MediaServerStreamInfo> = streams
+        .iter()
+        .filter(|stream| stream.stream_type.eq_ignore_ascii_case("Audio") && !stream.is_external)
+        .collect();
+    embedded_audio.sort_by_key(|stream| stream.index);
+    embedded_audio
+        .iter()
+        .position(|stream| stream.index == target)
+        .and_then(|pos| u32::try_from(pos).ok())
+}
+
+/// Builds the static video direct-stream URL matching Emby/Jellyfin conventions
+/// and frontend `buildEmbyStreamUrl`.
+pub fn build_video_stream_url(
+    base_url: &str,
+    api_key: &str,
+    item_id: &str,
+    media_source_id: Option<&str>,
+    container: Option<&str>,
+    audio_stream_index: Option<i32>,
+) -> Result<String, MediaServerError> {
+    let clean_id = validate_item_id(item_id)?;
+    let clean_base = normalize_server_url(base_url);
+    if clean_base.is_empty() {
+        return Err(MediaServerError::InvalidConfig(
+            "Server URL cannot be empty".to_string(),
+        ));
+    }
+    let clean_container = match container
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .and_then(|c| c.split(',').next())
+        .map(str::trim)
+        .map(|c| c.trim_start_matches('.'))
+        .filter(|c| !c.is_empty())
+    {
+        Some(raw) => {
+            if !raw
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+            {
+                return Err(MediaServerError::InvalidConfig(format!(
+                    "Invalid stream container: {raw}"
+                )));
+            }
+            raw
+        }
+        None => "mkv",
+    };
+    let source_id = media_source_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("mediasource_{clean_id}"));
+
+    let mut url = reqwest::Url::parse(&format!(
+        "{clean_base}/Videos/{clean_id}/stream.{clean_container}"
+    ))
+    .map_err(|e| MediaServerError::InvalidConfig(format!("Invalid stream URL: {e}")))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(MediaServerError::InvalidConfig(format!(
+            "Unsupported stream URL scheme: {}",
+            url.scheme()
+        )));
+    }
+
+    {
+        let mut pairs = url.query_pairs_mut();
+        if !api_key.trim().is_empty() {
+            pairs.append_pair("api_key", api_key.trim());
+        }
+        pairs.append_pair("Static", "true");
+        pairs.append_pair("MediaSourceId", &source_id);
+        if let Some(idx) = audio_stream_index {
+            pairs.append_pair("AudioStreamIndex", &idx.to_string());
+        }
+    }
+
+    Ok(url.to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirectStreamProbeResult {
+    Redirected {
+        final_url: String,
+        user_agent: String,
+    },
+    DirectSameOrigin {
+        final_url: String,
+    },
+    /// Transient transport/network/5xx failure after retries — Auto mode should NOT blindly
+    /// fall back to downloading the full media file.
+    TransientFailure {
+        reason: String,
+    },
+    /// Probe was cancelled before completing.
+    Cancelled,
+    /// A missing video endpoint can still have a working transcoded audio endpoint.
+    NotFound,
+    /// Hard policy/security rejection (HTTPS downgrade, unsafe redirect scheme) or permanent
+    /// auth failure — DirectStream mode must NOT bypass this by handing the original
+    /// direct URL to FFmpeg.
+    Rejected {
+        reason: String,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+fn is_same_host_https_downgrade(origin: &reqwest::Url, candidate: &reqwest::Url) -> bool {
+    let same_host = origin
+        .host_str()
+        .zip(candidate.host_str())
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    same_host
+        && origin.scheme().eq_ignore_ascii_case("https")
+        && candidate.scheme().eq_ignore_ascii_case("http")
+}
+
+fn is_redirect_status(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::MOVED_PERMANENTLY
+            | reqwest::StatusCode::FOUND
+            | reqwest::StatusCode::SEE_OTHER
+            | reqwest::StatusCode::TEMPORARY_REDIRECT
+            | reqwest::StatusCode::PERMANENT_REDIRECT
+    )
+}
+
+fn is_same_origin_or_https_upgrade(origin: &reqwest::Url, candidate: &reqwest::Url) -> bool {
+    let same_host = origin
+        .host_str()
+        .zip(candidate.host_str())
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    if !same_host {
+        return false;
+    }
+    if origin.scheme().eq_ignore_ascii_case(candidate.scheme()) {
+        return origin.port_or_known_default() == candidate.port_or_known_default();
+    }
+    origin.scheme().eq_ignore_ascii_case("http")
+        && candidate.scheme().eq_ignore_ascii_case("https")
+        && origin.port().is_none()
+        && candidate.port().is_none()
+}
+
+fn build_no_redirect_probe_client(
+    allow_invalid_certs: bool,
+) -> Result<reqwest::Client, MediaServerError> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static PROBE_CLIENTS: OnceLock<Mutex<HashMap<(bool, u64), reqwest::Client>>> = OnceLock::new();
+    let cache = PROBE_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let generation = sona_core::network::network_proxy_generation();
+    let key = (allow_invalid_certs, generation);
+
+    if let Ok(guard) = cache.lock()
+        && let Some(client) = guard.get(&key)
+    {
+        return Ok(client.clone());
+    }
+
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
+        .user_agent(MEDIA_SERVER_USER_AGENT)
+        .danger_accept_invalid_certs(allow_invalid_certs);
+    let proxy_cfg = sona_core::network::global_network_proxy_config();
+    let builder =
+        sona_core::apply_network_proxy_to_reqwest_builder!(builder, &proxy_cfg).map_err(|err| {
+            MediaServerError::Network(sona_core::network::sanitize_proxy_error_text(
+                &err, &proxy_cfg,
+            ))
+        })?;
+    let client = builder.build().map_err(|err| {
+        MediaServerError::Network(sona_core::network::sanitize_proxy_error_text(
+            &err.to_string(),
+            &proxy_cfg,
+        ))
+    })?;
+
+    if sona_core::network::network_proxy_generation() == generation
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.retain(|(_, cached_gen), _| *cached_gen == generation);
+        guard.insert(key, client.clone());
+    }
+    Ok(client)
+}
+
+async fn wait_for_cancel_signal(cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match cancel_rx {
+        Some(rx) => {
+            if *rx.borrow() {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                if *rx.borrow() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Probes a video stream URL with `GET` + `Range: bytes=0-0` and `redirect::Policy::none()`.
+/// Follows up to 5 same-origin redirects (including http->https upgrades) while keeping
+/// `X-Emby-Token` scoped to the origin host. Returns `Redirected` on the first cross-origin 3xx
+/// without reading any response body.
+pub async fn probe_direct_stream_redirect(
+    allow_invalid_certs: bool,
+    initial_url: &str,
+    api_key: &str,
+) -> DirectStreamProbeResult {
+    probe_direct_stream_redirect_cancellable(allow_invalid_certs, initial_url, api_key, None).await
+}
+
+pub async fn probe_direct_stream_redirect_cancellable(
+    allow_invalid_certs: bool,
+    initial_url: &str,
+    api_key: &str,
+    cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> DirectStreamProbeResult {
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return DirectStreamProbeResult::Cancelled;
+    }
+    let client = match build_no_redirect_probe_client(allow_invalid_certs) {
+        Ok(c) => c,
+        Err(e) => {
+            return DirectStreamProbeResult::Unavailable {
+                reason: e.to_string(),
+            };
+        }
+    };
+    let policy = sona_core::network::BackoffPolicy::new(
+        Duration::from_secs(1),
+        Duration::from_secs(8),
+        4,
+        sona_core::network::JitterMode::Equal,
+    );
+    probe_direct_stream_redirect_with_policy_cancellable(
+        &client,
+        initial_url,
+        api_key,
+        policy,
+        cancel_rx,
+    )
+    .await
+}
+
+pub async fn probe_direct_stream_redirect_with_client(
+    client: &reqwest::Client,
+    initial_url: &str,
+    api_key: &str,
+) -> DirectStreamProbeResult {
+    let policy = sona_core::network::BackoffPolicy::new(
+        Duration::from_secs(1),
+        Duration::from_secs(8),
+        4,
+        sona_core::network::JitterMode::Equal,
+    );
+    probe_direct_stream_redirect_with_policy(client, initial_url, api_key, policy).await
+}
+
+pub async fn probe_direct_stream_redirect_with_policy(
+    client: &reqwest::Client,
+    initial_url: &str,
+    api_key: &str,
+    retry_policy: sona_core::network::BackoffPolicy,
+) -> DirectStreamProbeResult {
+    probe_direct_stream_redirect_with_policy_cancellable(
+        client,
+        initial_url,
+        api_key,
+        retry_policy,
+        None,
+    )
+    .await
+}
+
+fn parse_retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+}
+
+pub async fn probe_direct_stream_redirect_with_policy_cancellable(
+    client: &reqwest::Client,
+    initial_url: &str,
+    api_key: &str,
+    retry_policy: sona_core::network::BackoffPolicy,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> DirectStreamProbeResult {
+    let origin = match reqwest::Url::parse(initial_url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+        Ok(u) => {
+            return DirectStreamProbeResult::Rejected {
+                reason: format!("Unsupported stream URL scheme: {}", u.scheme()),
+            };
+        }
+        Err(e) => {
+            return DirectStreamProbeResult::Rejected {
+                reason: format!("Invalid stream URL: {e}"),
+            };
+        }
+    };
+    let origin_has_api_key = origin
+        .query_pairs()
+        .any(|(k, v)| k.eq_ignore_ascii_case("api_key") && !v.is_empty());
+    let mut current = origin.clone();
+
+    for hop in 0..=MAX_SAME_ORIGIN_REDIRECTS {
+        let mut failed_attempts = 0usize;
+        let resp = loop {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return DirectStreamProbeResult::Cancelled;
+            }
+            let mut req = client
+                .get(current.clone())
+                .header(reqwest::header::RANGE, "bytes=0-0");
+            if is_same_origin_or_https_upgrade(&origin, &current) && !api_key.trim().is_empty() {
+                req = req.header("X-Emby-Token", api_key.trim());
+            }
+
+            let send_result = tokio::select! {
+                res = req.send() => res,
+                _ = wait_for_cancel_signal(&mut cancel_rx) => {
+                    return DirectStreamProbeResult::Cancelled;
+                }
+            };
+
+            match send_result {
+                Ok(r) => {
+                    let status = r.status();
+                    if sona_core::network::is_retryable_http_status(status.as_u16()) {
+                        let retry_after = parse_retry_after_header(r.headers());
+                        failed_attempts += 1;
+                        if let Some(delay) = retry_policy.delay_with_retry_after(
+                            failed_attempts,
+                            retry_after,
+                            Duration::from_secs(10),
+                        ) {
+                            log::warn!(
+                                "[MediaAudio] probe_transient_http hop={hop} status={status} attempt={failed_attempts} retry_delay_ms={}",
+                                delay.as_millis()
+                            );
+                            drop(r);
+                            tokio::select! {
+                                _ = tokio::time::sleep(delay) => {},
+                                _ = wait_for_cancel_signal(&mut cancel_rx) => {
+                                    return DirectStreamProbeResult::Cancelled;
+                                }
+                            }
+                            continue;
+                        }
+                        return DirectStreamProbeResult::TransientFailure {
+                            reason: format!(
+                                "Probe returned transient HTTP {status} after {failed_attempts} attempts"
+                            ),
+                        };
+                    }
+                    break r;
+                }
+                Err(e) => {
+                    let is_builder = e.is_builder();
+                    let reason = sona_core::network::sanitize_global_proxy_error_text(
+                        &e.without_url().to_string(),
+                    );
+                    if is_builder {
+                        return DirectStreamProbeResult::Rejected { reason };
+                    }
+                    failed_attempts += 1;
+                    if let Some(delay) = retry_policy.delay_for_attempt(failed_attempts) {
+                        log::warn!(
+                            "[MediaAudio] probe_transient_error hop={hop} attempt={failed_attempts} retry_delay_ms={} detail={reason}",
+                            delay.as_millis()
+                        );
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {},
+                            _ = wait_for_cancel_signal(&mut cancel_rx) => {
+                                return DirectStreamProbeResult::Cancelled;
+                            }
+                        }
+                        continue;
+                    }
+                    return DirectStreamProbeResult::TransientFailure { reason };
+                }
+            }
+        };
+
+        let status = resp.status();
+        if is_redirect_status(status) {
+            let Some(location_raw) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return DirectStreamProbeResult::Unavailable {
+                    reason: format!("Redirect HTTP {status} missing Location header"),
+                };
+            };
+
+            let target = match current.join(location_raw) {
+                Ok(u) => u,
+                Err(_) => {
+                    return DirectStreamProbeResult::Unavailable {
+                        reason: format!("Redirect HTTP {status} had invalid Location header"),
+                    };
+                }
+            };
+            drop(resp);
+
+            if is_same_host_https_downgrade(&origin, &target)
+                || is_same_host_https_downgrade(&current, &target)
+            {
+                return DirectStreamProbeResult::Rejected {
+                    reason: format!("Refusing same-host HTTPS to HTTP downgrade (HTTP {status})"),
+                };
+            }
+
+            if !is_same_origin_or_https_upgrade(&origin, &target) {
+                if !matches!(target.scheme(), "http" | "https") {
+                    return DirectStreamProbeResult::Rejected {
+                        reason: format!("Unsupported redirect scheme: {}", target.scheme()),
+                    };
+                }
+                log::info!(
+                    "[MediaAudio] probe_302_hit hop={hop} status={status} target={}",
+                    sona_core::runtime::logging::redacted_endpoint(target.as_str())
+                );
+                return DirectStreamProbeResult::Redirected {
+                    final_url: target.to_string(),
+                    user_agent: MEDIA_SERVER_USER_AGENT.to_string(),
+                };
+            }
+
+            if hop == MAX_SAME_ORIGIN_REDIRECTS {
+                return DirectStreamProbeResult::Unavailable {
+                    reason: "Exceeded maximum same-origin redirects".to_string(),
+                };
+            }
+            current = target;
+            continue;
+        }
+
+        // Drop response immediately without downloading body bytes.
+        drop(resp);
+
+        if status.is_success() || status == reqwest::StatusCode::PARTIAL_CONTENT {
+            // Preserve `api_key` on same-origin redirects when the redirect target dropped it,
+            // because FFmpeg won't send `X-Emby-Token` when opening the final URL.
+            if origin_has_api_key
+                && !api_key.trim().is_empty()
+                && is_same_origin_or_https_upgrade(&origin, &current)
+                && !current
+                    .query_pairs()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("api_key") && !v.is_empty())
+            {
+                current
+                    .query_pairs_mut()
+                    .append_pair("api_key", api_key.trim());
+            }
+            return DirectStreamProbeResult::DirectSameOrigin {
+                final_url: current.to_string(),
+            };
+        }
+
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return DirectStreamProbeResult::NotFound;
+        }
+        if matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            return DirectStreamProbeResult::Rejected {
+                reason: format!("Probe returned HTTP {status}"),
+            };
+        }
+
+        return DirectStreamProbeResult::Unavailable {
+            reason: format!("Probe returned HTTP {status}"),
+        };
+    }
+
+    DirectStreamProbeResult::Unavailable {
+        reason: "Exceeded maximum same-origin redirects".to_string(),
+    }
+}
+
+/// Extracts a single audio track from a direct video/302 URL into a compact 16kHz mono 32kbps MP3
+/// file (~14 MB/hour) suitable for Online ASR uploads.
+pub async fn extract_audio_from_direct_url(
+    ffmpeg_path: &Path,
+    url: &str,
+    user_agent: &str,
+    audio_stream_ordinal: Option<u32>,
+    destination_path: &Path,
+) -> Result<u64, MediaServerError> {
+    extract_audio_from_direct_url_cancellable(
+        ffmpeg_path,
+        url,
+        user_agent,
+        audio_stream_ordinal,
+        destination_path,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Drain the pipe continuously but retain only the last progress report or diagnostic.
+async fn read_extraction_tail(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    const LIMIT: usize = 8192;
+    let mut tail = Vec::with_capacity(LIMIT);
+    let mut chunk = [0; 4096];
+    loop {
+        let n = pipe.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(tail);
+        }
+        let excess = (tail.len() + n).saturating_sub(LIMIT);
+        tail.drain(..excess);
+        tail.extend_from_slice(&chunk[..n]);
+    }
+}
+
+fn validate_extracted_audio(
+    progress: &[u8],
+    stderr: &str,
+    expected: Option<f64>,
+) -> Result<(), MediaServerError> {
+    let report = String::from_utf8_lossy(progress);
+    let seconds = report
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("out_time_us="))
+        .and_then(|us| us.parse::<u64>().ok())
+        .unwrap_or_default() as f64
+        / 1_000_000.0;
+    if seconds <= 0.0 || !report.lines().any(|line| line == "progress=end") {
+        return Err(MediaServerError::ServerError(
+            "FFmpeg produced no complete audio frames.".into(),
+        ));
+    }
+    let expected = expected.filter(|v| v.is_finite() && *v > 0.0);
+    let lower = stderr.to_ascii_lowercase();
+    let interrupted = [
+        "ended prematurely",
+        "unexpected eof",
+        "i/o error",
+        "connection reset",
+        "timed out",
+        "error during demuxing",
+        "tls fatal alert",
+        "server returned 4",
+        "server returned 5",
+        "stream ends prematurely",
+        "error in the pull function",
+        "connection closed",
+        "end of file",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    let short =
+        expected.is_some_and(|duration| duration - seconds > (duration * 0.05).clamp(1.0, 15.0));
+    if short || (interrupted && expected.is_none_or(|duration| duration - seconds > 1.0)) {
+        return Err(MediaServerError::ServerError(format!(
+            "Incomplete direct audio extraction ({seconds:.2}s). Retry the media task."
+        )));
+    }
+    Ok(())
+}
+
+/// Cancellable variant of [`extract_audio_from_direct_url`] that explicitly kills and reaps
+/// FFmpeg before dropping [`PartFileGuard`], preventing Windows file-handle sharing violations.
+pub async fn extract_audio_from_direct_url_cancellable(
+    ffmpeg_path: &Path,
+    url: &str,
+    user_agent: &str,
+    audio_stream_ordinal: Option<u32>,
+    destination_path: &Path,
+    expected_duration_seconds: Option<f64>,
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<u64, MediaServerError> {
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err(MediaServerError::ServerError("Task cancelled.".to_string()));
+    }
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty() {
+        return Err(MediaServerError::InvalidConfig(
+            "Direct stream URL cannot be empty".to_string(),
+        ));
+    }
+
+    if let Some(parent) = destination_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| MediaServerError::Io(e.to_string()))?;
+    }
+
+    let part_path = destination_path.with_extension(format!("part_{}.mp3", uuid::Uuid::new_v4()));
+    let mut part_guard = PartFileGuard::new(&part_path);
+    let started_at = std::time::Instant::now();
+
+    let mut command = tokio::process::Command::new(ffmpeg_path);
+    command.kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    {
+        command.creation_flags(0x0800_0000);
+    }
+
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .args(["-progress", "pipe:1", "-nostats"])
+        .arg("-nostdin")
+        .arg("-loglevel")
+        .arg("error");
+
+    let is_http = trimmed_url
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        || trimmed_url
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"));
+    if is_http {
+        let ua = user_agent.trim();
+        if !ua.is_empty() {
+            command.arg("-user_agent").arg(ua);
+        }
+        command
+            .arg("-reconnect")
+            .arg("1")
+            .arg("-reconnect_streamed")
+            .arg("1")
+            .arg("-reconnect_on_network_error")
+            .arg("1")
+            .arg("-reconnect_on_http_error")
+            .arg("429,500,502,503,504")
+            .arg("-reconnect_delay_max")
+            .arg("10")
+            .arg("-rw_timeout")
+            .arg("15000000");
+    }
+    command.arg("-i").arg(trimmed_url).arg("-vn");
+
+    if let Some(ordinal) = audio_stream_ordinal {
+        command.arg("-map").arg(format!("0:a:{ordinal}"));
+    }
+
+    command
+        .arg("-ar")
+        .arg("16000")
+        .arg("-ac")
+        .arg("1")
+        .arg("-c:a")
+        .arg("libmp3lame")
+        .arg("-b:a")
+        .arg("32k")
+        .arg("-f")
+        .arg("mp3")
+        .arg("-y")
+        .arg(&part_path);
+
+    let mut child = command
+        .spawn()
+        .map_err(|e| MediaServerError::Io(format!("Failed to run FFmpeg audio extraction: {e}")))?;
+    let stdout = child.stdout.take().expect("piped FFmpeg progress");
+    let stderr = child.stderr.take().expect("piped FFmpeg errors");
+    let (status, progress, stderr_bytes) = tokio::select! {
+        res = async {
+            tokio::try_join!(child.wait(), read_extraction_tail(stdout), read_extraction_tail(stderr))
+        } => res.map_err(|e| MediaServerError::Io(format!("Failed to collect FFmpeg audio extraction: {e}")))?,
+        _ = wait_for_cancel_signal(&mut cancel_rx) => {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            return Err(MediaServerError::ServerError("Task cancelled.".to_string()));
+        }
+    };
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
+    if !status.success() {
+        let sanitized: String = sona_core::runtime::logging::sanitize_log_text(&stderr)
+            .chars()
+            .take(512)
+            .collect();
+        return Err(MediaServerError::ServerError(format!(
+            "FFmpeg audio extraction failed (exit {}): {}",
+            status,
+            sanitized.trim()
+        )));
+    }
+
+    validate_extracted_audio(&progress, &stderr, expected_duration_seconds)?;
+    let meta = tokio::fs::metadata(&part_path)
+        .await
+        .map_err(|e| MediaServerError::Io(e.to_string()))?;
+    if meta.len() == 0 {
+        return Err(MediaServerError::ServerError(
+            "Extracted audio file is empty (0 bytes)".to_string(),
+        ));
+    }
+
+    tokio::fs::rename(&part_path, destination_path)
+        .await
+        .map_err(|e| MediaServerError::Io(e.to_string()))?;
+    part_guard.disarm();
+
+    log::info!(
+        "[MediaAudio] extract_complete bytes={} ordinal={audio_stream_ordinal:?} elapsed_ms={} target={}",
+        meta.len(),
+        started_at.elapsed().as_millis(),
+        sona_core::runtime::logging::redacted_endpoint(trimmed_url)
+    );
+    Ok(meta.len())
+}
+
 /// Normalizes server URL by trimming whitespace, ensuring scheme, and removing trailing slashes.
 pub fn normalize_server_url(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -534,6 +1277,112 @@ pub fn check_plugin_response_body_helper(body_text: &str) -> Result<(), MediaSer
     Ok(())
 }
 
+pub fn parse_item_streams_response(raw: &Value) -> Vec<MediaServerStreamInfo> {
+    let streams_val = raw.get("MediaStreams").or_else(|| {
+        raw.get("Items")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("MediaStreams"))
+    });
+    if let Some(val) = streams_val {
+        let (streams, _, _) = parse_media_streams(val);
+        streams
+    } else {
+        Vec::new()
+    }
+}
+
+/// Fetches `MediaStreams` for a single item across Emby and Jellyfin servers.
+/// Emby does not expose `GET /Items/{id}` directly (returns 404), so we query
+/// `/Items?Ids={id}` first, then fall back to `/Users/{userId}/Items/{id}` and `/Items/{id}`.
+pub async fn fetch_item_streams_common(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    item_id: &str,
+    user_id: Option<&str>,
+    auth_header: Option<&str>,
+) -> Result<Vec<MediaServerStreamInfo>, MediaServerError> {
+    let clean_id = validate_item_id(item_id)?;
+    let clean_base = base_url.trim_end_matches('/');
+
+    let mut candidates: Vec<(String, Vec<(&str, &str)>)> = vec![(
+        format!("{clean_base}/Items"),
+        vec![
+            ("Ids", clean_id),
+            ("Fields", "MediaStreams"),
+            ("api_key", api_key),
+        ],
+    )];
+    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(clean_uid) = validate_item_id(uid)
+    {
+        candidates.push((
+            format!("{clean_base}/Users/{clean_uid}/Items/{clean_id}"),
+            vec![("Fields", "MediaStreams"), ("api_key", api_key)],
+        ));
+    }
+    candidates.push((
+        format!("{clean_base}/Items/{clean_id}"),
+        vec![("Fields", "MediaStreams"), ("api_key", api_key)],
+    ));
+
+    let mut last_status = None;
+    let mut saw_empty_ok = false;
+    for (url, query) in candidates {
+        let mut req = client
+            .get(&url)
+            .header("X-Emby-Token", api_key)
+            .query(&query);
+        if let Some(header) = auth_header {
+            req = req
+                .header("X-MediaBrowser-Token", api_key)
+                .header("Authorization", header);
+        }
+
+        let resp = req.send().await.map_err(|e| {
+            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+                &e.without_url().to_string(),
+            ))
+        })?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(MediaServerError::Unauthorized);
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            last_status = Some(status);
+            continue;
+        }
+        if !status.is_success() {
+            return Err(MediaServerError::ServerError(format!(
+                "Failed to get item details: HTTP {status}"
+            )));
+        }
+
+        let raw: Value = resp
+            .json()
+            .await
+            .map_err(|e| MediaServerError::ServerError(format!("Invalid item JSON: {e}")))?;
+        let streams = parse_item_streams_response(&raw);
+        if !streams.is_empty() {
+            return Ok(streams);
+        }
+        // Emby/Jellyfin `/Items?Ids={id}` without user scope can return HTTP 200 with
+        // `{"Items": []}`; continue trying scoped `/Users/{uid}/Items/{id}` fallback.
+        saw_empty_ok = true;
+    }
+
+    if saw_empty_ok {
+        return Ok(Vec::new());
+    }
+
+    Err(MediaServerError::ServerError(format!(
+        "Failed to get item details: HTTP {}",
+        last_status.unwrap_or(reqwest::StatusCode::NOT_FOUND)
+    )))
+}
+
 pub async fn download_audio_stream_common(
     client: &reqwest::Client,
     base_url: &str,
@@ -563,6 +1412,12 @@ pub async fn download_audio_stream_common(
             .map_err(|e| MediaServerError::Io(e.to_string()))?;
     }
 
+    let retry_policy = sona_core::network::BackoffPolicy::new(
+        Duration::from_millis(600),
+        Duration::from_secs(6),
+        2,
+        sona_core::network::JitterMode::Equal,
+    );
     let mut last_err = None;
     for attempt in 0..3 {
         log::info!(
@@ -583,7 +1438,54 @@ pub async fn download_audio_stream_common(
             req = req.query(&[("AudioStreamIndex", &idx_str)]);
         }
 
-        match req.send().await {
+        let send_res = req.send().await;
+        // If ProxyAwareHttpClient stopped a cross-origin 3xx redirect to prevent leaking
+        // X-Emby-Token, follow the clean CDN URL once without custom media-server auth headers.
+        let send_res = match send_res {
+            Ok(resp) if is_redirect_status(resp.status()) => {
+                let origin_url = reqwest::Url::parse(&url).ok();
+                let target_url = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|loc| {
+                        origin_url
+                            .as_ref()
+                            .and_then(|o| o.join(loc).ok())
+                            .or_else(|| reqwest::Url::parse(loc).ok())
+                    });
+                let Some(target) = target_url else {
+                    return Err(MediaServerError::ServerError(format!(
+                        "Audio download redirect HTTP {} missing valid Location header",
+                        resp.status()
+                    )));
+                };
+                if !matches!(target.scheme(), "http" | "https") {
+                    return Err(MediaServerError::ServerError(format!(
+                        "Unsupported redirect scheme during audio download: {}",
+                        target.scheme()
+                    )));
+                }
+                if let Some(origin) = origin_url.as_ref()
+                    && is_same_host_https_downgrade(origin, &target)
+                {
+                    return Err(MediaServerError::ServerError(
+                        "Refusing HTTPS to HTTP downgrade during audio download".to_string(),
+                    ));
+                }
+                drop(resp);
+                client
+                    .get(target)
+                    .timeout(Duration::from_secs(600))
+                    .send()
+                    .await
+            }
+            other => other,
+        };
+
+        match send_res {
             Ok(resp) => {
                 let expected_bytes = resp.content_length();
                 log::info!(
@@ -595,18 +1497,41 @@ pub async fn download_audio_stream_common(
                 {
                     return Err(MediaServerError::Unauthorized);
                 }
-                if resp.status().is_server_error() {
+                if resp.status().is_server_error()
+                    || sona_core::network::is_retryable_http_status(resp.status().as_u16())
+                {
+                    let retry_after = parse_retry_after_header(resp.headers());
                     last_err = Some(MediaServerError::ServerError(format!(
                         "Audio download failed with server error: HTTP {}",
                         resp.status()
                     )));
-                    tokio::time::sleep(Duration::from_millis(500 * (attempt + 1) as u64)).await;
+                    if let Some(delay) = retry_policy.delay_with_retry_after(
+                        attempt + 1,
+                        retry_after,
+                        Duration::from_secs(10),
+                    ) {
+                        tokio::time::sleep(delay).await;
+                    }
                     continue;
                 }
                 if !resp.status().is_success() {
                     return Err(MediaServerError::ServerError(format!(
                         "Audio download failed: HTTP {}",
                         resp.status()
+                    )));
+                }
+                if let Some(content_type) = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    && content_type.starts_with("video/")
+                {
+                    log::warn!(
+                        "[MediaAudio] download_aborted_video_response item_id={clean_id} content_type={content_type} expected_bytes={expected_bytes:?}"
+                    );
+                    return Err(MediaServerError::ServerError(format!(
+                        "Server returned a video stream ({content_type}) instead of audio. Enable FFmpeg in settings and use direct stream mode."
                     )));
                 }
 
@@ -691,7 +1616,9 @@ pub async fn download_audio_stream_common(
             }
         }
 
-        tokio::time::sleep(Duration::from_millis(500 * (attempt + 1) as u64)).await;
+        if let Some(delay) = retry_policy.delay_for_attempt(attempt + 1) {
+            tokio::time::sleep(delay).await;
+        }
     }
 
     Err(last_err
@@ -768,5 +1695,495 @@ mod tests {
             unique_duplicate_subtitle_index(streams, "zh-CN", false),
             None
         );
+    }
+
+    #[test]
+    fn test_resolve_audio_stream_ordinal_skips_external_and_non_audio() {
+        let mk = |index, stream_type: &str, is_external| MediaServerStreamInfo {
+            index,
+            stream_type: stream_type.to_string(),
+            language: None,
+            display_title: None,
+            codec: None,
+            is_external,
+            is_forced: false,
+            is_default: false,
+        };
+        let streams = vec![
+            mk(0, "Video", false),
+            mk(1, "Subtitle", true),
+            mk(2, "Audio", false),
+            mk(3, "Audio", true),
+            mk(4, "Audio", false),
+        ];
+        assert_eq!(resolve_audio_stream_ordinal(&streams, Some(2)), Some(0));
+        assert_eq!(resolve_audio_stream_ordinal(&streams, Some(4)), Some(1));
+        assert_eq!(resolve_audio_stream_ordinal(&streams, Some(3)), None);
+        assert_eq!(resolve_audio_stream_ordinal(&streams, None), None);
+    }
+
+    #[test]
+    fn test_build_video_stream_url_matches_convention() {
+        let url = build_video_stream_url(
+            "http://192.168.1.10:8096/",
+            "tok123",
+            "item-42",
+            None,
+            Some(".mkv"),
+            Some(2),
+        )
+        .unwrap();
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        assert_eq!(parsed.path(), "/Videos/item-42/stream.mkv");
+        let query: std::collections::HashMap<_, _> = parsed.query_pairs().collect();
+        assert_eq!(query.get("api_key").map(|v| v.as_ref()), Some("tok123"));
+        assert_eq!(query.get("Static").map(|v| v.as_ref()), Some("true"));
+        assert_eq!(
+            query.get("MediaSourceId").map(|v| v.as_ref()),
+            Some("mediasource_item-42")
+        );
+        assert_eq!(query.get("AudioStreamIndex").map(|v| v.as_ref()), Some("2"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg with lavfi and libmp3lame"]
+    async fn ffmpeg_does_not_publish_truncated_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.mkv");
+        let dest = dir.path().join("output.mp3");
+        let status = tokio::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=450:duration=120:sample_rate=16000",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&source)
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success());
+        let extract = || {
+            extract_audio_from_direct_url_cancellable(
+                Path::new("ffmpeg"),
+                source.to_str().unwrap(),
+                "",
+                Some(0),
+                &dest,
+                Some(120.0),
+                None,
+            )
+        };
+        assert!(extract().await.unwrap() > 0);
+        std::fs::remove_file(&dest).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap();
+        file.set_len(file.metadata().unwrap().len() / 4).unwrap();
+        drop(file);
+        assert!(extract().await.is_err());
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn extraction_requires_audio_frames_and_rejects_silent_truncation() {
+        let short = b"out_time_us=29985063\nprogress=end\n";
+        assert!(validate_extracted_audio(short, "", Some(120.0)).is_err());
+        assert!(validate_extracted_audio(short, "File ended prematurely", None).is_err());
+        assert!(validate_extracted_audio(b"out_time_us=0\nprogress=end\n", "", None).is_err());
+        assert!(validate_extracted_audio(short, "Stream ends prematurely at 1234", None).is_err());
+        assert!(
+            validate_extracted_audio(b"out_time_us=29985063\nprogress=continue\n", "", None)
+                .is_err()
+        );
+        assert!(validate_extracted_audio(short, "", Some(30.0)).is_ok());
+        assert!(validate_extracted_audio(short, "", None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_probe_direct_stream_redirect_cross_origin_and_same_origin() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn spawn_one_shot_server(
+            response: String,
+        ) -> (String, tokio::task::JoinHandle<String>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+                req
+            });
+            (format!("http://127.0.0.1:{}", addr.port()), handle)
+        }
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(MEDIA_SERVER_USER_AGENT)
+            .build()
+            .unwrap();
+
+        // 1. Cross-origin 302 (different port) -> Redirected with final_url
+        let (cdn_base, _cdn_task) =
+            spawn_one_shot_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string()).await;
+        let cdn_url = format!("{cdn_base}/file.mkv?sign=secret");
+        let (origin_base, origin_task) = spawn_one_shot_server(format!(
+            "HTTP/1.1 302 Found\r\nLocation: {cdn_url}\r\nContent-Length: 0\r\n\r\n"
+        ))
+        .await;
+        let result = probe_direct_stream_redirect_with_client(
+            &client,
+            &format!("{origin_base}/Videos/1/stream.mkv?Static=true"),
+            "my-secret-token",
+        )
+        .await;
+        let req_text = origin_task.await.unwrap();
+        assert!(req_text.to_ascii_lowercase().contains("range: bytes=0-0"));
+        assert!(
+            req_text
+                .to_ascii_lowercase()
+                .contains("x-emby-token: my-secret-token")
+        );
+        assert_eq!(
+            result,
+            DirectStreamProbeResult::Redirected {
+                final_url: cdn_url,
+                user_agent: MEDIA_SERVER_USER_AGENT.to_string(),
+            }
+        );
+
+        // 2. Same-origin 206 -> DirectSameOrigin
+        let (same_base, _same_task) = spawn_one_shot_server(
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\n\r\nx".to_string(),
+        )
+        .await;
+        let same_url = format!("{same_base}/Videos/1/stream.mkv?Static=true");
+        let same_result = probe_direct_stream_redirect_with_client(&client, &same_url, "tok").await;
+        assert_eq!(
+            same_result,
+            DirectStreamProbeResult::DirectSameOrigin {
+                final_url: same_url
+            }
+        );
+
+        // 3. 304 Not Modified -> Unavailable (not treated as missing-Location redirect)
+        let (nm_base, _nm_task) = spawn_one_shot_server(
+            "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n".to_string(),
+        )
+        .await;
+        let nm_res = probe_direct_stream_redirect_with_client(
+            &client,
+            &format!("{nm_base}/Videos/1/stream.mkv?Static=true"),
+            "tok",
+        )
+        .await;
+        assert!(matches!(
+            nm_res,
+            DirectStreamProbeResult::Unavailable { reason } if reason.contains("304")
+        ));
+
+        for (status, expected_missing) in [("404 Not Found", true), ("403 Forbidden", false)] {
+            let (base, _) =
+                spawn_one_shot_server(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n"))
+                    .await;
+            let result = probe_direct_stream_redirect_with_client(
+                &client,
+                &format!("{base}/Videos/1/stream.mkv"),
+                "tok",
+            )
+            .await;
+            if expected_missing {
+                assert_eq!(result, DirectStreamProbeResult::NotFound);
+            } else {
+                assert!(matches!(result, DirectStreamProbeResult::Rejected { .. }));
+            }
+        }
+
+        // 4. Relative same-origin redirect -> cross-origin 302
+        let (cdn2_base, _cdn2_task) =
+            spawn_one_shot_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string()).await;
+        let cdn2_url = format!("{cdn2_base}/final.mkv");
+        let hop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hop_addr = hop_listener.local_addr().unwrap();
+        let hop_base = format!("http://127.0.0.1:{}", hop_addr.port());
+        let cdn2_clone = cdn2_url.clone();
+        let _hop_task = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut socket, _) = hop_listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let resp = if idx == 0 {
+                    "HTTP/1.1 302 Found\r\nLocation: /emby/Videos/1/stream.mkv\r\nContent-Length: 0\r\n\r\n".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {cdn2_clone}\r\nContent-Length: 0\r\n\r\n"
+                    )
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        let hop_res = probe_direct_stream_redirect_with_client(
+            &client,
+            &format!("{hop_base}/Videos/1/stream.mkv"),
+            "tok",
+        )
+        .await;
+        assert_eq!(
+            hop_res,
+            DirectStreamProbeResult::Redirected {
+                final_url: cdn2_url,
+                user_agent: MEDIA_SERVER_USER_AGENT.to_string(),
+            }
+        );
+
+        // 5. Same-host HTTPS -> HTTP downgrade helper
+        let origin_https = reqwest::Url::parse("https://emby.example.com/Videos/1").unwrap();
+        let target_http = reqwest::Url::parse("http://emby.example.com/Videos/1").unwrap();
+        assert!(is_same_host_https_downgrade(&origin_https, &target_http));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_item_streams_common_uses_items_ids_query_and_handles_emby_404() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"Items":[{"Id":"131121","MediaStreams":[{"Index":0,"Type":"Video"},{"Index":1,"Type":"Audio","Language":"eng"}]}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            req
+        });
+
+        let client = reqwest::Client::new();
+        let streams =
+            fetch_item_streams_common(&client, &base_url, "tok", "131121", Some("user1"), None)
+                .await
+                .unwrap();
+        let req_text = server.await.unwrap();
+        assert!(req_text.starts_with("GET /Items?Ids=131121&Fields=MediaStreams"));
+        assert_eq!(streams.len(), 2);
+        assert_eq!(resolve_audio_stream_ordinal(&streams, Some(1)), Some(0));
+    }
+
+    #[tokio::test]
+    async fn test_probe_retries_transient_503_and_returns_transient_failure_when_exhausted() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fast_policy = sona_core::network::BackoffPolicy::new(
+            Duration::from_millis(5),
+            Duration::from_millis(20),
+            2,
+            sona_core::network::JitterMode::None,
+        );
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        // 1. Transient 503 followed by 302 cross-origin redirect -> recovers cleanly!
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let cdn_url = "https://cdn.example.com/recovered.mkv".to_string();
+        let cdn_clone = cdn_url.clone();
+        let _server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let resp = if attempt == 0 {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {cdn_clone}\r\nContent-Length: 0\r\n\r\n"
+                    )
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let recovered = probe_direct_stream_redirect_with_policy(
+            &client,
+            &format!("{base}/Videos/1/stream.mkv?Static=true"),
+            "tok",
+            fast_policy,
+        )
+        .await;
+        assert_eq!(
+            recovered,
+            DirectStreamProbeResult::Redirected {
+                final_url: cdn_url,
+                user_agent: MEDIA_SERVER_USER_AGENT.to_string(),
+            }
+        );
+
+        // 2. Persistent 503 -> TransientFailure (NOT Unavailable, so Auto mode won't download 9GB!)
+        let fail_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fail_addr = fail_listener.local_addr().unwrap();
+        let fail_base = format!("http://127.0.0.1:{}", fail_addr.port());
+        let _fail_server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = fail_listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let exhausted = probe_direct_stream_redirect_with_policy(
+            &client,
+            &format!("{fail_base}/Videos/1/stream.mkv?Static=true"),
+            "tok",
+            fast_policy,
+        )
+        .await;
+        assert!(matches!(
+            exhausted,
+            DirectStreamProbeResult::TransientFailure { reason } if reason.contains("503")
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_probe_cancels_immediately_during_backoff_sleep() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let _server = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let long_backoff = sona_core::network::BackoffPolicy::new(
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            3,
+            sona_core::network::JitterMode::None,
+        );
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let _ = tx.send(true);
+        });
+
+        let started = std::time::Instant::now();
+        let result = probe_direct_stream_redirect_with_policy_cancellable(
+            &client,
+            &format!("{base}/Videos/1/stream.mkv?Static=true"),
+            "tok",
+            long_backoff,
+            Some(rx),
+        )
+        .await;
+        assert_eq!(result, DirectStreamProbeResult::Cancelled);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel should interrupt 30s backoff immediately, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn test_build_video_stream_url_sanitizes_container_and_normalizes_base() {
+        let ok = build_video_stream_url(
+            "emby.local:8096",
+            "tok",
+            "123",
+            None,
+            Some("mov,mp4,m4a"),
+            Some(1),
+        )
+        .expect("should normalize scheme-less base and take first container");
+        assert!(ok.starts_with("http://emby.local:8096/Videos/123/stream.mov?"));
+
+        let err = build_video_stream_url(
+            "https://emby.local",
+            "tok",
+            "123",
+            None,
+            Some("mkv/../../System/Info"),
+            None,
+        );
+        assert!(err.is_err(), "path traversal in container must be rejected");
+    }
+
+    #[tokio::test]
+    async fn test_fetch_item_streams_common_falls_back_on_empty_200_items() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let mut reqs = Vec::new();
+            for idx in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap();
+                reqs.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let body = if idx == 0 {
+                    r#"{"Items":[]}"#
+                } else {
+                    r#"{"Id":"131121","MediaStreams":[{"Index":2,"Type":"Audio"},{"Index":1,"Type":"Audio"}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+            reqs
+        });
+
+        let client = reqwest::Client::new();
+        let streams =
+            fetch_item_streams_common(&client, &base_url, "tok", "131121", Some("user1"), None)
+                .await
+                .unwrap();
+        let reqs = server.await.unwrap();
+        assert!(reqs[0].starts_with("GET /Items?Ids=131121"));
+        assert!(reqs[1].starts_with("GET /Users/user1/Items/131121"));
+        assert_eq!(resolve_audio_stream_ordinal(&streams, Some(1)), Some(0));
+        assert_eq!(resolve_audio_stream_ordinal(&streams, Some(2)), Some(1));
     }
 }

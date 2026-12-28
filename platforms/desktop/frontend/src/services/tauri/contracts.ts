@@ -69,6 +69,7 @@ import type {
   MediaServerProfile,
   MediaServerSubtitleUploadPayload,
   MediaServerToolOverrides,
+  ResolvedMediaServerAudioSource,
 } from '../../types/mediaServer';
 import type { ActiveDownloadSnapshot } from '../../types/modelCatalog';
 import type { ProjectRecord } from '../../types/project';
@@ -1050,6 +1051,23 @@ type ManualTauriCommandContractMap = {
   [TauriCommand.mediaServer.downloadAudio]: {
     args: { serverId?: string; itemId: string; streamIndex?: number; filename?: string };
     result: string;
+  };
+  [TauriCommand.mediaServer.resolveAudioSource]: {
+    args: {
+      serverId?: string;
+      itemId: string;
+      streamIndex?: number;
+      mediaSourceId?: string;
+      container?: string;
+      ffmpegEnabled?: boolean;
+      ffmpegPath?: string;
+      forOnlineAsr?: boolean;
+      expectedDurationSeconds?: number;
+      needsFileProcessing?: boolean;
+      purpose?: 'initial' | 'refreshDirect' | 'fallbackAudio';
+      instanceId?: string;
+    };
+    result: ResolvedMediaServerAudioSource;
   };
   [TauriCommand.mediaServer.uploadSubtitle]: {
     args: {

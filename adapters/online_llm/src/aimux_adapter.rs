@@ -43,25 +43,23 @@ pub fn map_aimux_error(error: AiMuxError) -> LlmPortError {
     let retry_after_ms = error
         .retry_after_hint()
         .map(|ms| ms.max(0) as u64)
-        .or_else(|| {
-            if let Some(idx) = lower.find("retry-after") {
-                let rest = &lower[idx + 11..];
-                rest.split(|c: char| !c.is_ascii_digit())
-                    .find(|s| !s.is_empty())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .map(|sec| sec * 1000)
-            } else {
-                None
-            }
-        });
+        .or_else(|| parse_retry_after_seconds_from_message(&lower));
+    let streaming_unsupported = lower.contains("stream")
+        && (lower.contains("unsupported")
+            || lower.contains("not support")
+            || lower.contains("does not support"));
     let kind = match status_code {
         Some(401 | 403) => LlmPortErrorKind::Authentication,
         Some(429) => LlmPortErrorKind::RateLimited,
         Some(408) => LlmPortErrorKind::Timeout,
-        Some(400 | 422) => LlmPortErrorKind::InvalidRequest,
+        Some(400 | 402 | 404 | 413 | 422) => LlmPortErrorKind::InvalidRequest,
         Some(500..=599) => LlmPortErrorKind::Unavailable,
         _ => {
-            if lower.contains("401") || lower.contains("unauthorized") || lower.contains("api key")
+            if streaming_unsupported {
+                LlmPortErrorKind::Unsupported
+            } else if lower.contains("401")
+                || lower.contains("unauthorized")
+                || lower.contains("api key")
             {
                 LlmPortErrorKind::Authentication
             } else if lower.contains("429") || lower.contains("rate limit") {
@@ -87,6 +85,20 @@ pub fn map_aimux_error(error: AiMuxError) -> LlmPortError {
     let mut port_error = LlmPortError::new(kind, msg);
     port_error.retry_after_ms = retry_after_ms;
     port_error
+}
+
+/// Parses integer-second `Retry-After` values from error text without overflowing or
+/// misinterpreting RFC HTTP-date headers (e.g., `Retry-After: Wed, 21 Oct 2026 ...`).
+fn parse_retry_after_seconds_from_message(lower: &str) -> Option<u64> {
+    let idx = lower.find("retry-after")?;
+    let rest = lower[idx + 11..].trim_start_matches([' ', '\t', ':', '=']);
+    let token = rest
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '"'))
+        .next()?;
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    token.parse::<u64>().ok()?.checked_mul(1000)
 }
 
 pub fn normalize_openai_base_url(
@@ -587,8 +599,25 @@ pub async fn execute_aimux_completion(
 ) -> Result<StandardLlmResponse, LlmPortError> {
     let model = create_aimux_model(&request.config)?;
     let options = build_aimux_call_options(request)?;
+    let timeout_duration = request
+        .config
+        .timeout_seconds
+        .filter(|secs| *secs > 0)
+        .map(std::time::Duration::from_secs);
 
-    let result = model.do_generate(&options).await.map_err(map_aimux_error)?;
+    let result = if let Some(timeout) = timeout_duration {
+        tokio::time::timeout(timeout, model.do_generate(&options))
+            .await
+            .map_err(|_| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Timeout,
+                    format!("LLM request timed out after {}s", timeout.as_secs()),
+                )
+            })?
+            .map_err(map_aimux_error)?
+    } else {
+        model.do_generate(&options).await.map_err(map_aimux_error)?
+    };
 
     let mut text_acc = String::new();
     let mut thought_acc = String::new();
@@ -648,14 +677,46 @@ where
 {
     let model = create_aimux_model(&request.config)?;
     let options = build_aimux_call_options(request)?;
+    let timeout_duration = request
+        .config
+        .timeout_seconds
+        .filter(|secs| *secs > 0)
+        .map(std::time::Duration::from_secs);
 
-    let stream_result = model.do_stream(&options).await.map_err(map_aimux_error)?;
+    let stream_result = if let Some(timeout) = timeout_duration {
+        tokio::time::timeout(timeout, model.do_stream(&options))
+            .await
+            .map_err(|_| {
+                LlmPortError::new(
+                    LlmPortErrorKind::Timeout,
+                    format!("LLM stream request timed out after {}s", timeout.as_secs()),
+                )
+            })?
+            .map_err(map_aimux_error)?
+    } else {
+        model.do_stream(&options).await.map_err(map_aimux_error)?
+    };
 
     let mut stream = stream_result.stream;
     let mut last_usage = None;
     let mut demuxer = ThoughtStreamDemuxer::new();
 
-    while let Some(part_result) = stream.next().await {
+    loop {
+        let next_part = if let Some(timeout) = timeout_duration {
+            tokio::time::timeout(timeout, stream.next())
+                .await
+                .map_err(|_| {
+                    LlmPortError::new(
+                        LlmPortErrorKind::Timeout,
+                        format!("LLM stream stalled for {}s", timeout.as_secs()),
+                    )
+                })?
+        } else {
+            stream.next().await
+        };
+        let Some(part_result) = next_part else {
+            break;
+        };
         let part = part_result.map_err(map_aimux_error)?;
         match part {
             StreamPart::ReasoningDelta { delta, .. } => {

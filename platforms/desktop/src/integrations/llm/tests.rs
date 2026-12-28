@@ -422,7 +422,13 @@ fn parse_google_translate_free_retry_after_clamps_seconds() {
 
     assert_eq!(
         parse_google_translate_free_retry_after(&headers),
-        Some(Duration::from_secs(5))
+        Some(Duration::from_secs(9))
+    );
+
+    headers.insert(RETRY_AFTER, reqwest::header::HeaderValue::from_static("30"));
+    assert_eq!(
+        parse_google_translate_free_retry_after(&headers),
+        Some(Duration::from_secs(15))
     );
 }
 
@@ -679,10 +685,10 @@ async fn execute_google_translate_free_request_retries_429_then_succeeds() {
         (7, "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}".to_string())
     );
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
-    assert_eq!(
-        *delays.lock().unwrap(),
-        vec![Duration::from_millis(500), Duration::from_millis(1000)]
-    );
+    let recorded = delays.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert!(recorded[0] <= Duration::from_millis(800));
+    assert!(recorded[1] <= Duration::from_millis(1600));
 }
 
 #[tokio::test]
@@ -703,7 +709,7 @@ async fn execute_google_translate_free_request_prefers_retry_after_and_clamps() 
                     if attempt == 1 {
                         Err(GoogleTranslateFreeAttemptError::HttpStatus {
                             status: StatusCode::TOO_MANY_REQUESTS,
-                            retry_after: Some(Duration::from_secs(9)),
+                            retry_after: Some(Duration::from_secs(30)),
                         })
                     } else {
                         Ok("bonjour".to_string())
@@ -726,26 +732,65 @@ async fn execute_google_translate_free_request_prefers_retry_after_and_clamps() 
 
     assert_eq!(result, (1, "bonjour".to_string()));
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
-    assert_eq!(*delays.lock().unwrap(), vec![Duration::from_secs(5)]);
+    let recorded = delays.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert!(
+        recorded[0] >= Duration::from_secs(15) && recorded[0] <= Duration::from_millis(15_250),
+        "expected Retry-After clamped to 15s + <=250ms stagger, got {:?}",
+        recorded[0]
+    );
 }
 
 #[tokio::test]
-async fn execute_google_translate_free_request_does_not_retry_non_429() {
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let slept = Arc::new(AtomicUsize::new(0));
-
-    let err = execute_google_translate_free_request(
+async fn execute_google_translate_free_request_retries_5xx_and_network_but_not_403() {
+    let server_attempts = Arc::new(AtomicUsize::new(0));
+    let server_res = execute_google_translate_free_request(
         2,
         "hello".to_string(),
         "de".to_string(),
         {
-            let attempts = attempts.clone();
+            let attempts = server_attempts.clone();
+            move |_text, _target| {
+                let attempts = attempts.clone();
+                async move {
+                    let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                    if attempt == 1 {
+                        Err(GoogleTranslateFreeAttemptError::HttpStatus {
+                            status: StatusCode::INTERNAL_SERVER_ERROR,
+                            retry_after: None,
+                        })
+                    } else if attempt == 2 {
+                        Err(GoogleTranslateFreeAttemptError::Port(LlmPortError::new(
+                            LlmPortErrorKind::Network,
+                            "error sending request",
+                        )))
+                    } else {
+                        Ok("hallo".to_string())
+                    }
+                }
+            }
+        },
+        |_delay| async {},
+    )
+    .await
+    .expect("5xx and transient network error should retry and succeed");
+    assert_eq!(server_res, (2, "hallo".to_string()));
+    assert_eq!(server_attempts.load(Ordering::SeqCst), 3);
+
+    let forbidden_attempts = Arc::new(AtomicUsize::new(0));
+    let slept = Arc::new(AtomicUsize::new(0));
+    let err = execute_google_translate_free_request(
+        3,
+        "hello".to_string(),
+        "de".to_string(),
+        {
+            let attempts = forbidden_attempts.clone();
             move |_text, _target| {
                 let attempts = attempts.clone();
                 async move {
                     attempts.fetch_add(1, Ordering::SeqCst);
                     Err(GoogleTranslateFreeAttemptError::HttpStatus {
-                        status: StatusCode::INTERNAL_SERVER_ERROR,
+                        status: StatusCode::FORBIDDEN,
                         retry_after: None,
                     })
                 }
@@ -762,12 +807,12 @@ async fn execute_google_translate_free_request_does_not_retry_non_429() {
         },
     )
     .await
-    .expect_err("non-429 should fail immediately");
+    .expect_err("403 should fail immediately without retry");
 
-    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(forbidden_attempts.load(Ordering::SeqCst), 1);
     assert_eq!(slept.load(Ordering::SeqCst), 0);
-    assert_eq!(err.kind, LlmPortErrorKind::Unavailable);
-    assert!(err.message.contains("500 Internal Server Error"));
+    assert_eq!(err.kind, LlmPortErrorKind::Permission);
+    assert!(err.message.contains("403 Forbidden"));
     assert!(err.message.contains("after 1 attempt"));
 }
 
@@ -801,7 +846,7 @@ async fn run_google_translate_free_requests_in_order_fails_chunk_when_retries_ex
 
     assert_eq!(err.kind, LlmPortErrorKind::RateLimited);
     assert!(err.message.contains("429 Too Many Requests"));
-    assert!(err.message.contains("after 3 attempts"));
+    assert!(err.message.contains("after 5 attempts"));
 }
 
 #[test]

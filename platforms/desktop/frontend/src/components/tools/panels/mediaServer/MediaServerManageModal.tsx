@@ -14,7 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -26,6 +26,7 @@ import {
 import type {
   MediaServerInfo,
   MediaServerProfile,
+  MediaServerStreamMode,
   MediaServerType,
 } from '../../../../types/mediaServer';
 import { Modal } from '../../../Modal';
@@ -65,12 +66,15 @@ export function MediaServerManageModal({
   const [apiKey, setApiKey] = useState<string>('');
   const [adminUserId, setAdminUserId] = useState<string>('');
   const [allowInvalidCerts, setAllowInvalidCerts] = useState<boolean>(false);
+  const [streamMode, setStreamMode] = useState<MediaServerStreamMode>('auto');
 
   // Operation status states
   const [isTesting, setIsTesting] = useState<boolean>(false);
   const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<MediaServerInfo | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const formSessionRef = useRef<number>(0);
 
   // List connection test status map: profileId -> { status, message }
   const [serverStatusMap, setServerStatusMap] = useState<
@@ -78,6 +82,7 @@ export function MediaServerManageModal({
   >({});
 
   const resetForm = useCallback(() => {
+    formSessionRef.current += 1;
     setServerType('emby');
     setServerUrl('');
     setName('');
@@ -87,8 +92,12 @@ export function MediaServerManageModal({
     setApiKey('');
     setAdminUserId('');
     setAllowInvalidCerts(false);
+    setStreamMode('auto');
     setFormError(null);
     setTestResult(null);
+    setIsTesting(false);
+    setIsLoggingIn(false);
+    setIsSaving(false);
   }, []);
 
   useEffect(() => {
@@ -108,6 +117,7 @@ export function MediaServerManageModal({
   };
 
   const startEditServer = (profile: MediaServerProfile) => {
+    formSessionRef.current += 1;
     setEditingId(profile.id);
     setServerType(profile.serverType);
     setServerUrl(profile.serverUrl);
@@ -116,10 +126,14 @@ export function MediaServerManageModal({
     setUsername(profile.username || '');
     setAdminUserId(profile.adminUserId || '');
     setAllowInvalidCerts(profile.allowInvalidCerts ?? false);
+    setStreamMode(profile.streamMode ?? 'auto');
     setAuthMethod(profile.username ? 'login' : 'apikey');
     setPassword('');
     setFormError(null);
     setTestResult(null);
+    setIsTesting(false);
+    setIsLoggingIn(false);
+    setIsSaving(false);
     setIsEditing(true);
   };
 
@@ -179,6 +193,7 @@ export function MediaServerManageModal({
 
     setFormError(null);
     setIsLoggingIn(true);
+    const session = formSessionRef.current;
 
     try {
       const loginPayload = {
@@ -190,6 +205,7 @@ export function MediaServerManageModal({
       };
 
       const result = await loginMediaServer(loginPayload);
+      if (formSessionRef.current !== session) return;
       setApiKey(result.accessToken);
       if (result.userId) {
         setAdminUserId(result.userId);
@@ -204,9 +220,11 @@ export function MediaServerManageModal({
           username: result.userName || username.trim(),
           adminUserId: result.userId,
           allowInvalidCerts,
+          streamMode,
           createdAt: Date.now(),
           updatedAt: Date.now(),
         });
+        if (formSessionRef.current !== session) return;
         setTestResult(info);
         if (!name.trim() && info.serverName) {
           setName(info.serverName);
@@ -215,9 +233,12 @@ export function MediaServerManageModal({
         // Token acquired successfully; info fetch was optional
       }
     } catch (err: unknown) {
+      if (formSessionRef.current !== session) return;
       setFormError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsLoggingIn(false);
+      if (formSessionRef.current === session) {
+        setIsLoggingIn(false);
+      }
     }
   };
 
@@ -234,6 +255,7 @@ export function MediaServerManageModal({
     setFormError(null);
     setIsTesting(true);
     setTestResult(null);
+    const session = formSessionRef.current;
 
     try {
       const tempProfile: MediaServerProfile = {
@@ -242,26 +264,32 @@ export function MediaServerManageModal({
         serverType,
         serverUrl: serverUrl.trim(),
         apiKey: apiKey.trim(),
-        username: username.trim() || undefined,
+        username: authMethod === 'login' ? username.trim() || undefined : undefined,
         adminUserId: adminUserId.trim() || undefined,
         allowInvalidCerts,
+        streamMode,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
 
       const info = await testMediaServerConnection(tempProfile);
+      if (formSessionRef.current !== session) return;
       setTestResult(info);
       if (!name.trim()) {
         setName(info.serverName || `${serverType === 'jellyfin' ? 'Jellyfin' : 'Emby'} Server`);
       }
     } catch (err: unknown) {
+      if (formSessionRef.current !== session) return;
       setFormError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsTesting(false);
+      if (formSessionRef.current === session) {
+        setIsTesting(false);
+      }
     }
   };
 
   const handleSaveProfile = async () => {
+    if (isSaving) return;
     if (!serverUrl.trim() || !apiKey.trim()) {
       setFormError(
         t('media_server.error_url_key_required', {
@@ -271,6 +299,10 @@ export function MediaServerManageModal({
       return;
     }
 
+    const session = formSessionRef.current;
+    setIsSaving(true);
+    setFormError(null);
+
     const profileToSave: MediaServerProfile = {
       id: editingId || uuidv4(),
       name:
@@ -279,9 +311,10 @@ export function MediaServerManageModal({
       serverType,
       serverUrl: serverUrl.trim().replace(/\/+$/, ''),
       apiKey: apiKey.trim(),
-      username: username.trim() || undefined,
+      username: authMethod === 'login' ? username.trim() || undefined : undefined,
       adminUserId: adminUserId.trim() || undefined,
       allowInvalidCerts,
+      streamMode,
       createdAt:
         editingId && profiles.find((p) => p.id === editingId)
           ? (profiles.find((p) => p.id === editingId)?.createdAt ?? Date.now())
@@ -292,10 +325,18 @@ export function MediaServerManageModal({
     try {
       await saveMediaServerProfile(profileToSave);
       await onProfilesUpdated();
-      setIsEditing(false);
-      setEditingId(null);
+      if (formSessionRef.current === session) {
+        setIsEditing(false);
+        setEditingId(null);
+      }
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : String(err));
+      if (formSessionRef.current === session) {
+        setFormError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (formSessionRef.current === session) {
+        setIsSaving(false);
+      }
     }
   };
 
@@ -361,7 +402,12 @@ export function MediaServerManageModal({
                     : t('media_server.test_connection', { defaultValue: 'Test Connection' })}
                 </span>
               </Button>
-              <Button tier="primary" onClick={handleSaveProfile}>
+              <Button
+                tier="primary"
+                loading={isSaving}
+                disabled={isSaving}
+                onClick={handleSaveProfile}
+              >
                 {t('common.save', { defaultValue: 'Save Server' })}
               </Button>
             </>
@@ -797,6 +843,66 @@ export function MediaServerManageModal({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
+            </div>
+
+            {/* Stream Fetch Mode */}
+            <div className="emby-form-field">
+              <span className="emby-form-label">
+                {t('media_server.stream_mode', { defaultValue: 'Stream Fetch Mode' })}
+              </span>
+              <div
+                className="media-server-segmented-group"
+                role="radiogroup"
+                aria-label={t('media_server.stream_mode', { defaultValue: 'Stream Fetch Mode' })}
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={streamMode === 'auto'}
+                  className={`media-server-segmented-btn ${streamMode === 'auto' ? 'active' : ''}`}
+                  onClick={() => setStreamMode('auto')}
+                >
+                  <span>{t('media_server.stream_mode_auto', { defaultValue: 'Auto (302)' })}</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={streamMode === 'audio_stream'}
+                  className={`media-server-segmented-btn ${streamMode === 'audio_stream' ? 'active' : ''}`}
+                  onClick={() => setStreamMode('audio_stream')}
+                >
+                  <span>
+                    {t('media_server.stream_mode_audio', { defaultValue: 'Audio Stream' })}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={streamMode === 'direct_stream'}
+                  className={`media-server-segmented-btn ${streamMode === 'direct_stream' ? 'active' : ''}`}
+                  onClick={() => setStreamMode('direct_stream')}
+                >
+                  <span>
+                    {t('media_server.stream_mode_direct', { defaultValue: 'Direct Stream' })}
+                  </span>
+                </button>
+              </div>
+              <span className="media-server-field-desc">
+                {streamMode === 'auto'
+                  ? t('media_server.stream_mode_auto_hint', {
+                      defaultValue:
+                        'Probes for cross-origin 302 cloud drive redirects and streams directly when FFmpeg is enabled; otherwise falls back to the transcoded audio stream.',
+                    })
+                  : streamMode === 'audio_stream'
+                    ? t('media_server.stream_mode_audio_hint', {
+                        defaultValue:
+                          'Always pulls the server-transcoded MP3 audio stream. Best for local NAS servers without 302 redirects.',
+                      })
+                    : t('media_server.stream_mode_direct_hint', {
+                        defaultValue:
+                          'Always uses the direct video stream URL to avoid server transcoding. Requires FFmpeg to be enabled in settings.',
+                      })}
+              </span>
             </div>
           </div>
         )}

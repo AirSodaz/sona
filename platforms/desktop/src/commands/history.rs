@@ -493,6 +493,44 @@ pub fn history_restore_transcript_diff_rows(
 }
 
 #[tauri::command]
+pub fn history_split_transcript_segment(
+    segment: TranscriptSegment,
+    left_text: String,
+    right_text: String,
+    new_segment_id: String,
+    left_translation: Option<String>,
+    right_translation: Option<String>,
+) -> Result<sona_core::transcription::splitting::SplitTranscriptSegmentResult, String> {
+    validate_history_input(&segment)?;
+    if left_text.trim().is_empty() || right_text.trim().is_empty() {
+        return Err("Split text must not be empty.".to_string());
+    }
+    let trimmed_new_id = new_segment_id.trim();
+    if trimmed_new_id.is_empty() {
+        return Err("New segment id must not be empty.".to_string());
+    }
+    if trimmed_new_id == segment.id.trim() {
+        return Err("New segment id must differ from the original segment id.".to_string());
+    }
+    let (resolved_left_translation, resolved_right_translation) =
+        if left_translation.is_none() && right_translation.is_none() {
+            (segment.translation.clone(), None)
+        } else {
+            (left_translation, right_translation)
+        };
+    let result = sona_core::transcription::splitting::split_transcript_segment(
+        segment,
+        left_text,
+        right_text,
+        trimmed_new_id.to_string(),
+        resolved_left_translation,
+        resolved_right_translation,
+    );
+    validate_history_input(&result)?;
+    Ok(result)
+}
+
+#[tauri::command]
 pub async fn history_update_item_meta(
     services: State<'_, DesktopServices>,
     history_id: String,

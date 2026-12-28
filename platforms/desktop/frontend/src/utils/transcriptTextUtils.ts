@@ -21,6 +21,15 @@ interface FormattedTextUnit {
 
 const SAFE_TAGS = new Set(['strong', 'em', 'u', 'b', 'i', 's', 'code', 'span', 'p', 'br']);
 
+function escapeHtmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 /**
  * Sanitizes HTML for safe rendering via dangerouslySetInnerHTML.
  * Only allows known-safe inline/block tags and strips all attributes
@@ -42,10 +51,10 @@ export function sanitizeTranscriptHtml(text: string): string {
     }
     if (tag.startsWith('</')) return `</${tagName}>`;
 
-    // Match double, single, or unquoted class values
-    const classMatch = tag.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^>\s]+))/);
-    const clsVal = classMatch ? classMatch[1] || classMatch[2] || classMatch[3] : '';
-    const cls = classMatch ? ` class="${clsVal}"` : '';
+    // Match double, single, or unquoted class values and escape attribute metacharacters.
+    const classMatch = tag.match(/(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^>\s"']+))/i);
+    const clsVal = classMatch ? (classMatch[1] ?? classMatch[2] ?? classMatch[3] ?? '') : '';
+    const cls = classMatch ? ` class="${escapeHtmlAttribute(clsVal)}"` : '';
     return `<${tagName}${cls}>`;
   });
 }

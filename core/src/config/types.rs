@@ -238,6 +238,16 @@ pub enum MediaServerType {
     Jellyfin,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "specta", derive(Type))]
+pub enum MediaServerStreamMode {
+    #[default]
+    Auto,
+    AudioStream,
+    DirectStream,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "specta", derive(Type))]
@@ -254,6 +264,8 @@ pub struct MediaServerProfile {
     pub admin_user_id: Option<String>,
     #[serde(default)]
     pub allow_invalid_certs: bool,
+    #[serde(default)]
+    pub stream_mode: MediaServerStreamMode,
     #[serde(default)]
     #[cfg_attr(
         feature = "specta",

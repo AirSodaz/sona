@@ -6,7 +6,7 @@ import type {
   TranscriptTimingUnit,
   TranscriptUpdate,
 } from '../types/transcript';
-import { alignTextToTimedTokens } from './transcriptTextUtils';
+import { alignTextToTimedTokens, extractPlainTextFromHtml } from './transcriptTextUtils';
 
 function toSafeNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -21,7 +21,19 @@ function clampTime(value: number, min: number, max: number): number {
 
 function doTimingUnitsMatchSegmentText(units: TranscriptTimingUnit[], text: string): boolean {
   const unitsText = units.map((unit) => unit.text).join('');
-  return unitsText === text;
+  if (unitsText === text) {
+    return true;
+  }
+  if (!text.includes('<') && !text.includes('&')) {
+    return false;
+  }
+  const plainText = extractPlainTextFromHtml(text);
+  if (plainText !== text) {
+    return (
+      unitsText === plainText || unitsText.replace(/\s+/g, '') === plainText.replace(/\s+/g, '')
+    );
+  }
+  return false;
 }
 
 function normalizeUnitBoundaries(

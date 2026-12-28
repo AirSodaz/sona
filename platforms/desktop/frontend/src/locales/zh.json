@@ -3799,6 +3799,7 @@
     "not_connected": "未连接",
     "connected": "已连接",
     "connecting": "连接中...",
+    "token_ready": "已获取访问令牌并就绪",
     "subtitle": "检测 Emby 和 Jellyfin 媒体库缺少的字幕，离线转录音频并自动补全字幕",
     "pulling_audio": "正在拉取音轨...",
     "server_settings": "服务器设置",
@@ -3913,7 +3914,14 @@
     "resync_no_segments": "无法重新同步至 {{server}}：转录内容无文本片段。",
     "resync_success": "已成功同步字幕至 {{server}}。",
     "error_url_user_required": "服务器地址与用户名不能为空",
-    "error_url_key_required": "服务器地址与 API 密钥/令牌不能为空"
+    "error_url_key_required": "服务器地址与 API 密钥/令牌不能为空",
+    "stream_mode": "拉流模式",
+    "stream_mode_auto": "自动探测 (302)",
+    "stream_mode_audio": "音频转码流",
+    "stream_mode_direct": "视频直链",
+    "stream_mode_auto_hint": "探测是否存在跨域 302 网盘重定向，且启用 FFmpeg 时直接拉取直链；否则回退为服务器转码的音频流。",
+    "stream_mode_audio_hint": "始终拉取服务器转码后的 MP3 音频流，适合无 302 重定向的本地 NAS 服务器。",
+    "stream_mode_direct_hint": "始终使用视频直链以避免服务器转码。需要在设置中启用 FFmpeg。"
   },
   "retranscribe": {
     "title": "重新转录",

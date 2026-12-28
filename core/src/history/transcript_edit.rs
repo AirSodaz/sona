@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::text::cjk::join_text_with_boundary_space;
-use crate::transcription::transcript::{TranscriptSegment, ensure_transcript_segment_timing};
+use crate::transcription::transcript::{
+    TranscriptSegment, TranscriptTiming, TranscriptTimingLevel, TranscriptTimingSource,
+    TranscriptTimingUnit, ensure_transcript_segment_timing, normalize_timing_units_impl,
+};
 
 use super::mutation_repository::HistoryMutationError;
 
@@ -83,7 +86,15 @@ pub fn apply_transcript_edit(
             merged.draft_translation = None;
             merged.start = first.start.min(second.start);
             merged.end = first.end.max(second.end);
-            reset_timing(&mut merged);
+            merged.timing = merge_timing_units(first, second, &merged);
+            if merged.timing.is_some() {
+                merged.tokens = None;
+                merged.timestamps = None;
+                merged.durations = None;
+                ensure_transcript_segment_timing(&mut merged);
+            } else {
+                reset_timing(&mut merged);
+            }
             segments.splice(index..=index + 1, [merged]);
         }
         TranscriptEditOperation::Split {
@@ -95,6 +106,7 @@ pub fn apply_transcript_edit(
             right_translation,
         } => {
             validate_id("New segment ID", &new_segment_id)?;
+            let new_segment_id = new_segment_id.trim().to_string();
             if segments.iter().any(|segment| segment.id == new_segment_id) {
                 return Err(invalid("New transcript segment ID already exists."));
             }
@@ -118,22 +130,15 @@ pub fn apply_transcript_edit(
                 ));
             }
 
-            let boundary = split_boundary(&original, &left_text, &right_text);
-            let mut left = original.clone();
-            left.text = left_text;
-            left.translation = left_translation;
-            left.draft_translation = None;
-            left.end = boundary;
-            reset_timing(&mut left);
-
-            let mut right = original;
-            right.id = new_segment_id;
-            right.text = right_text;
-            right.translation = right_translation;
-            right.draft_translation = None;
-            right.start = boundary;
-            reset_timing(&mut right);
-            segments.splice(index..=index, [left, right]);
+            let split = crate::transcription::splitting::split_transcript_segment(
+                original,
+                left_text,
+                right_text,
+                new_segment_id,
+                left_translation,
+                right_translation,
+            );
+            segments.splice(index..=index, [split.segment_left, split.segment_right]);
         }
     }
     Ok(segments)
@@ -158,33 +163,81 @@ fn find_segment_mut<'a>(
     Ok(&mut segments[index])
 }
 
-fn split_boundary(segment: &TranscriptSegment, left_text: &str, right_text: &str) -> f64 {
-    let left_chars = left_text.chars().count();
-    let total_chars = left_chars + right_text.chars().count();
-    let ratio = if total_chars == 0 {
-        0.5
+fn merge_timing_units(
+    first: &TranscriptSegment,
+    second: &TranscriptSegment,
+    merged: &TranscriptSegment,
+) -> Option<TranscriptTiming> {
+    let first_timing = first.timing.as_ref()?;
+    let second_timing = second.timing.as_ref()?;
+    if first_timing.level != TranscriptTimingLevel::Token
+        || second_timing.level != TranscriptTimingLevel::Token
+        || first_timing.units.is_empty()
+        || second_timing.units.is_empty()
+    {
+        return None;
+    }
+
+    let first_joined: String = first_timing.units.iter().map(|u| u.text.as_str()).collect();
+    let second_joined: String = second_timing
+        .units
+        .iter()
+        .map(|u| u.text.as_str())
+        .collect();
+    let combined_raw = format!("{first_joined}{second_joined}");
+    let combined_spaced = format!("{first_joined} {second_joined}");
+    let insert_space = if combined_raw == merged.text {
+        false
+    } else if combined_spaced == merged.text {
+        true
     } else {
-        left_chars as f64 / total_chars as f64
+        return None;
     };
-    let target = segment.start + (segment.end - segment.start).max(0.0) * ratio;
-    segment
-        .timing
-        .as_ref()
-        .filter(|timing| timing.units.len() > 1)
-        .and_then(|timing| {
-            timing
-                .units
-                .iter()
-                .take(timing.units.len() - 1)
-                .min_by(|left, right| {
-                    (left.end - target)
-                        .abs()
-                        .total_cmp(&(right.end - target).abs())
-                })
-                .map(|unit| unit.end)
-        })
-        .unwrap_or(target)
-        .clamp(segment.start, segment.end.max(segment.start))
+
+    let mut tuples: Vec<(String, f64, f64)> = Vec::with_capacity(
+        first_timing.units.len() + second_timing.units.len() + usize::from(insert_space),
+    );
+    for unit in &first_timing.units {
+        tuples.push((unit.text.clone(), unit.start, unit.end));
+    }
+    if insert_space {
+        let gap_start = first_timing
+            .units
+            .last()
+            .map(|u| u.end)
+            .unwrap_or(first.end);
+        let gap_end = second_timing
+            .units
+            .first()
+            .map(|u| u.start)
+            .unwrap_or(second.start)
+            .max(gap_start);
+        tuples.push((" ".to_string(), gap_start, gap_end));
+    }
+    for unit in &second_timing.units {
+        tuples.push((unit.text.clone(), unit.start, unit.end));
+    }
+
+    let normalized = normalize_timing_units_impl(tuples, merged.start, merged.end)
+        .into_iter()
+        .map(|(text, start, end)| TranscriptTimingUnit { text, start, end })
+        .collect::<Vec<_>>();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let source = if first_timing.source == TranscriptTimingSource::Model
+        && second_timing.source == TranscriptTimingSource::Model
+    {
+        TranscriptTimingSource::Model
+    } else {
+        TranscriptTimingSource::Derived
+    };
+    Some(TranscriptTiming {
+        level: TranscriptTimingLevel::Token,
+        source,
+        units: normalized,
+    })
 }
 
 fn reset_timing(segment: &mut TranscriptSegment) {
@@ -443,5 +496,56 @@ mod tests {
         .unwrap();
         assert_eq!(merged_latin.len(), 1);
         assert_eq!(merged_latin[0].text, "hello world");
+    }
+
+    #[test]
+    fn merge_next_preserves_token_timing_and_split_trims_new_id() {
+        let mut first = segment("one", "hello", 0.0, 1.0);
+        first.timing = Some(TranscriptTiming {
+            level: TranscriptTimingLevel::Token,
+            source: TranscriptTimingSource::Model,
+            units: vec![TranscriptTimingUnit {
+                text: "hello".into(),
+                start: 0.1,
+                end: 0.8,
+            }],
+        });
+        let mut second = segment("two", "world", 1.2, 2.0);
+        second.timing = Some(TranscriptTiming {
+            level: TranscriptTimingLevel::Token,
+            source: TranscriptTimingSource::Model,
+            units: vec![TranscriptTimingUnit {
+                text: "world".into(),
+                start: 1.2,
+                end: 1.9,
+            }],
+        });
+
+        let merged = apply_transcript_edit(
+            vec![first, second],
+            TranscriptEditOperation::MergeNext {
+                segment_id: "one".into(),
+            },
+        )
+        .unwrap();
+        let timing = merged[0].timing.as_ref().unwrap();
+        assert_eq!(timing.level, TranscriptTimingLevel::Token);
+        assert_eq!(timing.source, TranscriptTimingSource::Model);
+        let joined: String = timing.units.iter().map(|u| u.text.as_str()).collect();
+        assert_eq!(joined, "hello world");
+
+        let split = apply_transcript_edit(
+            merged,
+            TranscriptEditOperation::Split {
+                segment_id: "one".into(),
+                new_segment_id: "  seg-2  ".into(),
+                left_text: "hello".into(),
+                right_text: "world".into(),
+                left_translation: None,
+                right_translation: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(split[1].id, "seg-2");
     }
 }

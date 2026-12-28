@@ -633,8 +633,8 @@ export function alignTokensToText(
 
 /**
  * Pure mathematical timing/token split calculation for a single TranscriptSegment.
- * Resolves both modern timing units and legacy token arrays, then constructs
- * the resulting left and right segment halves.
+ * Used as an immediate optimistic fallback while Rust Core (`history_split_transcript_segment`)
+ * computes the authoritative precision-adaptive timing split, and in non-Tauri environments.
  */
 export function performSegmentSplit(
   segment: TranscriptSegment,
@@ -650,11 +650,17 @@ export function performSegmentSplit(
 
   const leftUnits: TranscriptTimingUnit[] = [];
   const rightUnits: TranscriptTimingUnit[] = [];
-  let splitTime = segment.start;
+  let leftEnd = segment.start;
+  let rightStart = segment.start;
   let splitTimeFound = false;
 
-  if (segment.timing?.units && segment.timing.units.length > 0) {
-    const units = segment.timing.units;
+  const tokenTiming =
+    segment.timing?.level === 'token' && segment.timing.units && segment.timing.units.length > 1
+      ? segment.timing
+      : null;
+
+  if (tokenTiming) {
+    const units = tokenTiming.units;
     let cumulativeLen = 0;
     for (const unit of units) {
       cumulativeLen += stripHtmlTags(unit.text).length;
@@ -664,11 +670,26 @@ export function performSegmentSplit(
         rightUnits.push(unit);
       }
     }
-    if (rightUnits.length > 0) {
-      splitTime = rightUnits[0].start;
+    if (leftUnits.length > 0 && rightUnits.length > 0) {
+      const lEnd = leftUnits[leftUnits.length - 1].end;
+      const rStart = rightUnits[0].start;
+      const gap = rStart - lEnd;
+      if (gap > 0.3) {
+        leftEnd = Math.min(rStart, lEnd + 0.15);
+        rightStart = rStart;
+      } else {
+        const join = lEnd + Math.max(0, gap) * 0.5;
+        leftEnd = join;
+        rightStart = join;
+      }
       splitTimeFound = true;
+    } else if (rightUnits.length > 0 && leftUnits.length === 0) {
+      // Caret fell inside the very first unit; fall through to weighted interpolation.
+      leftUnits.length = 0;
+      rightUnits.length = 0;
     } else if (leftUnits.length > 0) {
-      splitTime = leftUnits[leftUnits.length - 1].end;
+      leftEnd = leftUnits[leftUnits.length - 1].end;
+      rightStart = leftEnd;
       splitTimeFound = true;
     }
   }
@@ -683,7 +704,7 @@ export function performSegmentSplit(
   const hasLegacyTimestamps = Boolean(
     segment.tokens &&
       segment.timestamps &&
-      segment.tokens.length > 0 &&
+      segment.tokens.length > 1 &&
       segment.tokens.length === segment.timestamps.length
   );
 
@@ -703,12 +724,24 @@ export function performSegmentSplit(
       }
     }
     if (!splitTimeFound) {
-      if (rightTimestamps.length > 0) {
-        splitTime = rightTimestamps[0];
+      if (rightTimestamps.length > 0 && leftTimestamps.length > 0) {
+        rightStart = rightTimestamps[0];
+        leftEnd =
+          segment.durations && leftDurations.length > 0
+            ? leftTimestamps[leftTimestamps.length - 1] + leftDurations[leftDurations.length - 1]
+            : rightStart;
+        if (rightStart - leftEnd > 0.3) {
+          leftEnd = Math.min(rightStart, leftEnd + 0.15);
+        } else {
+          const join = leftEnd + Math.max(0, rightStart - leftEnd) * 0.5;
+          leftEnd = join;
+          rightStart = join;
+        }
         splitTimeFound = true;
       } else if (leftTimestamps.length > 0 && segment.durations && leftDurations.length > 0) {
-        splitTime =
+        leftEnd =
           leftTimestamps[leftTimestamps.length - 1] + leftDurations[leftDurations.length - 1];
+        rightStart = leftEnd;
         splitTimeFound = true;
       }
     }
@@ -717,11 +750,14 @@ export function performSegmentSplit(
   if (!splitTimeFound) {
     const ratio = totalLength > 0 ? Math.min(1, Math.max(0, caretOffset / totalLength)) : 0.5;
     const duration = segment.end - segment.start;
-    splitTime = Math.round((segment.start + ratio * duration) * 100) / 100;
+    const splitTime = Math.round((segment.start + ratio * duration) * 100) / 100;
+    leftEnd = splitTime;
+    rightStart = splitTime;
   }
 
-  // Bound splitTime safety
-  splitTime = Math.min(segment.end, Math.max(segment.start, splitTime));
+  // Bound split timestamps safely
+  leftEnd = Math.min(segment.end, Math.max(segment.start, leftEnd));
+  rightStart = Math.min(segment.end, Math.max(leftEnd, rightStart));
 
   let resolvedLeftTranslation = leftTranslation;
   let resolvedRightTranslation = rightTranslation;
@@ -736,24 +772,29 @@ export function performSegmentSplit(
 
   const segmentLeft: TranscriptSegment = {
     ...segment,
-    end: splitTime,
+    end: leftEnd,
     text: leftText,
     translation: resolvedLeftTranslation,
     draftTranslation: undefined,
-    timing: segment.timing
-      ? {
-          ...segment.timing,
-          units: leftUnits,
-        }
-      : undefined,
-    tokens: segment.tokens ? leftTokens : undefined,
-    timestamps: segment.timestamps ? leftTimestamps : undefined,
-    durations: segment.durations ? leftDurations : undefined,
+    timing:
+      tokenTiming && leftUnits.length > 0
+        ? {
+            ...tokenTiming,
+            units: leftUnits,
+          }
+        : {
+            level: 'segment',
+            source: 'derived',
+            units: [{ text: leftText, start: segment.start, end: leftEnd }],
+          },
+    tokens: segment.tokens && leftTokens.length > 0 ? leftTokens : undefined,
+    timestamps: segment.timestamps && leftTimestamps.length > 0 ? leftTimestamps : undefined,
+    durations: segment.durations && leftDurations.length > 0 ? leftDurations : undefined,
   };
 
   const segmentRight: TranscriptSegment = {
     id: newSegmentId,
-    start: splitTime,
+    start: rightStart,
     end: segment.end,
     text: rightText,
     isFinal: true,
@@ -761,15 +802,20 @@ export function performSegmentSplit(
     speakerAttribution: segment.speakerAttribution,
     translation: resolvedRightTranslation,
     draftTranslation: undefined,
-    timing: segment.timing
-      ? {
-          ...segment.timing,
-          units: rightUnits,
-        }
-      : undefined,
-    tokens: segment.tokens ? rightTokens : undefined,
-    timestamps: segment.timestamps ? rightTimestamps : undefined,
-    durations: segment.durations ? rightDurations : undefined,
+    timing:
+      tokenTiming && rightUnits.length > 0
+        ? {
+            ...tokenTiming,
+            units: rightUnits,
+          }
+        : {
+            level: 'segment',
+            source: 'derived',
+            units: [{ text: rightText, start: rightStart, end: segment.end }],
+          },
+    tokens: segment.tokens && rightTokens.length > 0 ? rightTokens : undefined,
+    timestamps: segment.timestamps && rightTimestamps.length > 0 ? rightTimestamps : undefined,
+    durations: segment.durations && rightDurations.length > 0 ? rightDurations : undefined,
   };
 
   return { segmentLeft, segmentRight };

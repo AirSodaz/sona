@@ -385,6 +385,7 @@ function projectSanitizedMediaServers(
       username: s.username ?? null,
       adminUserId: s.adminUserId ?? null,
       allowInvalidCerts: s.allowInvalidCerts ?? false,
+      streamMode: s.streamMode ?? 'auto',
       createdAt: s.createdAt ?? 0,
       updatedAt: s.updatedAt ?? 0,
     }));

@@ -11,8 +11,8 @@ use super::defaults::{
 use super::repository::VoiceTypingContextRuleRecord;
 use super::types::{
     AppAsrSelections, AppConfig, AppFont, AppLanguagePreference, AppLogLevel, AppTheme,
-    GpuAcceleration, MediaServerType, ProjectsViewMode, VoiceTypingMode, VoiceTypingPlacement,
-    VoiceTypingProcessingMode,
+    GpuAcceleration, MediaServerStreamMode, MediaServerType, ProjectsViewMode, VoiceTypingMode,
+    VoiceTypingPlacement, VoiceTypingProcessingMode,
 };
 use super::{AppConfigStartupProjection, ConfigError};
 use crate::network::NetworkProxyConfig;
@@ -216,6 +216,8 @@ pub struct MediaServerMetadata {
     pub admin_user_id: Option<String>,
     #[serde(default)]
     pub allow_invalid_certs: bool,
+    #[serde(default)]
+    pub stream_mode: MediaServerStreamMode,
     #[serde(default)]
     #[cfg_attr(feature = "specta", specta(type = specta_typescript::Number))]
     pub created_at: i64,
@@ -2164,6 +2166,7 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
                     username: server.username,
                     admin_user_id: server.admin_user_id,
                     allow_invalid_certs: server.allow_invalid_certs,
+                    stream_mode: server.stream_mode,
                     created_at: server.created_at,
                     updated_at: server.updated_at,
                 })
@@ -2178,6 +2181,7 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
             username: typed.emby_username.clone(),
             admin_user_id: typed.emby_admin_user_id.clone(),
             allow_invalid_certs: typed.emby_allow_invalid_certs.unwrap_or(false),
+            stream_mode: MediaServerStreamMode::default(),
             created_at: 0,
             updated_at: 0,
         });
@@ -2880,6 +2884,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: MediaServerStreamMode::default(),
             created_at: 0,
             updated_at: 0,
         });
@@ -3151,6 +3156,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: MediaServerStreamMode::default(),
             created_at: 0,
             updated_at: 0,
         });

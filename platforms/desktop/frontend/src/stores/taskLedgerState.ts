@@ -44,7 +44,7 @@ export function isSucceededTaskStatus(status: TaskLedgerStatus): boolean {
 }
 
 export function isCancelRequestedTask(task: TaskLedgerRecord): boolean {
-  return task.status === 'cancelRequested';
+  return task.status === 'cancelRequested' || task.status === 'cancelled';
 }
 
 export function getCancelRequestedIds(

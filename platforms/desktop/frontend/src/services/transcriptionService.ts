@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { getEffectiveConfigSnapshot } from '../stores/effectiveConfigStore';
 import { useSpeakerNotificationStore } from '../stores/speakerNotificationStore';
+import type { StreamInputOptions } from '../types/asr';
 import type { AppConfig } from '../types/config';
 import type { TranscriptSegment, TranscriptUpdate } from '../types/transcript';
 import { logger } from '../utils/logger';
@@ -428,7 +429,11 @@ export class TranscriptionService {
     onInstanceId?: (instanceId: string) => void,
     projectId?: string | null,
     onRemove?: (ids: string[]) => void,
-    options?: { enableItn?: boolean; enableSpeakerDiarization?: boolean }
+    options?: {
+      enableItn?: boolean;
+      enableSpeakerDiarization?: boolean;
+      streamInputOptions?: StreamInputOptions | null;
+    }
   ): Promise<TranscriptSegment[]> {
     return await this._transcribeFileInternal(
       filePath,
@@ -454,7 +459,11 @@ export class TranscriptionService {
     onInstanceId?: (instanceId: string) => void,
     projectId?: string | null,
     onRemove?: (ids: string[]) => void,
-    options?: { enableItn?: boolean; enableSpeakerDiarization?: boolean }
+    options?: {
+      enableItn?: boolean;
+      enableSpeakerDiarization?: boolean;
+      streamInputOptions?: StreamInputOptions | null;
+    }
   ): Promise<TranscriptSegment[]> {
     const appConfig = configOverride || this.ports.getEffectiveConfigSnapshot();
     const instanceId = `batch-${uuidv4()}`;
@@ -472,6 +481,7 @@ export class TranscriptionService {
       instanceId,
       projectId,
       enableSpeakerDiarization: options?.enableSpeakerDiarization,
+      streamInputOptions: options?.streamInputOptions,
     });
     if (!isTranscriptionRequestConfigured(asrRequest)) {
       throw new Error('ASR is not configured');
@@ -479,34 +489,37 @@ export class TranscriptionService {
 
     let unlisten: UnlistenFn | undefined;
     let unlistenProgress: UnlistenFn | undefined;
-    if (onSegment || onRemove) {
-      unlisten = await listen<TranscriptUpdate>(buildRecognizerOutputEvent(instanceId), (event) => {
-        if (event.payload.removeIds?.length) onRemove?.(event.payload.removeIds);
-        for (const segment of event.payload.upsertSegments) {
-          onSegment?.(segment);
-        }
-      });
-    }
-    if (onProgress) {
-      unlistenProgress = await listen<unknown>(TauriEvent.app.batchProgress, (event) => {
-        if (!Array.isArray(event.payload) || event.payload.length < 2) {
-          return;
-        }
-        const [path, value, eventInstanceId] = event.payload;
-        if (
-          path !== filePath ||
-          (typeof eventInstanceId === 'string' && eventInstanceId !== instanceId)
-        ) {
-          return;
-        }
-        const progress = typeof value === 'number' ? value : Number(value);
-        if (Number.isFinite(progress)) {
-          onProgress(Math.max(0, Math.min(100, progress)));
-        }
-      });
-    }
-
     try {
+      if (onSegment || onRemove) {
+        unlisten = await listen<TranscriptUpdate>(
+          buildRecognizerOutputEvent(instanceId),
+          (event) => {
+            if (event.payload.removeIds?.length) onRemove?.(event.payload.removeIds);
+            for (const segment of event.payload.upsertSegments) {
+              onSegment?.(segment);
+            }
+          }
+        );
+      }
+      if (onProgress) {
+        unlistenProgress = await listen<unknown>(TauriEvent.app.batchProgress, (event) => {
+          if (!Array.isArray(event.payload) || event.payload.length < 2) {
+            return;
+          }
+          const [path, value, eventInstanceId] = event.payload;
+          if (
+            path !== filePath ||
+            (typeof eventInstanceId === 'string' && eventInstanceId !== instanceId)
+          ) {
+            return;
+          }
+          const progress = typeof value === 'number' ? value : Number(value);
+          if (Number.isFinite(progress)) {
+            onProgress(Math.max(0, Math.min(100, progress)));
+          }
+        });
+      }
+
       const segments = await this.ports.processBatchFile(batchRequest);
 
       const processedSegments = normalizeTranscriptSegments(segments);

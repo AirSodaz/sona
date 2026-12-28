@@ -928,14 +928,22 @@ export const useBatchQueueStore = create<BatchQueueState>((set, get) => ({
 
   updateItemSegments: (id, segments) => {
     let nextQueueItems: BatchQueueItem[] = [];
+    let itemExists = false;
     set((state) => {
-      nextQueueItems = state.queueItems.map((item) =>
-        item.id === id ? { ...item, segments } : item
-      );
+      nextQueueItems = state.queueItems.map((item) => {
+        if (item.id === id) {
+          itemExists = true;
+          return { ...item, segments };
+        }
+        return item;
+      });
       return {
         queueItems: nextQueueItems,
       };
     });
+    if (!itemExists) {
+      return;
+    }
     scheduleRecoverySnapshotSync(nextQueueItems);
 
     // Write to dedicated session in transcript store

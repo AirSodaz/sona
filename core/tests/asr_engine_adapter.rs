@@ -111,6 +111,7 @@ fn demo_plan() -> BatchTranscribePlan {
         quiet: true,
         ffmpeg_enabled: false,
         ffmpeg_path: None,
+        stream_input_options: None,
     }
 }
 

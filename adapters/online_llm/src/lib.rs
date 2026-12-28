@@ -22,8 +22,9 @@ pub use providers::{
     GOOGLE_TRANSLATE_USER_AGENT, GoogleTranslateAdapter, GoogleTranslateData,
     GoogleTranslateFreeAttemptError, GoogleTranslateRequest, GoogleTranslateResponse,
     GoogleTranslateTranslation, build_google_translate_free_candidate_urls,
-    execute_google_translate_free_request, execute_google_translate_request,
-    extract_google_translate_free_translation, fetch_google_translate_free_translation,
+    execute_google_translate_free_request, execute_google_translate_free_request_with_cooldown,
+    execute_google_translate_request, extract_google_translate_free_translation,
+    fetch_google_translate_free_translation, google_translate_free_cooldown_gate,
     parse_google_translate_free_retry_after, run_google_translate_free_requests_in_order,
 };
 use sona_core::llm::provider_protocol::{LlmModelSummary, StandardLlmResponse};
@@ -144,7 +145,7 @@ impl LlmTranslationPort for OnlineLlmAdapter {
                 for (index, text) in request.texts.into_iter().enumerate() {
                     let fetch_client = client.clone();
                     let base_url = base_url.clone();
-                    let (_, translation) = execute_google_translate_free_request(
+                    let (_, translation) = execute_google_translate_free_request_with_cooldown(
                         index,
                         text,
                         target_language.clone(),
@@ -159,6 +160,7 @@ impl LlmTranslationPort for OnlineLlmAdapter {
                             }
                         },
                         tokio::time::sleep,
+                        Some(google_translate_free_cooldown_gate()),
                     )
                     .await?;
                     indexed.push((index, translation));

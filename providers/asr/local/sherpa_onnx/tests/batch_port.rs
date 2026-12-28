@@ -26,6 +26,7 @@ fn missing_input_plan() -> BatchTranscribePlan {
         quiet: false,
         ffmpeg_enabled: false,
         ffmpeg_path: None,
+        stream_input_options: None,
     }
 }
 

@@ -2,6 +2,7 @@ import type {
   HistoryAudioJob,
   HistoryImportedAudio,
   HistoryItemRecord,
+  SplitTranscriptSegmentResult_Serialize,
   TranscriptDiffResult_Serialize,
   TranscriptSegment_Serialize,
   TranscriptSnapshotRecord_Serialize,
@@ -122,6 +123,14 @@ export interface IHistoryOperations {
     snapshotSegments: TranscriptSegment[],
     currentSegments: TranscriptSegment[]
   ) => Promise<TranscriptDiffResult>;
+  splitTranscriptSegment?: (
+    segment: TranscriptSegment,
+    leftText: string,
+    rightText: string,
+    newSegmentId: string,
+    leftTranslation?: string | null,
+    rightTranslation?: string | null
+  ) => Promise<{ segmentLeft: TranscriptSegment; segmentRight: TranscriptSegment }>;
   loadSummary: (historyId: string) => Promise<HistorySummaryPayload | null>;
   loadTranscript: (historyId: string) => Promise<TranscriptSegment[] | null>;
   listTranscriptSnapshots: (historyId: string) => Promise<TranscriptSnapshotMetadata[]>;
@@ -228,6 +237,14 @@ export interface HistoryServiceLegacyPorts {
     rows: TranscriptDiffRow[],
     selectedRowIds: Iterable<string>
   ) => Promise<TranscriptSegment[]>;
+  historySplitTranscriptSegment?: (
+    segment: TranscriptSegment,
+    leftText: string,
+    rightText: string,
+    newSegmentId: string,
+    leftTranslation?: string | null,
+    rightTranslation?: string | null
+  ) => Promise<{ segmentLeft: TranscriptSegment; segmentRight: TranscriptSegment }>;
   historyResolveAudioPath: (historyId: string) => Promise<string | null>;
   historySaveImportedFile: (request: SaveImportedFileInternalRequest) => Promise<unknown>;
   historySaveImportedFileToProject?: (request: SaveImportedFileInternalRequest) => Promise<unknown>;
@@ -255,6 +272,7 @@ function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHis
   const saveRecordingToProject = ports.historySaveRecordingToProject;
   const updateSnapshotMeta = ports.historyUpdateTranscriptSnapshotMeta;
   const deleteSnapshot = ports.historyDeleteTranscriptSnapshot;
+  const splitTranscriptSegmentPort = ports.historySplitTranscriptSegment;
   return {
     listItems: (opts) => ports.historyListItems(opts),
     createLiveDraft: (id, audioExtension, projectId, icon) =>
@@ -311,6 +329,17 @@ function createOperationsFromLegacyPorts(ports: HistoryServiceLegacyPorts): IHis
     },
     buildTranscriptDiff: (snapshotSegments, currentSegments) =>
       ports.historyBuildTranscriptDiff(snapshotSegments, currentSegments),
+    splitTranscriptSegment: splitTranscriptSegmentPort
+      ? (segment, leftText, rightText, newSegmentId, leftTranslation, rightTranslation) =>
+          splitTranscriptSegmentPort(
+            segment,
+            leftText,
+            rightText,
+            newSegmentId,
+            leftTranslation,
+            rightTranslation
+          )
+      : undefined,
     loadSummary: (historyId) => ports.historyLoadSummary(historyId),
     loadTranscript: (historyId) => ports.historyLoadTranscript(historyId),
     listTranscriptSnapshots: (historyId) => ports.historyListTranscriptSnapshots(historyId),
@@ -369,7 +398,10 @@ function createOperationsFromTransport(
     purgeItems: (ids) => transport.invoke(TauriCommand.history.purgeItems, { ids }),
     restoreItems: (ids) => transport.invoke(TauriCommand.history.restoreItems, { ids }),
     trashItems: (ids, deletedAt) =>
-      transport.invoke(TauriCommand.history.trashItems, { ids, deletedAt }),
+      transport.invoke(TauriCommand.history.trashItems, {
+        ids,
+        deletedAt: deletedAt ?? Date.now(),
+      }),
     deleteSummary: (historyId) =>
       transport.invoke(TauriCommand.history.deleteSummary, { historyId }),
     createTranscriptSnapshot: (historyId, reason, segments, options) =>
@@ -448,6 +480,30 @@ function createOperationsFromTransport(
         addedCount: result.addedCount,
         removedCount: result.removedCount,
         modifiedCount: result.modifiedCount,
+      };
+    },
+    splitTranscriptSegment: async (
+      segment,
+      leftText,
+      rightText,
+      newSegmentId,
+      leftTranslation,
+      rightTranslation
+    ) => {
+      const result = await transport.invoke<SplitTranscriptSegmentResult_Serialize>(
+        TauriCommand.history.splitTranscriptSegment,
+        {
+          segment: toTranscriptSegmentTransport(segment),
+          leftText,
+          rightText,
+          newSegmentId,
+          leftTranslation: leftTranslation ?? null,
+          rightTranslation: rightTranslation ?? null,
+        }
+      );
+      return {
+        segmentLeft: normalizeTranscriptSegment(result.segmentLeft),
+        segmentRight: normalizeTranscriptSegment(result.segmentRight),
       };
     },
     loadSummary: (historyId) => transport.invoke(TauriCommand.history.loadSummary, { historyId }),
@@ -741,6 +797,10 @@ export class HistoryService {
     audio?: HistoryImportedAudio,
     initialSegments?: TranscriptSegment[] | null
   ): Promise<HistoryItem | null> {
+    if (!segments || segments.length === 0) {
+      logger.info('[History] Empty transcript, skipping project import save.');
+      return null;
+    }
     if (this.ops.saveImportedFileToProject) {
       const res = await this.ops.saveImportedFileToProject({
         id,
@@ -889,6 +949,27 @@ export class HistoryService {
     selectedRowIds: Iterable<string>
   ): Promise<TranscriptSegment[]> {
     return this.ops.restoreTranscriptDiffRows(rows, selectedRowIds);
+  }
+
+  async splitTranscriptSegment(
+    segment: TranscriptSegment,
+    leftText: string,
+    rightText: string,
+    newSegmentId: string,
+    leftTranslation?: string | null,
+    rightTranslation?: string | null
+  ): Promise<{ segmentLeft: TranscriptSegment; segmentRight: TranscriptSegment } | null> {
+    if (!this.ops.splitTranscriptSegment) {
+      return null;
+    }
+    return this.ops.splitTranscriptSegment(
+      segment,
+      leftText,
+      rightText,
+      newSegmentId,
+      leftTranslation,
+      rightTranslation
+    );
   }
 
   async updateItemMeta(id: string, updates: HistoryItemMetaUpdate): Promise<void> {

@@ -3799,6 +3799,7 @@
     "not_connected": "未接続",
     "connected": "接続済み",
     "connecting": "接続中...",
+    "token_ready": "トークンを取得しました",
     "subtitle": "Emby および Jellyfin メディアライブラリの字幕欠落を検出し、音声をオフライン文字起こしして自動補完",
     "pulling_audio": "音声を抽出中...",
     "server_settings": "サーバー設定",
@@ -3913,7 +3914,14 @@
     "resync_no_segments": "{{server}} に再同期できません: 文字起こしセグメントがありません。",
     "resync_success": "{{server}} への字幕同期が完了しました。",
     "error_url_user_required": "サーバー URL とユーザー名は必須です",
-    "error_url_key_required": "サーバー URL と API キー / トークンは必須です"
+    "error_url_key_required": "サーバー URL と API キー / トークンは必須です",
+    "stream_mode": "ストリーム取得モード",
+    "stream_mode_auto": "自動検出 (302)",
+    "stream_mode_audio": "音声ストリーム",
+    "stream_mode_direct": "直接ストリーム",
+    "stream_mode_auto_hint": "クロスオリジン 302 クラウドドライブのリダイレクトを検出し、FFmpeg が有効な場合は直接読み込みます。それ以外はトランスコードされた音声ストリームにフォールバックします。",
+    "stream_mode_audio_hint": "常にサーバーでトランスコードされた MP3 音声ストリームを取得します。302 リダイレクトのないローカル NAS に最適です。",
+    "stream_mode_direct_hint": "サーバートランスコードを避けるため常に動画の直接 URL を使用します。設定で FFmpeg を有効にする必要があります。"
   },
   "retranscribe": {
     "title": "再文字起こし",

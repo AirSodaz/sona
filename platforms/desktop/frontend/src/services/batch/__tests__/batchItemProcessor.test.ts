@@ -16,7 +16,11 @@ const downloadEmbyAudio = downloadMediaServerAudio;
 const syncEmbySubtitles = syncMediaServerSubtitles;
 
 import { remove } from '../../tauri/platform/fs';
-import { BatchItemProcessor, type BatchItemProcessorPorts } from '../batchItemProcessor';
+import {
+  BatchItemProcessor,
+  type BatchItemProcessorPorts,
+  mergeResumedSegments,
+} from '../batchItemProcessor';
 import { updateBatchTranslation } from '../batchTranslationRuntime';
 
 vi.mock('@tauri-apps/api/path', () => ({
@@ -33,6 +37,7 @@ vi.mock('../../tauri/platform/fs', async (importOriginal) => {
 });
 vi.mock('../../mediaServer/mediaServerService', () => ({
   downloadMediaServerAudio: vi.fn().mockResolvedValue('/tmp/downloaded_emby.mp3'),
+  resolveMediaServerAudioSource: vi.fn(),
   syncMediaServerSubtitles: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -113,6 +118,7 @@ describe('BatchItemProcessor', () => {
           segments: [{ id: 'seg-1', start: 0, end: 10, text: 'Polished transcription' }],
         }),
       } as unknown as BatchItemProcessorPorts['pipelineExecutionEngine'],
+      downloadMediaServerAudio,
     };
 
     processor = new BatchItemProcessor(mockPorts);
@@ -890,6 +896,60 @@ describe('BatchItemProcessor', () => {
       { deleteExistingIndex: 5 }
     );
   });
+
+  it.each(['error', 'cancel', 'empty'])(
+    'preserves prior transcript when a retry ends with %s',
+    async (outcome) => {
+      const original = [
+        { id: 'saved', start: 0, end: 60, text: 'Previously saved', isFinal: true },
+      ];
+      const item: BatchQueueItem = {
+        id: 'retry',
+        filename: 'Movie',
+        filePath: '',
+        sourceType: 'url_stream',
+        streamUrl: 'https://media.local/movie',
+        status: 'pending',
+        progress: 0,
+        projectId: null,
+        historyId: 'prior',
+        segments: original,
+      };
+      const commit = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(mockPorts.useHistoryStore.getState).mockReturnValue({
+        ...mockPorts.useHistoryStore.getState(),
+        commitSystemTranscriptUpdate: commit,
+      });
+      let cancelled = false;
+      vi.mocked(mockPorts.transcriptionService.transcribeFile).mockImplementationOnce(
+        async (_source, _progress, onSegment) => {
+          onSegment?.({ id: 'partial', start: 0, end: 2, text: 'Incomplete', isFinal: true });
+          if (outcome === 'empty') return [];
+          cancelled = outcome === 'cancel';
+          throw new Error(cancelled ? 'Task cancelled.' : 'Stream failed');
+        }
+      );
+      const updateSegments = vi.fn();
+      await expect(
+        processor.processBatchQueueItem({
+          item,
+          config: DEFAULT_CONFIG,
+          callbacks: {
+            updateStatus: vi.fn(),
+            updateSegments,
+            onHistorySaved: vi.fn(),
+            onExportComplete: vi.fn(),
+            isActiveItem: () => true,
+            isCancelRequested: () => cancelled,
+            onInstanceIdAssigned: vi.fn(),
+          },
+        })
+      ).rejects.toThrow(/Stream failed|cancelled|no transcript/i);
+      expect(commit).not.toHaveBeenCalled();
+      expect(item.segments).toEqual(original);
+      expect(updateSegments).toHaveBeenLastCalledWith(original);
+    }
+  );
 
   it('re-registers embyContext when item has historyId on retry', async () => {
     const item: BatchQueueItem = {
@@ -1826,5 +1886,761 @@ describe('BatchItemProcessor', () => {
     closeWriter();
     await expect(processing).rejects.toThrow('Task cancelled.');
     expect(events).toEqual(['writer closed', 'discarded']);
+  });
+
+  it.each([
+    ['今天我们开会。', '开会，讨论下季度预算', '讨论下季度预算', 9],
+    ['Before disconnect.', 'Disconnect, and after', 'and after', 9],
+    ['Start', 'artistic direction', 'artistic direction', 9],
+    ['The art', 'artistic direction', 'artistic direction', 9],
+    ['我们开会', '开会讨论', '开会讨论', 10],
+  ] as const)('merges resumed text across %s / %s', (previous, text, expected, start) => {
+    const result = mergeResumedSegments(
+      [{ id: '1', start: 0, end: 10, text: previous, isFinal: true }],
+      [{ id: '2', start, end: 15, text, isFinal: true, translation: 'old' }]
+    );
+    expect(result[1].text).toBe(expected);
+    if (text !== expected) {
+      expect(result[1].start).toBe(10);
+      expect(result[1].translation).toBeUndefined();
+      expect(result[1].timing?.units.map((u) => u.text).join('')).toBe(expected);
+    } else expect(result[1].start).toBe(start);
+  });
+
+  it('keeps timing for only the surviving tokens after a resume', () => {
+    const result = mergeResumedSegments(
+      [{ id: 'before', text: '今天开会', start: 0, end: 10, isFinal: true }],
+      [
+        {
+          id: 'after',
+          text: '开会讨论',
+          start: 9,
+          end: 12,
+          isFinal: true,
+          tokens: ['开会', '讨论'],
+          timestamps: [9, 10],
+          durations: [1, 2],
+        },
+        { id: 'same-leg', text: '讨论预算', start: 11, end: 17, isFinal: true },
+      ]
+    );
+    expect(result[1]).toMatchObject({
+      start: 10,
+      end: 12,
+      text: '讨论',
+      tokens: ['讨论'],
+      timestamps: [10],
+      durations: [2],
+    });
+    expect(result[2].text).toBe('讨论预算');
+  });
+
+  it.each(['alignment', 'diarization', 'missing models'])(
+    'checks local file requirements for %s',
+    async (feature) => {
+      const resolve = vi.fn().mockResolvedValue({
+        kind: 'audioFile',
+        sourceMode: 'audio_stream',
+        path: '/tmp/resolved.mp3',
+      });
+      vi.mocked(mockPorts.asrConfigService.resolveAsrTranscriptionRequest).mockReturnValue({
+        engine: 'local',
+        mode: 'batch',
+        modelPath: '/models/whisper',
+        alignmentModel: feature === 'alignment' ? '/models/align' : null,
+      } as AsrTranscriptionRequest);
+      const item: BatchQueueItem = {
+        id: 'local',
+        filename: 'Movie',
+        filePath: '',
+        sourceType: 'url_stream',
+        status: 'pending',
+        progress: 0,
+        segments: [],
+        projectId: null,
+        mediaServerContext: {
+          serverId: 'srv',
+          serverType: 'emby',
+          serverUrl: 'http://emby.local',
+          itemId: 'item',
+          itemName: 'Movie',
+          audioStreamIndex: 1,
+          subtitleMode: 'bilingual',
+          targetLanguage: 'zh-CN',
+          expectedDurationSeconds: 3600,
+        },
+      };
+      await new BatchItemProcessor({
+        ...mockPorts,
+        resolveMediaServerAudioSource: resolve,
+      }).processBatchQueueItem({
+        item,
+        config: {
+          ...DEFAULT_CONFIG,
+          batchSpeakerDiarizationEnabled: feature !== 'alignment',
+          batchSpeakerSegmentationModelPath:
+            feature === 'diarization' ? '/models/segmentation' : '',
+          batchSpeakerEmbeddingModelPath: '/models/embedding',
+        },
+        callbacks: {
+          updateStatus: vi.fn(),
+          updateSegments: vi.fn(),
+          onHistorySaved: vi.fn(),
+          onExportComplete: vi.fn(),
+          isActiveItem: () => true,
+          isCancelRequested: () => false,
+          onInstanceIdAssigned: vi.fn(),
+        },
+      });
+      expect(resolve).toHaveBeenCalledWith(
+        expect.objectContaining({
+          purpose: 'initial',
+          expectedDurationSeconds: 3600,
+          needsFileProcessing: feature !== 'missing models',
+        })
+      );
+    }
+  );
+
+  it('uses resolved 302 direct stream options without persisting ephemeral CDN URL to history', async () => {
+    const resolveMock = vi.fn().mockResolvedValue({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/signed?token=ephemeral123',
+      audioStreamOrdinal: 1,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: true,
+    });
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      asrConfigService: {
+        resolveAsrTranscriptionRequest: vi.fn().mockReturnValue({
+          engine: 'local',
+          mode: 'batch',
+          modelPath: '/models/whisper',
+        }),
+        isAsrRequestConfigured: vi.fn().mockReturnValue(true),
+      } as unknown as BatchItemProcessorPorts['asrConfigService'],
+      downloadMediaServerAudio: vi.fn(),
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302',
+      filename: 'Episode 01',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep1/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep1',
+        itemName: 'Episode 01',
+        audioStreamIndex: 2,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+        mediaSourceId: 'ms-1',
+        container: 'mkv',
+      },
+    };
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      },
+    });
+    expect(resolveMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serverId: 'srv-302',
+        itemId: 'ep1',
+        streamIndex: 2,
+        ffmpegEnabled: true,
+        forOnlineAsr: false,
+      })
+    );
+    expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledWith(
+      'https://cdn.cloud.example/signed?token=ephemeral123',
+      expect.any(Function),
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Object),
+      expect.any(Function),
+      null,
+      expect.any(Function),
+      {
+        streamInputOptions: {
+          audioStreamIndex: 1,
+          userAgent: 'Sona-Desktop/1.0',
+        },
+      }
+    );
+    expect(mockPorts.historyService.saveImportedFileToProject).toHaveBeenCalledWith(
+      'http://emby.local:8096/Videos/ep1/stream.mkv?Static=true',
+      expect.any(Array),
+      expect.any(Number),
+      undefined,
+      null,
+      'item-302',
+      expect.any(Object)
+    );
+  });
+
+  it('auto-falls back to audio stream once when direct stream transcription fails', async () => {
+    const resolveMock = vi.fn().mockResolvedValueOnce({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/expired',
+      audioStreamOrdinal: 0,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: true,
+    });
+    const dlMock = vi.fn();
+    resolveMock.mockResolvedValueOnce({
+      kind: 'audioFile',
+      path: '/tmp/fallback_audio.mp3',
+      sourceMode: 'audio_stream',
+    });
+    vi.mocked(mockPorts.transcriptionService.transcribeFile)
+      .mockRejectedValueOnce(new Error('HTTP 403 Forbidden'))
+      .mockResolvedValueOnce([
+        { id: 'seg-fb', start: 0, end: 3, text: 'Recovered', isFinal: true },
+      ]);
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-fb',
+      filename: 'Episode 02',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep2/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep2',
+        itemName: 'Episode 02',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      },
+    });
+    expect(dlMock).not.toHaveBeenCalled();
+    expect(resolveMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        purpose: 'fallbackAudio',
+        instanceId: expect.stringMatching(/^media-resolve-/),
+      })
+    );
+    expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(mockPorts.transcriptionService.transcribeFile).mock.calls[1]?.[0]).toBe(
+      '/tmp/fallback_audio.mp3'
+    );
+  });
+
+  it('does not fall back to audio stream when allowAudioFallback is false', async () => {
+    const resolveMock = vi.fn().mockResolvedValue({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/forbidden',
+      audioStreamOrdinal: 0,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: false,
+    });
+    const dlMock = vi.fn();
+    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockRejectedValueOnce(
+      new Error('HTTP 403 Forbidden')
+    );
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-nofb',
+      filename: 'Episode 03',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep3/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep3',
+        itemName: 'Episode 03',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+    await expect(
+      localProcessor.processBatchQueueItem({
+        item,
+        config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+        callbacks: {
+          updateStatus: vi.fn(),
+          updateSegments: vi.fn(),
+          onHistorySaved: vi.fn(),
+          onExportComplete: vi.fn(),
+          isActiveItem: () => true,
+          isCancelRequested: () => false,
+          onInstanceIdAssigned: vi.fn(),
+        },
+      })
+    ).rejects.toThrow('HTTP 403 Forbidden');
+    expect(dlMock).not.toHaveBeenCalled();
+  });
+
+  it('aborts runtime fallback if cancelled during fallback audio download', async () => {
+    const resolveMock = vi.fn().mockResolvedValueOnce({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/expired',
+      audioStreamOrdinal: 0,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: true,
+    });
+    let cancelled = false;
+    const dlMock = vi.fn();
+    resolveMock.mockImplementationOnce(async () => {
+      cancelled = true;
+      return { kind: 'audioFile', path: '/tmp/fallback_audio.mp3', sourceMode: 'audio_stream' };
+    });
+    vi.mocked(mockPorts.transcriptionService.transcribeFile).mockRejectedValueOnce(
+      new Error('HTTP 403 Forbidden')
+    );
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-cancel-fb',
+      filename: 'Episode 04',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep4/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep4',
+        itemName: 'Episode 04',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+    await expect(
+      localProcessor.processBatchQueueItem({
+        item,
+        config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+        callbacks: {
+          updateStatus: vi.fn(),
+          updateSegments: vi.fn(),
+          onHistorySaved: vi.fn(),
+          onExportComplete: vi.fn(),
+          isActiveItem: () => true,
+          isCancelRequested: () => cancelled,
+          onInstanceIdAssigned: vi.fn(),
+        },
+      })
+    ).rejects.toThrow(/cancel/i);
+    expect(dlMock).not.toHaveBeenCalled();
+    expect(resolveMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        purpose: 'fallbackAudio',
+        instanceId: expect.stringMatching(/^media-resolve-/),
+      })
+    );
+    expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears partial segments from scheduler/UI before retrying fallback audio download', async () => {
+    const resolveMock = vi.fn().mockResolvedValueOnce({
+      kind: 'directStream',
+      url: 'https://cdn.cloud.example/partial',
+      audioStreamOrdinal: 0,
+      userAgent: 'Sona-Desktop/1.0',
+      redirected: true,
+      allowAudioFallback: true,
+    });
+    const dlMock = vi.fn();
+    resolveMock.mockResolvedValueOnce({
+      kind: 'audioFile',
+      path: '/tmp/recovered_audio.mp3',
+      sourceMode: 'audio_stream',
+    });
+    const updateSegments = vi.fn();
+    const onInstanceIdAssigned = vi.fn();
+    vi.mocked(mockPorts.transcriptionService.transcribeFile)
+      .mockImplementationOnce(async (_src, _onProg, onSeg) => {
+        onSeg?.({ id: 'stale-1', start: 0, end: 2, text: 'Partial stale', isFinal: true });
+        throw new Error('Stream dropped');
+      })
+      .mockResolvedValueOnce([{ id: 'fresh-1', start: 0, end: 4, text: 'Fresh', isFinal: true }]);
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      downloadMediaServerAudio: dlMock,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-clear',
+      filename: 'Episode 05',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/ep5/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'ep5',
+        itemName: 'Episode 05',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments,
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned,
+      },
+    });
+    expect(updateSegments).toHaveBeenCalledWith([]);
+    expect(onInstanceIdAssigned).toHaveBeenCalledWith(null);
+    const segCalls = updateSegments.mock.calls.map((c) =>
+      (c[0] as TranscriptSegment[]).map((s) => s.id)
+    );
+    expect(segCalls).toEqual([['stale-1'], [], ['fresh-1'], ['seg-1']]);
+  });
+
+  it.each([true, false])(
+    'refreshes 302 direct stream on STREAM_TRUNCATED with transcribed prefix=%s',
+    async (hasPrefix) => {
+      const resolveMock = vi
+        .fn()
+        .mockResolvedValueOnce({
+          kind: 'directStream',
+          url: 'https://cdnfhnfile.115cdn.net/signed-v1',
+          audioStreamOrdinal: 0,
+          userAgent: 'Sona-Desktop/1.0',
+          redirected: true,
+          allowAudioFallback: true,
+        })
+        .mockResolvedValueOnce({
+          kind: 'directStream',
+          url: 'https://cdnfhnfile.115cdn.net/signed-v2',
+          audioStreamOrdinal: 0,
+          userAgent: 'Sona-Desktop/1.0',
+          redirected: true,
+          allowAudioFallback: true,
+        });
+      const dlMock = vi.fn();
+      const sleepMock = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(mockPorts.transcriptionService.transcribeFile)
+        .mockImplementationOnce(async (_src, _onProgress, onSegment) => {
+          if (hasPrefix) {
+            onSegment?.({ id: 'leg1-a', start: 0, end: 1500, text: 'First half', isFinal: true });
+            onSegment?.({
+              id: 'leg1-b',
+              start: 3020,
+              end: 3022,
+              text: 'Before disconnect',
+              isFinal: true,
+            });
+          }
+          throw new Error(
+            'STREAM_TRUNCATED: Stream truncated at 3022.165s (TLS IO error) [resume_at_s=3022.165]'
+          );
+        })
+        .mockImplementationOnce(async (_src, _onProgress, onSegment) => {
+          const replay = [
+            {
+              id: 'leg2-dup',
+              start: 3021.2,
+              end: 3022.1,
+              text: 'Before disconnect',
+              isFinal: true,
+            },
+            {
+              id: 'leg2-next',
+              start: 3021.5,
+              end: 12540,
+              text: 'Disconnect, second half',
+              isFinal: true,
+            },
+          ];
+          for (const segment of replay) onSegment?.(segment);
+          return replay;
+        });
+
+      const localProcessor = new BatchItemProcessor({
+        ...mockPorts,
+        downloadMediaServerAudio: dlMock,
+        resolveMediaServerAudioSource: resolveMock,
+        sleep: sleepMock,
+      });
+      const updateSegments = vi.fn();
+      const item: BatchQueueItem = {
+        id: 'item-302-resume',
+        filename: 'Long Movie',
+        filePath: '',
+        sourceType: 'url_stream',
+        streamUrl: 'http://emby.local:8096/Videos/131122/stream.mkv?Static=true',
+        status: 'pending',
+        progress: 0,
+        segments: [],
+        projectId: null,
+        mediaServerContext: {
+          serverId: 'srv-302',
+          serverType: 'emby',
+          serverUrl: 'http://emby.local:8096',
+          itemId: '131122',
+          itemName: 'Long Movie',
+          audioStreamIndex: 1,
+          subtitleMode: 'bilingual',
+          targetLanguage: 'zh-CN',
+          expectedDurationSeconds: 12541.932,
+        },
+      };
+
+      await localProcessor.processBatchQueueItem({
+        item,
+        config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+        callbacks: {
+          updateStatus: vi.fn(),
+          updateSegments,
+          onHistorySaved: vi.fn(),
+          onExportComplete: vi.fn(),
+          isActiveItem: () => true,
+          isCancelRequested: () => false,
+          onInstanceIdAssigned: vi.fn(),
+        },
+      });
+
+      expect(dlMock).not.toHaveBeenCalled();
+      expect(resolveMock).toHaveBeenCalledTimes(2);
+      expect(sleepMock).toHaveBeenCalledWith(5000);
+      expect(mockPorts.transcriptionService.transcribeFile).toHaveBeenCalledTimes(2);
+      const secondCall = vi.mocked(mockPorts.transcriptionService.transcribeFile).mock.calls[1];
+      expect(secondCall?.[0]).toBe('https://cdnfhnfile.115cdn.net/signed-v2');
+      expect(secondCall?.[9]).toEqual({
+        streamInputOptions: {
+          audioStreamIndex: 0,
+          userAgent: 'Sona-Desktop/1.0',
+          expectedDurationSeconds: 12541.932,
+          ...(hasPrefix ? { startOffsetSeconds: 3021.165 } : {}),
+        },
+      });
+      const savedCall = vi.mocked(mockPorts.historyService.saveImportedFileToProject).mock.calls[0];
+      const savedSegments = savedCall?.[1] as TranscriptSegment[];
+      expect(resolveMock).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ purpose: 'refreshDirect' })
+      );
+      expect(savedSegments.at(-1)?.text).toBe(
+        hasPrefix ? 'second half' : 'Disconnect, second half'
+      );
+      expect(savedSegments.map((s) => s.id)).toEqual(
+        hasPrefix ? ['leg1-a', 'leg1-b', 'leg2-next'] : ['leg2-dup', 'leg2-next']
+      );
+    }
+  );
+
+  it('retries transient resolveFn failure on outer 302 refresh and deduplicates multi-segment overlap windows', async () => {
+    const resolveMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'directStream',
+        url: 'https://cdnfhnfile.115cdn.net/signed-v1',
+        audioStreamOrdinal: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        redirected: true,
+        allowAudioFallback: true,
+      })
+      .mockRejectedValueOnce(new Error('transient network timeout during refresh'))
+      .mockResolvedValueOnce({
+        kind: 'directStream',
+        url: 'https://cdnfhnfile.115cdn.net/signed-v2',
+        audioStreamOrdinal: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        redirected: true,
+        allowAudioFallback: true,
+      });
+    const sleepMock = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(mockPorts.transcriptionService.transcribeFile)
+      .mockImplementationOnce(async (_src, _onProgress, onSegment) => {
+        onSegment?.({ id: 's1', start: 100.0, end: 100.4, text: 'Yes', isFinal: true });
+        onSegment?.({ id: 's2', start: 100.5, end: 101.0, text: 'Okay', isFinal: true });
+        throw new Error('STREAM_TRUNCATED: truncated [resume_at_s=101.000]');
+      })
+      .mockResolvedValueOnce([
+        // Two short segments inside the 1.0s overlap window must both deduplicate cleanly!
+        { id: 'r1', start: 100.0, end: 100.4, text: 'Yes', isFinal: true },
+        { id: 'r2', start: 100.5, end: 101.0, text: 'Okay', isFinal: true },
+        { id: 'r3', start: 101.2, end: 105.0, text: 'Next line', isFinal: true },
+      ]);
+
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      resolveMediaServerAudioSource: resolveMock,
+      sleep: sleepMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-302-resolve-retry',
+      filename: 'Long Movie 2',
+      filePath: '',
+      sourceType: 'url_stream',
+      streamUrl: 'http://emby.local:8096/Videos/999/stream.mkv?Static=true',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-302',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: '999',
+        itemName: 'Long Movie 2',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+        expectedDurationSeconds: 1000,
+      },
+    };
+
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned: vi.fn(),
+      },
+    });
+
+    // Round 1 resolve failed (5000ms), Round 2 resolve succeeded (15000ms)
+    expect(resolveMock).toHaveBeenCalledTimes(3);
+    expect(sleepMock).toHaveBeenNthCalledWith(1, 5000);
+    expect(sleepMock).toHaveBeenNthCalledWith(2, 15000);
+    const savedCall = vi.mocked(mockPorts.historyService.saveImportedFileToProject).mock.calls[0];
+    const savedSegments = savedCall?.[1] as TranscriptSegment[];
+    expect(savedSegments.map((s) => s.id)).toEqual(['s1', 's2', 'r3']);
+  });
+
+  it('registers and clears a cancellable instanceId during media server audio source resolution', async () => {
+    const onInstanceIdAssigned = vi.fn();
+    let capturedInstanceId: string | undefined;
+    const resolveMock = vi.fn().mockImplementation(async (params: { instanceId?: string }) => {
+      capturedInstanceId = params.instanceId;
+      return {
+        kind: 'directStream',
+        url: 'https://cdn.example/signed',
+        audioStreamOrdinal: 0,
+        userAgent: 'Sona-Desktop/1.0',
+        redirected: true,
+        allowAudioFallback: true,
+      };
+    });
+
+    const localProcessor = new BatchItemProcessor({
+      ...mockPorts,
+      resolveMediaServerAudioSource: resolveMock,
+    });
+    const item: BatchQueueItem = {
+      id: 'item-resolve-cancel-id',
+      filename: 'Movie',
+      filePath: '',
+      sourceType: 'url_stream',
+      status: 'pending',
+      progress: 0,
+      segments: [],
+      projectId: null,
+      mediaServerContext: {
+        serverId: 'srv-1',
+        serverType: 'emby',
+        serverUrl: 'http://emby.local:8096',
+        itemId: 'item-42',
+        itemName: 'Movie',
+        audioStreamIndex: 1,
+        subtitleMode: 'bilingual',
+        targetLanguage: 'zh-CN',
+      },
+    };
+
+    await localProcessor.processBatchQueueItem({
+      item,
+      config: { ...DEFAULT_CONFIG, ffmpegEnabled: true },
+      callbacks: {
+        updateStatus: vi.fn(),
+        updateSegments: vi.fn(),
+        onHistorySaved: vi.fn(),
+        onExportComplete: vi.fn(),
+        isActiveItem: () => true,
+        isCancelRequested: () => false,
+        onInstanceIdAssigned,
+      },
+    });
+
+    expect(capturedInstanceId).toMatch(/^media-resolve-/);
+    expect(onInstanceIdAssigned).toHaveBeenNthCalledWith(1, capturedInstanceId);
+    expect(onInstanceIdAssigned).toHaveBeenNthCalledWith(2, null);
   });
 });

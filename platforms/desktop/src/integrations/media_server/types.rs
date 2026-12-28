@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-pub use sona_core::config::{MediaServerProfile, MediaServerType};
+pub use sona_core::config::{MediaServerProfile, MediaServerStreamMode, MediaServerType};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +115,27 @@ pub struct MediaServerSubtitleUploadPayload {
     #[serde(default)]
     pub is_forced: bool,
     pub content: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ResolvedMediaServerAudioSource {
+    #[serde(rename_all = "camelCase")]
+    AudioFile {
+        path: String,
+        source_mode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_reason: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DirectStream {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio_stream_ordinal: Option<u32>,
+        user_agent: String,
+        redirected: bool,
+        allow_audio_fallback: bool,
+    },
 }
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]

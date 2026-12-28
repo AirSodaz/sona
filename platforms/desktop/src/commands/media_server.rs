@@ -197,6 +197,7 @@ pub(crate) fn hydrate_media_server_registry(
                 username,
                 admin_user_id,
                 allow_invalid_certs,
+                stream_mode: Default::default(),
                 created_at: now,
                 updated_at: now,
             };
@@ -756,6 +757,505 @@ pub async fn media_server_download_audio(
     Ok(target_path.to_string_lossy().to_string())
 }
 
+fn prepare_audio_download_path(
+    clean_id: &str,
+    stream_index: Option<i32>,
+    filename: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join("sona").join("media_server_audio");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create download directory: {e}"))?;
+    let file_name = match filename {
+        Some(raw) => validate_download_filename(raw)?,
+        None => format!(
+            "media_server_{}_{}_{}.mp3",
+            clean_id,
+            stream_index.unwrap_or(0),
+            uuid::Uuid::new_v4()
+        ),
+    };
+    Ok(dir.join(file_name))
+}
+
+fn resolve_usable_ffmpeg(
+    ffmpeg_enabled: bool,
+    ffmpeg_path: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    if !ffmpeg_enabled {
+        return Err("FFmpeg is disabled in settings".to_string());
+    }
+    let custom = ffmpeg_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::Path::new);
+    match sona_core::ports::asr::resolve_ffmpeg_path(custom) {
+        Ok(p) if p.is_file() => Ok(p),
+        Ok(p) => Err(format!("FFmpeg executable not found: {}", p.display())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+async fn download_audio_fallback(
+    client: &dyn crate::integrations::media_server::MediaServerClient,
+    clean_id: &str,
+    stream_index: Option<i32>,
+    api_key: &str,
+    source_mode: &str,
+    fallback_reason: Option<String>,
+) -> Result<crate::integrations::media_server::ResolvedMediaServerAudioSource, String> {
+    let target_path = prepare_audio_download_path(clean_id, stream_index, None)?;
+    client
+        .download_audio_stream(clean_id, stream_index, &target_path)
+        .await
+        .map_err(|e| sanitize_media_server_error(e, Some(api_key)))?;
+    Ok(
+        crate::integrations::media_server::ResolvedMediaServerAudioSource::AudioFile {
+            path: target_path.to_string_lossy().to_string(),
+            source_mode: source_mode.to_string(),
+            fallback_reason,
+        },
+    )
+}
+
+async fn wait_for_resolve_cancel(cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match cancel_rx {
+        Some(rx) => {
+            if *rx.borrow() {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                if *rx.borrow() {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioResolvePurpose {
+    #[default]
+    Initial,
+    RefreshDirect,
+    FallbackAudio,
+}
+
+fn audio_resolve_mode(
+    configured: crate::integrations::media_server::MediaServerStreamMode,
+    purpose: AudioResolvePurpose,
+    needs_file_processing: bool,
+    online: bool,
+) -> Result<crate::integrations::media_server::MediaServerStreamMode, String> {
+    use crate::integrations::media_server::MediaServerStreamMode::{
+        AudioStream, Auto, DirectStream,
+    };
+    match purpose {
+        AudioResolvePurpose::RefreshDirect if configured == AudioStream || online || needs_file_processing =>
+            Err("Direct stream refresh cannot download or extract audio.".into()),
+        AudioResolvePurpose::RefreshDirect => Ok(DirectStream),
+        AudioResolvePurpose::FallbackAudio if configured == DirectStream =>
+            Err("Audio fallback disabled in direct stream mode.".into()),
+        AudioResolvePurpose::FallbackAudio => Ok(AudioStream),
+        AudioResolvePurpose::Initial if needs_file_processing && configured == DirectStream =>
+            Err("Speaker diarization and forced alignment require a local audio file. Select Auto or Audio Stream mode.".into()),
+        AudioResolvePurpose::Initial if needs_file_processing && configured == Auto => Ok(AudioStream),
+        AudioResolvePurpose::Initial => Ok(configured),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command(rename_all = "camelCase")]
+pub async fn media_server_resolve_audio_source(
+    registry: State<'_, MediaServerRegistry>,
+    services: State<'_, crate::services::DesktopServices>,
+    server_id: Option<String>,
+    item_id: String,
+    stream_index: Option<i32>,
+    media_source_id: Option<String>,
+    container: Option<String>,
+    ffmpeg_enabled: Option<bool>,
+    ffmpeg_path: Option<String>,
+    for_online_asr: Option<bool>,
+    expected_duration_seconds: Option<f64>,
+    needs_file_processing: Option<bool>,
+    purpose: Option<AudioResolvePurpose>,
+    instance_id: Option<String>,
+) -> Result<crate::integrations::media_server::ResolvedMediaServerAudioSource, String> {
+    use crate::integrations::media_server::{
+        DirectStreamProbeResult, MEDIA_SERVER_USER_AGENT, MediaServerStreamMode,
+        ResolvedMediaServerAudioSource, build_video_stream_url,
+        extract_audio_from_direct_url_cancellable, probe_direct_stream_redirect_cancellable,
+        resolve_audio_stream_ordinal,
+    };
+
+    let clean_id = item_id.trim();
+    if clean_id.is_empty()
+        || !clean_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid item ID format".to_string());
+    }
+    if let Some(idx) = stream_index
+        && idx < 0
+    {
+        return Err("Stream index cannot be negative".to_string());
+    }
+
+    let cancel_registration = if let Some(id) = instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(services.asr.batch_cancel.register(id).await)
+    } else {
+        None
+    };
+    let mut cancel_rx = cancel_registration.as_ref().map(|(rx, _)| rx.clone());
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err("Task cancelled.".to_string());
+    }
+
+    let client = registry
+        .get(server_id.as_deref())
+        .map_err(|e| e.to_string())?;
+    let profile = client.profile().clone();
+    let api_key = profile.api_key.clone();
+    let for_online_asr = for_online_asr.unwrap_or(false);
+    let purpose = purpose.unwrap_or_default();
+    let stream_mode = audio_resolve_mode(
+        profile.stream_mode,
+        purpose,
+        needs_file_processing.unwrap_or(false),
+        for_online_asr,
+    )?;
+    let ffmpeg_enabled = ffmpeg_enabled.unwrap_or(false);
+
+    if stream_mode == MediaServerStreamMode::AudioStream {
+        return tokio::select! {
+            res = download_audio_fallback(
+                client.as_ref(),
+                clean_id,
+                stream_index,
+                &api_key,
+                "audio_stream",
+                None,
+            ) => res,
+            _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+        };
+    }
+
+    let ffmpeg_res = resolve_usable_ffmpeg(ffmpeg_enabled, ffmpeg_path.as_deref());
+    let ffmpeg_bin = match ffmpeg_res {
+        Ok(path) => path,
+        Err(reason) => {
+            if stream_mode == MediaServerStreamMode::DirectStream {
+                return Err(format!(
+                    "Direct stream mode requires FFmpeg to be enabled and available: {reason}"
+                ));
+            }
+            log::info!(
+                "[MediaAudio] auto_fallback item_id={clean_id} reason=ffmpeg_unavailable detail={reason}"
+            );
+            return tokio::select! {
+                res = download_audio_fallback(
+                    client.as_ref(),
+                    clean_id,
+                    stream_index,
+                    &api_key,
+                    "audio_stream",
+                    Some("ffmpeg_unavailable".to_string()),
+                ) => res,
+                _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+            };
+        }
+    };
+
+    let direct_url = build_video_stream_url(
+        &profile.server_url,
+        &api_key,
+        clean_id,
+        media_source_id.as_deref(),
+        container.as_deref(),
+        stream_index,
+    )
+    .map_err(|e| sanitize_media_server_error(e, Some(&api_key)))?;
+
+    let probe = probe_direct_stream_redirect_cancellable(
+        profile.allow_invalid_certs,
+        &direct_url,
+        &api_key,
+        cancel_rx.clone(),
+    )
+    .await;
+
+    if purpose == AudioResolvePurpose::RefreshDirect
+        && profile.stream_mode == MediaServerStreamMode::Auto
+        && matches!(
+            probe,
+            DirectStreamProbeResult::DirectSameOrigin { .. }
+                | DirectStreamProbeResult::Unavailable { .. }
+        )
+    {
+        return Err("No redirected stream available for direct refresh.".into());
+    }
+    let (resolved_url, redirected) = match probe {
+        DirectStreamProbeResult::Cancelled => return Err("Task cancelled.".to_string()),
+        DirectStreamProbeResult::Redirected { final_url, .. } => (final_url, true),
+        DirectStreamProbeResult::DirectSameOrigin { final_url } => {
+            if stream_mode == MediaServerStreamMode::Auto {
+                log::info!(
+                    "[MediaAudio] auto_fallback item_id={clean_id} reason=no_cross_origin_redirect"
+                );
+                return tokio::select! {
+                    res = download_audio_fallback(
+                        client.as_ref(),
+                        clean_id,
+                        stream_index,
+                        &api_key,
+                        "audio_stream",
+                        Some("no_cross_origin_redirect".to_string()),
+                    ) => res,
+                    _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                };
+            }
+            (final_url, false)
+        }
+        DirectStreamProbeResult::TransientFailure { reason } => {
+            let sanitized = sanitize_media_server_error(&reason, Some(&api_key));
+            log::warn!(
+                "[MediaAudio] probe_transient_failure item_id={clean_id} detail={sanitized}"
+            );
+            return Err(format!(
+                "Media server direct stream probe failed due to a transient network error: {sanitized}"
+            ));
+        }
+        DirectStreamProbeResult::NotFound if stream_mode == MediaServerStreamMode::Auto => {
+            return tokio::select! {
+                res = download_audio_fallback(client.as_ref(), clean_id, stream_index, &api_key, "audio_stream", Some("video_not_found".into())) => res,
+                _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+            };
+        }
+        DirectStreamProbeResult::NotFound => {
+            return Err("Direct video stream returned HTTP 404.".into());
+        }
+        DirectStreamProbeResult::Rejected { reason } => {
+            let sanitized = sanitize_media_server_error(&reason, Some(&api_key));
+            log::warn!("[MediaAudio] probe_rejected item_id={clean_id} detail={sanitized}");
+            return Err(format!(
+                "Media server direct stream probe rejected: {sanitized}"
+            ));
+        }
+        DirectStreamProbeResult::Unavailable { reason } => {
+            if stream_mode == MediaServerStreamMode::Auto {
+                log::info!(
+                    "[MediaAudio] auto_fallback item_id={clean_id} reason=probe_unavailable detail={}",
+                    sanitize_media_server_error(&reason, Some(&api_key))
+                );
+                return tokio::select! {
+                    res = download_audio_fallback(
+                        client.as_ref(),
+                        clean_id,
+                        stream_index,
+                        &api_key,
+                        "audio_stream",
+                        Some("probe_unavailable".to_string()),
+                    ) => res,
+                    _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                };
+            }
+            log::warn!(
+                "[MediaAudio] direct_probe_failed item_id={clean_id} detail={}; attempting original direct URL",
+                sanitize_media_server_error(&reason, Some(&api_key))
+            );
+            (direct_url, false)
+        }
+    };
+
+    let is_retryable_streams_error =
+        |err: &crate::integrations::media_server::MediaServerError| -> bool {
+            match err {
+                crate::integrations::media_server::MediaServerError::Network(_) => true,
+                crate::integrations::media_server::MediaServerError::ServerError(msg) => {
+                    msg.contains("HTTP 408")
+                        || msg.contains("HTTP 425")
+                        || msg.contains("HTTP 429")
+                        || msg.contains("HTTP 500")
+                        || msg.contains("HTTP 502")
+                        || msg.contains("HTTP 503")
+                        || msg.contains("HTTP 504")
+                }
+                _ => false,
+            }
+        };
+
+    let audio_stream_ordinal = if stream_index.is_some() {
+        let streams_retry_policy = sona_core::network::BackoffPolicy::new(
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(4),
+            3,
+            sona_core::network::JitterMode::Equal,
+        );
+        let mut streams_attempt = 0usize;
+        let streams_result = loop {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return Err("Task cancelled.".to_string());
+            }
+            let fetch_res = tokio::select! {
+                res = client.get_item_streams(clean_id) => res,
+                _ = wait_for_resolve_cancel(&mut cancel_rx) => {
+                    return Err("Task cancelled.".to_string());
+                }
+            };
+            match fetch_res {
+                Ok(streams) => break Ok(streams),
+                Err(err) if is_retryable_streams_error(&err) => {
+                    streams_attempt += 1;
+                    if let Some(delay) = streams_retry_policy.delay_for_attempt(streams_attempt) {
+                        log::warn!(
+                            "[MediaAudio] get_item_streams_retry item_id={clean_id} attempt={streams_attempt} delay_ms={}",
+                            delay.as_millis()
+                        );
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {},
+                            _ = wait_for_resolve_cancel(&mut cancel_rx) => {
+                                return Err("Task cancelled.".to_string());
+                            }
+                        }
+                        continue;
+                    }
+                    break Err(err);
+                }
+                Err(err) => break Err(err),
+            }
+        };
+        match streams_result {
+            Ok(streams) => match resolve_audio_stream_ordinal(&streams, stream_index) {
+                Some(ordinal) => Some(ordinal),
+                None => {
+                    if stream_mode == MediaServerStreamMode::Auto {
+                        log::warn!(
+                            "[MediaAudio] audio_ordinal_unavailable_auto_fallback item_id={clean_id} stream_index={stream_index:?}"
+                        );
+                        return tokio::select! {
+                            res = download_audio_fallback(
+                                client.as_ref(),
+                                clean_id,
+                                stream_index,
+                                &api_key,
+                                "audio_stream",
+                                Some("audio_ordinal_unavailable".to_string()),
+                            ) => res,
+                            _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                        };
+                    }
+                    return Err(format!(
+                        "Selected audio track ({stream_index:?}) could not be mapped to an embedded stream for direct playback"
+                    ));
+                }
+            },
+            Err(e) => {
+                let transient = is_retryable_streams_error(&e);
+                let sanitized = sanitize_media_server_error(e, Some(&api_key));
+                // Once a cross-origin 302 direct stream has been confirmed, never fall back to
+                // downloading a multi-GB cloud file on a transient stream-metadata network error.
+                if redirected && transient {
+                    log::warn!(
+                        "[MediaAudio] failed_to_fetch_streams_transient_no_fallback item_id={clean_id} err={sanitized}"
+                    );
+                    return Err(format!(
+                        "Media server stream metadata lookup failed due to a transient network error: {sanitized}"
+                    ));
+                }
+                if stream_mode == MediaServerStreamMode::Auto {
+                    log::warn!(
+                        "[MediaAudio] failed_to_fetch_streams_auto_fallback item_id={clean_id} err={sanitized}"
+                    );
+                    return tokio::select! {
+                        res = download_audio_fallback(
+                            client.as_ref(),
+                            clean_id,
+                            stream_index,
+                            &api_key,
+                            "audio_stream",
+                            Some("audio_ordinal_unavailable".to_string()),
+                        ) => res,
+                        _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                    };
+                }
+                return Err(format!(
+                    "Failed to inspect media streams to map selected audio track: {sanitized}"
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
+    if for_online_asr {
+        let target_path = prepare_audio_download_path(clean_id, stream_index, None)?;
+        let extract_res = extract_audio_from_direct_url_cancellable(
+            &ffmpeg_bin,
+            &resolved_url,
+            MEDIA_SERVER_USER_AGENT,
+            audio_stream_ordinal,
+            &target_path,
+            expected_duration_seconds,
+            cancel_rx.clone(),
+        )
+        .await;
+        if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            let _ = tokio::fs::remove_file(&target_path).await;
+            return Err("Task cancelled.".to_string());
+        }
+        match extract_res {
+            Ok(_) => {
+                return Ok(ResolvedMediaServerAudioSource::AudioFile {
+                    path: target_path.to_string_lossy().to_string(),
+                    source_mode: "direct_extracted".to_string(),
+                    fallback_reason: None,
+                });
+            }
+            Err(e) => {
+                let sanitized = sanitize_media_server_error(e, Some(&api_key));
+                if sanitized.contains("Task cancelled") {
+                    let _ = tokio::fs::remove_file(&target_path).await;
+                    return Err("Task cancelled.".to_string());
+                }
+                if stream_mode == MediaServerStreamMode::Auto && !redirected {
+                    log::warn!(
+                        "[MediaAudio] extract_failed_auto_fallback item_id={clean_id} err={sanitized}"
+                    );
+                    return tokio::select! {
+                        biased;
+                        _ = wait_for_resolve_cancel(&mut cancel_rx) => Err("Task cancelled.".to_string()),
+                        res = download_audio_fallback(
+                            client.as_ref(),
+                            clean_id,
+                            stream_index,
+                            &api_key,
+                            "audio_stream",
+                            Some("direct_extract_failed".to_string()),
+                        ) => res,
+                    };
+                }
+                return Err(sanitized);
+            }
+        }
+    }
+
+    Ok(ResolvedMediaServerAudioSource::DirectStream {
+        url: resolved_url,
+        audio_stream_ordinal,
+        user_agent: MEDIA_SERVER_USER_AGENT.to_string(),
+        redirected,
+        allow_audio_fallback: stream_mode == MediaServerStreamMode::Auto,
+    })
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn media_server_upload_subtitle(
     registry: State<'_, MediaServerRegistry>,
@@ -1004,6 +1504,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resolution_respects_file_only_features_and_never_downloads_on_refresh() {
+        use crate::integrations::media_server::MediaServerStreamMode::*;
+        use AudioResolvePurpose::*;
+        assert_eq!(
+            audio_resolve_mode(Auto, Initial, true, false),
+            Ok(AudioStream)
+        );
+        assert_eq!(audio_resolve_mode(Auto, Initial, false, false), Ok(Auto));
+        assert!(audio_resolve_mode(DirectStream, Initial, true, false).is_err());
+        assert_eq!(
+            audio_resolve_mode(Auto, RefreshDirect, false, false),
+            Ok(DirectStream)
+        );
+        assert!(audio_resolve_mode(AudioStream, RefreshDirect, false, false).is_err());
+        assert!(audio_resolve_mode(Auto, RefreshDirect, false, true).is_err());
+        assert_eq!(
+            audio_resolve_mode(Auto, FallbackAudio, false, false),
+            Ok(AudioStream)
+        );
+        assert!(audio_resolve_mode(DirectStream, FallbackAudio, false, false).is_err());
+    }
+
+    #[test]
     fn test_sanitize_media_server_error() {
         let err = "Failed at http://127.0.0.1:8096/Videos/123/Subtitles?api_key=my_secret_token";
         let sanitized = sanitize_media_server_error(err, Some("my_secret_token"));
@@ -1035,6 +1558,7 @@ mod tests {
             username: Some("user1".to_string()),
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };
@@ -1048,6 +1572,7 @@ mod tests {
             username: Some("user2".to_string()),
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };
@@ -1167,6 +1692,7 @@ mod tests {
                 username: None,
                 admin_user_id: None,
                 allow_invalid_certs: false,
+                stream_mode: Default::default(),
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -1230,6 +1756,7 @@ mod tests {
                 username: None,
                 admin_user_id: None,
                 allow_invalid_certs: false,
+                stream_mode: Default::default(),
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -1294,6 +1821,7 @@ mod tests {
                 username: None,
                 admin_user_id: None,
                 allow_invalid_certs: false,
+                stream_mode: Default::default(),
                 created_at: 1000,
                 updated_at: 1000,
             },
@@ -1369,6 +1897,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 2000,
             updated_at: 2000,
         };
@@ -1506,6 +2035,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         }
@@ -1695,6 +2225,7 @@ mod tests {
             username: Some("new-admin".to_string()),
             admin_user_id: Some("uid-99".to_string()),
             allow_invalid_certs: true,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 2000,
         };
@@ -1750,6 +2281,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };

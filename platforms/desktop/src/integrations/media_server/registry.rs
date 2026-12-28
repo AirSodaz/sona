@@ -81,7 +81,6 @@ impl MediaServerRegistry {
         if !clients.contains_key(profile_id) {
             return Err(MediaServerError::ServerNotFound(profile_id.to_string()));
         }
-        drop(clients);
 
         let mut active_id = self.active_server_id.write();
         *active_id = Some(profile_id.to_string());
@@ -126,6 +125,7 @@ mod tests {
             username: None,
             admin_user_id: None,
             allow_invalid_certs: false,
+            stream_mode: Default::default(),
             created_at: 1000,
             updated_at: 1000,
         };
