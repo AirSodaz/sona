@@ -5,7 +5,8 @@ use tauri::State;
 use crate::integrations::media_server::{
     EmbyClient, JellyfinClient, MediaServerError, MediaServerInfo, MediaServerItemListResult,
     MediaServerLibrary, MediaServerLoginPayload, MediaServerLoginResult, MediaServerProfile,
-    MediaServerRegistry, MediaServerSubtitleUploadPayload, MediaServerType, normalize_server_url,
+    MediaServerRegistry, MediaServerSubtitleUploadPayload, MediaServerType, MediaSortOrder,
+    normalize_server_url,
 };
 use crate::services::DesktopServices;
 
@@ -688,6 +689,7 @@ pub async fn media_server_get_items(
     search_term: Option<String>,
     limit: Option<u32>,
     start_index: Option<u32>,
+    sort_order: Option<MediaSortOrder>,
 ) -> Result<MediaServerItemListResult, String> {
     let client = registry
         .get(server_id.as_deref())
@@ -700,6 +702,7 @@ pub async fn media_server_get_items(
             search_term.as_deref(),
             limit.unwrap_or(50),
             start_index.unwrap_or(0),
+            sort_order.unwrap_or_default(),
         )
         .await
         .map_err(|e| sanitize_media_server_error(e, Some(&api_key)))
@@ -1635,6 +1638,7 @@ mod tests {
             _: Option<&str>,
             _: u32,
             _: u32,
+            _: crate::integrations::media_server::MediaSortOrder,
         ) -> Result<MediaServerItemListResult, MediaServerError> {
             unreachable!()
         }
@@ -1986,6 +1990,7 @@ mod tests {
             _: Option<&str>,
             _: u32,
             _: u32,
+            _: crate::integrations::media_server::MediaSortOrder,
         ) -> Result<MediaServerItemListResult, MediaServerError> {
             unreachable!()
         }
@@ -2401,6 +2406,7 @@ mod tests {
                 _: Option<&str>,
                 _: u32,
                 _: u32,
+                _: crate::integrations::media_server::MediaSortOrder,
             ) -> Result<MediaServerItemListResult, MediaServerError> {
                 unreachable!()
             }

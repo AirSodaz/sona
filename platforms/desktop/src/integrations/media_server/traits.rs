@@ -1,6 +1,6 @@
 use super::types::{
     MediaServerError, MediaServerInfo, MediaServerItemListResult, MediaServerLibrary,
-    MediaServerProfile, MediaServerStreamInfo, MediaServerSubtitleUploadPayload,
+    MediaServerProfile, MediaServerStreamInfo, MediaServerSubtitleUploadPayload, MediaSortOrder,
 };
 use std::path::Path;
 
@@ -15,6 +15,7 @@ pub trait MediaServerClient: Send + Sync + std::fmt::Debug {
         search_term: Option<&str>,
         limit: u32,
         start_index: u32,
+        sort_order: MediaSortOrder,
     ) -> Result<MediaServerItemListResult, MediaServerError>;
     async fn get_item_streams(
         &self,

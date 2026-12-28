@@ -3812,6 +3812,7 @@
     "welcome_title": "连接你的 Emby 流媒体服务",
     "welcome_desc": "输入服务器地址与管理员账号，开始浏览媒体库、自选音轨并一键生成字幕。",
     "configure_now": "立即配置连接",
+    "load_more": "加载更多 ({{loaded}}/{{total}})",
     "no_items_found": "未找到符合条件的影视剧集",
     "movies_section": "电影条目",
     "episodes_count": "({{count}} 集)",

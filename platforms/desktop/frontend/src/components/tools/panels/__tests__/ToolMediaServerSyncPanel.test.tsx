@@ -122,6 +122,56 @@ describe('ToolMediaServerSyncPanel', () => {
     useMediaServerSubtitleStore.setState({ uploads: [] });
   });
 
+  it('keeps the newest season ahead of older movies and merges later pages in episode order', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([mockJellyfinProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue(mockJellyfinInfo);
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue(mockJellyfinLibraries);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    const show = { ...base, seriesName: 'Show', seriesId: 'show', seasonIndex: 1, seasonId: 's1' };
+    vi.mocked(mediaServerService.getMediaServerItems)
+      .mockResolvedValueOnce({
+        totalRecordCount: 3,
+        items: [
+          {
+            ...show,
+            id: 'e2',
+            name: 'Finale',
+            episodeIndex: 2,
+            seasonName: 'Season 1',
+            dateCreated: '2026-02-01',
+          },
+          { ...base, id: 'm', name: 'Film', dateCreated: '2026-01-15' },
+        ],
+      })
+      .mockRejectedValueOnce(new Error('Temporary failure'))
+      .mockResolvedValueOnce({
+        totalRecordCount: 3,
+        items: [
+          {
+            ...show,
+            id: 'e1',
+            name: 'Pilot',
+            episodeIndex: 1,
+            seasonName: '第一季',
+            dateCreated: '2026-01-01',
+          },
+        ],
+      });
+    const { container } = render(<ToolMediaServerSyncPanel />);
+    const names = () =>
+      Array.from(container.querySelectorAll('.emby-item-name'), (node) => node.textContent);
+    const more = await screen.findByRole('button', { name: 'Load more (2/3)' });
+    expect(names()).toEqual(['Finale', 'Film']);
+    fireEvent.click(more);
+    expect(await screen.findByText('Temporary failure')).toBeDefined();
+    expect(names()).toEqual(['Finale', 'Film']);
+    fireEvent.click(more);
+    await screen.findByText('Pilot');
+    expect(names()).toEqual(['Pilot', 'Finale', 'Film']);
+    expect(container.querySelectorAll('.emby-season-group')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /Load more/ })).toBeNull();
+  });
+
   it('shows only confirmed uploads for the selected server and language after the queue clears', async () => {
     vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([mockJellyfinProfile]);
     vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue(mockJellyfinInfo);

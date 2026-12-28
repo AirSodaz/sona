@@ -69,6 +69,7 @@ import type {
   MediaServerProfile,
   MediaServerSubtitleUploadPayload,
   MediaServerToolOverrides,
+  MediaSortOrder,
   ResolvedMediaServerAudioSource,
 } from '../../types/mediaServer';
 import type { ActiveDownloadSnapshot } from '../../types/modelCatalog';
@@ -995,7 +996,13 @@ type ManualTauriCommandContractMap = {
     result: EmbyLibrary[];
   };
   [TauriCommand.emby.getItems]: {
-    args: { parentId?: string; searchTerm?: string; startIndex: number; limit: number };
+    args: {
+      parentId?: string;
+      searchTerm?: string;
+      sortOrder?: MediaSortOrder;
+      startIndex: number;
+      limit: number;
+    };
     result: EmbyItemListResult;
   };
   [TauriCommand.emby.downloadAudio]: {
@@ -1043,6 +1050,7 @@ type ManualTauriCommandContractMap = {
       serverId?: string;
       parentId?: string;
       searchTerm?: string;
+      sortOrder?: MediaSortOrder;
       limit?: number;
       startIndex?: number;
     };

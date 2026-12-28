@@ -9,6 +9,7 @@ import type {
   EmbyToolOverrides,
   SubtitleUploadPayload,
 } from '../../types/emby';
+import type { MediaSortOrder } from '../../types/mediaServer';
 import type { TranscriptSegment } from '../../types/transcript';
 import {
   buildMediaServerSubtitleUploadPlans,
@@ -60,12 +61,14 @@ export async function getEmbyLibraries(): Promise<EmbyLibrary[]> {
 export async function getEmbyItems(params: {
   parentId?: string;
   searchTerm?: string;
+  sortOrder?: MediaSortOrder;
   startIndex: number;
   limit: number;
 }): Promise<EmbyItemListResult> {
   return invokeTauri(TauriCommand.emby.getItems, {
     parentId: params.parentId,
     searchTerm: params.searchTerm,
+    sortOrder: params.sortOrder,
     startIndex: params.startIndex,
     limit: params.limit,
   });

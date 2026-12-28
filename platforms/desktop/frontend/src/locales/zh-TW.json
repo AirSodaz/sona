@@ -3812,6 +3812,7 @@
     "welcome_title": "連線你的 Emby 串流服務",
     "welcome_desc": "輸入伺服器網址與管理員帳號，開始瀏覽媒體庫、自選音軌並一鍵生成字幕。",
     "configure_now": "立即設定連線",
+    "load_more": "載入更多 ({{loaded}}/{{total}})",
     "no_items_found": "未找到符合條件的影視影集",
     "movies_section": "電影項目",
     "episodes_count": "({{count}} 集)",

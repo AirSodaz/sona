@@ -4,7 +4,9 @@ use crate::integrations::emby::{
     EmbyClient, EmbyConnectionConfig, EmbyError, EmbyItemListResult, EmbyLibrary, EmbyLoginPayload,
     EmbyServerInfo, EmbyState, EmbyStreamInfo, SubtitleUploadPayload,
 };
-use crate::integrations::media_server::{MediaServerProfile, MediaServerRegistry, MediaServerType};
+use crate::integrations::media_server::{
+    MediaServerProfile, MediaServerRegistry, MediaServerType, MediaSortOrder,
+};
 use crate::services::DesktopServices;
 
 fn sanitize_emby_error(err: impl std::fmt::Display, api_key: Option<&str>) -> String {
@@ -692,6 +694,7 @@ pub async fn emby_get_items(
     search_term: Option<String>,
     start_index: u32,
     limit: u32,
+    sort_order: Option<MediaSortOrder>,
 ) -> Result<EmbyItemListResult, String> {
     let client = emby_state
         .get_client()
@@ -707,7 +710,13 @@ pub async fn emby_get_items(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     client
-        .get_items(clean_parent_id, clean_search_term, start_index, limit)
+        .get_items(
+            clean_parent_id,
+            clean_search_term,
+            start_index,
+            limit,
+            sort_order.unwrap_or_default(),
+        )
         .await
         .map_err(|e| sanitize_emby_error(e, Some(&api_key)))
 }

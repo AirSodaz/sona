@@ -11,7 +11,7 @@ use super::traits::MediaServerClient;
 use super::types::{
     MediaServerError, MediaServerInfo, MediaServerItemListResult, MediaServerLibrary,
     MediaServerLoginResult, MediaServerProfile, MediaServerStreamInfo,
-    MediaServerSubtitleUploadPayload, MediaServerType,
+    MediaServerSubtitleUploadPayload, MediaServerType, MediaSortOrder,
 };
 
 #[derive(Clone, Debug)]
@@ -316,6 +316,7 @@ impl MediaServerClient for JellyfinClient {
         search_term: Option<&str>,
         limit: u32,
         start_index: u32,
+        sort_order: MediaSortOrder,
     ) -> Result<MediaServerItemListResult, MediaServerError> {
         let url = self.url("/Items");
         let start_str = start_index.to_string();
@@ -333,6 +334,7 @@ impl MediaServerClient for JellyfinClient {
             ("api_key", &self.profile.api_key),
         ];
 
+        query.extend(sort_order.query());
         if let Some(pid) = parent_id.filter(|s| !s.is_empty()) {
             query.push(("ParentId", pid));
         }

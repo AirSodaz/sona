@@ -3812,6 +3812,7 @@
     "welcome_title": "Emby 미디어 서버에 연결",
     "welcome_desc": "서버 주소와 관리자 계정을 입력하여 미디어 라이브러리를 탐색하고 오디오 트랙을 선택하여 한 번의 클릭으로 자막을 동기화하세요.",
     "configure_now": "연결 설정하기",
+    "load_more": "더 불러오기 ({{loaded}}/{{total}})",
     "no_items_found": "일치하는 미디어 항목을 찾을 수 없습니다",
     "movies_section": "영화",
     "episodes_count": "({{count}}개 에피소드)",

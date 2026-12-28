@@ -9,6 +9,7 @@ import type {
   MediaServerProfile,
   MediaServerSubtitleUploadPayload,
   MediaServerToolOverrides,
+  MediaSortOrder,
   ResolvedMediaServerAudioSource,
 } from '../../types/mediaServer';
 import type { TranscriptSegment } from '../../types/transcript';
@@ -132,6 +133,7 @@ export async function getMediaServerItems(params: {
   serverId?: string;
   parentId?: string;
   searchTerm?: string;
+  sortOrder?: MediaSortOrder;
   startIndex?: number;
   limit?: number;
 }): Promise<MediaServerItemListResult> {
@@ -139,6 +141,7 @@ export async function getMediaServerItems(params: {
     serverId: params.serverId,
     parentId: params.parentId,
     searchTerm: params.searchTerm,
+    sortOrder: params.sortOrder,
     startIndex: params.startIndex,
     limit: params.limit,
   });

@@ -95,6 +95,10 @@ pub struct EmbyMediaItem {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub season_name: Option<String>,

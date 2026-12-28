@@ -3812,6 +3812,7 @@
     "welcome_title": "Emby メディアサーバーに接続",
     "welcome_desc": "サーバーURLと管理者アカウントを入力して、メディアライブラリの閲覧、音声トラックの選択、字幕のワンクリック生成を開始します。",
     "configure_now": "接続を設定する",
+    "load_more": "さらに読み込む ({{loaded}}/{{total}})",
     "no_items_found": "条件に一致するメディアが見つかりません",
     "movies_section": "映画",
     "episodes_count": "({{count}} 話)",

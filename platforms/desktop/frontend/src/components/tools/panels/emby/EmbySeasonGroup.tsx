@@ -9,6 +9,7 @@ import { itemHasTargetSubtitle } from './embyLanguageUtils';
 
 export interface EmbySeasonGroupProps {
   seasonKey: string;
+  seasonLabel: string;
   seasonItems: EmbyMediaItem[];
   isExpanded: boolean;
   onToggleExpand: (key: string) => void;
@@ -23,6 +24,7 @@ export interface EmbySeasonGroupProps {
 
 export function EmbySeasonGroup({
   seasonKey,
+  seasonLabel,
   seasonItems,
   isExpanded,
   onToggleExpand,
@@ -66,7 +68,7 @@ export function EmbySeasonGroup({
           aria-expanded={isExpanded}
         >
           {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          <span className="emby-season-name">{seasonKey}</span>
+          <span className="emby-season-name">{seasonLabel}</span>
           <span className="emby-season-count">
             {t('emby.episodes_count', {
               count: seasonItems.length,
