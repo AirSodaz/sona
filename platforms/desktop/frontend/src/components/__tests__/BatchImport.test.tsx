@@ -5,6 +5,7 @@ import { historyService } from '../../services/historyService';
 import { transcriptionService } from '../../services/transcriptionService';
 import { useBatchQueueStore } from '../../stores/batchQueueStore';
 import { useConfigStore } from '../../stores/configStore';
+import { useDialogStore } from '../../stores/dialogStore';
 import { useOnboardingStore } from '../../stores/onboardingStore';
 import { useTranscriptStore } from '../../test-utils/transcriptStoreTestUtils';
 import { requestBatchImportPicker } from '../../utils/batchImportTrigger';
@@ -406,5 +407,29 @@ describe('BatchImport Integration', () => {
       requestBatchImportPicker();
     });
     expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('resets the picker in-flight lock after an error so subsequent triggers work', async () => {
+    const showErrorSpy = vi.spyOn(useDialogStore.getState(), 'showError').mockResolvedValue();
+    vi.mocked(open)
+      .mockRejectedValueOnce(new Error('Dialog failed'))
+      .mockResolvedValueOnce(['/path/to/retry.wav']);
+    render(<BatchImport />);
+
+    await act(async () => {
+      requestBatchImportPicker();
+    });
+    await waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(showErrorSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      requestBatchImportPicker();
+    });
+    await waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(2);
+    });
+    showErrorSpy.mockRestore();
   });
 });

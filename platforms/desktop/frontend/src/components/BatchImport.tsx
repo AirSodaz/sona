@@ -175,6 +175,7 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
           },
         ],
       });
+      filePickerInFlightRef.current = false;
 
       if (!selected) {
         return;
@@ -210,6 +211,7 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
         }
       }
     } catch (err) {
+      filePickerInFlightRef.current = false;
       await showError({
         code: 'batch.file_picker_failed',
         messageKey: 'errors.batch.file_picker_failed',

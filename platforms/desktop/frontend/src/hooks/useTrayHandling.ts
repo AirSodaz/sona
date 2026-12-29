@@ -238,6 +238,7 @@ export function useTrayHandling(
             targetSession &&
               (targetSession.segments.length > 0 ||
                 targetSession.audioUrl ||
+                targetSession.audioFile ||
                 targetSession.sourceHistoryId ||
                 targetSession.title.trim().length > 0)
           );
@@ -255,11 +256,7 @@ export function useTrayHandling(
           }
 
           const latest = useTranscriptStore.getState();
-          if (
-            latest.isRecording ||
-            latest.isAgentRecording ||
-            latest.recordingSessionId === targetLiveSessionId
-          ) {
+          if (latest.isRecording || latest.isAgentRecording || latest.recordingSessionId) {
             return;
           }
           latest.clearTranscriptSession(targetLiveSessionId, { clearAudio: true, title: '' });

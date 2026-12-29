@@ -381,6 +381,49 @@ describe('useTrayHandling', () => {
     expect(useTranscriptStore.getState().segments).toEqual([
       { id: 'seg-2', start: 0, end: 1, text: 'Agent line', isFinal: true },
     ]);
+    // Blocked when a blocking dialog is already open (e.g. pressing Cmd+N again during confirm).
+    confirmSpy.mockClear();
+    useDialogStore.setState({
+      isOpen: true,
+      options: { message: 'Confirm?', type: 'confirm' },
+      resolveRef: vi.fn(),
+      checkboxResolveRef: null,
+    });
+    await act(async () => {
+      await listeners.get('menu-file-new')?.();
+    });
+    expect(confirmSpy).not.toHaveBeenCalled();
+    useDialogStore.setState({
+      isOpen: false,
+      options: null,
+      resolveRef: null,
+      checkboxResolveRef: null,
+    });
+
+    // If a recording starts on another session while confirmation is pending, do not clear.
+    let resolveConfirm!: (value: boolean) => void;
+    confirmSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveConfirm = resolve;
+        })
+    );
+    useTranscriptStore.setState({
+      mode: 'create',
+      ingestionFocus: 'live',
+      isRecording: false,
+      recordingSessionId: null,
+      segments: [{ id: 'seg-3', start: 0, end: 1, text: 'Keep me', isFinal: true }],
+    });
+    await act(async () => {
+      const pending = listeners.get('menu-file-new')?.();
+      useTranscriptStore.setState({ recordingSessionId: 'other-session' });
+      resolveConfirm(true);
+      await pending;
+    });
+    expect(useTranscriptStore.getState().segments).toEqual([
+      { id: 'seg-3', start: 0, end: 1, text: 'Keep me', isFinal: true },
+    ]);
     confirmSpy.mockRestore();
   });
 

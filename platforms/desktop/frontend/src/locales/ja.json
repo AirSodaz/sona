@@ -3472,8 +3472,8 @@
     "disconnect_agent": "Agent を切断",
     "stop_recording": "録音を停止",
     "quit_warning_title": "実行中のアクティブなタスク",
-    "quit_warning_message": "アクティブなタスクが実行されています。今すぐ終了すると終了します。\n\n本当に辞めてもよろしいですか？",
-    "quit_confirm": "とにかくやめてください"
+    "quit_warning_message": "アクティブなタスクが実行されています。今すぐ終了するとタスクが中断されます。\n\n本当に終了してもよろしいですか？",
+    "quit_confirm": "強制終了"
   },
   "menu": {
     "file": "ファイル",

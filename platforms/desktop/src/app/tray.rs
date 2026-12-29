@@ -175,6 +175,8 @@ struct TrayInner {
     stop_recording_item: tauri::menu::MenuItem<tauri::Wry>,
     #[cfg(target_os = "macos")]
     macos_app_menu: MacosAppMenuItems,
+    #[cfg(target_os = "macos")]
+    macos_active_mode: &'static str,
     texts: TrayTexts,
 }
 
@@ -547,7 +549,7 @@ fn setup_macos_app_menu(app: &tauri::App) -> Result<MacosAppMenuItems, Box<dyn s
 
     let app_submenu = Submenu::with_items(
         app_handle,
-        app_name,
+        &app_name,
         true,
         &[
             &about_item,
@@ -766,21 +768,31 @@ fn set_menu_text_if_present(
 
 #[cfg(target_os = "macos")]
 fn apply_macos_view_mode_checkmarks(items: &MacosAppMenuItems, active_mode: &str) {
-    let _ = items.mode_create_item.set_checked(active_mode == "create");
-    let _ = items
+    if let Err(err) = items.mode_create_item.set_checked(active_mode == "create") {
+        log::warn!("[Tray] Failed to update macOS Create mode checkmark: {err}");
+    }
+    if let Err(err) = items
         .mode_projects_item
-        .set_checked(active_mode == "projects");
-    let _ = items.mode_tools_item.set_checked(active_mode == "tools");
+        .set_checked(active_mode == "projects")
+    {
+        log::warn!("[Tray] Failed to update macOS Projects mode checkmark: {err}");
+    }
+    if let Err(err) = items.mode_tools_item.set_checked(active_mode == "tools") {
+        log::warn!("[Tray] Failed to update macOS Tools mode checkmark: {err}");
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn restore_macos_view_mode_checkmarks(app: &tauri::AppHandle, active_mode: &'static str) {
+fn restore_macos_view_mode_checkmarks(app: &tauri::AppHandle) {
     let app_handle = app.clone();
     if let Err(err) = app.run_on_main_thread(move || {
         let Some(tray_state) = app_handle.try_state::<TrayState>() else {
             return;
         };
-        let items = tray_state.inner.lock().macos_app_menu.clone();
+        let (items, active_mode) = {
+            let guard = tray_state.inner.lock();
+            (guard.macos_app_menu.clone(), guard.macos_active_mode)
+        };
         apply_macos_view_mode_checkmarks(&items, active_mode);
     }) {
         log::warn!("[Tray] Failed to restore macOS view mode checkmarks on main thread: {err}");
@@ -968,6 +980,13 @@ pub(crate) async fn update_tray_menu(
             inner.status_item = built.status_item;
             inner.disconnect_item = built.disconnect_item;
             inner.stop_recording_item = built.stop_recording_item;
+            if let Some(active_mode) = update
+                .macos_app_menu
+                .as_ref()
+                .and_then(|m| normalize_macos_menu_mode(m.active_mode.as_deref()))
+            {
+                inner.macos_active_mode = active_mode;
+            }
             inner.macos_app_menu.clone()
         };
         #[cfg(not(target_os = "macos"))]
@@ -1033,6 +1052,8 @@ pub(crate) fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
                 stop_recording_item: built.stop_recording_item,
                 #[cfg(target_os = "macos")]
                 macos_app_menu,
+                #[cfg(target_os = "macos")]
+                macos_active_mode: "create",
                 texts: default_texts,
             })),
             menu_update_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -1100,9 +1121,10 @@ pub(crate) fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
                 id if resolve_macos_menu_view_mode(id).is_some() => {
                     if let Some(mode) = resolve_macos_menu_view_mode(id) {
                         // muda toggles CheckMenuItem state unconditionally before firing MenuEvent;
-                        // re-assert radio semantics immediately even when the selected mode is unchanged.
+                        // restore the last synced active mode immediately so blocked or same-mode
+                        // clicks never leave checkmarks out of sync with the frontend.
                         #[cfg(target_os = "macos")]
-                        restore_macos_view_mode_checkmarks(app, mode);
+                        restore_macos_view_mode_checkmarks(app);
                         crate::app::window::show_main_window(app);
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.emit(TRAY_VIEW_MODE_EVENT, mode);
