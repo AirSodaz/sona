@@ -1,5 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useExportActions } from '../hooks/useExportActions';
 import { useConfigStore } from '../stores/configStore';
 import { useTranscriptSessionStore } from '../stores/transcriptSessionStore';
@@ -78,6 +79,16 @@ interface ExportModalProps {
  * Modal for exporting transcript segments with customizable options.
  */
 export function ExportModal({ isOpen, onClose }: ExportModalProps): React.JSX.Element | null {
+  const { isRendered } = useAnimatedPresence(isOpen, 130);
+
+  if (!isRendered) {
+    return null;
+  }
+
+  return <ExportModalContent isOpen={isOpen} onClose={onClose} />;
+}
+
+function ExportModalContent({ isOpen, onClose }: ExportModalProps): React.JSX.Element {
   const { t } = useTranslation();
 
   const {
@@ -166,13 +177,9 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps): React.JSX.El
             {copied && (
               <CheckIcon
                 data-testid="copy-success-check"
+                className="export-copy-success-icon"
                 width={16}
                 height={16}
-                style={{
-                  color: 'var(--color-success)',
-                  animation:
-                    'sona-check-pop var(--transition-duration-fast) var(--transition-ease-out)',
-                }}
               />
             )}
           </div>

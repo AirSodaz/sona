@@ -261,21 +261,25 @@ export function Dropdown({
         menuRef.current.querySelectorAll<HTMLButtonElement>('.dropdown-item:not(:disabled)')
       );
       const activeElement = document.activeElement;
-
-      if (searchInput && activeElement === searchInput) {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          buttons[0]?.focus();
-        }
-        return;
-      }
-
-      const currentIndex = buttons.indexOf(activeElement as HTMLButtonElement);
       const focusOption = (target: HTMLButtonElement | undefined) => {
         if (!target) return;
         target.focus();
         target.scrollIntoView?.({ block: 'nearest' });
       };
+
+      if (searchInput && activeElement === searchInput) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          focusOption(buttons[0]);
+        } else if (e.key === 'Tab' && !e.shiftKey && filteredOptions.length > 0) {
+          closeMenu();
+        } else if (e.key === 'Tab' && e.shiftKey) {
+          closeMenu();
+        }
+        return;
+      }
+
+      const currentIndex = buttons.indexOf(activeElement as HTMLButtonElement);
 
       switch (e.key) {
         case 'ArrowDown':
@@ -348,12 +352,27 @@ export function Dropdown({
         })
       : options;
 
-  // Keep scroll-edge fades synced when menu opens or filtered items change
+  const hasGroups = filteredOptions.some((option) => Boolean(option.group));
+
+  // Keep scroll-edge fades synced when menu opens, query changes, or container resizes
   useLayoutEffect(() => {
-    if (isOpen && filteredOptions.length >= 0) {
+    if (!isOpen) {
+      return undefined;
+    }
+    const checkKey = `${normalizedQuery}:${filteredOptions.length}`;
+    if (checkKey.length >= 0) {
       updateScrollEdges();
     }
-  }, [isOpen, filteredOptions.length, updateScrollEdges]);
+    const scrollEl = scrollRef.current;
+    if (!scrollEl || typeof ResizeObserver !== 'function') {
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => {
+      updateScrollEdges();
+    });
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
+  }, [isOpen, normalizedQuery, filteredOptions.length, updateScrollEdges]);
 
   return (
     <div
@@ -396,6 +415,7 @@ export function Dropdown({
             data-origin={position === 'top' ? 'bottom-left' : 'top-left'}
             data-closing={isMenuClosing ? 'true' : undefined}
             aria-hidden={isMenuClosing ? 'true' : undefined}
+            inert={isMenuClosing || undefined}
             role="listbox"
             style={{
               position: 'fixed',
@@ -424,6 +444,7 @@ export function Dropdown({
             <div
               ref={scrollRef}
               className="dropdown-options-scroll"
+              data-has-groups={hasGroups ? 'true' : undefined}
               data-scroll-top={scrollEdges.top ? 'true' : undefined}
               data-scroll-bottom={scrollEdges.bottom ? 'true' : undefined}
               onScroll={updateScrollEdges}

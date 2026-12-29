@@ -3,7 +3,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { MODAL_BACKDROP_OWNER_ATTR, useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
+import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
 import { joinClassNames } from '../utils/classNames';
 import { ModalPortal } from './ModalPortal';
 import { ModalDragStrip } from './titlebar/ModalDragStrip';
@@ -83,27 +83,16 @@ export function PanelModal({
 
   const overlayRef = React.useRef<HTMLDivElement>(null);
   const internalRef = React.useRef<HTMLDivElement>(null);
-  const wasBackdropOwnerRef = React.useRef(false);
   const { isRendered, isClosing } = useAnimatedPresence(isOpen, 130);
 
   React.useImperativeHandle(shellRef, () => internalRef.current as HTMLDivElement);
 
   useFocusTrap(isOpen, onClose, internalRef);
-  React.useLayoutEffect(() => {
-    if (!isOpen) return undefined;
-    return () => {
-      wasBackdropOwnerRef.current = Boolean(
-        overlayRef.current?.hasAttribute(MODAL_BACKDROP_OWNER_ATTR)
-      );
-    };
-  }, [isOpen]);
   useModalBackdropOwner(overlayRef, isOpen);
 
   if (!isRendered) {
     return null;
   }
-
-  const isClosingBackdrop = isClosing && wasBackdropOwnerRef.current;
 
   return (
     <ModalPortal>
@@ -115,8 +104,8 @@ export function PanelModal({
           overlayClassName
         )}
         data-closing={isClosing ? 'true' : undefined}
-        data-closing-backdrop={isClosingBackdrop ? 'true' : undefined}
         aria-hidden={isClosing ? 'true' : undefined}
+        inert={isClosing || undefined}
         onClick={isOpen ? onClose : undefined}
       >
         <ModalDragStrip

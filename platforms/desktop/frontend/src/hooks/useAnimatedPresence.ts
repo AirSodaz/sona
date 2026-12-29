@@ -4,7 +4,7 @@ function shouldSkipExitAnimation(): boolean {
   if (typeof window === 'undefined') {
     return true;
   }
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
     return true;
   }
   // Skip exit delay in non-animation environments (e.g. jsdom unit tests)

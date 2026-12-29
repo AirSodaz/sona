@@ -126,6 +126,7 @@ export function ColorPicker({
   const [format, setFormat] = useState<'rgb' | 'hex'>('rgb');
   const [hexInput, setHexInput] = useState(() => (color || DEFAULT_PROJECT_COLOR).toUpperCase());
   const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
+  const [placement, setPlacement] = useState<'top' | 'bottom'>('bottom');
 
   // Adjust state during render when color prop changes externally
   if (color !== prevColor) {
@@ -146,13 +147,16 @@ export function ColorPicker({
       const spaceAbove = rect.top;
 
       let top = rect.bottom + 6;
+      let nextPlacement: 'top' | 'bottom' = 'bottom';
       if (spaceBelow < height && spaceAbove > spaceBelow) {
         top = Math.max(8, rect.top - height - 6);
+        nextPlacement = 'top';
       }
 
       const maxLeft = Math.max(8, window.innerWidth - width - 12);
       const left = Math.max(8, Math.min(rect.left, maxLeft));
 
+      setPlacement(nextPlacement);
       setPopoverStyle({
         position: 'fixed',
         top,
@@ -389,9 +393,10 @@ export function ColorPicker({
       <div
         ref={pickerRef}
         className="sona-color-picker-popover sona-popover-motion"
-        data-origin="top-left"
+        data-origin={placement === 'top' ? 'bottom-left' : 'top-left'}
         data-closing={isPopoverClosing ? 'true' : undefined}
         aria-hidden={isPopoverClosing ? 'true' : undefined}
+        inert={isPopoverClosing || undefined}
         onMouseDown={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
         style={{

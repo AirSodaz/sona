@@ -2,7 +2,11 @@ import { render } from '@testing-library/react';
 import { StrictMode, useRef } from 'react';
 import { describe, expect, it } from 'vitest';
 import { parseZIndex } from '../../utils/focusUtils';
-import { MODAL_BACKDROP_OWNER_ATTR, useModalBackdropOwner } from '../useModalBackdropOwner';
+import {
+  MODAL_BACKDROP_OWNER_ATTR,
+  MODAL_CLOSING_BACKDROP_ATTR,
+  useModalBackdropOwner,
+} from '../useModalBackdropOwner';
 
 interface TestOverlayProps {
   id: string;
@@ -187,5 +191,47 @@ describe('useModalBackdropOwner', () => {
     expect(getByTestId('hidden').hasAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe(false);
     expect(getByTestId('aria-hidden').hasAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe(false);
     expect(getByTestId('inert').hasAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe(false);
+  });
+
+  it('sets data-closing-backdrop only when the last active owner exits', () => {
+    const { getByTestId, rerender } = render(
+      <>
+        <TestOverlay id="base" className="panel-modal-overlay" isOpen />
+        <TestOverlay id="top" className="shared-modal-overlay" isOpen />
+      </>
+    );
+
+    const base = getByTestId('base');
+    const top = getByTestId('top');
+
+    // Closing top while base stays open must NOT paint closing backdrop on top
+    rerender(
+      <>
+        <TestOverlay id="base" className="panel-modal-overlay" isOpen />
+        <TestOverlay id="top" className="shared-modal-overlay" isOpen={false} />
+      </>
+    );
+    expect(base.getAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe('true');
+    expect(top.hasAttribute(MODAL_CLOSING_BACKDROP_ATTR)).toBe(false);
+
+    // Closing base (last active owner) sets data-closing-backdrop so its scrim fades out
+    rerender(
+      <>
+        <TestOverlay id="base" className="panel-modal-overlay" isOpen={false} />
+        <TestOverlay id="top" className="shared-modal-overlay" isOpen={false} />
+      </>
+    );
+    expect(base.hasAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe(false);
+    expect(base.getAttribute(MODAL_CLOSING_BACKDROP_ATTR)).toBe('true');
+
+    // Reopening base clears data-closing-backdrop
+    rerender(
+      <>
+        <TestOverlay id="base" className="panel-modal-overlay" isOpen />
+        <TestOverlay id="top" className="shared-modal-overlay" isOpen={false} />
+      </>
+    );
+    expect(base.hasAttribute(MODAL_CLOSING_BACKDROP_ATTR)).toBe(false);
+    expect(base.getAttribute(MODAL_BACKDROP_OWNER_ATTR)).toBe('true');
   });
 });

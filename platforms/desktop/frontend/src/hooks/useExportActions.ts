@@ -24,7 +24,9 @@ export function useExportActions({ isOpen, onSuccess }: UseExportActionsProps) {
   const historyItems = useHistoryStore((state) => state.items);
 
   const [fileName, setFileName] = useState('');
-  const [directory, setDirectory] = useState(localStorage.getItem('sona_last_export_dir') || '');
+  const [directory, setDirectory] = useState(
+    () => localStorage.getItem('sona_last_export_dir') || ''
+  );
   const [exportFormat, setExportFormat] = useState<ExportFormat>('srt');
   const [exportMode, setExportMode] = useState<ExportMode>('original');
   const [isExporting, setIsExporting] = useState(false);

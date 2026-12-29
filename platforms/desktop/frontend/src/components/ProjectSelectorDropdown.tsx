@@ -137,6 +137,7 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
   const [createColor, setCreateColor] = useState<string>(DEFAULT_PROJECT_COLOR);
   const [createIcon, setCreateIcon] = useState('');
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const countInbox = historyItems.filter(
     (i) => !i.deletedAt && !i.projectId && !(isRecording && recordingSessionId === i.id)
@@ -181,6 +182,7 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
     <>
       <div className="project-selector" ref={ref}>
         <button
+          ref={triggerRef}
           type="button"
           className="project-selector-trigger"
           onClick={() => setOpen((value) => !value)}
@@ -211,10 +213,14 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
             data-origin="top-left"
             data-closing={isPopoverClosing ? 'true' : undefined}
             aria-hidden={isPopoverClosing ? 'true' : undefined}
+            inert={isPopoverClosing || undefined}
             role="listbox"
             tabIndex={0}
             onKeyDown={(event) => {
-              if (event.key === 'Escape') setOpen(false);
+              if (event.key === 'Escape') {
+                setOpen(false);
+                triggerRef.current?.focus({ preventScroll: true });
+              }
               if (event.key === 'ArrowDown') {
                 event.preventDefault();
                 setIndex((value) => Math.min(value + 1, options.length - 1));

@@ -1,10 +1,10 @@
 import { X } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useId, useLayoutEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useEscapeKey } from '../hooks/useEscapeKey';
-import { MODAL_BACKDROP_OWNER_ATTR, useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
+import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
 import { joinClassNames } from '../utils/classNames';
 import { getFocusableElements, isTopMostModal } from '../utils/focusUtils';
 import { ModalPortal } from './ModalPortal';
@@ -58,7 +58,6 @@ export function Modal({
   const footerRef = useRef<HTMLDivElement>(null);
 
   const previousFocusRef = useRef<HTMLElement | null>(null);
-  const wasBackdropOwnerRef = useRef(false);
   const { isRendered, isClosing } = useAnimatedPresence(isOpen, 130);
   const generatedTitleId = useId();
   const titleId = title ? `${generatedTitleId}-title` : undefined;
@@ -239,20 +238,9 @@ export function Modal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
-  useLayoutEffect(() => {
-    if (!isOpen) return undefined;
-    return () => {
-      wasBackdropOwnerRef.current = Boolean(
-        overlayRef.current?.hasAttribute(MODAL_BACKDROP_OWNER_ATTR)
-      );
-    };
-  }, [isOpen]);
-
   useModalBackdropOwner(overlayRef, isOpen);
 
   if (!isRendered) return null;
-
-  const isClosingBackdrop = isClosing && wasBackdropOwnerRef.current;
 
   const handleOverlayClick = () => {
     if (isOpen && closeOnOverlayClick) {
@@ -272,8 +260,8 @@ export function Modal({
         style={overlayStyle}
         data-modal-layer="shared-modal"
         data-closing={isClosing ? 'true' : undefined}
-        data-closing-backdrop={isClosingBackdrop ? 'true' : undefined}
         aria-hidden={isClosing ? 'true' : undefined}
+        inert={isClosing || undefined}
         onClick={handleOverlayClick}
       >
         <ModalDragStrip

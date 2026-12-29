@@ -163,6 +163,7 @@ export function IconPicker({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
+  const [placement, setPlacement] = useState<'top' | 'bottom'>('bottom');
   const isPickingColorRef = useRef(false);
   useLayoutEffect(() => {
     if (isPickerOpen && buttonRef.current) {
@@ -193,6 +194,7 @@ export function IconPicker({
         style.top = Math.max(8, rect.bottom + 6);
       }
 
+      setPlacement(newPosition);
       setPopoverStyle(style);
     }
   }, [isPickerOpen, color]);
@@ -273,9 +275,10 @@ export function IconPicker({
           <div
             ref={pickerRef}
             className="icon-picker-popover sona-popover-motion"
-            data-origin="top-left"
+            data-origin={placement === 'top' ? 'bottom-left' : 'top-left'}
             data-closing={isPickerClosing ? 'true' : undefined}
             aria-hidden={isPickerClosing ? 'true' : undefined}
+            inert={isPickerClosing || undefined}
             style={{
               ...popoverStyle,
               background: 'var(--color-bg-elevated)',

@@ -1219,6 +1219,10 @@
     position: static;
   }
 
+  .projects-toolbar-left .projects-filter-popover[data-closing="true"] {
+    display: none;
+  }
+
   .projects-main-entry-actions .btn {
     width: 100%;
   }
