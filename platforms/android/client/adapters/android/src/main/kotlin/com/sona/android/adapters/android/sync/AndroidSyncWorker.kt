@@ -48,6 +48,7 @@ internal data class PersistedPendingWork(
     val trigger: SyncActivityTrigger,
     val runAttemptCount: Int,
     val wifiOnly: Boolean,
+    val retryAttemptOffset: Int = 0,
 )
 
 internal sealed interface PersistedReconciliationAction {
@@ -97,14 +98,39 @@ internal class SyncQueueCoordinator {
     private val lock = Any()
     private var running: Boolean = false
     private var activeRunId: UUID? = null
+    internal data class WaitingSnapshot(
+        val waiting: QueuedSyncRequest?,
+        val waitingIsRetry: Boolean,
+        val waitingRetryAttemptCount: Int,
+    )
+
     private var waiting: QueuedSyncRequest? = null
     private var waitingIsRetry: Boolean = false
+    // Stores the next 0-based attempt index to execute (i.e. failedAttemptCount + 1).
     private var waitingRetryAttemptCount: Int = 0
     private var pendingFollowUp: QueuedSyncRequest? = null
 
     fun isRunning(): Boolean = synchronized(lock) { running }
 
     fun hasWaitingWork(): Boolean = synchronized(lock) { waiting != null }
+
+    fun captureWaiting(): WaitingSnapshot = synchronized(lock) {
+        WaitingSnapshot(waiting, waitingIsRetry, waitingRetryAttemptCount)
+    }
+
+    fun restoreWaitingSnapshot(snapshot: WaitingSnapshot) = synchronized(lock) {
+        if (!running) {
+            waiting = snapshot.waiting
+            waitingIsRetry = snapshot.waitingIsRetry
+            waitingRetryAttemptCount = snapshot.waitingRetryAttemptCount
+        }
+    }
+
+    fun clearWaiting() = synchronized(lock) {
+        waiting = null
+        waitingIsRetry = false
+        waitingRetryAttemptCount = 0
+    }
 
     fun enqueue(incoming: QueuedSyncRequest): QueueEnqueueDecision = synchronized(lock) {
         if (running) {
@@ -136,7 +162,7 @@ internal class SyncQueueCoordinator {
             if (!isUpgrading) {
                 return QueueEnqueueDecision(QueueEnqueueAction.NONE)
             }
-            val backoffSeconds = retryBackoffSeconds(waitingRetryAttemptCount)
+            val backoffSeconds = retryBackoffSeconds((waitingRetryAttemptCount - 1).coerceAtLeast(0))
             val merged = mergeRequests(current, incoming).copy(
                 delaySeconds = maxOf(incoming.delaySeconds, backoffSeconds),
                 retryAttemptOffset = waitingRetryAttemptCount,
@@ -270,6 +296,9 @@ internal class SyncQueueCoordinator {
                 return@synchronized QueueFinishAction.None
             }
             val normalizedAttemptCount = runAttemptCount.coerceAtLeast(0)
+            // Replacing Result.retry() with a fresh OneTimeWorkRequest resets WorkManager's
+            // runAttemptCount to 0, so advance the offset to the next attempt index (+1).
+            val nextAttemptCount = normalizedAttemptCount + 1
             val backoffSeconds = retryBackoffSeconds(normalizedAttemptCount)
             val merged = mergeRequests(activeRequest, followUp).copy(
                 delaySeconds = maxOf(followUp.delaySeconds, backoffSeconds),
@@ -278,11 +307,11 @@ internal class SyncQueueCoordinator {
                     currentPolicy != null -> currentPolicy.wifiOnly
                     else -> activeRequest.wifiOnly && followUp.wifiOnly
                 },
-                retryAttemptOffset = normalizedAttemptCount,
+                retryAttemptOffset = nextAttemptCount,
             )
             waiting = merged
             waitingIsRetry = true
-            waitingRetryAttemptCount = normalizedAttemptCount
+            waitingRetryAttemptCount = nextAttemptCount
             QueueFinishAction.AppendFollowUp(merged)
         } else {
             // Keep the active worker's higher priority, looser network constraint,
@@ -301,6 +330,7 @@ internal class SyncQueueCoordinator {
         runAttemptCount: Int,
     ): QueueFinishAction {
         val normalizedAttemptCount = runAttemptCount.coerceAtLeast(0)
+        val nextAttemptCount = normalizedAttemptCount + 1
         if (currentPolicy != null && activeRequest != null && !isPolicyExempt(activeRequest.trigger)) {
             if (!currentPolicy.autoSyncEnabled) {
                 waiting = null
@@ -312,17 +342,17 @@ internal class SyncQueueCoordinator {
                 val updated = activeRequest.copy(
                     delaySeconds = retryBackoffSeconds(normalizedAttemptCount),
                     wifiOnly = currentPolicy.wifiOnly,
-                    retryAttemptOffset = normalizedAttemptCount,
+                    retryAttemptOffset = nextAttemptCount,
                 )
                 waiting = updated
                 waitingIsRetry = true
-                waitingRetryAttemptCount = normalizedAttemptCount
+                waitingRetryAttemptCount = nextAttemptCount
                 return QueueFinishAction.AppendFollowUp(updated)
             }
         }
         waiting = activeRequest
         waitingIsRetry = activeRequest != null
-        waitingRetryAttemptCount = normalizedAttemptCount
+        waitingRetryAttemptCount = nextAttemptCount
         return QueueFinishAction.RetryCurrent
     }
 
@@ -341,7 +371,10 @@ internal class SyncQueueCoordinator {
                 }
                 if (previous.wifiOnly != next.wifiOnly) {
                     val delay = if (waitingIsRetry) {
-                        maxOf(current.delaySeconds, retryBackoffSeconds(waitingRetryAttemptCount))
+                        maxOf(
+                            current.delaySeconds,
+                            retryBackoffSeconds((waitingRetryAttemptCount - 1).coerceAtLeast(0)),
+                        )
                     } else {
                         current.delaySeconds
                     }
@@ -451,17 +484,25 @@ class AndroidSyncScheduler private constructor(
                         Triple(null, inspect, nextVersion)
                     } else if (prev != policy) {
                         cancelLegacyUniqueWorks()
+                        val previousWaiting = coordinator.captureWaiting()
                         val action = coordinator.onPolicyChanged(prev, policy)
-                        when (action) {
-                            PolicyQueueAction.CancelWaiting ->
-                                workManager.value.cancelUniqueWork(SYNC_QUEUE_WORK)
-                            is PolicyQueueAction.ReplaceWaiting ->
-                                workManager.value.enqueueUniqueWork(
-                                    SYNC_QUEUE_WORK,
-                                    ExistingWorkPolicy.REPLACE,
-                                    buildQueuedWorkRequest(action.request),
-                                )
-                            PolicyQueueAction.None -> Unit
+                        try {
+                            when (action) {
+                                PolicyQueueAction.CancelWaiting ->
+                                    workManager.value.cancelUniqueWork(SYNC_QUEUE_WORK)
+                                is PolicyQueueAction.ReplaceWaiting ->
+                                    workManager.value.enqueueUniqueWork(
+                                        SYNC_QUEUE_WORK,
+                                        ExistingWorkPolicy.REPLACE,
+                                        buildQueuedWorkRequest(action.request),
+                                    )
+                                PolicyQueueAction.None -> Unit
+                            }
+                        } catch (error: Throwable) {
+                            if (action is PolicyQueueAction.ReplaceWaiting) {
+                                coordinator.restoreWaitingSnapshot(previousWaiting)
+                            }
+                            throw error
                         }
                         if (periodicScheduled) {
                             applyPeriodicScheduleLocked(policy)
@@ -648,11 +689,16 @@ class AndroidSyncScheduler private constructor(
             currentPolicy = currentPolicy,
         )
         if (action is QueueFinishAction.AppendFollowUp) {
-            workManager.value.enqueueUniqueWork(
-                SYNC_QUEUE_WORK,
-                ExistingWorkPolicy.APPEND_OR_REPLACE,
-                buildQueuedWorkRequest(action.request),
-            )
+            try {
+                workManager.value.enqueueUniqueWork(
+                    SYNC_QUEUE_WORK,
+                    ExistingWorkPolicy.APPEND_OR_REPLACE,
+                    buildQueuedWorkRequest(action.request),
+                )
+            } catch (error: Throwable) {
+                coordinator.clearWaiting()
+                throw error
+            }
         }
         action
     }
@@ -686,13 +732,19 @@ class AndroidSyncScheduler private constructor(
     private fun enqueueIntoSingleQueue(request: QueuedSyncRequest) {
         synchronized(workEnqueueLock) {
             scheduleVersion += 1
+            val previousWaiting = coordinator.captureWaiting()
             val decision = coordinator.enqueue(request)
             if (decision.action == QueueEnqueueAction.ENQUEUE_REPLACE && decision.request != null) {
-                workManager.value.enqueueUniqueWork(
-                    SYNC_QUEUE_WORK,
-                    ExistingWorkPolicy.REPLACE,
-                    buildQueuedWorkRequest(decision.request),
-                )
+                try {
+                    workManager.value.enqueueUniqueWork(
+                        SYNC_QUEUE_WORK,
+                        ExistingWorkPolicy.REPLACE,
+                        buildQueuedWorkRequest(decision.request),
+                    )
+                } catch (error: Throwable) {
+                    coordinator.restoreWaitingSnapshot(previousWaiting)
+                    throw error
+                }
             }
         }
     }
@@ -720,6 +772,7 @@ class AndroidSyncScheduler private constructor(
                     trigger = extractTriggerFromTags(info.tags),
                     runAttemptCount = info.runAttemptCount,
                     wifiOnly = info.constraints.requiredNetworkType == NetworkType.UNMETERED,
+                    retryAttemptOffset = extractRetryOffsetFromTags(info.tags),
                 )
             },
         )
@@ -739,16 +792,22 @@ class AndroidSyncScheduler private constructor(
                     workManager.value.cancelUniqueWork(SYNC_QUEUE_WORK)
                 }
                 is PersistedReconciliationAction.Rebuild -> {
+                    val previousWaiting = coordinator.captureWaiting()
                     coordinator.restoreWaiting(
                         request = action.request,
                         isRetry = action.isRetry,
                         retryAttemptCount = action.retryAttemptCount,
                     )
-                    workManager.value.enqueueUniqueWork(
-                        SYNC_QUEUE_WORK,
-                        ExistingWorkPolicy.REPLACE,
-                        buildQueuedWorkRequest(action.request),
-                    )
+                    try {
+                        workManager.value.enqueueUniqueWork(
+                            SYNC_QUEUE_WORK,
+                            ExistingWorkPolicy.REPLACE,
+                            buildQueuedWorkRequest(action.request),
+                        )
+                    } catch (error: Throwable) {
+                        coordinator.restoreWaitingSnapshot(previousWaiting)
+                        throw error
+                    }
                 }
             }
         }
@@ -929,11 +988,13 @@ internal fun planPersistedWorkReconciliation(
         .map { it.trigger }
         .maxByOrNull { SyncQueueCoordinator.priorityOf(it) }
         ?: SyncActivityTrigger.AUTO
-    val maxAttempts = pendingItems.maxOfOrNull { it.runAttemptCount } ?: 0
-    val isRetry = maxAttempts > 0
-    val retryAttemptIndex = (maxAttempts - 1).coerceAtLeast(0)
+    val maxNextAttempt = pendingItems.maxOfOrNull {
+        it.runAttemptCount.coerceAtLeast(0) + it.retryAttemptOffset.coerceAtLeast(0)
+    } ?: 0
+    val isRetry = maxNextAttempt > 0
+    val backoffAttemptIndex = (maxNextAttempt - 1).coerceAtLeast(0)
     val delaySeconds = when {
-        isRetry -> SyncQueueCoordinator.retryBackoffSeconds(retryAttemptIndex)
+        isRetry -> SyncQueueCoordinator.retryBackoffSeconds(backoffAttemptIndex)
         restoredTrigger == SyncActivityTrigger.LOCAL_CHANGE -> LOCAL_CHANGE_DELAY_SECONDS
         else -> 0L
     }
@@ -941,12 +1002,12 @@ internal fun planPersistedWorkReconciliation(
         trigger = restoredTrigger,
         delaySeconds = delaySeconds,
         wifiOnly = policy.wifiOnly,
-        retryAttemptOffset = if (isRetry) retryAttemptIndex else 0,
+        retryAttemptOffset = if (isRetry) maxNextAttempt else 0,
     )
     return PersistedReconciliationAction.Rebuild(
         request = rebuilt,
         isRetry = isRetry,
-        retryAttemptCount = retryAttemptIndex,
+        retryAttemptCount = maxNextAttempt,
     )
 }
 
@@ -965,6 +1026,9 @@ internal fun buildQueuedWorkRequest(
         )
         .addTag(triggerTag(request.trigger))
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+    if (request.retryAttemptOffset > 0) {
+        builder.addTag(retryOffsetTag(request.retryAttemptOffset))
+    }
     if (SyncQueueCoordinator.isPolicyExempt(request.trigger)) {
         builder.addTag(TAG_POLICY_EXEMPT_WORK)
     }
@@ -985,11 +1049,20 @@ internal fun buildQueuedWorkRequest(
 
 internal fun triggerTag(trigger: SyncActivityTrigger): String = "$TAG_TRIGGER_PREFIX${trigger.name}"
 
+internal fun retryOffsetTag(offset: Int): String = "$TAG_RETRY_OFFSET_PREFIX${offset.coerceAtLeast(0)}"
+
 internal fun extractTriggerFromTags(tags: Set<String>): SyncActivityTrigger =
     tags.firstOrNull { it.startsWith(TAG_TRIGGER_PREFIX) }
         ?.removePrefix(TAG_TRIGGER_PREFIX)
         ?.let { name -> runCatching { SyncActivityTrigger.valueOf(name) }.getOrNull() }
         ?: SyncActivityTrigger.AUTO
+
+internal fun extractRetryOffsetFromTags(tags: Set<String>): Int =
+    tags.firstOrNull { it.startsWith(TAG_RETRY_OFFSET_PREFIX) }
+        ?.removePrefix(TAG_RETRY_OFFSET_PREFIX)
+        ?.toIntOrNull()
+        ?.coerceAtLeast(0)
+        ?: 0
 
 private const val PERIODIC_WORK = "sona-sync-periodic"
 internal const val SYNC_QUEUE_WORK = "sona-sync-queue"
@@ -1002,6 +1075,7 @@ internal const val KEY_RETRY_ATTEMPT_OFFSET = "sync_retry_attempt_offset"
 private const val KEY_ENQUEUE_INTO_QUEUE = "sync_enqueue_into_queue"
 internal const val TAG_POLICY_EXEMPT_WORK = "sona-sync-policy-exempt"
 internal const val TAG_TRIGGER_PREFIX = "sona-sync-trigger:"
+internal const val TAG_RETRY_OFFSET_PREFIX = "sona-sync-retry-offset:"
 private const val LOCAL_CHANGE_DELAY_SECONDS = 15L
 private const val MAX_SYNC_RETRY_ATTEMPTS = 5
 internal const val FOREGROUND_RESUME_SYNC_DEBOUNCE_MS = 30_000L

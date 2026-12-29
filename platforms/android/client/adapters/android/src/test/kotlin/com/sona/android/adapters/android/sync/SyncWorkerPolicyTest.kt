@@ -269,6 +269,7 @@ class SyncWorkerPolicyTest {
         )
 
         // 3. AUTO(wifiOnly=true) fails retryably while LOCAL_CHANGE(wifiOnly=false) arrives -> upgrades with backoff
+        // and advances retryAttemptOffset to the next attempt index (1 + 1 = 2) since WorkManager resets runAttemptCount.
         val autoRun2 = UUID.randomUUID()
         coordinator.onWorkerStarted(autoRun2)
         coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = false))
@@ -278,7 +279,7 @@ class SyncWorkerPolicyTest {
                     SyncActivityTrigger.LOCAL_CHANGE,
                     60L,
                     wifiOnly = false,
-                    retryAttemptOffset = 1,
+                    retryAttemptOffset = 2,
                 ),
             ),
             coordinator.onWorkerFinished(
@@ -415,7 +416,7 @@ class SyncWorkerPolicyTest {
         // Same/lower priority AUTO during backoff wait does NOT reset backoff
         assertEquals(QueueEnqueueAction.NONE, coordinator.enqueue(autoReq).action)
 
-        // Higher-priority LOCAL_CHANGE upgrades trigger but keeps 60s backoff and offset for attempt 1
+        // Higher-priority LOCAL_CHANGE upgrades trigger while keeping 60s backoff and advancing offset to next attempt (2)
         val upgraded = coordinator.enqueue(localReq)
         assertEquals(QueueEnqueueAction.ENQUEUE_REPLACE, upgraded.action)
         assertEquals(
@@ -423,7 +424,7 @@ class SyncWorkerPolicyTest {
                 SyncActivityTrigger.LOCAL_CHANGE,
                 60L,
                 wifiOnly = true,
-                retryAttemptOffset = 1,
+                retryAttemptOffset = 2,
             ),
             upgraded.request,
         )
@@ -438,7 +439,7 @@ class SyncWorkerPolicyTest {
                     SyncActivityTrigger.LOCAL_CHANGE,
                     60L,
                     wifiOnly = false,
-                    retryAttemptOffset = 1,
+                    retryAttemptOffset = 2,
                 ),
             ),
             coordinator.onPolicyChanged(
@@ -474,7 +475,7 @@ class SyncWorkerPolicyTest {
         )
         assertFalse(coordinator.hasWaitingWork())
 
-        // Enabling wifiOnly mid-run replaces RetryCurrent with updated constraint, backoff, and offset
+        // Enabling wifiOnly mid-run replaces RetryCurrent with updated constraint, backoff, and next offset (2 + 1 = 3)
         val run2 = UUID.randomUUID()
         coordinator.onWorkerStarted(run2)
         assertEquals(
@@ -483,7 +484,7 @@ class SyncWorkerPolicyTest {
                     trigger = SyncActivityTrigger.AUTO,
                     delaySeconds = 120L,
                     wifiOnly = true,
-                    retryAttemptOffset = 2,
+                    retryAttemptOffset = 3,
                 ),
             ),
             coordinator.onWorkerFinished(
@@ -556,12 +557,37 @@ class SyncWorkerPolicyTest {
                     trigger = SyncActivityTrigger.AUTO,
                     delaySeconds = 60L,
                     wifiOnly = false,
-                    retryAttemptOffset = 1,
+                    retryAttemptOffset = 2,
                 ),
                 isRetry = true,
-                retryAttemptCount = 1,
+                retryAttemptCount = 2,
             ),
             mismatchedRetry,
+        )
+
+        val mismatchedFollowUpRetry = planPersistedWorkReconciliation(
+            SyncPolicy(autoSyncEnabled = true, wifiOnly = false),
+            listOf(
+                PersistedPendingWork(
+                    trigger = SyncActivityTrigger.LOCAL_CHANGE,
+                    runAttemptCount = 0,
+                    wifiOnly = true,
+                    retryAttemptOffset = 3,
+                ),
+            ),
+        )
+        assertEquals(
+            PersistedReconciliationAction.Rebuild(
+                request = QueuedSyncRequest(
+                    trigger = SyncActivityTrigger.LOCAL_CHANGE,
+                    delaySeconds = 120L,
+                    wifiOnly = false,
+                    retryAttemptOffset = 3,
+                ),
+                isRetry = true,
+                retryAttemptCount = 3,
+            ),
+            mismatchedFollowUpRetry,
         )
 
         val workWithOffset = buildQueuedWorkRequest(
@@ -569,6 +595,9 @@ class SyncWorkerPolicyTest {
             sdkInt = 34,
         )
         assertEquals(3, workWithOffset.workSpec.input.getInt(KEY_RETRY_ATTEMPT_OFFSET, 0))
+        assertTrue(workWithOffset.tags.contains(retryOffsetTag(3)))
+        assertEquals(3, extractRetryOffsetFromTags(workWithOffset.tags))
+        assertEquals(0, extractRetryOffsetFromTags(emptySet()))
     }
 
     @Test

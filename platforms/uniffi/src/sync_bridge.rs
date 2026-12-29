@@ -747,7 +747,7 @@ pub(crate) async fn unlock_v1(
             .unlock_with_password(provider_password, master_password.expose())
             .await
     }
-    .map_err(sync_error)?;
+    .map_err(sync_application_error)?;
     Ok(status.into())
 }
 
@@ -884,7 +884,7 @@ pub(crate) async fn list_devices_v1(
         .list_devices()
         .await
         .map(|items| items.into_iter().map(Into::into).collect())
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn rename_current_device_v1(
@@ -895,7 +895,7 @@ pub(crate) async fn rename_current_device_v1(
         .rename_current_device(&display_name)
         .await
         .map(Into::into)
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn remove_device_v1(
@@ -905,7 +905,7 @@ pub(crate) async fn remove_device_v1(
     application(context)?
         .remove_device(&device_id)
         .await
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) fn list_activity_logs_v1(

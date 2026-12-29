@@ -747,4 +747,58 @@ describe('syncRuntimeService', () => {
     expect(testContext.runNow).toHaveBeenCalledTimes(1);
     expect(testContext.runNow).toHaveBeenCalledWith('initial_join');
   });
+
+  it('aborts runScheduledSync if auto sync is disabled while refreshing status', async () => {
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    let resolveStatus!: (value: SyncStatusSnapshot) => void;
+    const statusDeferred = new Promise<SyncStatusSnapshot>((resolve) => {
+      resolveStatus = resolve;
+    });
+    testContext.getStatus.mockImplementationOnce(() => statusDeferred);
+
+    syncRuntimeService.requestSync(0, 'local_change');
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Disable auto sync while refreshStatus inside runScheduledSync is still pending.
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: false });
+    resolveStatus(IDLE_STATUS);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('clears retry timer armed during refreshStatus before executing an exempt run', async () => {
+    const retrySnapshot: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: {
+        code: 'network',
+        message: 'temporary failure',
+        retryable: true,
+      },
+      nextRetryAtMs: Date.now() + 5_000,
+    };
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+    testContext.getStatus.mockResolvedValueOnce(retrySnapshot);
+    testContext.getStatus.mockResolvedValue(IDLE_STATUS);
+
+    syncRuntimeService.requestSync(0, 'manual');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('manual');
+
+    // Advance past the 5s retry delay armed during runScheduledSync's refreshStatus;
+    // no stale retry timer should fire.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+  });
 });

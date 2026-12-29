@@ -344,6 +344,12 @@ export class SyncRuntimeService {
       return;
     }
     const trigger = this.pendingTrigger;
+    if (!isPolicyExemptTrigger(trigger) && !this.isAutoSyncEnabled()) {
+      this.queued = false;
+      this.pendingTrigger = 'auto';
+      this.pendingLocalChangeDebounceable = false;
+      return;
+    }
     if (!snapshot || !this.canRun(snapshot, trigger)) {
       this.queued = false;
       this.pendingTrigger = 'auto';
@@ -359,6 +365,7 @@ export class SyncRuntimeService {
       return;
     }
 
+    this.clearSyncTimer();
     await this.executeSyncRun(trigger, snapshot, { throwOnError: false });
   }
 
@@ -379,6 +386,9 @@ export class SyncRuntimeService {
     try {
       await flushConfigPersistence();
       if (runGeneration !== this.disposeGeneration) {
+        if (options.throwOnError) {
+          throw new Error('SyncRuntimeService disposed');
+        }
         return {
           pulledSegmentCount: 0,
           pulledCheckpointCount: 0,

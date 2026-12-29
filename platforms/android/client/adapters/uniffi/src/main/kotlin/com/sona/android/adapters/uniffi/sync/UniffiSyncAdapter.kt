@@ -258,11 +258,11 @@ class UniffiSyncAdapter internal constructor(
                 runSyncFfi(appDataDir, trigger.toFfi()).toApplication()
             }
             completedResult = runResult
-            succeeded = true
             if (runResult.appliedOperationCount > 0 || runResult.conflictCount > 0) {
                 notified = true
                 onSyncDataChanged()
             }
+            succeeded = true
             runResult
         } catch (error: Throwable) {
             val contention = mapSyncContention(error)
