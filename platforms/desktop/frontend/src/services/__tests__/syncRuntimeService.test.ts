@@ -516,4 +516,73 @@ describe('syncRuntimeService', () => {
     expect(testContext.runNow).toHaveBeenCalledTimes(2);
     expect(testContext.runNow).toHaveBeenNthCalledWith(2, 'manual');
   });
+
+  it('prevents concurrent execution when runNowManual arrives during post-run refreshStatus', async () => {
+    let resolveFirstRun!: (value: unknown) => void;
+    const firstRunDeferred = new Promise((resolve) => {
+      resolveFirstRun = resolve;
+    });
+    let resolvePostRunStatus!: (value: SyncStatusSnapshot) => void;
+    const postRunStatusDeferred = new Promise<SyncStatusSnapshot>((resolve) => {
+      resolvePostRunStatus = resolve;
+    });
+    const manualResult = {
+      ...RUN_RESULT,
+      appliedOperationCount: 7,
+    };
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.runNow
+      .mockImplementationOnce(() => firstRunDeferred)
+      .mockResolvedValueOnce(manualResult);
+
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(2_500);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    const p1 = syncRuntimeService.runNowManual();
+
+    // Hold refreshStatus() inside executeSyncRun's finally block.
+    testContext.getStatus.mockImplementationOnce(() => postRunStatusDeferred);
+    resolveFirstRun(RUN_RESULT);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Click manual again while refreshStatus() is still in flight.
+    const p2 = syncRuntimeService.runNowManual();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    resolvePostRunStatus(IDLE_STATUS);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual(manualResult);
+    expect(r2).toEqual(manualResult);
+    expect(testContext.runNow).toHaveBeenCalledTimes(2);
+    expect(testContext.runNow).toHaveBeenNthCalledWith(2, 'manual');
+  });
+
+  it('rejects queued manual waiter when disposed', async () => {
+    let resolveFirstRun!: (value: unknown) => void;
+    const firstRunDeferred = new Promise((resolve) => {
+      resolveFirstRun = resolve;
+    });
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+    testContext.runNow.mockImplementationOnce(() => firstRunDeferred);
+
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(2_500);
+    await Promise.resolve();
+
+    const manualPromise = syncRuntimeService.runNowManual();
+    syncRuntimeService.dispose();
+
+    await expect(manualPromise).rejects.toThrow('SyncRuntimeService disposed');
+    resolveFirstRun(RUN_RESULT);
+  });
 });

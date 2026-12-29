@@ -32,6 +32,7 @@ import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.decodeSyncPairingToken
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -550,6 +551,56 @@ class SyncSettingsViewModelTest {
     }
 
     @Test
+    fun `stale silent refresh cannot overwrite newer syncing event or newer silent refresh`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.SYNCING)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        val staleGate = CompletableDeferred<Unit>()
+        var callCount = 0
+        sync.onStatusReadSuspend = {
+            callCount += 1
+            if (callCount == 1) {
+                // First silent refresh stalls after reading stale SYNCING snapshot
+                staleGate.await()
+            }
+        }
+
+        // First silent refresh reads SYNCING and stalls
+        viewModel.refreshStatusSilently()
+        testScheduler.runCurrent()
+
+        // Second silent refresh reads IDLE and completes immediately
+        sync.current = status(SyncLifecycleState.IDLE).copy(lastSuccessAtEpochMillis = 900L)
+        viewModel.refreshStatusSilently()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(900L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+
+        // Unblocking stale refresh must NOT overwrite state back to SYNCING
+        staleGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(900L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+
+        // Started event also invalidates an in-flight silent refresh
+        val preStartGate = CompletableDeferred<Unit>()
+        sync.onStatusReadSuspend = { preStartGate.await() }
+        sync.current = status(SyncLifecycleState.IDLE)
+        viewModel.refreshStatusSilently()
+        testScheduler.runCurrent()
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+        preStartGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+    }
+
+    @Test
     fun `upgradeLockedVault upgrades vault in place with optional provider credential`() = runTest {
         val sync = FakeSyncPort().apply {
             current = status(SyncLifecycleState.LOCKED).copy(
@@ -710,9 +761,11 @@ class SyncSettingsViewModelTest {
         var lastLockedUpgradeArgs: Pair<String, String>? = null
         var logsToReturn: List<SyncActivityEntry> = emptyList()
         var onStatusRead: (() -> Unit)? = null
+        var onStatusReadSuspend: (suspend () -> Unit)? = null
         override suspend fun status(): SyncStatus {
             val snapshot = failure?.let { throw it } ?: current
             onStatusRead?.invoke()
+            onStatusReadSuspend?.invoke()
             return snapshot
         }
         override suspend fun hasSavedProviderCredential(): Boolean = savedCred

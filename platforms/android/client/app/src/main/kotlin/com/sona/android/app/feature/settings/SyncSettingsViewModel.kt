@@ -28,7 +28,10 @@ import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.decodeSyncPairingToken
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +82,8 @@ class SyncSettingsViewModel(
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(SyncSettingsUiState())
     private val pendingSilentRefresh = AtomicBoolean(false)
+    private val refreshGeneration = AtomicLong(0L)
+    private val silentRefreshJob = AtomicReference<Job?>(null)
     val state: StateFlow<SyncSettingsUiState> = mutableState.asStateFlow()
 
     init {
@@ -396,9 +401,11 @@ class SyncSettingsViewModel(
             return
         }
         pendingSilentRefresh.set(false)
-        viewModelScope.launch {
-            runCatching { refreshState() }
+        val generation = refreshGeneration.incrementAndGet()
+        val job = viewModelScope.launch {
+            runCatching { refreshState(expectedGeneration = generation) }
         }
+        silentRefreshJob.getAndSet(job)?.cancel()
     }
 
     private fun drainPendingSilentRefresh() {
@@ -410,6 +417,8 @@ class SyncSettingsViewModel(
     fun onSyncExecutionEvent(event: SyncExecutionEvent) {
         when (event) {
             is SyncExecutionEvent.Started -> {
+                refreshGeneration.incrementAndGet()
+                silentRefreshJob.getAndSet(null)?.cancel()
                 mutableState.update { state ->
                     if (state.status.state in setOf(
                             SyncLifecycleState.DISABLED,
@@ -614,10 +623,12 @@ class SyncSettingsViewModel(
     private suspend fun refreshDevicesAndLogs(
         state: SyncLifecycleState,
         includeDevices: Boolean = false,
+        expectedGeneration: Long? = null,
     ) {
         if (state in setOf(SyncLifecycleState.DISABLED, SyncLifecycleState.LOCKED)) return
         val devices = if (includeDevices) runCatching { sync.listDevices() }.getOrNull() else null
         val logs = runCatching { sync.listActivityLogs(50) }.getOrNull()
+        if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
         mutableState.update {
             it.copy(
                 devices = devices ?: it.devices,
@@ -626,9 +637,18 @@ class SyncSettingsViewModel(
         }
     }
 
-    private suspend fun refreshState(includeDevices: Boolean = false) {
+    private suspend fun refreshState(
+        includeDevices: Boolean = false,
+        expectedGeneration: Long? = null,
+    ) {
+        if (expectedGeneration == null) {
+            refreshGeneration.incrementAndGet()
+            silentRefreshJob.getAndSet(null)?.cancel()
+        }
         val status = sync.status()
+        if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
         val pairing = if (status.state != SyncLifecycleState.DISABLED) sync.getPairingInfo() else null
+        if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
         val savedCred = if (status.state != SyncLifecycleState.DISABLED) {
             runCatching { sync.hasSavedProviderCredential() }.getOrDefault(false)
         } else {
@@ -642,6 +662,7 @@ class SyncSettingsViewModel(
                 runCatching { sync.conflictDetail(currentSelectedId) }.getOrNull()
             else -> runCatching { sync.conflictDetail(conflicts.first().id) }.getOrNull()
         }
+        if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
         mutableState.update {
             it.copy(
                 status = status,
@@ -651,7 +672,11 @@ class SyncSettingsViewModel(
                 hasSavedProviderCredential = savedCred,
             )
         }
-        refreshDevicesAndLogs(status.state, includeDevices = includeDevices)
+        refreshDevicesAndLogs(
+            status.state,
+            includeDevices = includeDevices,
+            expectedGeneration = expectedGeneration,
+        )
     }
 
     private fun launchAction(

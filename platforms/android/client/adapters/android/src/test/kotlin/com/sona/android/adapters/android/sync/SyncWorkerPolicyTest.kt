@@ -16,6 +16,7 @@ import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncProviderConfig
 import com.sona.android.application.sync.SyncRunResult
 import com.sona.android.application.sync.SyncStatus
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -136,9 +137,11 @@ class SyncWorkerPolicyTest {
     @Test
     fun `queue coordinator never cancels running work and coalesces follow-ups into one highest-priority item`() {
         val coordinator = SyncQueueCoordinator()
+        val run1 = UUID.randomUUID()
+        val run2 = UUID.randomUUID()
 
         coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true))
-        coordinator.onWorkerStarted()
+        coordinator.onWorkerStarted(run1)
         assertTrue(coordinator.isRunning())
 
         // Requests arriving during execution do not trigger ENQUEUE_REPLACE
@@ -159,17 +162,37 @@ class SyncWorkerPolicyTest {
             coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.FOREGROUND, 0L, wifiOnly = true)).action,
         )
 
-        val followUp = coordinator.onWorkerFinished()
+        val followUp = coordinator.onWorkerFinished(run1)
         assertFalse(coordinator.isRunning())
         assertEquals(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false), followUp)
 
         // Next finish has no further follow-up
-        coordinator.onWorkerStarted()
-        assertEquals(null, coordinator.onWorkerFinished())
+        coordinator.onWorkerStarted(run2)
+        assertEquals(null, coordinator.onWorkerFinished(run2))
     }
 
     @Test
-    fun `queue coordinator policy updates cancel non-manual waiting work but preserve manual work`() {
+    fun `queue coordinator ignores stale worker finish after a newer worker has started`() {
+        val coordinator = SyncQueueCoordinator()
+        val staleRun = UUID.randomUUID()
+        val activeRun = UUID.randomUUID()
+
+        coordinator.onWorkerStarted(staleRun)
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false))
+        coordinator.onWorkerStarted(activeRun)
+
+        // Stale worker unwinding after replacement must not clear activeRun or pop follow-ups
+        assertEquals(null, coordinator.onWorkerFinished(staleRun))
+        assertTrue(coordinator.isRunning())
+
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true))
+        val followUp = coordinator.onWorkerFinished(activeRun)
+        assertFalse(coordinator.isRunning())
+        assertEquals(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false), followUp)
+    }
+
+    @Test
+    fun `queue coordinator policy updates cancel non-exempt waiting work but preserve manual and initial join`() {
         val coordinator = SyncQueueCoordinator()
         val wifiPolicy = SyncPolicy(autoSyncEnabled = true, wifiOnly = true)
         val disabledPolicy = SyncPolicy(autoSyncEnabled = false, wifiOnly = true)
@@ -178,6 +201,10 @@ class SyncWorkerPolicyTest {
         assertTrue(coordinator.onPolicyChanged(wifiPolicy, disabledPolicy))
 
         coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false))
+        assertFalse(coordinator.onPolicyChanged(wifiPolicy, disabledPolicy))
+
+        coordinator.clearAll()
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.INITIAL_JOIN, 0L, wifiOnly = false))
         assertFalse(coordinator.onPolicyChanged(wifiPolicy, disabledPolicy))
     }
 
@@ -188,6 +215,7 @@ class SyncWorkerPolicyTest {
             sdkInt = 31,
         )
         assertTrue(manualApi31.workSpec.expedited)
+        assertTrue(manualApi31.tags.contains(TAG_POLICY_EXEMPT_WORK))
         assertEquals(NetworkType.CONNECTED, manualApi31.workSpec.constraints.requiredNetworkType)
 
         val manualApi30 = buildQueuedWorkRequest(
@@ -195,12 +223,20 @@ class SyncWorkerPolicyTest {
             sdkInt = 30,
         )
         assertFalse(manualApi30.workSpec.expedited)
+        assertTrue(manualApi30.tags.contains(TAG_POLICY_EXEMPT_WORK))
+
+        val initialJoin = buildQueuedWorkRequest(
+            QueuedSyncRequest(SyncActivityTrigger.INITIAL_JOIN, 0L, wifiOnly = false),
+            sdkInt = 34,
+        )
+        assertTrue(initialJoin.tags.contains(TAG_POLICY_EXEMPT_WORK))
 
         val localWifi = buildQueuedWorkRequest(
             QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true),
             sdkInt = 34,
         )
         assertFalse(localWifi.workSpec.expedited)
+        assertFalse(localWifi.tags.contains(TAG_POLICY_EXEMPT_WORK))
         assertEquals(15_000L, localWifi.workSpec.initialDelay)
         assertEquals(NetworkType.UNMETERED, localWifi.workSpec.constraints.requiredNetworkType)
     }

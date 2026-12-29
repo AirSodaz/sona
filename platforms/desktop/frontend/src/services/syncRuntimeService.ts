@@ -64,6 +64,7 @@ export class SyncRuntimeService {
   private pendingTrigger: SyncActivityTrigger = 'auto';
   private scheduledRunAtMs: number | null = null;
   private pendingManualWaiter: PendingManualWaiter | null = null;
+  private disposeGeneration = 0;
   private lastSyncAtMs = 0;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -170,6 +171,9 @@ export class SyncRuntimeService {
   }
 
   dispose(): void {
+    const manualWaiter = this.pendingManualWaiter;
+    this.pendingManualWaiter = null;
+    this.disposeGeneration += 1;
     this.clearSyncTimer();
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
@@ -182,8 +186,8 @@ export class SyncRuntimeService {
     this.running = false;
     this.queued = false;
     this.pendingTrigger = 'auto';
-    this.pendingManualWaiter = null;
     this.lastSyncAtMs = 0;
+    manualWaiter?.reject(new Error('SyncRuntimeService disposed'));
   }
 
   async refreshStatus(): Promise<SyncStatusSnapshot | null> {
@@ -336,6 +340,7 @@ export class SyncRuntimeService {
     snapshot: SyncStatusSnapshot,
     options: { throwOnError: boolean }
   ): Promise<SyncRunResult> {
+    const runGeneration = this.disposeGeneration;
     this.running = true;
     this.queued = false;
     this.pendingTrigger = 'auto';
@@ -371,12 +376,15 @@ export class SyncRuntimeService {
         checkpointPublished: false,
       };
     } finally {
-      this.running = false;
+      // Keep `this.running` true across refreshStatus so concurrent callers cannot slip into
+      // the single queue before drainSingleQueue decides whether to chain or release.
       const refreshed = await this.refreshStatus();
-      if (refreshed?.lastSuccessAtMs) {
-        this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+      if (runGeneration === this.disposeGeneration) {
+        if (refreshed?.lastSuccessAtMs) {
+          this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+        }
+        this.drainSingleQueue(refreshed);
       }
-      this.drainSingleQueue(refreshed);
     }
   }
 
@@ -386,6 +394,7 @@ export class SyncRuntimeService {
       this.pendingManualWaiter = null;
       this.queued = false;
       this.pendingTrigger = 'auto';
+      this.clearSyncTimer();
       const nextSnapshot = refreshed ?? useSyncStatusStore.getState().snapshot;
       void this.executeSyncRun('manual', nextSnapshot, { throwOnError: true }).then(
         manualWaiter.resolve,
@@ -394,12 +403,17 @@ export class SyncRuntimeService {
       return;
     }
 
+    this.running = false;
+
     if (this.queued) {
       const nextTrigger = this.pendingTrigger;
       this.queued = false;
       this.pendingTrigger = 'auto';
       if (nextTrigger === 'manual' || this.isAutoSyncEnabled()) {
-        const nextDelay = nextTrigger === 'manual' ? 0 : LOCAL_CHANGE_DEBOUNCE_MS;
+        const nextDelay =
+          nextTrigger === 'manual' || nextTrigger === 'foreground' || nextTrigger === 'initial_join'
+            ? 0
+            : LOCAL_CHANGE_DEBOUNCE_MS;
         this.requestSync(nextDelay, nextTrigger);
       }
       return;

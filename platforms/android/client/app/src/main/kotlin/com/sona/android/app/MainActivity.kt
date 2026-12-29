@@ -350,8 +350,8 @@ class MainActivity : AppCompatActivity() {
         onHostResumedInstallCheck?.invoke()
         if (startupCleanupStarted) {
             onHostResumedAudioCleanupCheck?.invoke()
+            onHostResumedSyncStatusRefresh?.invoke()
         }
-        onHostResumedSyncStatusRefresh?.invoke()
         lifecycleScope.launch(Dispatchers.IO) {
             val status = runCatching { container.syncOperations.status() }.getOrNull() ?: return@launch
             val policy = runCatching { container.syncPolicy.load() }.getOrNull() ?: return@launch
