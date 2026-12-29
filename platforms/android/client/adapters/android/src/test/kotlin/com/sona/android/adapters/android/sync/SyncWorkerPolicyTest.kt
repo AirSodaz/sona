@@ -164,11 +164,16 @@ class SyncWorkerPolicyTest {
 
         val followUp = coordinator.onWorkerFinished(run1)
         assertFalse(coordinator.isRunning())
-        assertEquals(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false), followUp)
+        assertEquals(
+            QueueFinishAction.AppendFollowUp(
+                QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false),
+            ),
+            followUp,
+        )
 
         // Next finish has no further follow-up
         coordinator.onWorkerStarted(run2)
-        assertEquals(null, coordinator.onWorkerFinished(run2))
+        assertEquals(QueueFinishAction.None, coordinator.onWorkerFinished(run2))
     }
 
     @Test
@@ -182,30 +187,136 @@ class SyncWorkerPolicyTest {
         coordinator.onWorkerStarted(activeRun)
 
         // Stale worker unwinding after replacement must not clear activeRun or pop follow-ups
-        assertEquals(null, coordinator.onWorkerFinished(staleRun))
+        assertEquals(QueueFinishAction.None, coordinator.onWorkerFinished(staleRun))
         assertTrue(coordinator.isRunning())
 
         coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true))
         val followUp = coordinator.onWorkerFinished(activeRun)
         assertFalse(coordinator.isRunning())
-        assertEquals(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false), followUp)
+        assertEquals(
+            QueueFinishAction.AppendFollowUp(
+                QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false),
+            ),
+            followUp,
+        )
     }
 
     @Test
-    fun `queue coordinator policy updates cancel non-exempt waiting work but preserve manual and initial join`() {
+    fun `queue coordinator preserves retry priority and backoff when follow-up arrives during retryable failure`() {
+        val coordinator = SyncQueueCoordinator()
+
+        // 1. MANUAL fails retryably while AUTO arrives -> RetryCurrent preserves MANUAL, wifiOnly=false, backoff
+        val manualRun = UUID.randomUUID()
+        val manualReq = QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false)
+        coordinator.onWorkerStarted(manualRun)
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true))
+        assertEquals(
+            QueueFinishAction.RetryCurrent,
+            coordinator.onWorkerFinished(
+                runId = manualRun,
+                retryCurrent = true,
+                activeRequest = manualReq,
+                canRetryCurrent = true,
+                runAttemptCount = 1,
+            ),
+        )
+        assertFalse(coordinator.hasWaitingWork())
+
+        // 2. AUTO fails retryably while MANUAL arrives -> MANUAL preempts immediately
+        val autoRun = UUID.randomUUID()
+        val autoReq = QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true)
+        coordinator.onWorkerStarted(autoRun)
+        coordinator.enqueue(manualReq)
+        assertEquals(
+            QueueFinishAction.AppendFollowUp(manualReq),
+            coordinator.onWorkerFinished(
+                runId = autoRun,
+                retryCurrent = true,
+                activeRequest = autoReq,
+                canRetryCurrent = true,
+                runAttemptCount = 0,
+            ),
+        )
+
+        // 3. AUTO(wifiOnly=true) fails retryably while LOCAL_CHANGE(wifiOnly=false) arrives -> upgrades with backoff
+        val autoRun2 = UUID.randomUUID()
+        coordinator.onWorkerStarted(autoRun2)
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = false))
+        assertEquals(
+            QueueFinishAction.AppendFollowUp(
+                QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 60L, wifiOnly = false),
+            ),
+            coordinator.onWorkerFinished(
+                runId = autoRun2,
+                retryCurrent = true,
+                activeRequest = autoReq,
+                canRetryCurrent = true,
+                runAttemptCount = 1,
+            ),
+        )
+
+        // 4. Exhausted AUTO retries with equal/lower non-exempt follow-up stops spinning
+        val autoRun3 = UUID.randomUUID()
+        coordinator.onWorkerStarted(autoRun3)
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true))
+        assertEquals(
+            QueueFinishAction.None,
+            coordinator.onWorkerFinished(
+                runId = autoRun3,
+                retryCurrent = true,
+                activeRequest = autoReq,
+                canRetryCurrent = false,
+                runAttemptCount = 5,
+            ),
+        )
+
+        // 5. Exhausted AUTO retries still honor an incoming MANUAL request
+        val autoRun4 = UUID.randomUUID()
+        coordinator.onWorkerStarted(autoRun4)
+        coordinator.enqueue(manualReq)
+        assertEquals(
+            QueueFinishAction.AppendFollowUp(manualReq),
+            coordinator.onWorkerFinished(
+                runId = autoRun4,
+                retryCurrent = true,
+                activeRequest = autoReq,
+                canRetryCurrent = false,
+                runAttemptCount = 5,
+            ),
+        )
+    }
+
+    @Test
+    fun `queue coordinator policy updates cancel on disable, re-enqueue on wifiOnly toggle, and preserve exempt work`() {
         val coordinator = SyncQueueCoordinator()
         val wifiPolicy = SyncPolicy(autoSyncEnabled = true, wifiOnly = true)
+        val cellularPolicy = SyncPolicy(autoSyncEnabled = true, wifiOnly = false)
         val disabledPolicy = SyncPolicy(autoSyncEnabled = false, wifiOnly = true)
 
         coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true))
-        assertTrue(coordinator.onPolicyChanged(wifiPolicy, disabledPolicy))
+        assertEquals(
+            PolicyQueueAction.ReplaceWaiting(
+                QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = false),
+            ),
+            coordinator.onPolicyChanged(wifiPolicy, cellularPolicy),
+        )
+        assertEquals(
+            PolicyQueueAction.CancelWaiting,
+            coordinator.onPolicyChanged(cellularPolicy, disabledPolicy),
+        )
 
         coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false))
-        assertFalse(coordinator.onPolicyChanged(wifiPolicy, disabledPolicy))
+        assertEquals(
+            PolicyQueueAction.None,
+            coordinator.onPolicyChanged(wifiPolicy, disabledPolicy),
+        )
 
         coordinator.clearAll()
         coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.INITIAL_JOIN, 0L, wifiOnly = false))
-        assertFalse(coordinator.onPolicyChanged(wifiPolicy, disabledPolicy))
+        assertEquals(
+            PolicyQueueAction.None,
+            coordinator.onPolicyChanged(wifiPolicy, disabledPolicy),
+        )
     }
 
     @Test
@@ -239,6 +350,8 @@ class SyncWorkerPolicyTest {
         assertFalse(localWifi.tags.contains(TAG_POLICY_EXEMPT_WORK))
         assertEquals(15_000L, localWifi.workSpec.initialDelay)
         assertEquals(NetworkType.UNMETERED, localWifi.workSpec.constraints.requiredNetworkType)
+        assertTrue(localWifi.workSpec.input.getBoolean(KEY_WIFI_ONLY, false))
+        assertFalse(manualApi31.workSpec.input.getBoolean(KEY_WIFI_ONLY, true))
     }
 
     @Test

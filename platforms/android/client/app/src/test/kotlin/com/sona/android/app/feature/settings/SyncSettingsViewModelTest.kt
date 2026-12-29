@@ -601,6 +601,43 @@ class SyncSettingsViewModelTest {
     }
 
     @Test
+    fun `disconnect and pause invalidate an in-flight silent refresh`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        val pauseGate = CompletableDeferred<Unit>()
+        sync.onStatusReadSuspend = { pauseGate.await() }
+        viewModel.refreshStatusSilently()
+        testScheduler.runCurrent()
+
+        sync.onStatusReadSuspend = null
+        viewModel.setPaused(true)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.PAUSED, viewModel.state.value.status.state)
+        pauseGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.PAUSED, viewModel.state.value.status.state)
+
+        val disconnectGate = CompletableDeferred<Unit>()
+        sync.onStatusReadSuspend = { disconnectGate.await() }
+        viewModel.refreshStatusSilently()
+        testScheduler.runCurrent()
+
+        sync.onStatusReadSuspend = null
+        viewModel.disconnect()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.DISABLED, viewModel.state.value.status.state)
+        disconnectGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.DISABLED, viewModel.state.value.status.state)
+    }
+
+    @Test
     fun `upgradeLockedVault upgrades vault in place with optional provider credential`() = runTest {
         val sync = FakeSyncPort().apply {
             current = status(SyncLifecycleState.LOCKED).copy(

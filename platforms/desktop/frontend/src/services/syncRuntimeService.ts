@@ -50,6 +50,10 @@ function mergeTriggerPriority(
   return TRIGGER_PRIORITY[incoming] >= TRIGGER_PRIORITY[existing] ? incoming : existing;
 }
 
+function isPolicyExemptTrigger(trigger: SyncActivityTrigger): boolean {
+  return trigger === 'manual' || trigger === 'initial_join';
+}
+
 interface PendingManualWaiter {
   promise: Promise<SyncRunResult>;
   resolve: (result: SyncRunResult) => void;
@@ -98,10 +102,11 @@ export class SyncRuntimeService {
         if (
           previous.config.syncAutoEnabled !== state.config.syncAutoEnabled &&
           state.config.syncAutoEnabled === false &&
-          this.pendingTrigger !== 'manual'
+          !isPolicyExemptTrigger(this.pendingTrigger)
         ) {
           this.clearSyncTimer();
           this.queued = false;
+          this.pendingTrigger = 'auto';
         }
       })
     );
@@ -213,7 +218,7 @@ export class SyncRuntimeService {
   }
 
   requestSync(delayMs = LOCAL_CHANGE_DEBOUNCE_MS, trigger: SyncActivityTrigger = 'auto'): void {
-    if (trigger !== 'manual' && !this.isAutoSyncEnabled()) {
+    if (!isPolicyExemptTrigger(trigger) && !this.isAutoSyncEnabled()) {
       return;
     }
     const previousTrigger = this.queued ? this.pendingTrigger : null;
@@ -303,7 +308,7 @@ export class SyncRuntimeService {
   }
 
   private async runScheduledSync(): Promise<void> {
-    if (this.pendingTrigger !== 'manual' && !this.isAutoSyncEnabled()) {
+    if (!isPolicyExemptTrigger(this.pendingTrigger) && !this.isAutoSyncEnabled()) {
       this.queued = false;
       this.pendingTrigger = 'auto';
       return;
@@ -312,9 +317,10 @@ export class SyncRuntimeService {
       this.queued = true;
       return;
     }
+    const runGeneration = this.disposeGeneration;
     const snapshot = await this.refreshStatus();
-    if (this.running) {
-      // Another run (e.g. runNowManual) took over while we refreshed status.
+    if (runGeneration !== this.disposeGeneration || this.running) {
+      // Disposed or another run (e.g. runNowManual) took over while we refreshed status.
       return;
     }
     if (this.isBusinessBusy() || !this.isOnline()) {
@@ -409,7 +415,7 @@ export class SyncRuntimeService {
       const nextTrigger = this.pendingTrigger;
       this.queued = false;
       this.pendingTrigger = 'auto';
-      if (nextTrigger === 'manual' || this.isAutoSyncEnabled()) {
+      if (isPolicyExemptTrigger(nextTrigger) || this.isAutoSyncEnabled()) {
         const nextDelay =
           nextTrigger === 'manual' || nextTrigger === 'foreground' || nextTrigger === 'initial_join'
             ? 0

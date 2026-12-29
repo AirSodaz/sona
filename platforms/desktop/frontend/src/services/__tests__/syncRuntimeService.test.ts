@@ -585,4 +585,46 @@ describe('syncRuntimeService', () => {
     await expect(manualPromise).rejects.toThrow('SyncRuntimeService disposed');
     resolveFirstRun(RUN_RESULT);
   });
+
+  it('aborts scheduled run when disposed while awaiting refreshStatus', async () => {
+    let resolveStatus!: (value: SyncStatusSnapshot) => void;
+    const statusDeferred = new Promise<SyncStatusSnapshot>((resolve) => {
+      resolveStatus = resolve;
+    });
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.getStatus.mockImplementationOnce(() => statusDeferred);
+    syncRuntimeService.requestSync(0, 'auto');
+    await vi.advanceTimersByTimeAsync(0);
+
+    syncRuntimeService.dispose();
+    resolveStatus(IDLE_STATUS);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('allows initial_join while auto-sync is disabled and resets pendingTrigger when auto-sync turns off', async () => {
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: false });
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    syncRuntimeService.requestSync(0, 'initial_join');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('initial_join');
+
+    testContext.runNow.mockClear();
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: true });
+    syncRuntimeService.requestSync(2_500, 'local_change');
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: false });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
 });

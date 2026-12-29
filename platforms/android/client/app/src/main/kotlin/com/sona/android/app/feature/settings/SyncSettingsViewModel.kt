@@ -395,17 +395,23 @@ class SyncSettingsViewModel(
         scheduler.scheduleImmediate(mutableState.value.syncPolicy)
     }
 
+    private fun cancelSilentRefresh() {
+        refreshGeneration.incrementAndGet()
+        silentRefreshJob.getAndSet(null)?.cancel()
+    }
+
     fun refreshStatusSilently() {
         if (mutableState.value.busy) {
             pendingSilentRefresh.set(true)
             return
         }
         pendingSilentRefresh.set(false)
-        val generation = refreshGeneration.incrementAndGet()
+        cancelSilentRefresh()
+        val generation = refreshGeneration.get()
         val job = viewModelScope.launch {
             runCatching { refreshState(expectedGeneration = generation) }
         }
-        silentRefreshJob.getAndSet(job)?.cancel()
+        silentRefreshJob.set(job)
     }
 
     private fun drainPendingSilentRefresh() {
@@ -417,8 +423,7 @@ class SyncSettingsViewModel(
     fun onSyncExecutionEvent(event: SyncExecutionEvent) {
         when (event) {
             is SyncExecutionEvent.Started -> {
-                refreshGeneration.incrementAndGet()
-                silentRefreshJob.getAndSet(null)?.cancel()
+                cancelSilentRefresh()
                 mutableState.update { state ->
                     if (state.status.state in setOf(
                             SyncLifecycleState.DISABLED,
@@ -461,7 +466,9 @@ class SyncSettingsViewModel(
     }
 
     fun setPaused(paused: Boolean) = launchAction(if (paused) "pause" else "resume") {
+        cancelSilentRefresh()
         val status = sync.setPaused(paused)
+        cancelSilentRefresh()
         mutableState.update { it.copy(status = status) }
         if (paused) scheduler.cancelAll() else scheduler.schedulePeriodic(mutableState.value.syncPolicy)
     }
@@ -473,9 +480,12 @@ class SyncSettingsViewModel(
     }
 
     fun disconnect() = launchAction("disconnect") {
+        cancelSilentRefresh()
+        val status = sync.disconnect()
+        cancelSilentRefresh()
         mutableState.update {
             it.copy(
-                status = sync.disconnect(),
+                status = status,
                 conflicts = emptyList(),
                 joinPreview = null,
                 pairingInfo = null,
@@ -642,8 +652,7 @@ class SyncSettingsViewModel(
         expectedGeneration: Long? = null,
     ) {
         if (expectedGeneration == null) {
-            refreshGeneration.incrementAndGet()
-            silentRefreshJob.getAndSet(null)?.cancel()
+            cancelSilentRefresh()
         }
         val status = sync.status()
         if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
