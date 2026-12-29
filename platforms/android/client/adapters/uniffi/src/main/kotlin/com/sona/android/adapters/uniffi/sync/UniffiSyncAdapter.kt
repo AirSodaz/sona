@@ -262,7 +262,9 @@ class UniffiSyncAdapter internal constructor(
             }
             runResult
         } catch (error: Throwable) {
-            if (error !is CancellationException && !notified) {
+            val isContentionError =
+                error.message?.contains("already in progress", ignoreCase = true) == true
+            if (error !is CancellationException && !isContentionError && !notified) {
                 onSyncDataChanged()
             }
             throw error

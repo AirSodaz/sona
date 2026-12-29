@@ -281,7 +281,7 @@ class MainActivity : AppCompatActivity() {
 
             LaunchedEffect(container.syncQueueTerminalEvents, syncSettingsViewModel) {
                 container.syncQueueTerminalEvents.collect {
-                    syncSettingsViewModel.refreshStatusSilently()
+                    syncSettingsViewModel.onSyncQueueTerminated()
                 }
             }
 

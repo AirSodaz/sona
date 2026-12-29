@@ -627,4 +627,53 @@ describe('syncRuntimeService', () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(testContext.runNow).not.toHaveBeenCalled();
   });
+
+  it('does not push back an already-immediate local_change when another local_change arrives', async () => {
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    syncRuntimeService.requestSync(2_500, 'local_change');
+    // Preempt delayed local_change to immediate execution while keeping local_change priority
+    syncRuntimeService.requestSync(0, 'auto');
+    // A subsequent debounced local_change before the timer fires must not delay it back to 2500ms
+    syncRuntimeService.requestSync(2_500, 'local_change');
+
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('local_change');
+  });
+
+  it('ignores late runSyncNow completion after dispose without reloading or overwriting state', async () => {
+    let resolveRun!: (value: unknown) => void;
+    const runDeferred = new Promise((resolve) => {
+      resolveRun = resolve;
+    });
+    const reloadSpy = vi.spyOn(syncRuntimeService, 'notifySyncResultApplied');
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+    testContext.getStatus.mockClear();
+    reloadSpy.mockClear();
+    testContext.runNow.mockImplementationOnce(() => runDeferred);
+
+    syncRuntimeService.requestSync(0, 'auto');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    testContext.getStatus.mockClear();
+    reloadSpy.mockClear();
+
+    syncRuntimeService.dispose();
+    resolveRun({ ...RUN_RESULT, appliedOperationCount: 5 });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(testContext.getStatus).not.toHaveBeenCalled();
+    reloadSpy.mockRestore();
+  });
 });

@@ -411,11 +411,26 @@ class SyncSettingsViewModel(
         val job = viewModelScope.launch {
             runCatching { refreshState(expectedGeneration = generation) }
         }
-        silentRefreshJob.set(job)
+        if (refreshGeneration.get() == generation) {
+            silentRefreshJob.set(job)
+        } else {
+            job.cancel()
+        }
     }
 
     private fun drainPendingSilentRefresh() {
         if (pendingSilentRefresh.compareAndSet(true, false)) {
+            refreshStatusSilently()
+        }
+    }
+
+    fun onSyncQueueTerminated() {
+        val hasActiveSilentRefresh = silentRefreshJob.get()?.isActive == true
+        val hasPendingSilentRefresh = pendingSilentRefresh.get()
+        if (!hasActiveSilentRefresh &&
+            !hasPendingSilentRefresh &&
+            mutableState.value.status.state == SyncLifecycleState.SYNCING
+        ) {
             refreshStatusSilently()
         }
     }
@@ -439,7 +454,13 @@ class SyncSettingsViewModel(
             }
             is SyncExecutionEvent.Finished -> {
                 if (event.result != null) {
-                    mutableState.update { it.copy(lastRunResult = event.result) }
+                    mutableState.update { state ->
+                        if (state.status.state == SyncLifecycleState.DISABLED) {
+                            state
+                        } else {
+                            state.copy(lastRunResult = event.result)
+                        }
+                    }
                 }
                 refreshStatusSilently()
             }

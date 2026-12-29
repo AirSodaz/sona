@@ -357,5 +357,25 @@ class UniffiSyncMappingTest {
             ),
             cancelEvents,
         )
+
+        // 5. Contention ("already in progress"): emits Finished(succeeded = false) without triggering data reload
+        val contentionEvents = mutableListOf<SyncExecutionEvent>()
+        var contentionDataChanges = 0
+        val contentionAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { contentionDataChanges += 1 },
+            onSyncExecutionEvent = { contentionEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> throw IllegalStateException("A sync run is already in progress.") },
+        )
+        assertTrue(runCatching { contentionAdapter.runWithTrigger(SyncActivityTrigger.MANUAL) }.isFailure)
+        assertEquals(0, contentionDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.MANUAL),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.MANUAL, null, succeeded = false),
+            ),
+            contentionEvents,
+        )
     }
 }

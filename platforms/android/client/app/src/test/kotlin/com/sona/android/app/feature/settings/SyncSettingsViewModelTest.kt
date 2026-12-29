@@ -635,6 +635,61 @@ class SyncSettingsViewModelTest {
         disconnectGate.complete(Unit)
         advanceUntilIdle()
         assertEquals(SyncLifecycleState.DISABLED, viewModel.state.value.status.state)
+
+        // Late Finished event after disconnect must not repopulate lastRunResult
+        viewModel.onSyncExecutionEvent(
+            SyncExecutionEvent.Finished(
+                trigger = SyncActivityTrigger.AUTO,
+                result = SyncRunResult(1, 0, 1, 0, 0),
+                succeeded = true,
+            ),
+        )
+        assertEquals(null, viewModel.state.value.lastRunResult)
+    }
+
+    @Test
+    fun `onSyncQueueTerminated skips duplicate refresh when Finished refresh is active and recovers stale syncing`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var statusReads = 0
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        sync.onStatusReadSuspend = {
+            statusReads += 1
+            gate.await()
+        }
+
+        // Started enters SYNCING; Finished starts a silent refresh held at gate
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+        viewModel.onSyncExecutionEvent(
+            SyncExecutionEvent.Finished(SyncActivityTrigger.AUTO, result = null, succeeded = true),
+        )
+        testScheduler.runCurrent()
+        assertEquals(1, statusReads)
+
+        // Terminal signal arriving while Finished's refresh is already active must not duplicate status reads
+        viewModel.onSyncQueueTerminated()
+        testScheduler.runCurrent()
+        assertEquals(1, statusReads)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+
+        // If Finished never arrived (OS kill) while stuck in SYNCING, terminal signal recovers state
+        sync.onStatusReadSuspend = { statusReads += 1 }
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+        viewModel.onSyncQueueTerminated()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(2, statusReads)
     }
 
     @Test

@@ -220,7 +220,12 @@ class SyncWorkerPolicyTest {
                 runAttemptCount = 1,
             ),
         )
-        assertFalse(coordinator.hasWaitingWork())
+        assertTrue(coordinator.hasWaitingWork())
+        // Follow-up AUTO arriving during MANUAL retry backoff must not replace/reset the retry
+        assertEquals(
+            QueueEnqueueAction.NONE,
+            coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true)).action,
+        )
 
         // 2. AUTO fails retryably while MANUAL arrives -> MANUAL preempts immediately
         val autoRun = UUID.randomUUID()
@@ -348,10 +353,85 @@ class SyncWorkerPolicyTest {
         )
         assertFalse(localWifi.workSpec.expedited)
         assertFalse(localWifi.tags.contains(TAG_POLICY_EXEMPT_WORK))
+        assertTrue(localWifi.tags.contains(triggerTag(SyncActivityTrigger.LOCAL_CHANGE)))
+        assertEquals(SyncActivityTrigger.LOCAL_CHANGE, extractTriggerFromTags(localWifi.tags))
+        assertEquals(SyncActivityTrigger.AUTO, extractTriggerFromTags(emptySet()))
         assertEquals(15_000L, localWifi.workSpec.initialDelay)
         assertEquals(NetworkType.UNMETERED, localWifi.workSpec.constraints.requiredNetworkType)
         assertTrue(localWifi.workSpec.input.getBoolean(KEY_WIFI_ONLY, false))
         assertFalse(manualApi31.workSpec.input.getBoolean(KEY_WIFI_ONLY, true))
+    }
+
+    @Test
+    fun `queue coordinator preserves retry backoff against new triggers arriving during backoff wait`() {
+        val coordinator = SyncQueueCoordinator()
+        val autoReq = QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true)
+        val localReq = QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true)
+        val manualReq = QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false)
+        val run1 = UUID.randomUUID()
+
+        coordinator.onWorkerStarted(run1)
+        assertEquals(
+            QueueFinishAction.RetryCurrent,
+            coordinator.onWorkerFinished(
+                runId = run1,
+                retryCurrent = true,
+                activeRequest = autoReq,
+                canRetryCurrent = true,
+                runAttemptCount = 1,
+            ),
+        )
+
+        // Same/lower priority AUTO during backoff wait does NOT reset backoff
+        assertEquals(QueueEnqueueAction.NONE, coordinator.enqueue(autoReq).action)
+
+        // Higher-priority LOCAL_CHANGE upgrades trigger but keeps 60s backoff for attempt 1
+        val upgraded = coordinator.enqueue(localReq)
+        assertEquals(QueueEnqueueAction.ENQUEUE_REPLACE, upgraded.action)
+        assertEquals(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 60L, wifiOnly = true), upgraded.request)
+
+        // Repeated LOCAL_CHANGE during retry backoff does NOT reset delay back to 15s
+        assertEquals(QueueEnqueueAction.NONE, coordinator.enqueue(localReq).action)
+
+        // Toggling wifiOnly preserves retry backoff delay while relaxing constraints
+        assertEquals(
+            PolicyQueueAction.ReplaceWaiting(
+                QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 60L, wifiOnly = false),
+            ),
+            coordinator.onPolicyChanged(
+                SyncPolicy(autoSyncEnabled = true, wifiOnly = true),
+                SyncPolicy(autoSyncEnabled = true, wifiOnly = false),
+            ),
+        )
+
+        // MANUAL still preempts immediately
+        val manual = coordinator.enqueue(manualReq)
+        assertEquals(QueueEnqueueAction.ENQUEUE_REPLACE, manual.action)
+        assertEquals(manualReq, manual.request)
+    }
+
+    @Test
+    fun `queue coordinator preserves retry backoff after policy disable and restoreWaiting`() {
+        val coordinator = SyncQueueCoordinator()
+        val localReq = QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 60L, wifiOnly = true)
+        coordinator.restoreWaiting(localReq, isRetry = true, retryAttemptCount = 1)
+        assertTrue(coordinator.hasWaitingWork())
+
+        // Repeated LOCAL_CHANGE does not reset restored retry backoff
+        assertEquals(
+            QueueEnqueueAction.NONE,
+            coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true)).action,
+        )
+
+        // Disabling auto-sync cancels restored non-exempt retry
+        assertEquals(
+            PolicyQueueAction.CancelWaiting,
+            coordinator.onPolicyChanged(
+                SyncPolicy(autoSyncEnabled = true, wifiOnly = true),
+                SyncPolicy(autoSyncEnabled = false, wifiOnly = true),
+            ),
+        )
+        assertFalse(coordinator.hasWaitingWork())
     }
 
     @Test

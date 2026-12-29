@@ -66,6 +66,7 @@ export class SyncRuntimeService {
   private running = false;
   private queued = false;
   private pendingTrigger: SyncActivityTrigger = 'auto';
+  private pendingLocalChangeDebounceable = false;
   private scheduledRunAtMs: number | null = null;
   private pendingManualWaiter: PendingManualWaiter | null = null;
   private disposeGeneration = 0;
@@ -107,6 +108,7 @@ export class SyncRuntimeService {
           this.clearSyncTimer();
           this.queued = false;
           this.pendingTrigger = 'auto';
+          this.pendingLocalChangeDebounceable = false;
         }
       })
     );
@@ -191,6 +193,7 @@ export class SyncRuntimeService {
     this.running = false;
     this.queued = false;
     this.pendingTrigger = 'auto';
+    this.pendingLocalChangeDebounceable = false;
     this.lastSyncAtMs = 0;
     manualWaiter?.reject(new Error('SyncRuntimeService disposed'));
   }
@@ -255,12 +258,16 @@ export class SyncRuntimeService {
     const desiredRunAtMs = Date.now() + desiredDelayMs;
 
     const isLocalChangeDebounceReset =
-      previousTrigger === 'local_change' && trigger === 'local_change';
+      previousTrigger === 'local_change' &&
+      trigger === 'local_change' &&
+      this.pendingLocalChangeDebounceable &&
+      delayMs > 0;
     if (
       this.syncTimer === null ||
       isLocalChangeDebounceReset ||
       desiredRunAtMs < (this.scheduledRunAtMs ?? Number.POSITIVE_INFINITY)
     ) {
+      this.pendingLocalChangeDebounceable = mergedTrigger === 'local_change' && desiredDelayMs > 0;
       this.armSyncTimer(desiredDelayMs);
     }
   }
@@ -311,6 +318,7 @@ export class SyncRuntimeService {
     if (!isPolicyExemptTrigger(this.pendingTrigger) && !this.isAutoSyncEnabled()) {
       this.queued = false;
       this.pendingTrigger = 'auto';
+      this.pendingLocalChangeDebounceable = false;
       return;
     }
     if (this.running || this.isBusinessBusy() || !this.isOnline()) {
@@ -331,6 +339,7 @@ export class SyncRuntimeService {
     if (!snapshot || !this.canRun(snapshot, trigger)) {
       this.queued = false;
       this.pendingTrigger = 'auto';
+      this.pendingLocalChangeDebounceable = false;
       return;
     }
     if (trigger !== 'manual' && snapshot.nextRetryAtMs && snapshot.nextRetryAtMs > Date.now()) {
@@ -350,12 +359,24 @@ export class SyncRuntimeService {
     this.running = true;
     this.queued = false;
     this.pendingTrigger = 'auto';
+    this.pendingLocalChangeDebounceable = false;
     if (snapshot.state !== 'disabled') {
       useSyncStatusStore.getState().setSnapshot({ ...snapshot, state: 'syncing' });
     }
 
     try {
       await flushConfigPersistence();
+      if (runGeneration !== this.disposeGeneration) {
+        return {
+          pulledSegmentCount: 0,
+          pulledCheckpointCount: 0,
+          pushedSegmentCount: 0,
+          appliedOperationCount: 0,
+          publishedOperationCount: 0,
+          conflictCount: 0,
+          checkpointPublished: false,
+        };
+      }
       const result = this.ports?.runSyncNow
         ? await this.ports.runSyncNow(trigger)
         : this.ports?.transport
@@ -363,15 +384,19 @@ export class SyncRuntimeService {
               trigger,
             })
           : await runSyncNow(trigger);
-      this.lastSyncAtMs = Date.now();
-      useSyncStatusStore.getState().setLastRunResult(result);
-      await this.notifySyncResultApplied(result);
+      if (runGeneration === this.disposeGeneration) {
+        this.lastSyncAtMs = Date.now();
+        useSyncStatusStore.getState().setLastRunResult(result);
+        await this.notifySyncResultApplied(result);
+      }
       return result;
     } catch (error) {
       if (options.throwOnError) {
         throw error;
       }
-      logger.warn('[Sync] Scheduled run failed:', error);
+      if (runGeneration === this.disposeGeneration) {
+        logger.warn('[Sync] Scheduled run failed:', error);
+      }
       return {
         pulledSegmentCount: 0,
         pulledCheckpointCount: 0,
@@ -382,14 +407,16 @@ export class SyncRuntimeService {
         checkpointPublished: false,
       };
     } finally {
-      // Keep `this.running` true across refreshStatus so concurrent callers cannot slip into
-      // the single queue before drainSingleQueue decides whether to chain or release.
-      const refreshed = await this.refreshStatus();
       if (runGeneration === this.disposeGeneration) {
-        if (refreshed?.lastSuccessAtMs) {
-          this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+        // Keep `this.running` true across refreshStatus so concurrent callers cannot slip into
+        // the single queue before drainSingleQueue decides whether to chain or release.
+        const refreshed = await this.refreshStatus();
+        if (runGeneration === this.disposeGeneration) {
+          if (refreshed?.lastSuccessAtMs) {
+            this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+          }
+          this.drainSingleQueue(refreshed);
         }
-        this.drainSingleQueue(refreshed);
       }
     }
   }
@@ -397,12 +424,17 @@ export class SyncRuntimeService {
   private drainSingleQueue(refreshed: SyncStatusSnapshot | null): void {
     const manualWaiter = this.pendingManualWaiter;
     if (manualWaiter) {
+      const nextTrigger = mergeTriggerPriority(
+        this.queued ? this.pendingTrigger : 'auto',
+        'manual'
+      );
       this.pendingManualWaiter = null;
       this.queued = false;
       this.pendingTrigger = 'auto';
+      this.pendingLocalChangeDebounceable = false;
       this.clearSyncTimer();
       const nextSnapshot = refreshed ?? useSyncStatusStore.getState().snapshot;
-      void this.executeSyncRun('manual', nextSnapshot, { throwOnError: true }).then(
+      void this.executeSyncRun(nextTrigger, nextSnapshot, { throwOnError: true }).then(
         manualWaiter.resolve,
         manualWaiter.reject
       );
@@ -415,6 +447,7 @@ export class SyncRuntimeService {
       const nextTrigger = this.pendingTrigger;
       this.queued = false;
       this.pendingTrigger = 'auto';
+      this.pendingLocalChangeDebounceable = false;
       if (isPolicyExemptTrigger(nextTrigger) || this.isAutoSyncEnabled()) {
         const nextDelay =
           nextTrigger === 'manual' || nextTrigger === 'foreground' || nextTrigger === 'initial_join'
