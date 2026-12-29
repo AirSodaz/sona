@@ -676,4 +676,75 @@ describe('syncRuntimeService', () => {
     expect(testContext.getStatus).not.toHaveBeenCalled();
     reloadSpy.mockRestore();
   });
+
+  it('ignores late refreshStatus completion after dispose without updating state or arming retry timer', async () => {
+    let resolveStatus!: (value: SyncStatusSnapshot) => void;
+    const statusDeferred = new Promise<SyncStatusSnapshot>((resolve) => {
+      resolveStatus = resolve;
+    });
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.getStatus.mockImplementationOnce(() => statusDeferred);
+    const refreshPromise = syncRuntimeService.refreshStatus();
+    syncRuntimeService.dispose();
+
+    const retrySnapshot: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: {
+        code: 'network',
+        message: 'offline',
+        retryable: true,
+      },
+      nextRetryAtMs: Date.now() + 5_000,
+    };
+    resolveStatus(retrySnapshot);
+    expect(await refreshPromise).toBeNull();
+    expect(useSyncStatusStore.getState().snapshot.state).toBe('idle');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('allows initial_join to bypass non-retryable error and backoff delay', async () => {
+    const errorSnapshot: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: {
+        code: 'auth',
+        message: 'token expired',
+        retryable: false,
+      },
+      nextRetryAtMs: Date.now() + 60_000,
+    };
+    testContext.getStatus.mockResolvedValue(errorSnapshot);
+    useSyncStatusStore.getState().setSnapshot(errorSnapshot);
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    syncRuntimeService.requestSync(0, 'initial_join');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('initial_join');
+  });
+
+  it('preserves queued initial_join trigger when runNowManual starts while idle', async () => {
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: false });
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    syncRuntimeService.requestSync(2_500, 'initial_join');
+    await syncRuntimeService.runNowManual();
+
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('initial_join');
+  });
 });

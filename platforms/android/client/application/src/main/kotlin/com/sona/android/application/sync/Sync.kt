@@ -799,6 +799,17 @@ interface SyncPort {
     suspend fun listActivityLogs(limit: Int = 50): List<SyncActivityEntry> = emptyList()
 }
 
+enum class SyncContentionKind {
+    RUN_IN_PROGRESS,
+    LIFECYCLE_IN_PROGRESS,
+}
+
+class SyncContentionException(
+    val kind: SyncContentionKind,
+    message: String,
+    cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
 sealed interface SyncExecutionEvent {
     val trigger: SyncActivityTrigger
 

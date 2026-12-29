@@ -10,6 +10,8 @@ import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
+import com.sona.android.application.sync.SyncContentionException
+import com.sona.android.application.sync.SyncContentionKind
 import com.sona.android.application.sync.SyncCreateResult
 import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncDevicePlatform
@@ -60,6 +62,7 @@ import uniffi.sona_uniffi_bind.FfiSyncRunResultV1
 import uniffi.sona_uniffi_bind.FfiSyncScopeConfigV1
 import uniffi.sona_uniffi_bind.FfiSyncStatusSnapshotV1
 import uniffi.sona_uniffi_bind.FfiSyncUnlockRequestV1
+import uniffi.sona_uniffi_bind.SonaCoreBindingException
 import uniffi.sona_uniffi_bind.syncChangeMasterPasswordV1
 import uniffi.sona_uniffi_bind.syncChangePresetV1
 import uniffi.sona_uniffi_bind.syncCreatePairingBundleV1
@@ -262,9 +265,11 @@ class UniffiSyncAdapter internal constructor(
             }
             runResult
         } catch (error: Throwable) {
-            val isContentionError =
-                error.message?.contains("already in progress", ignoreCase = true) == true
-            if (error !is CancellationException && !isContentionError && !notified) {
+            val contention = mapSyncContention(error)
+            if (contention != null) {
+                throw contention
+            }
+            if (error !is CancellationException && !notified) {
                 onSyncDataChanged()
             }
             throw error
@@ -710,6 +715,26 @@ internal fun FfiSyncActivityEntryV1.toApplication() = SyncActivityEntry(
     errorCode = errorCode,
     errorMessage = errorMessage,
 )
+
+private const val SYNC_RUN_IN_PROGRESS_CODE = "sync_run_in_progress"
+private const val SYNC_LIFECYCLE_IN_PROGRESS_CODE = "sync_lifecycle_in_progress"
+
+internal fun mapSyncContention(error: Throwable): SyncContentionException? {
+    if (error !is SonaCoreBindingException.Sync) return null
+    return when (error.code) {
+        SYNC_RUN_IN_PROGRESS_CODE -> SyncContentionException(
+            kind = SyncContentionKind.RUN_IN_PROGRESS,
+            message = error.reason,
+            cause = error,
+        )
+        SYNC_LIFECYCLE_IN_PROGRESS_CODE -> SyncContentionException(
+            kind = SyncContentionKind.LIFECYCLE_IN_PROGRESS,
+            message = error.reason,
+            cause = error,
+        )
+        else -> null
+    }
+}
 
 private fun ULong.toLongChecked(label: String): Long {
     require(this <= Long.MAX_VALUE.toULong()) { "$label exceeds the Android Long range." }

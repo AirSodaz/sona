@@ -675,6 +675,7 @@ class SyncSettingsViewModel(
         if (expectedGeneration == null) {
             cancelSilentRefresh()
         }
+        val effectiveGeneration = expectedGeneration ?: refreshGeneration.get()
         val status = sync.status()
         if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
         val pairing = if (status.state != SyncLifecycleState.DISABLED) sync.getPairingInfo() else null
@@ -693,9 +694,19 @@ class SyncSettingsViewModel(
             else -> runCatching { sync.conflictDetail(conflicts.first().id) }.getOrNull()
         }
         if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
+        val invalidatedByNewerEvent =
+            expectedGeneration == null && refreshGeneration.get() != effectiveGeneration
         mutableState.update {
+            val nextStatus = if (
+                invalidatedByNewerEvent &&
+                it.status.state == SyncLifecycleState.SYNCING
+            ) {
+                it.status
+            } else {
+                status
+            }
             it.copy(
-                status = status,
+                status = nextStatus,
                 conflicts = conflicts,
                 conflictDetail = nextConflictDetail,
                 pairingInfo = pairing,
@@ -703,7 +714,7 @@ class SyncSettingsViewModel(
             )
         }
         refreshDevicesAndLogs(
-            status.state,
+            mutableState.value.status.state,
             includeDevices = includeDevices,
             expectedGeneration = expectedGeneration,
         )

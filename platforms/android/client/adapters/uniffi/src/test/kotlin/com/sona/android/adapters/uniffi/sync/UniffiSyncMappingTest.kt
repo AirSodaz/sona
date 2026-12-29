@@ -3,6 +3,8 @@ package com.sona.android.adapters.uniffi.sync
 import com.sona.android.application.sync.S3SyncProvider
 import com.sona.android.application.sync.SyncActivityOutcome
 import com.sona.android.application.sync.SyncActivityTrigger
+import com.sona.android.application.sync.SyncContentionException
+import com.sona.android.application.sync.SyncContentionKind
 import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncDevicePlatform
 import com.sona.android.application.sync.SyncExecutionEvent
@@ -35,6 +37,7 @@ import uniffi.sona_uniffi_bind.FfiSyncPresetV1
 import uniffi.sona_uniffi_bind.FfiSyncRunResultV1
 import uniffi.sona_uniffi_bind.FfiSyncScopeConfigV1
 import uniffi.sona_uniffi_bind.FfiSyncStatusSnapshotV1
+import uniffi.sona_uniffi_bind.SonaCoreBindingException
 
 class UniffiSyncMappingTest {
     @Test
@@ -358,7 +361,7 @@ class UniffiSyncMappingTest {
             cancelEvents,
         )
 
-        // 5. Contention ("already in progress"): emits Finished(succeeded = false) without triggering data reload
+        // 5. Run contention (structured error code): maps to SyncContentionException without data reload
         val contentionEvents = mutableListOf<SyncExecutionEvent>()
         var contentionDataChanges = 0
         val contentionAdapter = UniffiSyncAdapter(
@@ -366,9 +369,17 @@ class UniffiSyncMappingTest {
             onSyncDataChanged = { contentionDataChanges += 1 },
             onSyncExecutionEvent = { contentionEvents += it },
             ioDispatcher = dispatcher,
-            runSyncFfi = { _, _ -> throw IllegalStateException("A sync run is already in progress.") },
+            runSyncFfi = { _, _ ->
+                throw SonaCoreBindingException.Sync(
+                    code = "sync_run_in_progress",
+                    reason = "A sync run is already in progress.",
+                )
+            },
         )
-        assertTrue(runCatching { contentionAdapter.runWithTrigger(SyncActivityTrigger.MANUAL) }.isFailure)
+        val runContentionError =
+            runCatching { contentionAdapter.runWithTrigger(SyncActivityTrigger.MANUAL) }.exceptionOrNull()
+        assertTrue(runContentionError is SyncContentionException)
+        assertEquals(SyncContentionKind.RUN_IN_PROGRESS, (runContentionError as SyncContentionException).kind)
         assertEquals(0, contentionDataChanges)
         assertEquals(
             listOf(
@@ -376,6 +387,37 @@ class UniffiSyncMappingTest {
                 SyncExecutionEvent.Finished(SyncActivityTrigger.MANUAL, null, succeeded = false),
             ),
             contentionEvents,
+        )
+
+        // 6. Lifecycle contention (structured error code): maps to SyncContentionException without data reload
+        val lifecycleEvents = mutableListOf<SyncExecutionEvent>()
+        var lifecycleDataChanges = 0
+        val lifecycleAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { lifecycleDataChanges += 1 },
+            onSyncExecutionEvent = { lifecycleEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ ->
+                throw SonaCoreBindingException.Sync(
+                    code = "sync_lifecycle_in_progress",
+                    reason = "Another sync lifecycle operation is in progress.",
+                )
+            },
+        )
+        val lifecycleContentionError =
+            runCatching { lifecycleAdapter.runWithTrigger(SyncActivityTrigger.AUTO) }.exceptionOrNull()
+        assertTrue(lifecycleContentionError is SyncContentionException)
+        assertEquals(
+            SyncContentionKind.LIFECYCLE_IN_PROGRESS,
+            (lifecycleContentionError as SyncContentionException).kind,
+        )
+        assertEquals(0, lifecycleDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.AUTO),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.AUTO, null, succeeded = false),
+            ),
+            lifecycleEvents,
         )
     }
 }

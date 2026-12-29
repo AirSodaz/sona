@@ -16,7 +16,7 @@ pub use application::{
     SyncProviderFactory, SyncProviderInput, SyncProviderRegistry, SyncRetryState,
     SyncStatusContext, SystemSyncApplicationEnvironment, apply_sync_run_result, build_sync_status,
     build_sync_status_with_scope, change_sync_preset, disabled_sync_status,
-    is_retryable_sync_error, run_sync_cycle, sync_error_code,
+    is_retryable_sync_error, run_sync_cycle, sync_application_error_code, sync_error_code,
 };
 pub use backoff::SyncBackoffPolicy;
 pub use crypto::{

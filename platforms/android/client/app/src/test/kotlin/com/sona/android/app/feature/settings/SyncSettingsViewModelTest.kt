@@ -693,6 +693,31 @@ class SyncSettingsViewModelTest {
     }
 
     @Test
+    fun `explicit refresh does not regress SYNCING back to stale IDLE when Started arrives mid-refresh`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+
+        sync.onPairingInfoReadSuspend = { gate.await() }
+        viewModel.refresh()
+        testScheduler.runCurrent()
+
+        // Started arrives after refresh() already read IDLE and is awaiting getPairingInfo()
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+    }
+
+    @Test
     fun `upgradeLockedVault upgrades vault in place with optional provider credential`() = runTest {
         val sync = FakeSyncPort().apply {
             current = status(SyncLifecycleState.LOCKED).copy(
@@ -863,8 +888,12 @@ class SyncSettingsViewModelTest {
         override suspend fun hasSavedProviderCredential(): Boolean = savedCred
         var discovered = emptyList<DiscoveredVaultSummary>()
         var pairingInfo: SyncPairingInfo? = SyncPairingInfo("webdav", "vault", "https://dav.example", "Sona", "alice")
+        var onPairingInfoReadSuspend: (suspend () -> Unit)? = null
         override suspend fun discoverVaults(provider: SyncProviderConfig) = discovered
-        override suspend fun getPairingInfo() = pairingInfo
+        override suspend fun getPairingInfo(): SyncPairingInfo? {
+            onPairingInfoReadSuspend?.invoke()
+            return pairingInfo
+        }
         override suspend fun createVault(
             provider: SyncProviderConfig,
             preset: SyncPreset,

@@ -199,12 +199,16 @@ export class SyncRuntimeService {
   }
 
   async refreshStatus(): Promise<SyncStatusSnapshot | null> {
+    const runGeneration = this.disposeGeneration;
     try {
       const snapshot = this.ports?.getSyncStatus
         ? await this.ports.getSyncStatus()
         : this.ports?.transport
           ? await this.ports.transport.invoke<SyncStatusSnapshot>(TauriCommand.sync.getStatus)
           : await getSyncStatus();
+      if (runGeneration !== this.disposeGeneration) {
+        return null;
+      }
       useSyncStatusStore.getState().setSnapshot(snapshot);
       if (snapshot.lastSuccessAtMs && this.lastSyncAtMs === 0) {
         this.lastSyncAtMs = snapshot.lastSuccessAtMs;
@@ -214,6 +218,9 @@ export class SyncRuntimeService {
       }
       return snapshot;
     } catch (error) {
+      if (runGeneration !== this.disposeGeneration) {
+        return null;
+      }
       logger.warn('[Sync] Failed to load status:', error);
       useSyncStatusStore.setState({ isLoaded: true });
       return null;
@@ -246,12 +253,12 @@ export class SyncRuntimeService {
       (snapshot.state === 'error' &&
         snapshot.lastError &&
         !snapshot.lastError.retryable &&
-        mergedTrigger !== 'manual')
+        !isPolicyExemptTrigger(mergedTrigger))
     ) {
       return;
     }
     const retryDelay =
-      mergedTrigger !== 'manual' && snapshot.nextRetryAtMs
+      !isPolicyExemptTrigger(mergedTrigger) && snapshot.nextRetryAtMs
         ? Math.max(0, snapshot.nextRetryAtMs - Date.now())
         : 0;
     const desiredDelayMs = Math.max(delayMs, retryDelay);
@@ -310,8 +317,9 @@ export class SyncRuntimeService {
       return this.pendingManualWaiter.promise;
     }
 
+    const nextTrigger = mergeTriggerPriority(this.queued ? this.pendingTrigger : 'auto', 'manual');
     const previousSnapshot = useSyncStatusStore.getState().snapshot;
-    return this.executeSyncRun('manual', previousSnapshot, { throwOnError: true });
+    return this.executeSyncRun(nextTrigger, previousSnapshot, { throwOnError: true });
   }
 
   private async runScheduledSync(): Promise<void> {
@@ -342,7 +350,11 @@ export class SyncRuntimeService {
       this.pendingLocalChangeDebounceable = false;
       return;
     }
-    if (trigger !== 'manual' && snapshot.nextRetryAtMs && snapshot.nextRetryAtMs > Date.now()) {
+    if (
+      !isPolicyExemptTrigger(trigger) &&
+      snapshot.nextRetryAtMs &&
+      snapshot.nextRetryAtMs > Date.now()
+    ) {
       this.armSyncTimer(snapshot.nextRetryAtMs - Date.now());
       return;
     }
@@ -530,7 +542,7 @@ export class SyncRuntimeService {
     return (
       snapshot.state === 'idle' ||
       (snapshot.state === 'error' &&
-        (Boolean(snapshot.lastError?.retryable) || trigger === 'manual'))
+        (Boolean(snapshot.lastError?.retryable) || isPolicyExemptTrigger(trigger)))
     );
   }
 

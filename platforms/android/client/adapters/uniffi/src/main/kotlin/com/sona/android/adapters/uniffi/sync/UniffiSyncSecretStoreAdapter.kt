@@ -27,7 +27,8 @@ internal class UniffiSyncSecretStoreAdapter(
         throw error
     } catch (error: Exception) {
         throw SonaCoreBindingException.Sync(
-            error.message ?: "Android sync secret store failed.",
+            code = "secret_store_error",
+            reason = error.message ?: "Android sync secret store failed.",
         )
     }
 }

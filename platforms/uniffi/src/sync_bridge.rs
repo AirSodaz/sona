@@ -398,7 +398,7 @@ pub(crate) async fn lock(context: impl Into<ContextSource>) -> SonaCoreBindingRe
         .lock()
         .await
         .map(|_| ())
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn set_paused_json(
@@ -408,7 +408,7 @@ pub(crate) async fn set_paused_json(
     let status = application(context)?
         .set_paused(paused)
         .await
-        .map_err(sync_error)?;
+        .map_err(sync_application_error)?;
     serialize_core_json(&status, "sync status")
 }
 
@@ -418,14 +418,17 @@ pub(crate) async fn disconnect_json(
     let status = application(context)?
         .disconnect()
         .await
-        .map_err(sync_error)?;
+        .map_err(sync_application_error)?;
     serialize_core_json(&status, "sync status")
 }
 
 pub(crate) async fn run_now_json(
     context: impl Into<ContextSource>,
 ) -> SonaCoreBindingResult<String> {
-    let result = application(context)?.run().await.map_err(sync_error)?;
+    let result = application(context)?
+        .run()
+        .await
+        .map_err(sync_application_error)?;
     serialize_core_json(&result, "sync run result")
 }
 
@@ -438,7 +441,7 @@ pub(crate) async fn change_preset_json(
     let status = application(context)?
         .change_preset(preset, confirm_shrink)
         .await
-        .map_err(sync_error)?;
+        .map_err(sync_application_error)?;
     serialize_core_json(&status, "sync status")
 }
 
@@ -756,7 +759,7 @@ pub(crate) async fn set_paused_v1(
         .set_paused(paused)
         .await
         .map(Into::into)
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn disconnect_if_configured(
@@ -768,9 +771,9 @@ pub(crate) async fn disconnect_if_configured(
         return Ok(());
     }
     let app = application(context)?;
-    let status = app.status().await.map_err(sync_error)?;
+    let status = app.status().await.map_err(sync_application_error)?;
     if status.state != sona_core::sync::SyncLifecycleState::Disabled {
-        app.disconnect().await.map_err(sync_error)?;
+        app.disconnect().await.map_err(sync_application_error)?;
     }
     Ok(())
 }
@@ -782,7 +785,7 @@ pub(crate) async fn disconnect_v1(
         .disconnect()
         .await
         .map(Into::into)
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn run_now_v1(
@@ -792,7 +795,7 @@ pub(crate) async fn run_now_v1(
         .run()
         .await
         .map(Into::into)
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn change_preset_v1(
@@ -804,7 +807,7 @@ pub(crate) async fn change_preset_v1(
         .change_preset(preset.into(), confirm_shrink)
         .await
         .map(Into::into)
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn change_master_password_v1(
@@ -817,7 +820,7 @@ pub(crate) async fn change_master_password_v1(
             request.next_master_password.expose(),
         )
         .await
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) fn list_conflicts_v1(
@@ -859,7 +862,7 @@ pub(crate) async fn run_with_trigger_v1(
         .run_with_trigger(trigger.into())
         .await
         .map(Into::into)
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn update_provider_config_v1(
@@ -871,7 +874,7 @@ pub(crate) async fn update_provider_config_v1(
         .update_provider_config(provider)
         .await
         .map(Into::into)
-        .map_err(sync_error)
+        .map_err(sync_application_error)
 }
 
 pub(crate) async fn list_devices_v1(
@@ -924,9 +927,8 @@ fn webdav_provider_input(
     })
 }
 
-fn sync_error(error: impl ToString) -> SonaCoreBindingError {
-    let message = error.to_string();
-    let reason = match message.as_str() {
+fn normalize_sync_error_reason(message: String) -> String {
+    match message.as_str() {
         "Sync provider does not support required conditional object operations." => {
             "WebDAV server lacks required conditional object operations.".to_string()
         }
@@ -937,12 +939,25 @@ fn sync_error(error: impl ToString) -> SonaCoreBindingError {
         _ => message
             .strip_prefix("Sync configuration error: ")
             .map_or(message.clone(), str::to_string),
-    };
-    sync_binding_error(reason)
+    }
+}
+
+fn sync_application_error(error: sona_sync::SyncApplicationError) -> SonaCoreBindingError {
+    let code = sona_sync::sync_application_error_code(&error);
+    let reason = normalize_sync_error_reason(error.to_string());
+    SonaCoreBindingError::Sync {
+        code: code.to_string(),
+        reason,
+    }
+}
+
+fn sync_error(error: impl ToString) -> SonaCoreBindingError {
+    sync_binding_error(normalize_sync_error_reason(error.to_string()))
 }
 
 fn sync_binding_error(reason: impl Into<String>) -> SonaCoreBindingError {
     SonaCoreBindingError::Sync {
+        code: "sync_error".to_string(),
         reason: reason.into(),
     }
 }
@@ -1173,9 +1188,25 @@ mod tests {
 
         for (error, expected) in cases {
             assert!(matches!(
-                sync_error(error),
-                SonaCoreBindingError::Sync { reason } if reason == expected
+                sync_application_error(error),
+                SonaCoreBindingError::Sync { reason, .. } if reason == expected
             ));
         }
+    }
+
+    #[test]
+    fn sync_application_contention_errors_emit_structured_codes() {
+        assert!(matches!(
+            sync_application_error(SyncApplicationError::RunAlreadyInProgress),
+            SonaCoreBindingError::Sync { code, reason }
+                if code == "sync_run_in_progress"
+                    && reason == "A sync run is already in progress."
+        ));
+        assert!(matches!(
+            sync_application_error(SyncApplicationError::LifecycleOperationInProgress),
+            SonaCoreBindingError::Sync { code, reason }
+                if code == "sync_lifecycle_in_progress"
+                    && reason == "Another sync lifecycle operation is in progress."
+        ));
     }
 }

@@ -101,7 +101,8 @@ internal class UniffiAppCredentialBridgeAdapter(
         throw error
     } catch (error: Exception) {
         throw SonaCoreBindingException.Sync(
-            error.message ?: "Android app credential bridge failed.",
+            code = "app_credential_bridge_error",
+            reason = error.message ?: "Android app credential bridge failed.",
         )
     }
 }
