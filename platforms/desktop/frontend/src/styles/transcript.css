@@ -802,18 +802,6 @@
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
   white-space: nowrap;
-  animation: segmentDeleteConfirmIn 0.14s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes segmentDeleteConfirmIn {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 /* ==========================================================================

@@ -36,6 +36,7 @@
   align-items: center;
   justify-content: center;
   box-shadow: 0 4px 10px color-mix(in srgb, var(--color-info) 24%, transparent);
+  animation: sona-badge-pop 160ms var(--transition-ease-out);
 }
 
 .notification-center-panel {
@@ -520,7 +521,6 @@
   line-height: 1.5;
   color: var(--color-text-secondary);
   word-break: break-word;
-  transition: max-height var(--transition-normal);
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
@@ -542,6 +542,7 @@
   overscroll-behavior-y: none;
   -webkit-mask-image: none;
   mask-image: none;
+  animation: sona-status-fade-in var(--transition-duration-fast) var(--transition-ease-out);
 }
 
 .btn.notification-center-expand-btn {
@@ -667,6 +668,7 @@
   overscroll-behavior-y: none;
   -webkit-mask-image: none;
   mask-image: none;
+  animation: sona-status-fade-in var(--transition-duration-fast) var(--transition-ease-out);
 }
 
 .notification-center-detail-actions {
@@ -714,8 +716,15 @@
   .notification-center-item-body,
   .notification-center-expand-btn-icon,
   .notification-center-expand-btn,
-  .notification-center-detail-copy-btn {
+  .notification-center-detail-copy-btn,
+  .notification-clear-chevron {
     transition: none;
+  }
+
+  .notification-center-trigger-badge,
+  .notification-center-item-body.is-collapsible.is-expanded,
+  .notification-center-item-detail-box.is-expanded .notification-center-item-detail {
+    animation: none;
   }
 }
 

@@ -149,8 +149,13 @@ describe('ExportButton', () => {
   it('shows translation modes if translation available', async () => {
     await openExportModal();
 
-    screen.getByLabelText('export.mode_translation');
-    screen.getByLabelText('export.mode_bilingual');
+    fireEvent.click(screen.getByRole('button', { name: 'panel.mode_selection' }));
+    expect(
+      screen.getByRole('option', { name: 'export.mode_translation' }).getAttribute('aria-disabled')
+    ).toBeNull();
+    expect(
+      screen.getByRole('option', { name: 'export.mode_bilingual' }).getAttribute('aria-disabled')
+    ).toBeNull();
   });
 
   it('disables translation modes if no translation available', async () => {
@@ -162,11 +167,13 @@ describe('ExportButton', () => {
 
     await openExportModal();
 
-    const translationRadio = screen.getByLabelText('export.mode_translation');
-    expect(translationRadio.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'panel.mode_selection' }));
 
-    const bilingualRadio = screen.getByLabelText('export.mode_bilingual');
-    expect(bilingualRadio.hasAttribute('disabled')).toBe(true);
+    const translationOption = screen.getByRole('option', { name: 'export.mode_translation' });
+    expect(translationOption.hasAttribute('disabled')).toBe(true);
+
+    const bilingualOption = screen.getByRole('option', { name: 'export.mode_bilingual' });
+    expect(bilingualOption.hasAttribute('disabled')).toBe(true);
   });
 
   it('renders the "Copy to Clipboard" button in the Export Modal and calls navigator.clipboard.writeText when clicked', async () => {

@@ -203,22 +203,10 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);
-  animation: parameter-settings-popover-in var(--transition-fast) ease-out;
 }
 
 .parameter-settings-warning-text {
   color: var(--color-warning);
-}
-
-@keyframes parameter-settings-popover-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 /* ===========================
@@ -429,4 +417,19 @@
   margin-top: var(--spacing-md);
   font-size: 0.9rem;
   font-style: italic;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .parameter-settings-popover,
+  .live-caption-line,
+  .caption-toast-banner {
+    animation: none;
+  }
+
+  .caption-window-body,
+  .caption-drag-handle,
+  .live-caption-line,
+  .parameter-settings-chevron {
+    transition: none;
+  }
 }

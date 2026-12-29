@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { CheckIcon, ChevronDownIcon, TrashIcon } from './Icons';
 import { Button } from './ui/Button';
 
@@ -21,6 +22,7 @@ export function NotificationClearMenu({
 }: NotificationClearMenuProps): React.JSX.Element {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
+  const { isRendered: isMenuRendered, isClosing: isMenuClosing } = useAnimatedPresence(isOpen, 110);
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
@@ -98,10 +100,12 @@ export function NotificationClearMenu({
         {t('task_center.clear', { defaultValue: 'Clear' })}
       </Button>
 
-      {isOpen ? (
+      {isMenuRendered ? (
         <div
           id={menuId}
-          className="notification-clear-dropdown"
+          className="notification-clear-dropdown sona-popover-motion"
+          data-closing={isMenuClosing ? 'true' : undefined}
+          aria-hidden={isMenuClosing ? 'true' : undefined}
           role="menu"
           aria-label={t('task_center.clear_options', { defaultValue: 'Clear options' })}
         >

@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { ChevronDownIcon, ChevronRightIcon } from './Icons';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import { ChevronRightIcon } from './Icons';
 export interface QueueGroupProps {
   title: string;
   count: number;
@@ -25,6 +26,10 @@ export function QueueGroup({
 }: QueueGroupProps): React.JSX.Element | null {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [hasUserToggled, setHasUserToggled] = useState(false);
+  const { isRendered: isContentRendered, isClosing: isContentClosing } = useAnimatedPresence(
+    isExpanded,
+    180
+  );
 
   useEffect(() => {
     if (!hasUserToggled) {
@@ -46,12 +51,11 @@ export function QueueGroup({
           }}
           aria-expanded={isExpanded}
         >
-          <span className="queue-group-chevron" aria-hidden="true">
-            {isExpanded ? (
-              <ChevronDownIcon width={12} height={12} />
-            ) : (
-              <ChevronRightIcon width={12} height={12} />
-            )}
+          <span
+            className={`queue-group-chevron${isExpanded ? ' is-expanded' : ''}`}
+            aria-hidden="true"
+          >
+            <ChevronRightIcon width={12} height={12} />
           </span>
           {icon && (
             <span
@@ -69,7 +73,18 @@ export function QueueGroup({
         {action && <div className="queue-group-action">{action}</div>}
       </div>
 
-      {isExpanded && <div className="queue-group-items">{children}</div>}
+      {isContentRendered ? (
+        <div
+          className="sona-collapsible"
+          data-open={isExpanded && !isContentClosing ? 'true' : 'false'}
+          aria-hidden={isContentClosing || undefined}
+          inert={isContentClosing || undefined}
+        >
+          <div className="sona-collapsible-inner">
+            <div className="queue-group-items">{children}</div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

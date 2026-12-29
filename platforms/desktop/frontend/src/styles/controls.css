@@ -366,8 +366,20 @@
   border-color: color-mix(in srgb, var(--color-error) 42%, transparent);
 }
 
+.btn-feedback-success .btn-content-icon,
+.btn-feedback-error .btn-content-icon {
+  animation: sona-check-pop var(--transition-duration-fast) var(--transition-ease-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .btn {
+  .btn,
+  .switch-container,
+  .switch-track,
+  .switch-thumb,
+  input[type="checkbox"],
+  input[type="radio"],
+  .record-button,
+  .record-button::before {
     transition: none;
   }
 
@@ -375,7 +387,12 @@
     transform: none;
   }
 
-  .btn-spinner-svg {
+  .btn-spinner-svg,
+  .btn-feedback-success .btn-content-icon,
+  .btn-feedback-error .btn-content-icon,
+  input[type="checkbox"]:checked::after,
+  input[type="radio"]:checked::after,
+  .record-button.recording {
     animation: none;
   }
 }
@@ -578,6 +595,7 @@ input[type="checkbox"]:checked::after {
   background-repeat: no-repeat;
   background-position: center;
   transform: translate(-50%, -50%);
+  animation: sona-check-pop var(--transition-duration-fast) var(--transition-ease-out);
 }
 
 input[type="checkbox"]:focus {
@@ -617,6 +635,7 @@ input[type="radio"]:checked::after {
   background: var(--color-text-primary);
   border-radius: 50%;
   transform: translate(-50%, -50%);
+  animation: sona-check-pop var(--transition-duration-fast) var(--transition-ease-out);
 }
 
 input[type="radio"]:focus {

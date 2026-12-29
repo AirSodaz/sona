@@ -12,6 +12,7 @@ interface NotificationPanelProps {
   totalClearableCount: number;
   focusEntryId?: string | null;
   onClear: (scope: ClearScope) => void;
+  isClosing?: boolean;
 }
 
 export function NotificationPanel({
@@ -22,13 +23,16 @@ export function NotificationPanel({
   totalClearableCount,
   focusEntryId,
   onClear,
+  isClosing = false,
 }: NotificationPanelProps): React.JSX.Element {
   const { t } = useTranslation();
 
   return (
     <div
       id={panelId}
-      className="notification-center-panel"
+      className="notification-center-panel sona-popover-motion"
+      data-closing={isClosing ? 'true' : undefined}
+      aria-hidden={isClosing ? 'true' : undefined}
       role="dialog"
       aria-label={t('task_center.panel_title', { defaultValue: 'Task Center' })}
     >

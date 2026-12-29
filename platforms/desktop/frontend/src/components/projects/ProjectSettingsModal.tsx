@@ -251,256 +251,295 @@ export function ProjectSettingsModal({
                   'Customize auto-polish, translation language, and summary template for transcripts in this project. When disabled, global vocabulary defaults are used.',
               })}
             </div>
-            {pipeline.enabled && (
-              <div className="project-pipeline-options">
-                {/* Auto Polish */}
-                <div className="project-pipeline-item">
-                  <div className="project-pipeline-item-header">
-                    <Switch
-                      checked={Boolean(pipeline.autoPolish)}
-                      onChange={(checked) => updatePipeline({ autoPolish: checked })}
-                      label={t('automation.auto_polish', { defaultValue: 'Auto Polish' })}
-                    />
-                  </div>
-                  {pipeline.autoPolish && (
-                    <div className="project-pipeline-item-content">
-                      <Dropdown
-                        value={coercePolishPresetId(
-                          pipeline.polishPresetId,
-                          config.polishCustomPresets
-                        )}
-                        onChange={(value) => updatePipeline({ polishPresetId: value })}
-                        options={polishPresetOptions}
-                        style={{ width: '100%' }}
-                        aria-label={t('automation.auto_polish', { defaultValue: 'Auto Polish' })}
-                      />
-                      <Dropdown
-                        value={String(pipeline.autoPolishFrequency ?? 5)}
-                        onChange={(value) =>
-                          updatePipeline({ autoPolishFrequency: Number(value) || 5 })
-                        }
-                        options={[
-                          {
-                            value: '3',
-                            label: t('polish.every_n_segments', {
-                              count: 3,
-                              defaultValue: 'Every 3 segments',
-                            }),
-                          },
-                          {
-                            value: '5',
-                            label: t('polish.every_n_segments', {
-                              count: 5,
-                              defaultValue: 'Every 5 segments',
-                            }),
-                          },
-                          {
-                            value: '10',
-                            label: t('polish.every_n_segments', {
-                              count: 10,
-                              defaultValue: 'Every 10 segments',
-                            }),
-                          },
-                          {
-                            value: '15',
-                            label: t('polish.every_n_segments', {
-                              count: 15,
-                              defaultValue: 'Every 15 segments',
-                            }),
-                          },
-                        ]}
-                        style={{ width: '100%', marginTop: '8px' }}
-                        aria-label={t('settings.polish_auto_frequency_title', {
-                          defaultValue: 'Live Recording Polish Frequency',
-                        })}
+            <div
+              className="sona-collapsible"
+              data-open={pipeline.enabled ? 'true' : 'false'}
+              aria-hidden={!pipeline.enabled || undefined}
+              inert={!pipeline.enabled || undefined}
+            >
+              <div className="sona-collapsible-inner">
+                <div className="project-pipeline-options">
+                  {/* Auto Polish */}
+                  <div className="project-pipeline-item">
+                    <div className="project-pipeline-item-header">
+                      <Switch
+                        checked={Boolean(pipeline.autoPolish)}
+                        onChange={(checked) => updatePipeline({ autoPolish: checked })}
+                        label={t('automation.auto_polish', { defaultValue: 'Auto Polish' })}
                       />
                     </div>
-                  )}
-                </div>
-
-                {/* Auto Translate */}
-                <div className="project-pipeline-item">
-                  <div className="project-pipeline-item-header">
-                    <Switch
-                      checked={Boolean(pipeline.autoTranslate)}
-                      onChange={(checked) => updatePipeline({ autoTranslate: checked })}
-                      label={t('automation.auto_translate', { defaultValue: 'Auto Translate' })}
-                    />
-                  </div>
-                  {pipeline.autoTranslate && (
-                    <div className="project-pipeline-item-content">
-                      <Dropdown
-                        value={pipeline.targetLanguage || 'en'}
-                        onChange={(value) => updatePipeline({ targetLanguage: value })}
-                        options={languageOptions}
-                        style={{ width: '100%' }}
-                        aria-label={t('automation.auto_translate', {
-                          defaultValue: 'Auto Translate',
-                        })}
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* Auto Summary */}
-                <div className="project-pipeline-item">
-                  <div className="project-pipeline-item-header">
-                    <Switch
-                      checked={Boolean(pipeline.autoSummary)}
-                      onChange={(checked) => updatePipeline({ autoSummary: checked })}
-                      label={t('automation.auto_summary', { defaultValue: 'Auto Summary' })}
-                    />
-                  </div>
-                  {pipeline.autoSummary && (
-                    <div className="project-pipeline-item-content">
-                      <Dropdown
-                        value={pipeline.summaryTemplateId || 'general'}
-                        onChange={(value) => updatePipeline({ summaryTemplateId: value })}
-                        options={summaryTemplateOptions}
-                        style={{ width: '100%' }}
-                        aria-label={t('automation.auto_summary', { defaultValue: 'Auto Summary' })}
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* Auto Export */}
-                <div className="project-pipeline-item">
-                  <div className="project-pipeline-item-header">
-                    <Switch
-                      checked={Boolean(pipeline.autoExport)}
-                      onChange={(checked) => updatePipeline({ autoExport: checked })}
-                      label={t('automation.auto_export', { defaultValue: 'Auto Export' })}
-                    />
-                  </div>
-                  {pipeline.autoExport && (
                     <div
-                      className="project-pipeline-item-content"
-                      style={{ flexDirection: 'column', gap: 6 }}
+                      className="sona-collapsible"
+                      data-open={pipeline.autoPolish ? 'true' : 'false'}
+                      aria-hidden={!pipeline.autoPolish || undefined}
+                      inert={!pipeline.autoPolish || undefined}
                     >
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <div style={{ width: 110, flexShrink: 0 }}>
+                      <div className="sona-collapsible-inner">
+                        <div className="project-pipeline-item-content">
                           <Dropdown
-                            value={pipeline.exportFormat || 'txt'}
-                            onChange={(value) =>
-                              updatePipeline({
-                                exportFormat: value as ProjectPipelineConfig['exportFormat'],
-                              })
-                            }
-                            options={EXPORT_FORMAT_OPTIONS}
+                            value={coercePolishPresetId(
+                              pipeline.polishPresetId,
+                              config.polishCustomPresets
+                            )}
+                            onChange={(value) => updatePipeline({ polishPresetId: value })}
+                            options={polishPresetOptions}
                             style={{ width: '100%' }}
-                            aria-label={t('automation.export_format', {
-                              defaultValue: 'Export Format',
+                            aria-label={t('automation.auto_polish', {
+                              defaultValue: 'Auto Polish',
+                            })}
+                          />
+                          <Dropdown
+                            value={String(pipeline.autoPolishFrequency ?? 5)}
+                            onChange={(value) =>
+                              updatePipeline({ autoPolishFrequency: Number(value) || 5 })
+                            }
+                            options={[
+                              {
+                                value: '3',
+                                label: t('polish.every_n_segments', {
+                                  count: 3,
+                                  defaultValue: 'Every 3 segments',
+                                }),
+                              },
+                              {
+                                value: '5',
+                                label: t('polish.every_n_segments', {
+                                  count: 5,
+                                  defaultValue: 'Every 5 segments',
+                                }),
+                              },
+                              {
+                                value: '10',
+                                label: t('polish.every_n_segments', {
+                                  count: 10,
+                                  defaultValue: 'Every 10 segments',
+                                }),
+                              },
+                              {
+                                value: '15',
+                                label: t('polish.every_n_segments', {
+                                  count: 15,
+                                  defaultValue: 'Every 15 segments',
+                                }),
+                              },
+                            ]}
+                            style={{ width: '100%', marginTop: '8px' }}
+                            aria-label={t('settings.polish_auto_frequency_title', {
+                              defaultValue: 'Live Recording Polish Frequency',
                             })}
                           />
                         </div>
-                        <input
-                          type="text"
-                          className="settings-input"
-                          value={pipeline.exportDirectory || ''}
-                          onChange={(e) => updatePipeline({ exportDirectory: e.target.value })}
-                          placeholder={t('automation.output_directory_placeholder', {
-                            defaultValue: 'Export directory',
-                          })}
-                          style={{ flex: 1 }}
-                        />
-                        <IconButton
-                          tier="secondary"
-                          size="sm"
-                          icon={<FolderOpen size={14} />}
-                          onClick={() => void handleBrowseExportDir()}
-                          aria-label={t('settings.browse', { defaultValue: 'Browse' })}
-                        />
                       </div>
                     </div>
-                  )}
-                </div>
+                  </div>
 
-                {/* Unified Dictionary Integration */}
-                <div
-                  className="project-pipeline-item"
-                  style={{ flexDirection: 'column', alignItems: 'stretch' }}
-                >
+                  {/* Auto Translate */}
+                  <div className="project-pipeline-item">
+                    <div className="project-pipeline-item-header">
+                      <Switch
+                        checked={Boolean(pipeline.autoTranslate)}
+                        onChange={(checked) => updatePipeline({ autoTranslate: checked })}
+                        label={t('automation.auto_translate', { defaultValue: 'Auto Translate' })}
+                      />
+                    </div>
+                    <div
+                      className="sona-collapsible"
+                      data-open={pipeline.autoTranslate ? 'true' : 'false'}
+                      aria-hidden={!pipeline.autoTranslate || undefined}
+                      inert={!pipeline.autoTranslate || undefined}
+                    >
+                      <div className="sona-collapsible-inner">
+                        <div className="project-pipeline-item-content">
+                          <Dropdown
+                            value={pipeline.targetLanguage || 'en'}
+                            onChange={(value) => updatePipeline({ targetLanguage: value })}
+                            options={languageOptions}
+                            style={{ width: '100%' }}
+                            aria-label={t('automation.auto_translate', {
+                              defaultValue: 'Auto Translate',
+                            })}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Auto Summary */}
+                  <div className="project-pipeline-item">
+                    <div className="project-pipeline-item-header">
+                      <Switch
+                        checked={Boolean(pipeline.autoSummary)}
+                        onChange={(checked) => updatePipeline({ autoSummary: checked })}
+                        label={t('automation.auto_summary', { defaultValue: 'Auto Summary' })}
+                      />
+                    </div>
+                    <div
+                      className="sona-collapsible"
+                      data-open={pipeline.autoSummary ? 'true' : 'false'}
+                      aria-hidden={!pipeline.autoSummary || undefined}
+                      inert={!pipeline.autoSummary || undefined}
+                    >
+                      <div className="sona-collapsible-inner">
+                        <div className="project-pipeline-item-content">
+                          <Dropdown
+                            value={pipeline.summaryTemplateId || 'general'}
+                            onChange={(value) => updatePipeline({ summaryTemplateId: value })}
+                            options={summaryTemplateOptions}
+                            style={{ width: '100%' }}
+                            aria-label={t('automation.auto_summary', {
+                              defaultValue: 'Auto Summary',
+                            })}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Auto Export */}
+                  <div className="project-pipeline-item">
+                    <div className="project-pipeline-item-header">
+                      <Switch
+                        checked={Boolean(pipeline.autoExport)}
+                        onChange={(checked) => updatePipeline({ autoExport: checked })}
+                        label={t('automation.auto_export', { defaultValue: 'Auto Export' })}
+                      />
+                    </div>
+                    <div
+                      className="sona-collapsible"
+                      data-open={pipeline.autoExport ? 'true' : 'false'}
+                      aria-hidden={!pipeline.autoExport || undefined}
+                      inert={!pipeline.autoExport || undefined}
+                    >
+                      <div className="sona-collapsible-inner">
+                        <div
+                          className="project-pipeline-item-content"
+                          style={{ flexDirection: 'column', gap: 6 }}
+                        >
+                          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                            <div style={{ width: 110, flexShrink: 0 }}>
+                              <Dropdown
+                                value={pipeline.exportFormat || 'txt'}
+                                onChange={(value) =>
+                                  updatePipeline({
+                                    exportFormat: value as ProjectPipelineConfig['exportFormat'],
+                                  })
+                                }
+                                options={EXPORT_FORMAT_OPTIONS}
+                                style={{ width: '100%' }}
+                                aria-label={t('automation.export_format', {
+                                  defaultValue: 'Export Format',
+                                })}
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              className="settings-input"
+                              value={pipeline.exportDirectory || ''}
+                              onChange={(e) => updatePipeline({ exportDirectory: e.target.value })}
+                              placeholder={t('automation.output_directory_placeholder', {
+                                defaultValue: 'Export directory',
+                              })}
+                              style={{ flex: 1 }}
+                            />
+                            <IconButton
+                              tier="secondary"
+                              size="sm"
+                              icon={<FolderOpen size={14} />}
+                              onClick={() => void handleBrowseExportDir()}
+                              aria-label={t('settings.browse', { defaultValue: 'Browse' })}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Unified Dictionary Integration */}
                   <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                    }}
+                    className="project-pipeline-item"
+                    style={{ flexDirection: 'column', alignItems: 'stretch' }}
                   >
-                    <span
+                    <div
                       style={{
-                        fontSize: '0.8125rem',
-                        fontWeight: 500,
-                        color: 'var(--color-text-primary)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
                       }}
                     >
-                      {t('projects.pipeline_dictionary_title', {
-                        defaultValue: 'Vocabulary & Terms',
-                      })}
-                    </span>
-                    <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                      {projectTermsCount}{' '}
-                      {t('projects.terms_linked', { defaultValue: 'terms linked' })}
-                    </span>
-                  </div>
-                  <p
-                    style={{
-                      fontSize: '0.75rem',
-                      color: 'var(--color-text-secondary)',
-                      margin: '4px 0 0 0',
-                    }}
-                  >
-                    {t('projects.pipeline_dictionary_hint', {
-                      defaultValue:
-                        'All project terms and replacements are now configured in the Unified Dictionary (Settings > Vocabulary).',
-                    })}
-                  </p>
-                </div>
-
-                {/* Speaker Profiles Integration */}
-                <div
-                  className="project-pipeline-item"
-                  style={{ flexDirection: 'column', alignItems: 'stretch' }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                    }}
-                  >
-                    <span
+                      <span
+                        style={{
+                          fontSize: '0.8125rem',
+                          fontWeight: 500,
+                          color: 'var(--color-text-primary)',
+                        }}
+                      >
+                        {t('projects.pipeline_dictionary_title', {
+                          defaultValue: 'Vocabulary & Terms',
+                        })}
+                      </span>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                        {projectTermsCount}{' '}
+                        {t('projects.terms_linked', { defaultValue: 'terms linked' })}
+                      </span>
+                    </div>
+                    <p
                       style={{
-                        fontSize: '0.8125rem',
-                        fontWeight: 500,
-                        color: 'var(--color-text-primary)',
+                        fontSize: '0.75rem',
+                        color: 'var(--color-text-secondary)',
+                        margin: '4px 0 0 0',
                       }}
                     >
-                      {t('projects.pipeline_speakers_title', {
-                        defaultValue: 'Speaker Profiles',
+                      {t('projects.pipeline_dictionary_hint', {
+                        defaultValue:
+                          'All project terms and replacements are now configured in the Unified Dictionary (Settings > Vocabulary).',
                       })}
-                    </span>
-                    <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                      {projectSpeakersCount}{' '}
-                      {t('projects.speakers_linked', { defaultValue: 'speakers linked' })}
-                    </span>
+                    </p>
                   </div>
-                  <p
-                    style={{
-                      fontSize: '0.75rem',
-                      color: 'var(--color-text-secondary)',
-                      margin: '4px 0 0 0',
-                    }}
+
+                  {/* Speaker Profiles Integration */}
+                  <div
+                    className="project-pipeline-item"
+                    style={{ flexDirection: 'column', alignItems: 'stretch' }}
                   >
-                    {t('projects.pipeline_speakers_hint', {
-                      defaultValue:
-                        'All speaker profiles and project scopes are configured in Settings > Vocabulary > Speaker Profiles.',
-                    })}
-                  </p>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: '0.8125rem',
+                          fontWeight: 500,
+                          color: 'var(--color-text-primary)',
+                        }}
+                      >
+                        {t('projects.pipeline_speakers_title', {
+                          defaultValue: 'Speaker Profiles',
+                        })}
+                      </span>
+                      <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                        {projectSpeakersCount}{' '}
+                        {t('projects.speakers_linked', { defaultValue: 'speakers linked' })}
+                      </span>
+                    </div>
+                    <p
+                      style={{
+                        fontSize: '0.75rem',
+                        color: 'var(--color-text-secondary)',
+                        margin: '4px 0 0 0',
+                      }}
+                    >
+                      {t('projects.pipeline_speakers_hint', {
+                        defaultValue:
+                          'All speaker profiles and project scopes are configured in Settings > Vocabulary > Speaker Profiles.',
+                      })}
+                    </p>
+                  </div>
                 </div>
               </div>
-            )}
+            </div>
           </div>
         )}
       </div>

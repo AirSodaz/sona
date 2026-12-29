@@ -2,6 +2,7 @@ import { ChevronsUpDown, Pipette } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DEFAULT_PROJECT_COLOR } from '../constants/colors';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { lightTokens } from '../styles/tokens';
 import { ModalPortal } from './ModalPortal';
 import { IconButton } from './ui/Button';
@@ -110,6 +111,10 @@ export function ColorPicker({
   anchorRef,
 }: ColorPickerProps): React.JSX.Element | null {
   const pickerRef = useRef<HTMLDivElement>(null);
+  const { isRendered: isPopoverRendered, isClosing: isPopoverClosing } = useAnimatedPresence(
+    isOpen,
+    110
+  );
   const boardRef = useRef<HTMLDivElement>(null);
   const hueRef = useRef<HTMLDivElement>(null);
   const fallbackInputRef = useRef<HTMLInputElement>(null);
@@ -376,14 +381,17 @@ export function ColorPicker({
     }
   };
 
-  if (!isOpen) {
+  if (!isPopoverRendered) {
     return null;
   }
   return (
     <ModalPortal>
       <div
         ref={pickerRef}
-        className="sona-color-picker-popover"
+        className="sona-color-picker-popover sona-popover-motion"
+        data-origin="top-left"
+        data-closing={isPopoverClosing ? 'true' : undefined}
+        aria-hidden={isPopoverClosing ? 'true' : undefined}
         onMouseDown={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
         style={{

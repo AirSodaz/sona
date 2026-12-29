@@ -2,6 +2,7 @@ import { Bell } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { getBadgeLabel, useNotificationEntries } from '../hooks/useNotificationEntries';
 import { useNotificationPanelStore } from '../stores/notificationPanelStore';
@@ -29,6 +30,10 @@ export function NotificationCenter({
   const panelId = useId();
 
   const isOpen = useNotificationPanelStore((state) => state.isOpen);
+  const { isRendered: isPanelRendered, isClosing: isPanelClosing } = useAnimatedPresence(
+    isOpen,
+    110
+  );
   const focusEntryId = useNotificationPanelStore((state) => state.focusEntryId);
   const toggle = useNotificationPanelStore((state) => state.toggle);
   const close = useNotificationPanelStore((state) => state.close);
@@ -90,13 +95,17 @@ export function NotificationCenter({
       >
         <Bell size={18} />
         {badgeCount > 0 ? (
-          <span className="notification-center-trigger-badge" aria-hidden="true">
+          <span
+            key={getBadgeLabel(badgeCount)}
+            className="notification-center-trigger-badge"
+            aria-hidden="true"
+          >
             {getBadgeLabel(badgeCount)}
           </span>
         ) : null}
       </Button>
 
-      {isOpen ? (
+      {isPanelRendered ? (
         <NotificationPanel
           panelId={panelId}
           grouped={grouped}
@@ -105,6 +114,7 @@ export function NotificationCenter({
           totalClearableCount={totalClearableCount}
           focusEntryId={focusEntryId}
           onClear={handleClear}
+          isClosing={isPanelClosing}
         />
       ) : null}
     </div>

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { syncRuntimeService } from '../services/syncRuntimeService';
 import { setSyncPaused } from '../services/tauri/sync';
 import { useUIConfig } from '../stores/configStore';
@@ -132,6 +133,10 @@ export function SyncHeaderPill({
   const setStatus = useSyncStatusStore((state) => state.setSnapshot);
 
   const [isOpen, setIsOpen] = React.useState(false);
+  const { isRendered: isPopoverRendered, isClosing: isPopoverClosing } = useAnimatedPresence(
+    isOpen,
+    110
+  );
   const [isActionBusy, setIsActionBusy] = React.useState(false);
   const popoverRef = React.useRef<HTMLDivElement>(null);
   const buttonRef = React.useRef<HTMLButtonElement>(null);
@@ -218,8 +223,14 @@ export function SyncHeaderPill({
         <span className={`sync-status-dot ${dotClass}`} aria-hidden="true" />
       </Button>
 
-      {isOpen && (
-        <div ref={popoverRef} className="sync-header-popover" role="dialog">
+      {isPopoverRendered && (
+        <div
+          ref={popoverRef}
+          className="sync-header-popover sona-popover-motion"
+          data-closing={isPopoverClosing ? 'true' : undefined}
+          aria-hidden={isPopoverClosing ? 'true' : undefined}
+          role="dialog"
+        >
           <div className="sync-popover-header">
             <div className="sync-popover-title-group">
               <Cloud size={16} />

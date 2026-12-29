@@ -4,6 +4,7 @@ import { Tv } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { lightTokens } from '../styles/tokens';
 import { ColorSwatchPicker } from './ColorSwatchPicker';
 import { ChevronDownIcon, CodeIcon, FileTextIcon, FolderIcon, MicIcon } from './Icons';
@@ -154,6 +155,10 @@ export function IconPicker({
 }: IconPickerProps): React.JSX.Element {
   const { t } = useTranslation();
   const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const { isRendered: isPickerRendered, isClosing: isPickerClosing } = useAnimatedPresence(
+    isPickerOpen,
+    110
+  );
   const [customEmoji, setCustomEmoji] = useState('');
   const buttonRef = useRef<HTMLButtonElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -263,11 +268,14 @@ export function IconPicker({
         <ChevronDownIcon style={{ width: '12px', height: '12px' }} />
       </Button>
 
-      {isPickerOpen && (
+      {isPickerRendered && (
         <ModalPortal>
           <div
             ref={pickerRef}
-            className="icon-picker-popover"
+            className="icon-picker-popover sona-popover-motion"
+            data-origin="top-left"
+            data-closing={isPickerClosing ? 'true' : undefined}
+            aria-hidden={isPickerClosing ? 'true' : undefined}
             style={{
               ...popoverStyle,
               background: 'var(--color-bg-elevated)',

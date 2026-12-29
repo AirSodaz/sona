@@ -1,8 +1,9 @@
 import { ArrowLeft, X } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
+import { MODAL_BACKDROP_OWNER_ATTR, useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
 import { joinClassNames } from '../utils/classNames';
 import { ModalPortal } from './ModalPortal';
 import { ModalDragStrip } from './titlebar/ModalDragStrip';
@@ -82,15 +83,27 @@ export function PanelModal({
 
   const overlayRef = React.useRef<HTMLDivElement>(null);
   const internalRef = React.useRef<HTMLDivElement>(null);
+  const wasBackdropOwnerRef = React.useRef(false);
+  const { isRendered, isClosing } = useAnimatedPresence(isOpen, 130);
 
   React.useImperativeHandle(shellRef, () => internalRef.current as HTMLDivElement);
 
   useFocusTrap(isOpen, onClose, internalRef);
+  React.useLayoutEffect(() => {
+    if (!isOpen) return undefined;
+    return () => {
+      wasBackdropOwnerRef.current = Boolean(
+        overlayRef.current?.hasAttribute(MODAL_BACKDROP_OWNER_ATTR)
+      );
+    };
+  }, [isOpen]);
   useModalBackdropOwner(overlayRef, isOpen);
 
-  if (!isOpen) {
+  if (!isRendered) {
     return null;
   }
+
+  const isClosingBackdrop = isClosing && wasBackdropOwnerRef.current;
 
   return (
     <ModalPortal>
@@ -101,12 +114,20 @@ export function PanelModal({
           `panel-modal-origin-${origin}`,
           overlayClassName
         )}
-        onClick={onClose}
+        data-closing={isClosing ? 'true' : undefined}
+        data-closing-backdrop={isClosingBackdrop ? 'true' : undefined}
+        aria-hidden={isClosing ? 'true' : undefined}
+        onClick={isOpen ? onClose : undefined}
       >
-        <ModalDragStrip shellRef={internalRef} onBackdropClick={onClose} stopClickPropagation />
+        <ModalDragStrip
+          shellRef={internalRef}
+          onBackdropClick={isOpen ? onClose : undefined}
+          stopClickPropagation
+        />
         <div
           ref={internalRef}
           className={joinClassNames('panel-modal-shell', `panel-modal-size-${size}`, className)}
+          data-closing={isClosing ? 'true' : undefined}
           onClick={(event) => event.stopPropagation()}
           role="dialog"
           aria-modal="true"

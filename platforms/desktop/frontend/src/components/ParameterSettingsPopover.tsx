@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { asrConfigService, syncOnlineAsrProviderConfig } from '../services/asrConfigService';
 import { modelService } from '../services/modelService';
 import {
@@ -303,7 +304,12 @@ export function ParameterSettingsPopover({
     };
   }, [isOpen, onClose, triggerRef]);
 
-  if (!isOpen) return null;
+  const { isRendered: isPopoverRendered, isClosing: isPopoverClosing } = useAnimatedPresence(
+    isOpen,
+    110
+  );
+
+  if (!isPopoverRendered) return null;
 
   const locksLanguage = capability?.languageMode === 'auto' || capability?.languageMode === 'fixed';
   const languageHintKey =
@@ -323,7 +329,10 @@ export function ParameterSettingsPopover({
       id="parameter-settings-popover"
       role="region"
       aria-label={t('common.parameter_settings', { defaultValue: 'Parameter Settings' })}
-      className="parameter-settings-popover"
+      className="parameter-settings-popover sona-popover-motion"
+      data-origin="bottom-left"
+      data-closing={isPopoverClosing ? 'true' : undefined}
+      aria-hidden={isPopoverClosing ? 'true' : undefined}
     >
       <FormField
         id="parameter-settings-model"

@@ -125,14 +125,18 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps): React.JSX.El
     }
   };
 
-  if (!isOpen) return null;
-
   const exportOptions = [
     { value: 'srt', label: 'SubRip (.srt)' },
     { value: 'vtt', label: 'WebVTT (.vtt)' },
     { value: 'json', label: 'JSON (.json)' },
     { value: 'txt', label: 'Plain Text (.txt)' },
     { value: 'md', label: 'Markdown (.md)' },
+  ];
+
+  const modeOptions = [
+    { value: 'original', label: t('export.mode_original') },
+    { value: 'translation', label: t('export.mode_translation'), disabled: !hasTranslation },
+    { value: 'bilingual', label: t('export.mode_bilingual'), disabled: !hasTranslation },
   ];
 
   return (
@@ -164,7 +168,11 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps): React.JSX.El
                 data-testid="copy-success-check"
                 width={16}
                 height={16}
-                style={{ color: 'var(--color-success)', animation: 'fade-in 0.2s ease-in-out' }}
+                style={{
+                  color: 'var(--color-success)',
+                  animation:
+                    'sona-check-pop var(--transition-duration-fast) var(--transition-ease-out)',
+                }}
               />
             )}
           </div>
@@ -242,15 +250,18 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps): React.JSX.El
             style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)' }}
           >
             <label
+              htmlFor="export-format-select"
               style={{ fontWeight: 500, color: 'var(--color-text-primary)', fontSize: '0.875rem' }}
             >
               {t('export.format')}
             </label>
             <Dropdown
+              id="export-format-select"
               value={exportFormat}
               onChange={(val) => setExportFormat(val as ExportFormat)}
               options={exportOptions}
               style={{ width: '100%' }}
+              aria-label={t('export.format')}
             />
           </div>
 
@@ -259,67 +270,19 @@ export function ExportModal({ isOpen, onClose }: ExportModalProps): React.JSX.El
             style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)' }}
           >
             <label
+              htmlFor="export-mode-select"
               style={{ fontWeight: 500, color: 'var(--color-text-primary)', fontSize: '0.875rem' }}
             >
               {t('panel.mode_selection')}
             </label>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '4px 0' }}>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  fontSize: '0.875rem',
-                }}
-              >
-                <input
-                  type="radio"
-                  name="exportMode"
-                  checked={exportMode === 'original'}
-                  onChange={() => setExportMode('original')}
-                />
-                {t('export.mode_original')}
-              </label>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: hasTranslation ? 'pointer' : 'default',
-                  fontSize: '0.875rem',
-                  opacity: hasTranslation ? 1 : 0.5,
-                }}
-              >
-                <input
-                  type="radio"
-                  name="exportMode"
-                  checked={exportMode === 'translation'}
-                  onChange={() => hasTranslation && setExportMode('translation')}
-                  disabled={!hasTranslation}
-                />
-                {t('export.mode_translation')}
-              </label>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: hasTranslation ? 'pointer' : 'default',
-                  fontSize: '0.875rem',
-                  opacity: hasTranslation ? 1 : 0.5,
-                }}
-              >
-                <input
-                  type="radio"
-                  name="exportMode"
-                  checked={exportMode === 'bilingual'}
-                  onChange={() => hasTranslation && setExportMode('bilingual')}
-                  disabled={!hasTranslation}
-                />
-                {t('export.mode_bilingual')}
-              </label>
-            </div>
+            <Dropdown
+              id="export-mode-select"
+              value={exportMode}
+              onChange={(val) => setExportMode(val as 'original' | 'translation' | 'bilingual')}
+              options={modeOptions}
+              style={{ width: '100%' }}
+              aria-label={t('panel.mode_selection')}
+            />
           </div>
         </div>
       </div>

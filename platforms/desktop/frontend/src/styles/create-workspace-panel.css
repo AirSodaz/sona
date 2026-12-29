@@ -151,6 +151,7 @@
   flex-shrink: 0;
   white-space: nowrap;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  animation: sona-badge-pop 160ms var(--transition-ease-out);
 }
 
 .create-workspace-body {
@@ -203,7 +204,8 @@
   }
 
   .create-tab-badge.live-recording,
-  .create-tab-badge.batch-processing {
+  .create-tab-badge.batch-processing,
+  .create-tab-badge.batch-count {
     animation: none;
   }
 }

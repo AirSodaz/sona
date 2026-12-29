@@ -184,3 +184,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .split-button-portal-menu {
+    animation: none;
+  }
+
+  .split-button-item,
+  .split-button-item-icon-box {
+    transition: none;
+  }
+}

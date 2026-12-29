@@ -15,7 +15,13 @@
   font-size: var(--font-size-sm, 0.8125rem);
   line-height: 1.5;
   box-shadow: var(--shadow-xs);
-  animation: fadeIn var(--transition-normal, 0.2s) ease-in-out;
+  animation: sona-status-fade-in var(--transition-duration-fast) var(--transition-ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-cli-alert-banner {
+    animation: none;
+  }
 }
 
 .tool-cli-alert-banner.alert-info {
