@@ -13,6 +13,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Fixes
 
+- **sync:** fix stale Android syncing state, unify single-queue scheduling across Android and desktop, and harden retry backoff and timeouts (#637)
 - **media-server:** support 302 direct stream probing, audio track mapping, cancellable resolution, and harden redirects and Emby-compatible queries (#632)
 - **transcription:** improve batch progress, subtitle splitting/timing, stream retry/resume reliability, and cancellation handling (#632)
 - **translation:** recheck cooldown after waiting, avoid double retries, enforce timeouts, and refine error mapping (#632)
