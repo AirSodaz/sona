@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
   let focusCb: ((event: { payload: boolean }) => void) | null = null;
   const eventListeners = new Map<string, (event: { payload: unknown }) => void>();
   return {
+    platform: 'windows' as 'windows' | 'macos' | 'linux',
     isMaximized: vi.fn().mockResolvedValue(false),
     isFullscreen: vi.fn().mockResolvedValue(false),
     isFocused: vi.fn().mockResolvedValue(true),
@@ -65,7 +66,7 @@ vi.mock('../../services/tauri/platform/events', () => ({
 }));
 
 vi.mock('../../utils/platform', () => ({
-  getDesktopPlatform: () => 'windows',
+  getDesktopPlatform: () => mocks.platform,
 }));
 
 import { render } from '@testing-library/react';
@@ -79,6 +80,7 @@ describe('useWindowChromeState', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.clearEventListeners();
+    mocks.platform = 'windows';
     mocks.isMaximized.mockResolvedValue(false);
     mocks.isFullscreen.mockResolvedValue(false);
     mocks.isFocused.mockResolvedValue(true);
@@ -294,6 +296,160 @@ describe('useWindowChromeState', () => {
       expect(lowerClose).toHaveBeenCalledTimes(1);
     } finally {
       lower.unmount();
+    }
+  });
+
+  it('bridges outside mousedown on macOS drag regions without blocking drag.js or duplicating pointerdown', () => {
+    mocks.platform = 'macos';
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+    const header = document.createElement('header');
+    header.setAttribute('data-tauri-drag-region', '');
+    document.body.appendChild(header);
+
+    const onPointerDown = vi.fn();
+    const onDocMouseDown = vi.fn();
+    const onWinMouseDown = vi.fn();
+    const fakeDragJs = vi.fn((event: MouseEvent) => {
+      if (event.target === header) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    });
+
+    window.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('mousedown', fakeDragJs);
+    document.addEventListener('mousedown', onDocMouseDown);
+    window.addEventListener('mousedown', onWinMouseDown);
+
+    const { unmount } = renderHook(() => useWindowChromeState());
+    try {
+      const originalEvent = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        detail: 1,
+      });
+      header.dispatchEvent(originalEvent);
+
+      // fakeDragJs sees the synthetic event (ignored) and the original header event (intercepted).
+      expect(fakeDragJs.mock.calls.filter(([e]) => e.target === header)).toHaveLength(1);
+      expect(originalEvent.defaultPrevented).toBe(true);
+      expect(onPointerDown).not.toHaveBeenCalled();
+      expect(onDocMouseDown).toHaveBeenCalledTimes(1);
+      expect(onDocMouseDown.mock.calls[0][0].target).toBe(document.documentElement);
+      expect(onWinMouseDown).toHaveBeenCalledTimes(1);
+      expect(onWinMouseDown.mock.calls[0][0].target).toBe(document.documentElement);
+
+      // macOS double-click (detail === 2) does not call stopImmediatePropagation in drag.js.
+      onDocMouseDown.mockClear();
+      onWinMouseDown.mockClear();
+      header.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 2 })
+      );
+      expect(onDocMouseDown).not.toHaveBeenCalled();
+      expect(onWinMouseDown).not.toHaveBeenCalled();
+
+      // After unmount, the capture listener is removed.
+      unmount();
+      onDocMouseDown.mockClear();
+      onWinMouseDown.mockClear();
+      header.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 1 })
+      );
+      expect(onDocMouseDown).not.toHaveBeenCalled();
+      expect(onWinMouseDown).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('mousedown', fakeDragJs);
+      document.removeEventListener('mousedown', onDocMouseDown);
+      window.removeEventListener('mousedown', onWinMouseDown);
+      header.remove();
+    }
+  });
+
+  it('respects drag region exclusions, deep regions, direct children, and right-clicks on macOS', () => {
+    mocks.platform = 'macos';
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+    const header = document.createElement('header');
+    header.setAttribute('data-tauri-drag-region', '');
+
+    const button = document.createElement('button');
+    const disabledChild = document.createElement('div');
+    disabledChild.setAttribute('data-tauri-drag-region', 'false');
+    const directDragImg = document.createElement('img');
+    directDragImg.setAttribute('data-tauri-drag-region', '');
+    const deepContainer = document.createElement('div');
+    deepContainer.setAttribute('data-tauri-drag-region', 'deep');
+    const deepInner = document.createElement('span');
+    deepContainer.appendChild(deepInner);
+
+    header.append(button, disabledChild, directDragImg, deepContainer);
+    document.body.appendChild(header);
+
+    const syntheticTargets: EventTarget[] = [];
+    const onDocMouseDown = (event: MouseEvent) => {
+      if (event.target === document.documentElement) {
+        syntheticTargets.push(event.target);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+
+    const { unmount } = renderHook(() => useWindowChromeState());
+    try {
+      // Clickable control, explicit false opt-out, and right-click must NOT trigger synthetic outside mousedown.
+      button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+      disabledChild.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })
+      );
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2, detail: 1 }));
+      expect(syntheticTargets).toHaveLength(0);
+
+      // Direct drag-region child (e.g. logo img) and deep subtree DO trigger synthetic outside mousedown.
+      directDragImg.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })
+      );
+      deepInner.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+      expect(syntheticTargets).toHaveLength(2);
+    } finally {
+      unmount();
+      document.removeEventListener('mousedown', onDocMouseDown);
+      header.remove();
+    }
+  });
+
+  it('bridges double-click drag-region mousedown on Linux and stays inactive outside Tauri', () => {
+    mocks.platform = 'linux';
+
+    const header = document.createElement('header');
+    header.setAttribute('data-tauri-drag-region', '');
+    document.body.appendChild(header);
+
+    const syntheticTargets: EventTarget[] = [];
+    const onDocMouseDown = (event: MouseEvent) => {
+      if (event.target === document.documentElement) {
+        syntheticTargets.push(event.target);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+
+    try {
+      // Inactive outside Tauri runtime.
+      const nonTauri = renderHook(() => useWindowChromeState());
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 2 }));
+      expect(syntheticTargets).toHaveLength(0);
+      nonTauri.unmount();
+
+      // Active inside Tauri runtime, including detail === 2 on Linux (drag.js swallows it there).
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+      const tauri = renderHook(() => useWindowChromeState());
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 2 }));
+      expect(syntheticTargets).toHaveLength(1);
+      tauri.unmount();
+    } finally {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      header.remove();
     }
   });
 });

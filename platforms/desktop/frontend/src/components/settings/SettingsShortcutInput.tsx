@@ -1,6 +1,6 @@
 import { FilePenLine } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, IconButton } from '../ui/Button';
 
@@ -16,7 +16,26 @@ export function SettingsShortcutInput({
   const [isRecording, setIsRecording] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [tempValue, setTempValue] = useState(value);
+  const recordButtonRef = useRef<HTMLButtonElement>(null);
   const { t } = useTranslation();
+
+  // Guarantee Escape cancels recording before modal-level window Escape listeners
+  // (e.g. Settings' useFocusTrap/useEscapeKey), even if focus is lost on macOS WKWebView.
+  useEffect(() => {
+    if (!isRecording) return;
+
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setIsRecording(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
+  }, [isRecording]);
 
   const finalizeShortcut = (e: React.KeyboardEvent) => {
     const keys: string[] = [];
@@ -119,9 +138,14 @@ export function SettingsShortcutInput({
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
       <Button
+        ref={recordButtonRef}
         tier={isRecording ? 'primary' : 'secondary'}
         style={{ minWidth: '120px' }}
-        onClick={() => setIsRecording(true)}
+        onClick={() => {
+          // On macOS WKWebView, clicking a <button> does not move keyboard focus by default.
+          recordButtonRef.current?.focus();
+          setIsRecording(true);
+        }}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
         onBlur={() => setIsRecording(false)}

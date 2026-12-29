@@ -20,4 +20,38 @@ describe('SettingsShortcutInput', () => {
 
     screen.getByRole('textbox', { name: 'Edit manually' });
   });
+
+  it('focuses the record button on click and cancels recording on Escape without triggering window Escape listeners', () => {
+    const onChange = vi.fn();
+    const onWindowEscape = vi.fn();
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onWindowEscape();
+      }
+    };
+    window.addEventListener('keydown', handleWindowKeyDown);
+
+    try {
+      render(<SettingsShortcutInput value="Ctrl + Space" onChange={onChange} />);
+
+      const recordButton = screen.getByRole('button', { name: 'Ctrl + Space' });
+      fireEvent.click(recordButton);
+
+      expect(document.activeElement).toBe(recordButton);
+      expect(screen.getByRole('button', { name: 'Recording...' })).toBeDefined();
+
+      // Simulate Escape dispatched on document.body (e.g. macOS WKWebView focus fallback).
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+
+      expect(screen.getByRole('button', { name: 'Ctrl + Space' })).toBeDefined();
+      expect(onWindowEscape).not.toHaveBeenCalled();
+      expect(onChange).not.toHaveBeenCalled();
+
+      // Once recording has stopped, Escape reaches modal-level window listeners normally.
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(onWindowEscape).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', handleWindowKeyDown);
+    }
+  });
 });
