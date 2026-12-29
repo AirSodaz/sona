@@ -6,16 +6,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,12 +31,10 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.Lucide
-import com.composables.icons.lucide.Trash2
 import com.sona.android.app.R
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.liquid.LiquidChip
 import com.sona.android.app.ui.liquid.SonaConfirmSheet
-import com.sona.android.app.ui.liquid.SonaFormSheet
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.liquid.SonaSheetOptionCard
 import com.sona.android.app.ui.liquid.SonaSheetOptionDefaults
@@ -48,7 +43,6 @@ import com.sona.android.app.ui.liquid.SonaSnapSheet
 import com.sona.android.application.library.HistoryDateFilter
 import com.sona.android.application.library.HistoryFilterType
 import com.sona.android.application.library.HistorySortOrder
-import com.sona.android.application.library.ProjectFields
 import com.sona.android.application.library.ProjectRecord
 import com.sona.android.application.recording.AudioImportEngine
 import com.sona.android.application.recording.AudioTranscriptionOptions
@@ -494,88 +488,6 @@ internal fun LibraryMoveToProjectSheet(
         hasSelection = false,
         onSelect = onSelectProject,
         onDismiss = onDismiss,
-    )
-}
-
-@Composable
-internal fun LibraryProjectFormSheet(
-    title: String,
-    project: ProjectRecord? = null,
-    confirmText: String,
-    confirmEnabled: Boolean,
-    onConfirm: (ProjectFields) -> Unit,
-    onDismiss: () -> Unit,
-    onRequestDelete: (() -> Unit)? = null,
-    onMoveEarlier: (() -> Unit)? = null,
-    onMoveLater: (() -> Unit)? = null,
-) {
-    var name by rememberSaveable(project?.id) { mutableStateOf(project?.name.orEmpty()) }
-    var description by rememberSaveable(project?.id) { mutableStateOf(project?.description.orEmpty()) }
-    var icon by rememberSaveable(project?.id) { mutableStateOf(project?.icon.orEmpty()) }
-    var color by rememberSaveable(project?.id) { mutableStateOf(project?.color.orEmpty()) }
-    var pendingDeleteAfterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
-    SonaFormSheet(
-        title = title,
-        value = name,
-        onValueChange = { name = it },
-        label = stringResource(R.string.history_project_name),
-        confirmText = confirmText,
-        confirmEnabled = confirmEnabled && name.isNotBlank() && pendingDeleteAfterDismiss == null,
-        onConfirm = { onConfirm(ProjectFields(name.trim(), description, icon, color)) },
-        onDismiss = {
-            val followUp = pendingDeleteAfterDismiss
-            pendingDeleteAfterDismiss = null
-            onDismiss()
-            followUp?.invoke()
-        },
-        extraContent = { dismissWithAnimation ->
-            Column(
-                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text(stringResource(R.string.history_project_description)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 4,
-                )
-                ProjectAppearancePicker(icon, color, onIcon = { icon = it }, onColor = { color = it })
-                onRequestDelete?.let { deleteAction ->
-                    if (onMoveEarlier != null || onMoveLater != null) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            TextButton(enabled = onMoveEarlier != null, onClick = { onMoveEarlier?.invoke() }) {
-                                Text(stringResource(R.string.project_move_earlier))
-                            }
-                            TextButton(enabled = onMoveLater != null, onClick = { onMoveLater?.invoke() }) {
-                                Text(stringResource(R.string.project_move_later))
-                            }
-                        }
-                    }
-                    TextButton(
-                        enabled = pendingDeleteAfterDismiss == null,
-                        onClick = {
-                            if (pendingDeleteAfterDismiss == null) {
-                                pendingDeleteAfterDismiss = deleteAction
-                                dismissWithAnimation()
-                            }
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Lucide.Trash2,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.action_delete),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            }
-        },
     )
 }
 

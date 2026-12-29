@@ -30,14 +30,14 @@ test('Android project defaults and system identifiers match the desktop picker',
   const colors = read('platforms', 'desktop', 'frontend', 'src', 'constants', 'colors.ts');
   const icons = read('platforms', 'desktop', 'frontend', 'src', 'components', 'IconPicker.tsx');
   const presets = colors.match(/COLOR_PRESETS = \[([^\]]+)\]/u)[1].match(/#[0-9A-F]{6}/gu);
-  const projectColors = appearance.match(/projectColors = listOf\(([^)]+)\)/u)[1];
+  const projectColors = appearance.match(/PROJECT_COLOR_PRESETS = listOf\(([^)]+)\)/u)[1];
   assert.deepEqual(projectColors.match(/#[0-9A-F]{6}/gu), presets);
   assert.equal(
-    appearance.match(/DEFAULT_COLOR = "(#[0-9A-F]{6})"/u)[1],
+    appearance.match(/DEFAULT_PROJECT_COLOR = "(#[0-9A-F]{6})"/u)[1],
     colors.match(/DEFAULT_PROJECT_COLOR = '(#[0-9A-F]{6})'/u)[1],
   );
   assert.deepEqual(
-    [...appearance.matchAll(/"(system:\w+)" to R\.string/gu)].map((m) => m[1]).sort(),
+    [...appearance.matchAll(/id = "(system:\w+)"/gu)].map((m) => m[1]).sort(),
     [...icons.matchAll(/id: '(system:\w+)'/gu)].map((m) => m[1]).sort(),
   );
 });
@@ -188,7 +188,8 @@ test('Android app launches into library with global floating capture dock and fi
   assert.match(destination, /SETTINGS\(/u);
   assert.doesNotMatch(destination, /HOME\(/u);
   assert.doesNotMatch(destination, /RECORD\(/u);
-  assert.match(navigation, /startDestination = SonaDestination\.LIBRARY\.route/u);
+  assert.match(navigation, /activeRootTab by rememberSaveable \{ mutableStateOf\(SonaDestination\.LIBRARY\) \}/u);
+  assert.match(navigation, /SonaSubPageStackHost/u);
   assert.match(navigation, /ActivityResultContracts\.OpenMultipleDocuments/u);
   assert.match(navigation, /onImportAudio/u);
   assert.match(navigation, /SonaCreateMenuOverlay/u);

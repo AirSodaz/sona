@@ -277,25 +277,28 @@ internal fun LibraryScreen(
 
     managedProject?.let { project ->
         val index = state.projects.indexOfFirst { it.id == project.id }
+        val liveProject = state.projects.getOrNull(index) ?: project
         LibraryProjectFormSheet(
-            title = project.name,
-            project = project,
+            title = stringResource(R.string.project_settings_title),
+            project = liveProject,
+            projectIndex = index,
+            projectCount = state.projects.size,
             confirmText = stringResource(R.string.action_save),
             confirmEnabled = !state.operationInProgress,
             onConfirm = {
-                onUpdateProject(project, it)
+                onUpdateProject(liveProject, it)
                 managedProject = null
             },
             onDismiss = { managedProject = null },
             onMoveEarlier = if (index > 0 && !state.operationInProgress) {
-                { onMoveProject(project.id, -1) }
+                { onMoveProject(liveProject.id, -1) }
             } else null,
             onMoveLater = if (index in 0 until state.projects.lastIndex && !state.operationInProgress) {
-                { onMoveProject(project.id, 1) }
+                { onMoveProject(liveProject.id, 1) }
             } else null,
             onRequestDelete = {
                 managedProject = null
-                deleteProjectConfirmation = project
+                deleteProjectConfirmation = liveProject
             },
         )
     }

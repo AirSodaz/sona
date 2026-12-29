@@ -13,10 +13,8 @@ import org.junit.Test
 class SonaFloatingDockTest {
 
     @Test
-    fun `floating dock stays visible across library, detail, and settings routes`() {
+    fun `floating dock shows only on root tabs and hides on sub-pages`() {
         assertTrue(SonaFloatingDockDefaults.shouldShow("library"))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("library/rec-456"))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("library/{historyId}"))
         assertTrue(SonaFloatingDockDefaults.shouldShow("settings"))
         assertTrue(
             SonaFloatingDockDefaults.shouldShow(
@@ -30,12 +28,15 @@ class SonaFloatingDockTest {
                 sectionArg = ""
             )
         )
-        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=appearance"))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=sync"))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=recognition"))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=llm"))
-        assertTrue(SonaFloatingDockDefaults.shouldShow("settings?section=about"))
-        assertTrue(
+
+        assertFalse(SonaFloatingDockDefaults.shouldShow("library/rec-456"))
+        assertFalse(SonaFloatingDockDefaults.shouldShow("library/{historyId}"))
+        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=appearance"))
+        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=sync"))
+        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=recognition"))
+        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=llm"))
+        assertFalse(SonaFloatingDockDefaults.shouldShow("settings?section=about"))
+        assertFalse(
             SonaFloatingDockDefaults.shouldShow(
                 "settings?section={section}",
                 sectionArg = "appearance"
