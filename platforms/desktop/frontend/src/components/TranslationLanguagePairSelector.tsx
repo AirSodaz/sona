@@ -197,7 +197,7 @@ export function TranslationLanguagePairSelector({
       onClick={() => choose(option)}
     >
       <span className="translation-language-check" aria-hidden="true">
-        {option.selected && <CheckIcon />}
+        {option.selected && <CheckIcon className="dropdown-item-check" />}
       </span>
       <span>{option.label}</span>
       {option.missingModel && (

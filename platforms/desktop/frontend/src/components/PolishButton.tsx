@@ -261,7 +261,7 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
             tabIndex={-1}
           >
             <SparklesIcon />
-            <span>{isPolishing ? t('polish.polishing') : t('polish.start', 'LLM Polish')}</span>
+            <span>{isPolishing ? t('polish.polishing') : t('polish.start', 'Start Polish')}</span>
           </button>
 
           {undoSegments && (

@@ -3569,7 +3569,7 @@
   },
   "polish": {
     "title": "文字潤飾",
-    "start": "LLM 潤飾",
+    "start": "開始潤飾",
     "polishing": "正在潤飾...",
     "retranscribe": "重新轉錄",
     "retranscribing": "正在重新轉錄...",

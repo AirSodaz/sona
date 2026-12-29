@@ -17,8 +17,9 @@
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  border-top: 1px solid var(--color-border);
-  padding: var(--spacing-xs) 0;
+  margin-top: 2px;
+  border-top: 1px solid var(--color-border-subtle);
+  padding: 6px 0 0;
 }
 
 .translation-language-pair {
@@ -26,7 +27,7 @@
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: end;
   gap: var(--spacing-sm);
-  padding: var(--spacing-xs) var(--spacing-md) var(--spacing-sm);
+  padding: 2px 5px 8px;
 }
 
 .translation-language-field {
@@ -49,7 +50,7 @@
 
 .translation-language-search {
   flex: 0 0 auto;
-  margin: 0 var(--spacing-md) var(--spacing-xs);
+  margin: 0 5px 6px;
 }
 
 .sona-search-input.translation-language-search {
@@ -64,6 +65,9 @@
 }
 
 .translation-language-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -72,32 +76,35 @@
 }
 
 .translation-language-options > .translation-language-caption {
-  padding: var(--spacing-xs) var(--spacing-md);
+  padding: 8px 10px 4px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  background: var(--color-bg-elevated);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.translation-language-options > .translation-language-caption:first-child {
+  padding-top: 4px;
 }
 
 .translation-language-check {
   display: grid;
   place-items: center;
-  flex: 0 0 1rem;
+  flex: 0 0 14px;
 }
 
 .translation-language-status {
   margin-inline-start: auto;
 }
 
-.translation-language-option[aria-pressed="true"],
-.translation-language-option:focus-visible {
-  background: var(--color-bg-hover);
-}
-
-.translation-language-option:focus-visible {
-  outline: 2px solid var(--color-brand);
-  outline-offset: -2px;
-}
-
 .translation-language-option:disabled,
 .translation-menu-dropdown > button:disabled {
   background: transparent;
-  opacity: 0.65;
+  opacity: 0.56;
   cursor: default;
 }
