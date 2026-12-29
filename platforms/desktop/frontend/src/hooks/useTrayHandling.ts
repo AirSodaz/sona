@@ -7,7 +7,8 @@ import { TauriEvent } from '../services/tauri/events';
 import { listen, type UnlistenFn } from '../services/tauri/platform/events';
 import { stopLiveTranscription, stopNativeLiveTranscription } from '../services/tauri/recognizer';
 import { useAppUpdaterStore } from '../stores/appUpdaterStore';
-import { useBatchQueueStore } from '../stores/batchQueueStore';
+import { isAnyDialogOpen, useDialogStore } from '../stores/dialogStore';
+import { useOnboardingStore } from '../stores/onboardingStore';
 import { stopActiveRecording } from '../stores/transcriptCoordinator';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
@@ -21,6 +22,16 @@ const APP_NAME = 'Sona';
 
 function isValidAppMode(value: unknown): value is AppMode {
   return value === 'create' || value === 'projects' || value === 'tools';
+}
+
+function isBlockingOverlayOpen(): boolean {
+  return (
+    useOnboardingStore.getState().isOpen ||
+    isAnyDialogOpen() ||
+    Boolean(
+      document.querySelector('.settings-overlay, .panel-modal-overlay, .shared-modal-overlay')
+    )
+  );
 }
 
 /**
@@ -42,6 +53,8 @@ export function useTrayHandling(
 
   const callbacksRef = useRef({ setIsSettingsOpen, setSettingsInitialTab });
   callbacksRef.current = { setIsSettingsOpen, setSettingsInitialTab };
+  const tRef = useRef(t);
+  tRef.current = t;
   const trayUpdateSeqRef = useRef(0);
   const trayUpdateChainRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -94,7 +107,7 @@ export function useTrayHandling(
           }),
           githubText: t('menu.github', { app: APP_NAME }),
           openLogsText: t('settings.about_open_logs'),
-          noticesText: t('settings.about_built_with'),
+          noticesText: t('menu.notices'),
         }
       : undefined;
     const request = {
@@ -205,34 +218,57 @@ export function useTrayHandling(
         if (isMounted) unlistenFunctions.push(unlistenStopRecording);
         else unlistenStopRecording();
 
-        const unlistenFileNew = await listen(TauriEvent.tray.fileNew, () => {
-          if (!isMounted) return;
+        const unlistenFileNew = await listen(TauriEvent.tray.fileNew, async () => {
+          if (!isMounted || isBlockingOverlayOpen()) return;
           const runtimeStore = useTranscriptRuntimeStore.getState();
           const transcriptState = useTranscriptStore.getState();
+          const isBusyRecording =
+            transcriptState.isRecording ||
+            transcriptState.isAgentRecording ||
+            Boolean(transcriptState.recordingSessionId);
           runtimeStore.setMode('create');
-          transcriptState.setIngestionFocus('live');
-          const nextState = useTranscriptStore.getState();
-          if (!nextState.isRecording) {
-            const activeSessionId = nextState.activeSessionId;
-            if (
-              nextState.createBatchAdhocSessionId &&
-              activeSessionId === nextState.createBatchAdhocSessionId
-            ) {
-              nextState.closeBatchAdhocDraft(nextState.createBatchAdhocSessionId);
-            } else {
-              const activeBatchId = useBatchQueueStore.getState().activeItemId;
-              if (activeBatchId && activeSessionId === activeBatchId) {
-                useBatchQueueStore.getState().setActiveItem(null);
-              }
-              nextState.clearTranscriptSession(activeSessionId, { clearAudio: true, title: '' });
-            }
+          if (isBusyRecording) {
+            transcriptState.setIngestionFocus('live');
+            return;
           }
+
+          const targetLiveSessionId = transcriptState.createLiveSessionId || 'default';
+          const targetSession = transcriptState.sessions[targetLiveSessionId];
+          const hasDraftContent = Boolean(
+            targetSession &&
+              (targetSession.segments.length > 0 ||
+                targetSession.audioUrl ||
+                targetSession.sourceHistoryId ||
+                targetSession.title.trim().length > 0)
+          );
+          transcriptState.setIngestionFocus('live');
+
+          if (hasDraftContent) {
+            const confirmed = await useDialogStore
+              .getState()
+              .confirm(tRef.current('menu.new_recording_confirm_message'), {
+                title: tRef.current('menu.new_recording_confirm_title'),
+                variant: 'warning',
+                confirmLabel: tRef.current('menu.new_recording_confirm_action'),
+              });
+            if (!confirmed || !isMounted) return;
+          }
+
+          const latest = useTranscriptStore.getState();
+          if (
+            latest.isRecording ||
+            latest.isAgentRecording ||
+            latest.recordingSessionId === targetLiveSessionId
+          ) {
+            return;
+          }
+          latest.clearTranscriptSession(targetLiveSessionId, { clearAudio: true, title: '' });
         });
         if (isMounted) unlistenFunctions.push(unlistenFileNew);
         else unlistenFileNew();
 
         const unlistenFileImport = await listen(TauriEvent.tray.fileImport, () => {
-          if (!isMounted) return;
+          if (!isMounted || isBlockingOverlayOpen()) return;
           useTranscriptRuntimeStore.getState().setMode('create');
           useTranscriptStore.getState().setIngestionFocus('batch');
           requestBatchImportPicker();
@@ -241,7 +277,7 @@ export function useTrayHandling(
         else unlistenFileImport();
 
         const unlistenViewMode = await listen<unknown>(TauriEvent.tray.viewMode, (event) => {
-          if (!isMounted) return;
+          if (!isMounted || isBlockingOverlayOpen()) return;
           if (!isValidAppMode(event.payload)) return;
           if (
             document.activeElement instanceof HTMLElement &&

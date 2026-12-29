@@ -3498,7 +3498,11 @@
     "minimize": "최소화",
     "zoom": "확대/축소",
     "bring_all_to_front": "모두 앞으로 가져오기",
-    "github": "GitHub의 {{app}}"
+    "github": "GitHub의 {{app}}",
+    "notices": "제3자 고지",
+    "new_recording_confirm_title": "새 녹음을 시작하시겠습니까?",
+    "new_recording_confirm_message": "현재 실시간 전사 초안(오디오 및 제목 포함)이 지워집니다. 계속하시겠습니까?",
+    "new_recording_confirm_action": "초안 지우기"
   },
   "translation": {
     "translate": "번역",

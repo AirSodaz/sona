@@ -3498,7 +3498,11 @@
     "minimize": "Minimize",
     "zoom": "Zoom",
     "bring_all_to_front": "Bring All to Front",
-    "github": "{{app}} on GitHub"
+    "github": "{{app}} on GitHub",
+    "notices": "Third-Party Notices",
+    "new_recording_confirm_title": "Start New Recording?",
+    "new_recording_confirm_message": "This will clear the current live transcript draft, including any audio and title. Continue?",
+    "new_recording_confirm_action": "Clear Draft"
   },
   "translation": {
     "translate": "Translate",

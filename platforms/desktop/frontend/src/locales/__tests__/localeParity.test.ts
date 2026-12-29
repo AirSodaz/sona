@@ -183,5 +183,10 @@ describe('locale resources', () => {
         expect(instance.t(key, { lng, app: 'Sona' }), `${lng}:${key}`).toContain('Sona');
       }
     }
+    for (const lng of ['ja', 'ko', 'zh', 'zh-TW']) {
+      expect(instance.t('menu.notices', { lng }), `${lng}:menu.notices`).not.toBe(
+        'Third-Party Notices'
+      );
+    }
   });
 });

@@ -1,6 +1,6 @@
 import { Globe } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_MEDIA_EXTENSIONS } from '../constants/mediaExtensions';
 import { usePlatform } from '../platform';
@@ -44,6 +44,7 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
   const showError = useDialogStore((state) => state.showError);
   const [isStreamModalOpen, setIsStreamModalOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const filePickerInFlightRef = useRef(false);
   const { t } = useTranslation();
   const platform = usePlatform();
 
@@ -156,6 +157,10 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
   );
 
   const handleClick = useCallback(async (): Promise<void> => {
+    if (filePickerInFlightRef.current) {
+      return;
+    }
+    filePickerInFlightRef.current = true;
     try {
       const selected = await platform.ports.dialog.openFile({
         multiple: true,
@@ -210,6 +215,8 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
         messageKey: 'errors.batch.file_picker_failed',
         cause: err,
       });
+    } finally {
+      filePickerInFlightRef.current = false;
     }
   }, [queueFiles, showError, platform.ports.dialog.openFile, platform.transport.invoke]);
 

@@ -3466,9 +3466,9 @@
     "show": "メインウィンドウを表示",
     "live_caption": "Live Caption",
     "settings": "設定",
-    "check_updates": "アップデートをチェックする",
+    "check_updates": "アップデートを確認",
     "restart_to_update": "再起動して更新 (v{{version}})",
-    "quit": "やめる",
+    "quit": "終了",
     "disconnect_agent": "Agent を切断",
     "stop_recording": "録音を停止",
     "quit_warning_title": "実行中のアクティブなタスク",
@@ -3498,7 +3498,11 @@
     "minimize": "しまう",
     "zoom": "拡大/縮小",
     "bring_all_to_front": "すべてを手前に移動",
-    "github": "GitHub で {{app}} を表示"
+    "github": "GitHub で {{app}} を表示",
+    "notices": "サードパーティ通知",
+    "new_recording_confirm_title": "新規録音を開始しますか？",
+    "new_recording_confirm_message": "現在のライブ文字起こし下書き（音声とタイトルを含む）が消去されます。続けますか？",
+    "new_recording_confirm_action": "下書きを消去"
   },
   "translation": {
     "translate": "翻訳する",

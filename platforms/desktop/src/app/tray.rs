@@ -516,7 +516,6 @@ fn setup_macos_app_menu(app: &tauri::App) -> Result<MacosAppMenuItems, Box<dyn s
         name: Some(app_name.clone()),
         version: Some(pkg_info.version.to_string()),
         copyright: config.bundle.copyright.clone(),
-        authors: config.bundle.publisher.clone().map(|p| vec![p]),
         ..Default::default()
     };
 
@@ -766,6 +765,29 @@ fn set_menu_text_if_present(
 }
 
 #[cfg(target_os = "macos")]
+fn apply_macos_view_mode_checkmarks(items: &MacosAppMenuItems, active_mode: &str) {
+    let _ = items.mode_create_item.set_checked(active_mode == "create");
+    let _ = items
+        .mode_projects_item
+        .set_checked(active_mode == "projects");
+    let _ = items.mode_tools_item.set_checked(active_mode == "tools");
+}
+
+#[cfg(target_os = "macos")]
+fn restore_macos_view_mode_checkmarks(app: &tauri::AppHandle, active_mode: &'static str) {
+    let app_handle = app.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        let Some(tray_state) = app_handle.try_state::<TrayState>() else {
+            return;
+        };
+        let items = tray_state.inner.lock().macos_app_menu.clone();
+        apply_macos_view_mode_checkmarks(&items, active_mode);
+    }) {
+        log::warn!("[Tray] Failed to restore macOS view mode checkmarks on main thread: {err}");
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn apply_macos_app_menu_update(
     app: &tauri::AppHandle,
     items: MacosAppMenuItems,
@@ -868,11 +890,7 @@ fn apply_macos_app_menu_update(
             items.fullscreen_item.set_text(t)
         });
         if let Some(active_mode) = normalize_macos_menu_mode(m.active_mode.as_deref()) {
-            let _ = items.mode_create_item.set_checked(active_mode == "create");
-            let _ = items
-                .mode_projects_item
-                .set_checked(active_mode == "projects");
-            let _ = items.mode_tools_item.set_checked(active_mode == "tools");
+            apply_macos_view_mode_checkmarks(&items, active_mode);
         }
 
         set_menu_text_if_present("Minimize", m.minimize_text.as_deref(), |t| {
@@ -1081,6 +1099,10 @@ pub(crate) fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
                 }
                 id if resolve_macos_menu_view_mode(id).is_some() => {
                     if let Some(mode) = resolve_macos_menu_view_mode(id) {
+                        // muda toggles CheckMenuItem state unconditionally before firing MenuEvent;
+                        // re-assert radio semantics immediately even when the selected mode is unchanged.
+                        #[cfg(target_os = "macos")]
+                        restore_macos_view_mode_checkmarks(app, mode);
                         crate::app::window::show_main_window(app);
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.emit(TRAY_VIEW_MODE_EVENT, mode);
@@ -1088,10 +1110,14 @@ pub(crate) fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
                     }
                 }
                 "help_github" => {
-                    use tauri_plugin_opener::OpenerExt;
-                    if let Err(err) = app.opener().open_url(SONA_REPO_URL, None::<&str>) {
-                        log::warn!("[Tray] Failed to open repository URL: {err}");
-                    }
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        use tauri_plugin_opener::OpenerExt;
+                        if let Err(err) = app_handle.opener().open_url(SONA_REPO_URL, None::<&str>)
+                        {
+                            log::warn!("[Tray] Failed to open repository URL: {err}");
+                        }
+                    });
                 }
                 "help_logs" => {
                     let app_handle = app.clone();
@@ -1104,11 +1130,14 @@ pub(crate) fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
                     });
                 }
                 "help_notices" => {
-                    if let Err(err) =
-                        crate::platform::runtime_status::open_third_party_notices(app.clone())
-                    {
-                        log::warn!("[Tray] Failed to open third-party notices: {err}");
-                    }
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Err(err) =
+                            crate::platform::runtime_status::open_third_party_notices(app_handle)
+                        {
+                            log::warn!("[Tray] Failed to open third-party notices: {err}");
+                        }
+                    });
                 }
                 _ => {}
             });
@@ -1199,6 +1228,85 @@ mod tests {
         assert_eq!(non_empty_menu_text(Some("")), None);
         assert_eq!(non_empty_menu_text(Some("   \t  ")), None);
         assert_eq!(non_empty_menu_text(Some("  设置… ")), Some("设置…"));
+    }
+
+    #[test]
+    fn deserializes_macos_app_menu_update_from_camel_case_json() {
+        let json = r#"{
+            "fileMenuTitle": "File",
+            "editMenuTitle": "Edit",
+            "viewMenuTitle": "View",
+            "windowMenuTitle": "Window",
+            "helpMenuTitle": "Help",
+            "aboutText": "About Sona",
+            "updatesText": "Check for Updates…",
+            "settingsText": "Settings…",
+            "servicesText": "Services",
+            "hideText": "Hide Sona",
+            "hideOthersText": "Hide Others",
+            "showAllText": "Show All",
+            "quitText": "Quit Sona",
+            "newText": "New Recording",
+            "importText": "Import Audio/Video…",
+            "closeWindowText": "Close Window",
+            "undoText": "Undo",
+            "redoText": "Redo",
+            "cutText": "Cut",
+            "copyText": "Copy",
+            "pasteText": "Paste",
+            "selectAllText": "Select All",
+            "modeCreateText": "Create",
+            "modeProjectsText": "Projects",
+            "modeToolsText": "Tools",
+            "captionText": "Live Caption",
+            "fullscreenText": "Enter Full Screen",
+            "activeMode": "projects",
+            "minimizeText": "Minimize",
+            "zoomText": "Zoom",
+            "bringAllToFrontText": "Bring All to Front",
+            "githubText": "Sona on GitHub",
+            "openLogsText": "Open Log Folder",
+            "noticesText": "Third-Party Notices"
+        }"#;
+        let parsed: MacosAppMenuUpdate =
+            serde_json::from_str(json).expect("camelCase menu payload should deserialize");
+        assert_eq!(parsed.file_menu_title.as_deref(), Some("File"));
+        assert_eq!(parsed.edit_menu_title.as_deref(), Some("Edit"));
+        assert_eq!(parsed.view_menu_title.as_deref(), Some("View"));
+        assert_eq!(parsed.window_menu_title.as_deref(), Some("Window"));
+        assert_eq!(parsed.help_menu_title.as_deref(), Some("Help"));
+        assert_eq!(parsed.about_text.as_deref(), Some("About Sona"));
+        assert_eq!(parsed.updates_text.as_deref(), Some("Check for Updates…"));
+        assert_eq!(parsed.settings_text.as_deref(), Some("Settings…"));
+        assert_eq!(parsed.services_text.as_deref(), Some("Services"));
+        assert_eq!(parsed.hide_text.as_deref(), Some("Hide Sona"));
+        assert_eq!(parsed.hide_others_text.as_deref(), Some("Hide Others"));
+        assert_eq!(parsed.show_all_text.as_deref(), Some("Show All"));
+        assert_eq!(parsed.quit_text.as_deref(), Some("Quit Sona"));
+        assert_eq!(parsed.new_text.as_deref(), Some("New Recording"));
+        assert_eq!(parsed.import_text.as_deref(), Some("Import Audio/Video…"));
+        assert_eq!(parsed.close_window_text.as_deref(), Some("Close Window"));
+        assert_eq!(parsed.undo_text.as_deref(), Some("Undo"));
+        assert_eq!(parsed.redo_text.as_deref(), Some("Redo"));
+        assert_eq!(parsed.cut_text.as_deref(), Some("Cut"));
+        assert_eq!(parsed.copy_text.as_deref(), Some("Copy"));
+        assert_eq!(parsed.paste_text.as_deref(), Some("Paste"));
+        assert_eq!(parsed.select_all_text.as_deref(), Some("Select All"));
+        assert_eq!(parsed.mode_create_text.as_deref(), Some("Create"));
+        assert_eq!(parsed.mode_projects_text.as_deref(), Some("Projects"));
+        assert_eq!(parsed.mode_tools_text.as_deref(), Some("Tools"));
+        assert_eq!(parsed.caption_text.as_deref(), Some("Live Caption"));
+        assert_eq!(parsed.fullscreen_text.as_deref(), Some("Enter Full Screen"));
+        assert_eq!(parsed.active_mode.as_deref(), Some("projects"));
+        assert_eq!(parsed.minimize_text.as_deref(), Some("Minimize"));
+        assert_eq!(parsed.zoom_text.as_deref(), Some("Zoom"));
+        assert_eq!(
+            parsed.bring_all_to_front_text.as_deref(),
+            Some("Bring All to Front")
+        );
+        assert_eq!(parsed.github_text.as_deref(), Some("Sona on GitHub"));
+        assert_eq!(parsed.open_logs_text.as_deref(), Some("Open Log Folder"));
+        assert_eq!(parsed.notices_text.as_deref(), Some("Third-Party Notices"));
     }
 
     #[test]

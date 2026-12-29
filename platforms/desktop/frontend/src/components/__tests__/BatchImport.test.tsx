@@ -380,4 +380,31 @@ describe('BatchImport Integration', () => {
       expect(open).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('ignores overlapping picker triggers while a file dialog is already open', async () => {
+    let resolvePicker!: (value: string[] | null) => void;
+    vi.mocked(open).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePicker = resolve;
+        })
+    );
+    render(<BatchImport />);
+
+    await act(async () => {
+      requestBatchImportPicker();
+      requestBatchImportPicker();
+    });
+
+    expect(open).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolvePicker(null);
+    });
+
+    await act(async () => {
+      requestBatchImportPicker();
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+  });
 });
