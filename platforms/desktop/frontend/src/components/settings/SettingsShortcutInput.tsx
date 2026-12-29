@@ -1,6 +1,6 @@
 import { FilePenLine } from 'lucide-react';
 import type React from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, IconButton } from '../ui/Button';
 
@@ -16,7 +16,33 @@ export function SettingsShortcutInput({
   const [isRecording, setIsRecording] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [tempValue, setTempValue] = useState(value);
+  const isRecordingRef = useRef(false);
+  const recordButtonRef = useRef<HTMLButtonElement>(null);
   const { t } = useTranslation();
+
+  const updateRecording = (next: boolean) => {
+    isRecordingRef.current = next;
+    setIsRecording(next);
+  };
+
+  // Guarantee Escape cancels recording before modal-level window Escape listeners
+  // (e.g. Settings' useFocusTrap/useEscapeKey), even if focus is lost on macOS WKWebView.
+  useEffect(() => {
+    if (!isRecording) return;
+
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        isRecordingRef.current = false;
+        setIsRecording(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', handleWindowKeyDown, true);
+  }, [isRecording]);
 
   const finalizeShortcut = (e: React.KeyboardEvent) => {
     const keys: string[] = [];
@@ -50,17 +76,19 @@ export function SettingsShortcutInput({
     const uniqueKeys = Array.from(new Set(keys));
     if (uniqueKeys.length > 0) {
       onChange(uniqueKeys.join(' + '));
-      setIsRecording(false);
+      updateRecording(false);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (!isRecording) return;
+    if (!isRecordingRef.current) return;
     e.preventDefault();
     e.stopPropagation();
 
+    // Defensive fallback for direct React synthetic Escape events; native DOM Escape
+    // is intercepted earlier by the window capture-phase listener above.
     if (e.key === 'Escape') {
-      setIsRecording(false);
+      updateRecording(false);
       return;
     }
 
@@ -71,7 +99,7 @@ export function SettingsShortcutInput({
   };
 
   const handleKeyUp = (e: React.KeyboardEvent) => {
-    if (!isRecording) return;
+    if (!isRecordingRef.current || e.key === 'Escape') return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -98,6 +126,8 @@ export function SettingsShortcutInput({
                 setIsEditing(false);
                 break;
               case 'Escape':
+                e.preventDefault();
+                e.stopPropagation();
                 setTempValue(value);
                 setIsEditing(false);
                 break;
@@ -119,12 +149,17 @@ export function SettingsShortcutInput({
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
       <Button
+        ref={recordButtonRef}
         tier={isRecording ? 'primary' : 'secondary'}
         style={{ minWidth: '120px' }}
-        onClick={() => setIsRecording(true)}
+        onClick={() => {
+          // On macOS WKWebView, clicking a <button> does not move keyboard focus by default.
+          recordButtonRef.current?.focus();
+          updateRecording(true);
+        }}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
-        onBlur={() => setIsRecording(false)}
+        onBlur={() => updateRecording(false)}
       >
         {isRecording ? t('common.recording', { defaultValue: 'Recording...' }) : displayValue}
       </Button>

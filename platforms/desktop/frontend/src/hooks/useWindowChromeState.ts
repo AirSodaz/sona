@@ -5,6 +5,92 @@ import { listen } from '../services/tauri/platform/events';
 import { getCurrentWindow } from '../services/tauri/platform/windows';
 import { type DesktopPlatform, getDesktopPlatform } from '../utils/platform';
 
+const TAURI_DRAG_REGION_ATTR = 'data-tauri-drag-region';
+const DRAG_REGION_CLICKABLE_TAGS = new Set([
+  'A',
+  'BUTTON',
+  'INPUT',
+  'SELECT',
+  'TEXTAREA',
+  'LABEL',
+  'SUMMARY',
+]);
+const DRAG_REGION_INTERACTIVE_ROLES = new Set([
+  'button',
+  'link',
+  'menuitem',
+  'tab',
+  'checkbox',
+  'radio',
+  'switch',
+  'option',
+]);
+
+function isClickableDragRegionBlocker(el: HTMLElement): boolean {
+  const role = el.getAttribute('role');
+  return (
+    DRAG_REGION_CLICKABLE_TAGS.has(el.tagName) ||
+    (el.hasAttribute('contenteditable') && el.getAttribute('contenteditable') !== 'false') ||
+    (el.hasAttribute('tabindex') && el.getAttribute('tabindex') !== '-1') ||
+    (role !== null && DRAG_REGION_INTERACTIVE_ROLES.has(role))
+  );
+}
+
+let isDispatchingSyntheticMouseDown = false;
+
+/**
+ * Mirrors `tauri 2.13.1`'s `src/window/scripts/drag.js` `isDragRegion` semantics
+ * so non-Windows hosts can bridge outside-click dismissal before Tauri calls
+ * `stopImmediatePropagation()` on bubble-phase `mousedown`. Re-verify parity
+ * (tags, roles, `detail`, SVG handling) when upgrading Tauri.
+ */
+export function isTauriDragRegionEventTarget(composedPath: ReadonlyArray<EventTarget>): boolean {
+  for (const node of composedPath) {
+    if (!(node instanceof HTMLElement)) {
+      continue;
+    }
+
+    const attr = node.getAttribute(TAURI_DRAG_REGION_ATTR);
+    if (isClickableDragRegionBlocker(node) && attr === null) {
+      return false;
+    }
+    if (attr === null) {
+      continue;
+    }
+    if (attr === 'false') {
+      return false;
+    }
+    if (attr === 'deep') {
+      return true;
+    }
+    if (attr === '' || attr === 'true') {
+      return node === composedPath[0];
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Dispatches a synthetic outside `mousedown` event on the document root so
+ * popovers, dropdowns, and menus listening on `document`/`window` bubble-phase
+ * `mousedown` dismiss even when Tauri's `drag.js` swallows the original event.
+ */
+export function dispatchTitlebarOutsideMouseDown(): void {
+  const target = document.documentElement;
+  if (!target) {
+    return;
+  }
+  target.dispatchEvent(
+    new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      buttons: 0,
+    })
+  );
+}
+
 /**
  * Dispatches synthetic outside pointer/mouse-down events on the document root
  * when the Windows native title-bar overlay handles a non-client click. This
@@ -32,14 +118,7 @@ export function dispatchTitlebarOutsidePointerDown(): void {
           buttons: 0,
         });
   target.dispatchEvent(pointerDownEvent);
-  target.dispatchEvent(
-    new MouseEvent('mousedown', {
-      bubbles: true,
-      cancelable: true,
-      button: 0,
-      buttons: 0,
-    })
-  );
+  dispatchTitlebarOutsideMouseDown();
 }
 
 export interface CaptionButtonState {
@@ -231,6 +310,34 @@ export function useWindowChromeState(): WindowChromeState {
           }
         })
         .catch(() => {});
+    } else {
+      // On macOS and Linux, Tauri's injected `drag.js` intercepts bubble-phase
+      // `mousedown` on `data-tauri-drag-region` and calls `stopImmediatePropagation()`.
+      // Bridge outside-click `mousedown` in capture phase without blocking drag or
+      // double-click maximize (macOS `detail === 2` returns early in `drag.js`).
+      const handleDragRegionMouseDown = (event: MouseEvent) => {
+        if (isDispatchingSyntheticMouseDown || event.button !== 0) {
+          return;
+        }
+        const shouldBridgeClick =
+          event.detail === 1 || (event.detail === 2 && platform !== 'macos');
+        if (!shouldBridgeClick) {
+          return;
+        }
+        if (!isTauriDragRegionEventTarget(event.composedPath())) {
+          return;
+        }
+        isDispatchingSyntheticMouseDown = true;
+        try {
+          dispatchTitlebarOutsideMouseDown();
+        } finally {
+          isDispatchingSyntheticMouseDown = false;
+        }
+      };
+      window.addEventListener('mousedown', handleDragRegionMouseDown, true);
+      unlisteners.push(() => {
+        window.removeEventListener('mousedown', handleDragRegionMouseDown, true);
+      });
     }
 
     return () => {

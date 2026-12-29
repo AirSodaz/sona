@@ -13,6 +13,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Fixes
 
+- **desktop:** dismiss open popovers and dropdowns when clicking the title bar on macOS and Linux, and keep Settings open when pressing Escape during shortcut recording or manual shortcut editing (#638)
 - **sync:** fix stale Android syncing state, unify single-queue scheduling across Android and desktop, and harden retry backoff and timeouts (#637)
 - **media-server:** support 302 direct stream probing, audio track mapping, cancellable resolution, and harden redirects and Emby-compatible queries (#632)
 - **transcription:** improve batch progress, subtitle splitting/timing, stream retry/resume reliability, and cancellation handling (#632)
