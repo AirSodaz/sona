@@ -164,15 +164,14 @@ export const SETTINGS_SEARCH_REGISTRY: readonly SettingsSearchItem[] = [
   },
 
   // ---------------------------------------------------------------------------
-  // Dashboard Tab
+  // Dashboard (migrated to Projects modal; search jumps directly there)
   // ---------------------------------------------------------------------------
   {
     id: 'dashboard-overview',
     tab: 'dashboard',
-    targetId: 'settings-dashboard-overview',
     tabKey: 'settings.dashboard.title',
     titleKey: 'settings.dashboard.global_content',
-    hintKey: 'settings.dashboard.global_content_description',
+    hintKey: 'settings.dashboard.moved_to_projects_hint',
     keywords: [
       'dashboard',
       'stats',
@@ -185,22 +184,40 @@ export const SETTINGS_SEARCH_REGISTRY: readonly SettingsSearchItem[] = [
       'recordings',
       'characters',
       'transcripts',
+      'projects',
       '仪表盘',
       '数据统计',
       '概览',
       '录音时长',
       '转录字数',
       '全局内容',
+      '项目分布',
       'tongji',
+    ],
+  },
+  {
+    id: 'dashboard-speakers',
+    tab: 'dashboard',
+    tabKey: 'settings.dashboard.title',
+    titleKey: 'settings.dashboard.speaker_insights',
+    hintKey: 'settings.dashboard.moved_to_projects_hint',
+    keywords: [
+      'speaker',
+      'speakers',
+      'attribution',
+      'coverage',
+      'diarization',
+      '说话人',
+      '覆盖率',
+      '声纹',
     ],
   },
   {
     id: 'dashboard-llm-usage',
     tab: 'dashboard',
-    targetId: 'settings-dashboard-llm',
     tabKey: 'settings.dashboard.title',
     titleKey: 'settings.dashboard.llm_usage',
-    hintKey: 'settings.dashboard.llm_usage_description',
+    hintKey: 'settings.dashboard.moved_to_projects_hint',
     keywords: [
       'token',
       'tokens',
@@ -209,11 +226,15 @@ export const SETTINGS_SEARCH_REGISTRY: readonly SettingsSearchItem[] = [
       'api',
       'usage',
       'calls',
+      'cache',
+      'reasoning',
       '消耗',
       '额度',
       '使用量',
       'token消耗',
       '调用统计',
+      '缓存',
+      '推理',
     ],
   },
 

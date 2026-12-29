@@ -63,6 +63,7 @@ struct PreparedLlmUsageRow {
     cached_input_tokens: i64,
     cache_creation_input_tokens: i64,
     reasoning_tokens: i64,
+    project_id: Option<Arc<str>>,
 }
 
 pub(crate) fn parse_raw(content: &str) -> Result<PreparedLlmUsageRows, LlmUsageParseError> {
@@ -117,6 +118,21 @@ fn parse_usage_row(row: &Value, index: usize) -> Result<PreparedLlmUsageRow, Llm
             .transpose()
             .map(|value| value.unwrap_or(0))
     };
+    let optional_string_field =
+        |key: &'static str| -> Result<Option<Arc<str>>, LlmUsageParseError> {
+            match row.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(text)) => {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(Arc::<str>::from(trimmed)))
+                    }
+                }
+                Some(_) => Err(LlmUsageParseError::InvalidRowField { index, field: key }),
+            }
+        };
     Ok(PreparedLlmUsageRow {
         occurred_at: string_field("occurredAt")?,
         provider: string_field("provider")?,
@@ -127,13 +143,14 @@ fn parse_usage_row(row: &Value, index: usize) -> Result<PreparedLlmUsageRow, Llm
         cached_input_tokens: optional_token_field("cachedInputTokens")?,
         cache_creation_input_tokens: optional_token_field("cacheCreationInputTokens")?,
         reasoning_tokens: optional_token_field("reasoningTokens")?,
+        project_id: optional_string_field("projectId")?,
     })
 }
 
 fn read_raw_from_connection(conn: &rusqlite::Connection) -> Result<String, DatabaseError> {
     let mut stmt = conn.prepare_cached(
         "SELECT occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens,
-                cached_input_tokens, cache_creation_input_tokens, reasoning_tokens
+                cached_input_tokens, cache_creation_input_tokens, reasoning_tokens, project_id
          FROM analytics.llm_usage
          ORDER BY occurred_at, id",
     )?;
@@ -147,7 +164,8 @@ fn read_raw_from_connection(conn: &rusqlite::Connection) -> Result<String, Datab
         let cached_input_tokens: i64 = row.get(6)?;
         let cache_creation_input_tokens: i64 = row.get(7)?;
         let reasoning_tokens: i64 = row.get(8)?;
-        Ok(serde_json::json!({
+        let project_id: Option<String> = row.get(9)?;
+        let mut obj = serde_json::json!({
             "occurredAt": occurred_at,
             "provider": provider,
             "category": category,
@@ -157,7 +175,13 @@ fn read_raw_from_connection(conn: &rusqlite::Connection) -> Result<String, Datab
             "cachedInputTokens": cached_input_tokens,
             "cacheCreationInputTokens": cache_creation_input_tokens,
             "reasoningTokens": reasoning_tokens,
-        }))
+        });
+        if let Some(pid) = project_id
+            && let Some(map) = obj.as_object_mut()
+        {
+            map.insert("projectId".to_string(), Value::String(pid));
+        }
+        Ok(obj)
     })?;
     let items = rows.collect::<Result<Vec<_>, _>>()?;
     Ok(serde_json::to_string(&items)?)
@@ -177,8 +201,8 @@ pub(crate) fn replace_raw_in_transaction(
     let mut stmt = tx.prepare_cached(
         "INSERT INTO analytics.llm_usage (
             occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens,
-            cached_input_tokens, cache_creation_input_tokens, reasoning_tokens
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            cached_input_tokens, cache_creation_input_tokens, reasoning_tokens, project_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     for row in &prepared.rows {
         stmt.execute(rusqlite::params![
@@ -191,6 +215,7 @@ pub(crate) fn replace_raw_in_transaction(
             row.cached_input_tokens,
             row.cache_creation_input_tokens,
             row.reasoning_tokens,
+            row.project_id.as_deref(),
         ])?;
     }
     Ok(())
@@ -221,12 +246,18 @@ pub fn record_usage(db: &Database, record: &UsageRecord) -> Result<(), DatabaseE
         .trim_matches('"')
         .to_string();
 
+    let project_id = record
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
     db.with_write_connection(|conn| {
         conn.execute(
             "INSERT INTO analytics.llm_usage (
                 occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens,
-                cached_input_tokens, cache_creation_input_tokens, reasoning_tokens
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                cached_input_tokens, cache_creation_input_tokens, reasoning_tokens, project_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 record.occurred_at,
                 provider,
@@ -237,6 +268,7 @@ pub fn record_usage(db: &Database, record: &UsageRecord) -> Result<(), DatabaseE
                 cached_input_tokens,
                 cache_creation_input_tokens,
                 reasoning_tokens,
+                project_id,
             ],
         )?;
         Ok(())
@@ -581,6 +613,7 @@ fn append_bucket_rows(
             cached_input_tokens: 0,
             cache_creation_input_tokens: 0,
             reasoning_tokens: 0,
+            project_id: None,
         });
     }
     for _ in 0..bucket.calls_without_usage {
@@ -594,6 +627,7 @@ fn append_bucket_rows(
             cached_input_tokens: 0,
             cache_creation_input_tokens: 0,
             reasoning_tokens: 0,
+            project_id: None,
         });
     }
     Ok(())
@@ -627,6 +661,287 @@ pub fn read_dashboard_stats(db: &Database) -> Result<LlmUsageDashboardStats, Dat
         &stats,
         Local::now().date_naive(),
     ))
+}
+
+#[derive(Clone, Debug)]
+struct RawLlmUsageRow {
+    occurred_at: String,
+    local_date: NaiveDate,
+    provider: String,
+    category: String,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    total_tokens: u64,
+    cached_input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    reasoning_tokens: u64,
+    project_id: Option<String>,
+}
+
+fn local_date_for_occurred_at(
+    occurred_at: &str,
+    local_utc_offset_seconds: i32,
+    fallback: NaiveDate,
+) -> NaiveDate {
+    let offset = chrono::FixedOffset::east_opt(local_utc_offset_seconds)
+        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("valid UTC offset"));
+    DateTime::parse_from_rfc3339(occurred_at)
+        .map(|date| date.with_timezone(&offset).date_naive())
+        .unwrap_or(fallback)
+}
+
+pub fn read_dashboard_stats_for_range(
+    db: &Database,
+    range: sona_core::dashboard::models::DashboardTimeRange,
+    today: NaiveDate,
+    local_utc_offset_seconds: i32,
+) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DatabaseError> {
+    read_dashboard_stats_for_range_and_scope(
+        db,
+        range,
+        &sona_core::dashboard::models::DashboardProjectScope::All,
+        today,
+        local_utc_offset_seconds,
+    )
+}
+
+pub fn read_dashboard_stats_for_range_and_scope(
+    db: &Database,
+    range: sona_core::dashboard::models::DashboardTimeRange,
+    scope: &sona_core::dashboard::models::DashboardProjectScope,
+    today: NaiveDate,
+    local_utc_offset_seconds: i32,
+) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DatabaseError> {
+    use sona_core::dashboard::models::{
+        DashboardExtendedTokenMetrics, DashboardProjectScope, DashboardRangeUsageResult,
+        DashboardUsageBucket, UsageBreakdown, UsageTrendPoint, dashboard_bucket_key,
+    };
+
+    let rows: Vec<RawLlmUsageRow> = db.with_connection(|conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens,
+                    COALESCE(cached_input_tokens, 0), COALESCE(cache_creation_input_tokens, 0),
+                    COALESCE(reasoning_tokens, 0), project_id
+             FROM analytics.llm_usage
+             ORDER BY occurred_at",
+        )?;
+        let iter = stmt.query_map([], |row| {
+            let occurred_at: String = row.get(0)?;
+            let provider: String = row.get(1)?;
+            let category: String = row.get(2)?;
+            let prompt_tokens = row.get::<_, i64>(3)?.max(0) as u64;
+            let completion_tokens = row.get::<_, i64>(4)?.max(0) as u64;
+            let total_tokens = row.get::<_, i64>(5)?.max(0) as u64;
+            let cached_input_tokens = row.get::<_, i64>(6)?.max(0) as u64;
+            let cache_creation_input_tokens = row.get::<_, i64>(7)?.max(0) as u64;
+            let reasoning_tokens = row.get::<_, i64>(8)?.max(0) as u64;
+            let project_id: Option<String> = row.get(9)?;
+            Ok(RawLlmUsageRow {
+                local_date: local_date_for_occurred_at(
+                    &occurred_at,
+                    local_utc_offset_seconds,
+                    today,
+                ),
+                occurred_at,
+                provider,
+                category,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                cached_input_tokens,
+                cache_creation_input_tokens,
+                reasoning_tokens,
+                project_id,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in iter {
+            out.push(item?);
+        }
+        Ok(out)
+    })?;
+
+    let matches_scope = |row: &RawLlmUsageRow| match scope {
+        DashboardProjectScope::All => true,
+        DashboardProjectScope::Inbox => {
+            row.project_id.is_none() && row.category != "connection_test"
+        }
+        DashboardProjectScope::Project { project_id } => {
+            row.project_id.as_deref() == Some(project_id.as_str())
+        }
+    };
+
+    let scoped_rows: Vec<&RawLlmUsageRow> = rows.iter().filter(|row| matches_scope(row)).collect();
+    let total_llm_call_count = scoped_rows.len() as u64;
+    let started_at = scoped_rows.first().map(|r| r.occurred_at.clone());
+    let last_updated_at = scoped_rows.last().map(|r| r.occurred_at.clone());
+    let range_start_filter = range.start_date(today);
+    let filtered: Vec<&RawLlmUsageRow> = scoped_rows
+        .into_iter()
+        .filter(|row| match range_start_filter {
+            Some(start) => row.local_date >= start && row.local_date <= today,
+            None => true,
+        })
+        .collect();
+
+    let earliest_date = filtered.iter().map(|row| row.local_date).min();
+    let (granularity, range_start, bucket_specs) = range.trend_buckets(earliest_date, today);
+    let bucket_start = range_start
+        .unwrap_or(today - chrono::Duration::days(29))
+        .min(today);
+
+    let mut totals = UsageBucket::default();
+    let mut by_provider: BTreeMap<String, UsageBucket> = BTreeMap::new();
+    let mut by_category: BTreeMap<String, UsageBucket> = BTreeMap::new();
+    let mut bucket_map: BTreeMap<String, UsageBucket> = BTreeMap::new();
+    let mut cached_input_tokens = 0_u64;
+    let mut cache_creation_input_tokens = 0_u64;
+    let mut reasoning_tokens = 0_u64;
+
+    for row in &filtered {
+        let has_usage = row.prompt_tokens > 0 || row.completion_tokens > 0 || row.total_tokens > 0;
+        let bucket = if has_usage {
+            UsageBucket {
+                call_count: 1,
+                calls_with_usage: 1,
+                calls_without_usage: 0,
+                prompt_tokens: row.prompt_tokens,
+                completion_tokens: row.completion_tokens,
+                total_tokens: row.total_tokens,
+            }
+        } else {
+            UsageBucket {
+                call_count: 1,
+                calls_with_usage: 0,
+                calls_without_usage: 1,
+                ..UsageBucket::default()
+            }
+        };
+
+        add_usage_bucket(&mut totals, &bucket);
+        add_usage_bucket(
+            by_provider.entry(row.provider.clone()).or_default(),
+            &bucket,
+        );
+        add_usage_bucket(
+            by_category.entry(row.category.clone()).or_default(),
+            &bucket,
+        );
+        let key = dashboard_bucket_key(row.local_date, granularity, bucket_start);
+        add_usage_bucket(bucket_map.entry(key).or_default(), &bucket);
+
+        cached_input_tokens = cached_input_tokens.saturating_add(row.cached_input_tokens);
+        cache_creation_input_tokens =
+            cache_creation_input_tokens.saturating_add(row.cache_creation_input_tokens);
+        reasoning_tokens = reasoning_tokens.saturating_add(row.reasoning_tokens);
+    }
+
+    let format_u64 = |value: u64| {
+        let raw = value.to_string();
+        let mut formatted = String::new();
+        for (index, ch) in raw.chars().rev().enumerate() {
+            if index > 0 && index % 3 == 0 {
+                formatted.push(',');
+            }
+            formatted.push(ch);
+        }
+        formatted.chars().rev().collect::<String>()
+    };
+    let to_bucket = |b: &UsageBucket| DashboardUsageBucket {
+        call_count: b.call_count,
+        call_count_display: format_u64(b.call_count),
+        calls_with_usage: b.calls_with_usage,
+        calls_with_usage_display: format_u64(b.calls_with_usage),
+        calls_without_usage: b.calls_without_usage,
+        calls_without_usage_display: format_u64(b.calls_without_usage),
+        prompt_tokens: b.prompt_tokens,
+        prompt_tokens_display: format_u64(b.prompt_tokens),
+        completion_tokens: b.completion_tokens,
+        completion_tokens_display: format_u64(b.completion_tokens),
+        total_tokens: b.total_tokens,
+        total_tokens_display: format_u64(b.total_tokens),
+    };
+    let to_breakdown = |map: &BTreeMap<String, UsageBucket>| {
+        let mut items: Vec<UsageBreakdown> = map
+            .iter()
+            .filter(|(_, stats)| stats.call_count > 0)
+            .map(|(key, stats)| {
+                let value = stats.total_tokens.max(stats.call_count);
+                UsageBreakdown {
+                    key: key.clone(),
+                    label: key.clone(),
+                    stats: to_bucket(stats),
+                    value,
+                    value_display: format_u64(value),
+                }
+            })
+            .collect();
+        items.sort_by(|left, right| {
+            right
+                .stats
+                .total_tokens
+                .cmp(&left.stats.total_tokens)
+                .then_with(|| right.stats.call_count.cmp(&left.stats.call_count))
+                .then_with(|| left.key.cmp(&right.key))
+        });
+        items
+    };
+    let offset = chrono::FixedOffset::east_opt(local_utc_offset_seconds)
+        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("valid UTC offset"));
+    let format_dt = |value: &str| {
+        DateTime::parse_from_rfc3339(value)
+            .map(|date| {
+                date.with_timezone(&offset)
+                    .date_naive()
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
+
+    let by_provider_vec = to_breakdown(&by_provider);
+    let by_category_vec = to_breakdown(&by_category);
+    let by_provider_max_value = by_provider_vec.iter().map(|i| i.value).max().unwrap_or(0);
+    let by_category_max_value = by_category_vec.iter().map(|i| i.value).max().unwrap_or(0);
+
+    let recent_daily = bucket_specs
+        .into_iter()
+        .map(|(date, date_label)| UsageTrendPoint {
+            stats: to_bucket(&bucket_map.remove(&date).unwrap_or_default()),
+            date,
+            date_label,
+        })
+        .collect();
+
+    let avg_tokens_per_call = if totals.calls_with_usage > 0 {
+        totals.total_tokens as f64 / totals.calls_with_usage as f64
+    } else {
+        0.0
+    };
+
+    Ok(DashboardRangeUsageResult {
+        llm_usage: LlmUsageDashboardStats {
+            tracking_since_display: started_at.as_deref().map(format_dt),
+            last_updated_display: last_updated_at.as_deref().map(format_dt),
+            started_at,
+            last_updated_at,
+            totals: to_bucket(&totals),
+            by_provider_top_rows: by_provider_vec.iter().take(6).cloned().collect(),
+            by_provider: by_provider_vec,
+            by_provider_max_value,
+            by_category_top_rows: by_category_vec.iter().take(6).cloned().collect(),
+            by_category: by_category_vec,
+            by_category_max_value,
+            recent_daily,
+        },
+        extended_tokens: DashboardExtendedTokenMetrics {
+            cached_input_tokens,
+            cache_creation_input_tokens,
+            reasoning_tokens,
+            avg_tokens_per_call,
+        },
+        total_llm_call_count,
+    })
 }
 
 fn create_empty_stats() -> LlmUsageStatsFile {
@@ -719,6 +1034,7 @@ mod tests {
                     total_tokens: 0,
                     ..TokenUsage::default()
                 }),
+                project_id: None,
             },
         )
         .unwrap();
@@ -730,6 +1046,7 @@ mod tests {
                 provider: "google_translate_free".to_string(),
                 category: LlmUsageCategory::Translation,
                 usage: None,
+                project_id: None,
             },
         )
         .unwrap();
@@ -766,6 +1083,7 @@ mod tests {
                     cache_creation_input_tokens: 3,
                     reasoning_tokens: 7,
                 }),
+                project_id: None,
             },
         )
         .unwrap();
@@ -783,6 +1101,28 @@ mod tests {
             ),
             (Some(40), Some(3), Some(7))
         );
+        assert!(parsed[0].get("projectId").is_none());
+
+        record_usage(
+            &db,
+            &UsageRecord {
+                occurred_at: "2026-05-03T08:31:00Z".to_string(),
+                provider: "test_provider".to_string(),
+                category: LlmUsageCategory::Summary,
+                usage: Some(TokenUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                    total_tokens: 15,
+                    ..TokenUsage::default()
+                }),
+                project_id: Some("proj-backup".to_string()),
+            },
+        )
+        .unwrap();
+
+        let raw_with_project = read_raw(&db).unwrap();
+        let parsed_with_project: Vec<Value> = serde_json::from_str(&raw_with_project).unwrap();
+        assert_eq!(parsed_with_project[1]["projectId"], "proj-backup");
     }
 
     #[test]
@@ -800,6 +1140,39 @@ mod tests {
         assert_eq!(stats.totals.call_count, 2);
         assert_eq!(stats.totals.calls_with_usage, 1);
         assert_eq!(stats.totals.calls_without_usage, 1);
+    }
+
+    #[test]
+    fn test_llm_usage_replace_raw_round_trips_project_id_and_legacy_rows() {
+        let db = Database::open_in_memory().unwrap();
+
+        let data = json!([
+            {"occurredAt": "2026-05-01T00:00:00Z", "provider": "p1", "category": "summary", "promptTokens": 10, "completionTokens": 5, "totalTokens": 15},
+            {"occurredAt": "2026-05-02T00:00:00Z", "provider": "p2", "category": "polish", "promptTokens": 8, "completionTokens": 2, "totalTokens": 10, "projectId": "  proj-restore  "},
+            {"occurredAt": "2026-05-03T00:00:00Z", "provider": "p3", "category": "translation", "promptTokens": 4, "completionTokens": 1, "totalTokens": 5, "projectId": null},
+            {"occurredAt": "2026-05-04T00:00:00Z", "provider": "p4", "category": "generic", "promptTokens": 1, "completionTokens": 1, "totalTokens": 2, "projectId": "   "}
+        ]);
+
+        replace_raw(&db, &data.to_string()).unwrap();
+
+        let raw = read_raw(&db).unwrap();
+        let parsed: Vec<Value> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.len(), 4);
+        assert!(parsed[0].get("projectId").is_none());
+        assert_eq!(parsed[1]["projectId"], "proj-restore");
+        assert!(parsed[2].get("projectId").is_none());
+        assert!(parsed[3].get("projectId").is_none());
+
+        let invalid = json!([
+            {"occurredAt": "2026-05-05T00:00:00Z", "provider": "p5", "category": "generic", "promptTokens": 1, "completionTokens": 1, "totalTokens": 2, "projectId": 42}
+        ]);
+        assert_eq!(
+            parse_raw(&invalid.to_string()).unwrap_err(),
+            LlmUsageParseError::InvalidRowField {
+                index: 0,
+                field: "projectId",
+            }
+        );
     }
 
     #[test]

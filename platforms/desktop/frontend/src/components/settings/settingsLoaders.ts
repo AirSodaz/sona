@@ -7,7 +7,7 @@ export const SETTINGS_TAB_GROUPS: ReadonlyArray<{
 }> = [
   {
     labelKey: 'settings.group.general',
-    tabs: ['general', 'dashboard', 'shortcuts', 'about'],
+    tabs: ['general', 'shortcuts', 'about'],
   },
   {
     labelKey: 'settings.group.audio',
@@ -61,11 +61,6 @@ export const loadSettingsGeneralTab = memoizeLoader(async () => {
   return resolveModuleComponent(module, 'SettingsGeneralTab');
 });
 
-export const loadSettingsDashboardTab = memoizeLoader(async () => {
-  const module = await import('./SettingsDashboardTab');
-  return resolveModuleComponent(module, 'SettingsDashboardTab');
-});
-
 export const loadSettingsMicrophoneTab = memoizeLoader(async () => {
   const module = await import('./SettingsMicrophoneTab');
   return resolveModuleComponent(module, 'SettingsMicrophoneTab');
@@ -115,7 +110,7 @@ async function preloadSettingsGeneralTab(): Promise<void> {
 
 const settingsPanePreloaders: Record<SettingsTab, () => Promise<void>> = {
   general: preloadSettingsGeneralTab,
-  dashboard: () => loadSettingsDashboardTab().then(() => undefined),
+  dashboard: () => Promise.resolve(),
   microphone: () => loadSettingsMicrophoneTab().then(() => undefined),
   subtitle: () => Promise.resolve(),
   models: () => loadSettingsModelsPane().then(() => undefined),

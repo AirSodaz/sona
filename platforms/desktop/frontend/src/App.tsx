@@ -211,6 +211,16 @@ function App(): React.JSX.Element | null {
     const handleOpenSettingsTab = (event: Event) => {
       const detail = (event as CustomEvent<{ tab?: SettingsTab; subTab?: string }>).detail;
       const tab = detail?.tab ?? 'models';
+      if (tab === 'dashboard') {
+        setIsSettingsOpen(false);
+        useTranscriptRuntimeStore.getState().setMode('projects');
+        queueMicrotask(() => {
+          window.dispatchEvent(
+            new CustomEvent('sona:open-dashboard', { detail: { tab: 'overview' } })
+          );
+        });
+        return;
+      }
       const modelScenario =
         tab === 'models' && (detail?.subTab === 'live' || detail?.subTab === 'batch')
           ? detail.subTab

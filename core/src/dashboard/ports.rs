@@ -1,4 +1,10 @@
+use chrono::NaiveDate;
+
 use super::error::DashboardError;
+use super::models::{
+    DashboardExtendedTokenMetrics, DashboardProjectMeta, DashboardRangeUsageResult,
+    DashboardTimeRange,
+};
 use crate::history::HistoryItemRecord;
 use crate::transcription::transcript::TranscriptSegment;
 
@@ -18,6 +24,11 @@ pub trait HistoryRepository: Send + Sync {
 pub trait ProjectRepository: Send + Sync {
     /// Counts the total number of projects.
     async fn count_projects(&self) -> Result<u64, DashboardError>;
+
+    /// Lists lightweight project metadata for distribution charts.
+    async fn list_projects_meta(&self) -> Result<Vec<DashboardProjectMeta>, DashboardError> {
+        Ok(Vec::new())
+    }
 }
 
 #[async_trait::async_trait]
@@ -26,4 +37,40 @@ pub trait AnalyticsRepository: Send + Sync {
     async fn read_dashboard_stats(
         &self,
     ) -> Result<crate::dashboard::models::LlmUsageDashboardStats, DashboardError>;
+
+    /// Reads LLM usage stats filtered to `range` in the supplied local timezone.
+    async fn read_dashboard_usage_for_range(
+        &self,
+        _range: DashboardTimeRange,
+        _today: NaiveDate,
+        _local_utc_offset_seconds: i32,
+    ) -> Result<DashboardRangeUsageResult, DashboardError> {
+        let llm_usage = self.read_dashboard_stats().await?;
+        let total_llm_call_count = llm_usage.totals.call_count;
+        let avg_tokens_per_call = if llm_usage.totals.calls_with_usage > 0 {
+            llm_usage.totals.total_tokens as f64 / llm_usage.totals.calls_with_usage as f64
+        } else {
+            0.0
+        };
+        Ok(DashboardRangeUsageResult {
+            llm_usage,
+            extended_tokens: DashboardExtendedTokenMetrics {
+                avg_tokens_per_call,
+                ..DashboardExtendedTokenMetrics::default()
+            },
+            total_llm_call_count,
+        })
+    }
+
+    /// Reads LLM usage stats filtered to `range` and `scope` in the supplied local timezone.
+    async fn read_dashboard_usage_for_range_and_scope(
+        &self,
+        range: DashboardTimeRange,
+        _scope: &super::models::DashboardProjectScope,
+        today: NaiveDate,
+        local_utc_offset_seconds: i32,
+    ) -> Result<DashboardRangeUsageResult, DashboardError> {
+        self.read_dashboard_usage_for_range(range, today, local_utc_offset_seconds)
+            .await
+    }
 }

@@ -114,6 +114,7 @@ fn read_only_snapshot_includes_analytics_usage() {
                 total_tokens: 25,
                 ..TokenUsage::default()
             }),
+            project_id: None,
         },
     )
     .unwrap();
@@ -205,6 +206,7 @@ fn read_only_dashboard_composes_all_ports_without_mutating_active_wal() {
                 total_tokens: 25,
                 ..TokenUsage::default()
             }),
+            project_id: None,
         },
     )
     .unwrap();
@@ -312,4 +314,175 @@ fn lazy_dashboard_entrypoint_rejects_missing_directory_without_creating_it() {
 
     assert!(matches!(error, DashboardError::Internal(_)));
     assert!(!missing.exists());
+}
+
+#[test]
+fn range_dashboard_usage_reads_extended_tokens_and_filters_window() {
+    use sona_core::dashboard::models::DashboardTimeRange;
+    use sona_sqlite::llm_usage::read_dashboard_stats_for_range;
+
+    let dir = tempfile::tempdir().unwrap();
+    let writer = Database::open(dir.path()).unwrap();
+
+    // Recent call (within 7d of 2026-07-13) with cached/reasoning tokens
+    record_usage(
+        &writer,
+        &UsageRecord {
+            occurred_at: "2026-07-12T23:30:00Z".to_string(),
+            provider: "open_ai".to_string(),
+            category: LlmUsageCategory::Summary,
+            usage: Some(TokenUsage {
+                prompt_tokens: 100,
+                completion_tokens: 40,
+                total_tokens: 140,
+                cached_input_tokens: 60,
+                cache_creation_input_tokens: 10,
+                reasoning_tokens: 20,
+            }),
+            project_id: Some("proj-alpha".to_string()),
+        },
+    )
+    .unwrap();
+
+    // Older call (outside 7d, inside 30d)
+    record_usage(
+        &writer,
+        &UsageRecord {
+            occurred_at: "2026-06-25T10:00:00Z".to_string(),
+            provider: "anthropic".to_string(),
+            category: LlmUsageCategory::Polish,
+            usage: Some(TokenUsage {
+                prompt_tokens: 50,
+                completion_tokens: 10,
+                total_tokens: 60,
+                cached_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                reasoning_tokens: 5,
+            }),
+            project_id: None,
+        },
+    )
+    .unwrap();
+
+    let today = NaiveDate::from_ymd_opt(2026, 7, 13).unwrap();
+
+    // In UTC, 2026-07-12T23:30Z is 2026-07-12; in UTC+8 it is 2026-07-13.
+    let week_utc =
+        read_dashboard_stats_for_range(&writer, DashboardTimeRange::Days7, today, 0).unwrap();
+    assert_eq!(week_utc.total_llm_call_count, 2);
+    assert_eq!(week_utc.llm_usage.totals.call_count, 1);
+    assert_eq!(week_utc.llm_usage.totals.total_tokens, 140);
+    assert_eq!(week_utc.extended_tokens.cached_input_tokens, 60);
+    assert_eq!(week_utc.extended_tokens.cache_creation_input_tokens, 10);
+    assert_eq!(week_utc.extended_tokens.reasoning_tokens, 20);
+    assert!((week_utc.extended_tokens.avg_tokens_per_call - 140.0).abs() < 1e-6);
+    assert_eq!(week_utc.llm_usage.recent_daily.len(), 7);
+    assert_eq!(
+        week_utc
+            .llm_usage
+            .recent_daily
+            .iter()
+            .find(|p| p.stats.call_count == 1)
+            .map(|p| p.date.as_str()),
+        Some("2026-07-12")
+    );
+
+    let week_plus8 =
+        read_dashboard_stats_for_range(&writer, DashboardTimeRange::Days7, today, 8 * 3600)
+            .unwrap();
+    assert_eq!(
+        week_plus8
+            .llm_usage
+            .recent_daily
+            .iter()
+            .find(|p| p.stats.call_count == 1)
+            .map(|p| p.date.as_str()),
+        Some("2026-07-13")
+    );
+    assert_eq!(
+        week_plus8.llm_usage.last_updated_display.as_deref(),
+        Some("2026-07-13")
+    );
+
+    let month =
+        read_dashboard_stats_for_range(&writer, DashboardTimeRange::Days30, today, 0).unwrap();
+    assert_eq!(month.llm_usage.totals.call_count, 2);
+    assert_eq!(month.llm_usage.totals.total_tokens, 200);
+    assert_eq!(month.extended_tokens.reasoning_tokens, 25);
+    assert!((month.extended_tokens.avg_tokens_per_call - 100.0).abs() < 1e-6);
+    assert_eq!(month.llm_usage.recent_daily.len(), 30);
+
+    // Add a connection_test row (project_id: None) and confirm Inbox excludes it while All includes it
+    record_usage(
+        &writer,
+        &UsageRecord {
+            occurred_at: "2026-07-12T12:00:00Z".to_string(),
+            provider: "open_ai".to_string(),
+            category: LlmUsageCategory::ConnectionTest,
+            usage: Some(TokenUsage {
+                prompt_tokens: 5,
+                completion_tokens: 5,
+                total_tokens: 10,
+                ..TokenUsage::default()
+            }),
+            project_id: None,
+        },
+    )
+    .unwrap();
+
+    use sona_core::dashboard::models::DashboardProjectScope;
+    use sona_sqlite::llm_usage::read_dashboard_stats_for_range_and_scope;
+
+    let all_scoped = read_dashboard_stats_for_range_and_scope(
+        &writer,
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::All,
+        today,
+        0,
+    )
+    .unwrap();
+    assert_eq!(all_scoped.llm_usage.totals.call_count, 3);
+    assert_eq!(all_scoped.llm_usage.totals.total_tokens, 210);
+
+    let proj_scoped = read_dashboard_stats_for_range_and_scope(
+        &writer,
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Project {
+            project_id: "proj-alpha".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+    assert_eq!(proj_scoped.llm_usage.totals.call_count, 1);
+    assert_eq!(proj_scoped.llm_usage.totals.total_tokens, 140);
+    assert_eq!(proj_scoped.extended_tokens.cached_input_tokens, 60);
+    assert_eq!(
+        proj_scoped.llm_usage.started_at.as_deref(),
+        Some("2026-07-12T23:30:00Z")
+    );
+    assert_eq!(
+        proj_scoped.llm_usage.last_updated_at.as_deref(),
+        Some("2026-07-12T23:30:00Z")
+    );
+
+    let inbox_scoped = read_dashboard_stats_for_range_and_scope(
+        &writer,
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Inbox,
+        today,
+        0,
+    )
+    .unwrap();
+    assert_eq!(inbox_scoped.llm_usage.totals.call_count, 1);
+    assert_eq!(inbox_scoped.llm_usage.totals.total_tokens, 60);
+    assert_eq!(inbox_scoped.extended_tokens.reasoning_tokens, 5);
+    assert_eq!(
+        inbox_scoped.llm_usage.started_at.as_deref(),
+        Some("2026-06-25T10:00:00Z")
+    );
+    assert_eq!(
+        inbox_scoped.llm_usage.last_updated_at.as_deref(),
+        Some("2026-06-25T10:00:00Z")
+    );
 }

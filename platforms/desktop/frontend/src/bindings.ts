@@ -1265,19 +1265,92 @@ export type CudaAddonUninstallResult = {
 	restartRequired: boolean,
 };
 
+export type DashboardExtendedTokenMetrics = {
+	cachedInputTokens: number,
+	cacheCreationInputTokens: number,
+	reasoningTokens: number,
+	avgTokensPerCall: number,
+};
+
+export type DashboardInsights = DashboardInsights_Serialize | DashboardInsights_Deserialize;
+
+export type DashboardInsights_Deserialize = {
+	timeRange: DashboardTimeRange,
+	projectScope: DashboardProjectScope,
+	granularity: DashboardTrendGranularity,
+	rangeStartDate?: string | null,
+	rangeEndDate: string,
+	activeProjectCount: number,
+	rangeTotalItemCount: number,
+	rangeTotalDurationSeconds: number,
+	projectBreakdown: DashboardProjectBreakdownItem_Deserialize[],
+	extendedTokens: DashboardExtendedTokenMetrics,
+	totalHistoryItemCount: number,
+	totalLlmCallCount: number,
+};
+
+export type DashboardInsights_Serialize = {
+	timeRange: DashboardTimeRange,
+	projectScope: DashboardProjectScope,
+	granularity: DashboardTrendGranularity,
+	rangeStartDate?: string,
+	rangeEndDate: string,
+	activeProjectCount: number,
+	rangeTotalItemCount: number,
+	rangeTotalDurationSeconds: number,
+	projectBreakdown: DashboardProjectBreakdownItem_Serialize[],
+	extendedTokens: DashboardExtendedTokenMetrics,
+	totalHistoryItemCount: number,
+	totalLlmCallCount: number,
+};
+
+export type DashboardProjectBreakdownItem = DashboardProjectBreakdownItem_Serialize | DashboardProjectBreakdownItem_Deserialize;
+
+export type DashboardProjectBreakdownItem_Deserialize = {
+	projectId?: string | null,
+	isInbox: boolean,
+	name: string,
+	icon?: string | null,
+	color?: string | null,
+	itemCount: number,
+	durationSeconds: number,
+	itemShareRatio: number,
+	durationShareRatio: number,
+};
+
+export type DashboardProjectBreakdownItem_Serialize = {
+	projectId?: string,
+	isInbox: boolean,
+	name: string,
+	icon?: string,
+	color?: string,
+	itemCount: number,
+	durationSeconds: number,
+	itemShareRatio: number,
+	durationShareRatio: number,
+};
+
+export type DashboardProjectScope = { kind: "all" } | { kind: "inbox" } | { kind: "project"; projectId: string };
+
 export type DashboardSnapshotDomainModel = DashboardSnapshotDomainModel_Serialize | DashboardSnapshotDomainModel_Deserialize;
 
 export type DashboardSnapshotDomainModel_Deserialize = {
 	content: ContentStats_Deserialize,
 	llmUsage: LlmUsageDashboardStats_Deserialize,
 	generatedAt: string,
+	insights?: DashboardInsights_Deserialize | null,
 };
 
 export type DashboardSnapshotDomainModel_Serialize = {
 	content: ContentStats_Serialize,
 	llmUsage: LlmUsageDashboardStats_Serialize,
 	generatedAt: string,
+	insights?: DashboardInsights_Serialize,
 };
+
+export type DashboardTimeRange = "7d" | "30d" | "90d" | "all";
+
+export type DashboardTrendGranularity = "day" | "week" | "month";
 
 export type DashboardUsageBucket = {
 	callCount: number,
@@ -2700,12 +2773,14 @@ export type LlmGenerateRequest_Deserialize = {
 	config: LlmConfig_Deserialize,
 	input: string,
 	source?: LlmGenerateSource | null,
+	projectId?: string | null,
 };
 
 export type LlmGenerateRequest_Serialize = {
 	config: LlmConfig_Serialize,
 	input: string,
 	source: LlmGenerateSource | null,
+	projectId?: string,
 };
 
 export type LlmGenerateSource = "title_generation" | "connection_test" | "generic";
@@ -5292,6 +5367,7 @@ export type TranscriptLlmJobRequest_Deserialize = {
 	chunkCharBudget?: number | null,
 	postProcessReplacements?: TranscriptTextReplacementRuleSet_Deserialize[] | null,
 	snapshotLabel?: string | null,
+	projectId?: string | null,
 };
 
 export type TranscriptLlmJobRequest_Serialize = {
@@ -5311,6 +5387,7 @@ export type TranscriptLlmJobRequest_Serialize = {
 	chunkCharBudget: number | null,
 	postProcessReplacements?: TranscriptTextReplacementRuleSet_Serialize[],
 	snapshotLabel?: string,
+	projectId?: string,
 };
 
 export type TranscriptNormalizationOptions = {

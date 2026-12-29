@@ -226,6 +226,8 @@ pub struct LlmGenerateRequest {
     pub config: LlmConfig,
     pub input: String,
     pub source: Option<LlmGenerateSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -340,6 +342,8 @@ pub struct TranscriptLlmJobRequest {
     pub post_process_replacements: Option<Vec<TranscriptTextReplacementRuleSet>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 impl TranscriptLlmJobRequest {

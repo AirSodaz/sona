@@ -116,15 +116,25 @@ describe('dashboardService', () => {
 
     await expect(dashboardService.getFastSnapshot()).resolves.toBe(snapshot);
 
-    expect(getDashboardSnapshot).toHaveBeenCalledWith({ deep: false });
+    expect(getDashboardSnapshot).toHaveBeenCalledWith({
+      deep: false,
+      range: '30d',
+      scope: { kind: 'all' },
+    });
   });
 
   it('loads the deep snapshot through the dashboard Tauri command', async () => {
     const snapshot = createSnapshot(true);
     vi.mocked(getDashboardSnapshot).mockResolvedValue(snapshot);
 
-    await expect(dashboardService.getDeepSnapshot()).resolves.toBe(snapshot);
+    await expect(
+      dashboardService.getDeepSnapshot('7d', { kind: 'project', projectId: 'proj-1' })
+    ).resolves.toBe(snapshot);
 
-    expect(getDashboardSnapshot).toHaveBeenCalledWith({ deep: true });
+    expect(getDashboardSnapshot).toHaveBeenCalledWith({
+      deep: true,
+      range: '7d',
+      scope: { kind: 'project', projectId: 'proj-1' },
+    });
   });
 });

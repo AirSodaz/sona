@@ -174,6 +174,7 @@ mod tests {
                     total_tokens: 13,
                     ..TokenUsage::default()
                 }),
+                project_id: None,
             },
         )
         .unwrap();
@@ -243,6 +244,7 @@ mod tests {
                     total_tokens: 18,
                     ..TokenUsage::default()
                 }),
+                project_id: None,
             },
         )
         .unwrap();

@@ -239,6 +239,7 @@ fn generate_request_validation_requires_input_text() {
         config: sample_config(),
         input: "  ".to_string(),
         source: None,
+        project_id: None,
     })
     .unwrap_err();
 
@@ -402,6 +403,7 @@ fn transcript_job_request_uses_core_transcript_segments() {
         chunk_char_budget: Some(2400),
         post_process_replacements: None,
         snapshot_label: None,
+        project_id: None,
     };
 
     let value = serde_json::to_value(&request).expect("job request should serialize");
@@ -478,6 +480,7 @@ fn transcript_job_request_sanitize_for_task() {
             },
         ]),
         snapshot_label: Some("Clean Spoken".to_string()),
+        project_id: None,
     };
 
     // Translate sanitization

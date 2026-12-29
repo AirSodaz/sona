@@ -46,9 +46,10 @@ pub use sona_core::config::{
     VoiceTypingProcessingMode,
 };
 pub use sona_core::dashboard::models::{
-    ContentStats, ContentTrendPoint, DashboardSnapshotDomainModel, DashboardUsageBucket,
-    LlmUsageDashboardStats, OverviewStats, SpeakerLeader, SpeakerStats, UsageBreakdown,
-    UsageTrendPoint,
+    ContentStats, ContentTrendPoint, DashboardExtendedTokenMetrics, DashboardInsights,
+    DashboardProjectBreakdownItem, DashboardProjectScope, DashboardSnapshotDomainModel,
+    DashboardTimeRange, DashboardTrendGranularity, DashboardUsageBucket, LlmUsageDashboardStats,
+    OverviewStats, SpeakerLeader, SpeakerStats, UsageBreakdown, UsageTrendPoint,
 };
 pub use sona_core::domain::{LlmProvider, PolishPresetId, SummaryTemplateId};
 pub use sona_core::export::{
@@ -281,6 +282,31 @@ pub fn validate_dashboard_snapshot_for_typescript(
             "$.content.speakers.topIdentifiedSpeakerRows",
             &speakers.top_identified_speaker_rows,
         )?;
+    }
+
+    if let Some(insights) = snapshot.insights.as_ref() {
+        validate_finite_typescript_number(
+            "$.insights.rangeTotalDurationSeconds",
+            insights.range_total_duration_seconds,
+        )?;
+        validate_finite_typescript_number(
+            "$.insights.extendedTokens.avgTokensPerCall",
+            insights.extended_tokens.avg_tokens_per_call,
+        )?;
+        for (index, item) in insights.project_breakdown.iter().enumerate() {
+            validate_finite_typescript_number(
+                &format!("$.insights.projectBreakdown[{index}].durationSeconds"),
+                item.duration_seconds,
+            )?;
+            validate_finite_typescript_number(
+                &format!("$.insights.projectBreakdown[{index}].itemShareRatio"),
+                item.item_share_ratio,
+            )?;
+            validate_finite_typescript_number(
+                &format!("$.insights.projectBreakdown[{index}].durationShareRatio"),
+                item.duration_share_ratio,
+            )?;
+        }
     }
 
     Ok(())

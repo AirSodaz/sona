@@ -15,7 +15,7 @@ import type {
   TranslationFn,
   WorkspaceQueryResult,
 } from '../types';
-import { formatSummaryDuration, formatTimestamp, renderScopeIcon } from '../utils';
+import { formatSummaryDuration, renderScopeIcon } from '../utils';
 
 interface WorkspaceViewModelParams {
   browseProject: ProjectRecord | null;
@@ -170,24 +170,6 @@ export function buildWorkspaceViewModel({
       label: t('projects.summary_duration', { defaultValue: 'Total duration' }),
       value: formatSummaryDuration(queryResult.summary.totalDuration, t),
       testId: 'projects-summary-total-duration',
-    },
-    {
-      key: 'latest',
-      label: t('projects.summary_latest_activity', { defaultValue: 'Latest activity' }),
-      value: queryResult.summary.latestTimestamp
-        ? formatTimestamp(queryResult.summary.latestTimestamp)
-        : t('projects.summary_no_activity', { defaultValue: 'No activity yet' }),
-      testId: 'projects-summary-latest-activity',
-    },
-    {
-      key: 'type-split',
-      label: t('projects.summary_type_split', { defaultValue: 'Type split' }),
-      value: t('projects.summary_type_split_value', {
-        recordings: queryResult.summary.recordingCount,
-        imports: queryResult.summary.batchCount,
-        defaultValue: `${queryResult.summary.recordingCount} recordings / ${queryResult.summary.batchCount} imports`,
-      }),
-      testId: 'projects-summary-type-split',
     },
   ];
 

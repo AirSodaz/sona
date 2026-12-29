@@ -26,6 +26,38 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
     async fn read_dashboard_stats(&self) -> Result<LlmUsageDashboardStats, DashboardError> {
         self.read_dashboard_stats_sync()
     }
+
+    async fn read_dashboard_usage_for_range(
+        &self,
+        range: sona_core::dashboard::models::DashboardTimeRange,
+        today: chrono::NaiveDate,
+        local_utc_offset_seconds: i32,
+    ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DashboardError> {
+        crate::llm_usage::read_dashboard_stats_for_range(
+            self.db.as_ref(),
+            range,
+            today,
+            local_utc_offset_seconds,
+        )
+        .map_err(|error| DashboardError::AnalyticsRepository(error.to_string()))
+    }
+
+    async fn read_dashboard_usage_for_range_and_scope(
+        &self,
+        range: sona_core::dashboard::models::DashboardTimeRange,
+        scope: &sona_core::dashboard::models::DashboardProjectScope,
+        today: chrono::NaiveDate,
+        local_utc_offset_seconds: i32,
+    ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DashboardError> {
+        crate::llm_usage::read_dashboard_stats_for_range_and_scope(
+            self.db.as_ref(),
+            range,
+            scope,
+            today,
+            local_utc_offset_seconds,
+        )
+        .map_err(|error| DashboardError::AnalyticsRepository(error.to_string()))
+    }
 }
 
 #[cfg(test)]

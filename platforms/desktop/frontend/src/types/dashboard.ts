@@ -1,13 +1,19 @@
 import type {
   ContentStats_Serialize as GeneratedDashboardContentStats,
   ContentTrendPoint as GeneratedDashboardContentTrendPoint,
+  DashboardExtendedTokenMetrics as GeneratedDashboardExtendedTokenMetrics,
+  DashboardInsights_Serialize as GeneratedDashboardInsights,
   UsageBreakdown as GeneratedDashboardLlmUsageBreakdown,
   LlmUsageDashboardStats_Serialize as GeneratedDashboardLlmUsageStats,
   UsageTrendPoint as GeneratedDashboardLlmUsageTrendPoint,
   OverviewStats_Serialize as GeneratedDashboardOverviewStats,
+  DashboardProjectBreakdownItem_Serialize as GeneratedDashboardProjectBreakdownItem,
+  DashboardProjectScope as GeneratedDashboardProjectScope,
   DashboardSnapshotDomainModel_Serialize as GeneratedDashboardSnapshot,
   SpeakerLeader as GeneratedDashboardSpeakerLeader,
   SpeakerStats as GeneratedDashboardSpeakerStats,
+  DashboardTimeRange as GeneratedDashboardTimeRange,
+  DashboardTrendGranularity as GeneratedDashboardTrendGranularity,
   DashboardUsageBucket as GeneratedDashboardUsageBucket,
 } from '../bindings';
 import type { LlmConfig, LlmProvider } from './transcript';
@@ -21,8 +27,15 @@ export interface LlmGenerateCommandRequest {
   config: LlmConfig;
   input: string;
   source?: LlmGenerateUsageSource;
+  projectId?: string | null;
 }
 
+export type DashboardTimeRange = GeneratedDashboardTimeRange;
+export type DashboardProjectScope = GeneratedDashboardProjectScope;
+export type DashboardTrendGranularity = GeneratedDashboardTrendGranularity;
+export type DashboardProjectBreakdownItem = GeneratedDashboardProjectBreakdownItem;
+export type DashboardExtendedTokenMetrics = GeneratedDashboardExtendedTokenMetrics;
+export type DashboardInsights = GeneratedDashboardInsights;
 export type DashboardContentTrendPoint = GeneratedDashboardContentTrendPoint;
 export type DashboardOverviewStats = GeneratedDashboardOverviewStats;
 export type DashboardSpeakerLeader = GeneratedDashboardSpeakerLeader;

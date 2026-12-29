@@ -1,6 +1,6 @@
-import { Trash2 } from 'lucide-react';
-import type React from 'react';
-import { IconButton } from '../ui/Button';
+import { BarChart3, Trash2 } from 'lucide-react';
+import React from 'react';
+import { Button, IconButton } from '../ui/Button';
 import type { ProjectSummaryChip, TranslationFn } from './types';
 
 interface ProjectsHeaderProps {
@@ -10,6 +10,7 @@ interface ProjectsHeaderProps {
   isScrolled: boolean;
   isTrashScope?: boolean;
   onEmptyTrash?: () => void;
+  onOpenDashboard?: () => void;
   trashItemCount?: number;
   summaryChips: ProjectSummaryChip[];
   t: TranslationFn;
@@ -22,6 +23,7 @@ export function ProjectsHeader({
   isScrolled,
   isTrashScope = false,
   onEmptyTrash,
+  onOpenDashboard,
   trashItemCount = 0,
   summaryChips,
   t,
@@ -38,33 +40,55 @@ export function ProjectsHeader({
           </div>
           <p>{headerDescription}</p>
         </div>
-        {isTrashScope && onEmptyTrash && (
+        {(onOpenDashboard || (isTrashScope && onEmptyTrash)) && (
           <div className="projects-main-entry-actions" data-testid="projects-main-entry-actions">
-            <IconButton
-              tier="ghost"
-              tone="danger"
-              size="md"
-              className="projects-header-icon"
-              icon={<Trash2 size={16} />}
-              onClick={onEmptyTrash}
-              disabled={trashItemCount === 0}
-              aria-label={t('history.empty_trash', { defaultValue: 'Empty Trash' })}
-              tooltipPos="bottom-left"
-            />
+            {onOpenDashboard && (
+              <Button
+                tier="secondary"
+                size="sm"
+                leftIcon={<BarChart3 size={15} />}
+                onClick={onOpenDashboard}
+                data-testid="projects-open-dashboard-btn"
+              >
+                {t('settings.dashboard.title', { defaultValue: 'Dashboard' })}
+              </Button>
+            )}
+            {isTrashScope && onEmptyTrash && (
+              <IconButton
+                tier="ghost"
+                tone="danger"
+                size="md"
+                className="projects-header-icon"
+                icon={<Trash2 size={16} />}
+                onClick={onEmptyTrash}
+                disabled={trashItemCount === 0}
+                aria-label={t('history.empty_trash', { defaultValue: 'Empty Trash' })}
+                tooltipPos="bottom-left"
+              />
+            )}
           </div>
         )}
       </div>
 
-      <div className="projects-stats-row" data-testid="projects-summary-chips">
-        {summaryChips.map((chip) => (
-          <div key={chip.key} className="projects-stat-card">
-            <span className="projects-stat-label">{chip.label}</span>
-            <strong className="projects-stat-value" data-testid={chip.testId}>
-              {chip.value}
-            </strong>
-          </div>
-        ))}
-      </div>
+      {summaryChips.length > 0 && (
+        <div className="projects-summary-inline" data-testid="projects-summary-chips">
+          {summaryChips.map((chip, index) => (
+            <React.Fragment key={chip.key}>
+              {index > 0 && (
+                <span className="projects-summary-dot" aria-hidden="true">
+                  ·
+                </span>
+              )}
+              <span className="projects-summary-item">
+                <span className="projects-summary-label">{chip.label}</span>
+                <strong className="projects-summary-value" data-testid={chip.testId}>
+                  {chip.value}
+                </strong>
+              </span>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -256,4 +256,135 @@ async fn dashboard_service_aggregates_deep_transcript_speaker_stats_from_core_po
         analytics.top_identified_speakers[0].speaker_id,
         "speaker-alice"
     );
+    assert!(snapshot.insights.is_none());
+}
+
+struct TestRichProjectRepository;
+
+#[async_trait]
+impl ProjectRepository for TestRichProjectRepository {
+    async fn count_projects(&self) -> Result<u64, DashboardError> {
+        Ok(2)
+    }
+
+    async fn list_projects_meta(
+        &self,
+    ) -> Result<Vec<sona_core::dashboard::models::DashboardProjectMeta>, DashboardError> {
+        Ok(vec![
+            sona_core::dashboard::models::DashboardProjectMeta {
+                id: "proj-a".to_string(),
+                name: "Meetings".to_string(),
+                icon: Some("📁".to_string()),
+                color: Some("#7c6352".to_string()),
+            },
+            sona_core::dashboard::models::DashboardProjectMeta {
+                id: "proj-b".to_string(),
+                name: "Podcast".to_string(),
+                icon: None,
+                color: None,
+            },
+        ])
+    }
+}
+
+#[tokio::test]
+async fn dashboard_service_filters_range_buckets_and_builds_project_breakdown() {
+    use sona_core::dashboard::models::{DashboardTimeRange, DashboardTrendGranularity};
+
+    // 2026-07-08 00:30:00 +08:00 (inside 7d & 30d)
+    let recent_ts = 1_783_441_800_000;
+    // 2026-06-20 12:00:00 +08:00 (outside 7d, inside 30d)
+    let mid_ts = 1_781_928_000_000;
+    // 2026-01-10 12:00:00 +08:00 (outside 90d, inside all)
+    let old_ts = 1_768_017_600_000;
+
+    let mut item_recent = history_item("recent", HistoryItemKind::Recording, Some("proj-a"));
+    item_recent.timestamp = recent_ts;
+    item_recent.duration = 180.0;
+
+    let mut item_mid = history_item("mid", HistoryItemKind::Batch, None);
+    item_mid.timestamp = mid_ts;
+    item_mid.duration = 60.0;
+
+    let mut item_old = history_item("old", HistoryItemKind::Recording, Some("proj-b"));
+    item_old.timestamp = old_ts;
+    item_old.duration = 300.0;
+
+    let service = DashboardService::new(
+        Arc::new(TestHistoryRepository {
+            items: vec![item_recent, item_mid, item_old],
+            transcripts: vec![],
+        }),
+        Arc::new(TestRichProjectRepository),
+        Arc::new(TestAnalyticsRepository),
+    );
+
+    let week = service
+        .build_snapshot_with_range_at(false, DashboardTimeRange::Days7, snapshot_time())
+        .await
+        .unwrap();
+    let week_insights = week.insights.unwrap();
+    assert_eq!(week.content.overview.item_count, 1);
+    assert_eq!(week.content.overview.recent_daily_items.len(), 7);
+    assert_eq!(week_insights.granularity, DashboardTrendGranularity::Day);
+    assert_eq!(week_insights.active_project_count, 1);
+    assert_eq!(week_insights.total_history_item_count, 3);
+    assert_eq!(week_insights.project_breakdown.len(), 1);
+    assert_eq!(week_insights.project_breakdown[0].name, "Meetings");
+
+    let month = service
+        .build_snapshot_with_range_at(false, DashboardTimeRange::Days30, snapshot_time())
+        .await
+        .unwrap();
+    let month_insights = month.insights.unwrap();
+    assert_eq!(month.content.overview.item_count, 2);
+    assert_eq!(month.content.overview.recent_daily_items.len(), 30);
+    assert_eq!(month_insights.project_breakdown.len(), 2);
+    assert_eq!(month_insights.active_project_count, 2);
+    assert!(!month_insights.project_breakdown[0].is_inbox);
+    assert!(month_insights.project_breakdown[1].is_inbox);
+    assert!((month_insights.project_breakdown[0].duration_share_ratio - 0.75).abs() < 1e-6);
+
+    let all = service
+        .build_snapshot_with_range_at(false, DashboardTimeRange::All, snapshot_time())
+        .await
+        .unwrap();
+    let all_insights = all.insights.unwrap();
+    assert_eq!(all.content.overview.item_count, 3);
+    assert_eq!(all_insights.granularity, DashboardTrendGranularity::Month);
+    assert_eq!(all_insights.active_project_count, 3);
+    assert_eq!(all_insights.project_breakdown[0].name, "Podcast");
+
+    let scoped = service
+        .build_snapshot_with_options_at(
+            false,
+            DashboardTimeRange::Days30,
+            sona_core::dashboard::models::DashboardProjectScope::Project {
+                project_id: "proj-a".to_string(),
+            },
+            snapshot_time(),
+        )
+        .await
+        .unwrap();
+    let scoped_insights = scoped.insights.unwrap();
+    assert_eq!(scoped.content.overview.item_count, 1);
+    assert_eq!(scoped.content.overview.total_duration_seconds, 180.0);
+    assert_eq!(scoped_insights.range_total_item_count, 2);
+    assert_eq!(scoped_insights.range_total_duration_seconds, 240.0);
+    assert_eq!(scoped_insights.total_history_item_count, 1);
+    // project_breakdown remains populated for the whole range so modal can switch projects
+    assert_eq!(scoped_insights.project_breakdown.len(), 2);
+
+    let inbox = service
+        .build_snapshot_with_options_at(
+            false,
+            DashboardTimeRange::Days30,
+            sona_core::dashboard::models::DashboardProjectScope::Inbox,
+            snapshot_time(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inbox.content.overview.item_count, 1);
+    assert_eq!(inbox.content.overview.batch_count, 1);
+    assert_eq!(inbox.content.overview.unassigned_count, 1);
 }

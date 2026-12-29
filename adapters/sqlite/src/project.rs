@@ -735,6 +735,33 @@ where
             .map_err(|error| DashboardError::ProjectRepository(error.to_string()))?;
         Ok(count as u64)
     }
+
+    async fn list_projects_meta(
+        &self,
+    ) -> Result<Vec<sona_core::dashboard::models::DashboardProjectMeta>, DashboardError> {
+        self.get_db()
+            .and_then(|db| {
+                db.with_read_connection(|conn| {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT id, name, icon, color FROM projects ORDER BY sort_order, id",
+                    )?;
+                    let rows = stmt.query_map([], |row| {
+                        Ok(sona_core::dashboard::models::DashboardProjectMeta {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            icon: row.get(2)?,
+                            color: row.get(3)?,
+                        })
+                    })?;
+                    let mut items = Vec::new();
+                    for row in rows {
+                        items.push(row?);
+                    }
+                    Ok(items)
+                })
+            })
+            .map_err(|error| DashboardError::ProjectRepository(error.to_string()))
+    }
 }
 
 impl<D> ProjectRepository for SqliteProjectAdapter<D>

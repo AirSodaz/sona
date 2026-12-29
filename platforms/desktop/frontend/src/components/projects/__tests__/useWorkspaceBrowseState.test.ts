@@ -287,12 +287,7 @@ describe('useWorkspaceBrowseState', () => {
     expect(viewModel.filterPopoverHint).toBe('Batch imports · Today');
     expect(viewModel.itemCounts.get(null)).toBe(2);
     expect(viewModel.itemCounts.get(projectAlpha.id)).toBe(1);
-    expect(viewModel.summaryChips.map((chip) => chip.value)).toEqual([
-      '1',
-      '1h 0m',
-      expect.any(String),
-      '0 recordings / 1 imports',
-    ]);
+    expect(viewModel.summaryChips.map((chip) => chip.value)).toEqual(['1', '1h 0m']);
   });
 
   it('falls back to the empty workspace result when the query fails', async () => {

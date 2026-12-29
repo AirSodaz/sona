@@ -433,7 +433,7 @@ describe('Settings', () => {
         { timeout: MODEL_TAB_LOAD_TIMEOUT_MS }
       );
 
-      expect(container.querySelector('[data-settings-tab-pane="dashboard"]')).not.toBeNull();
+      expect(container.querySelector('[data-settings-tab-pane="dashboard"]')).toBeNull();
       expect(container.querySelector('[data-settings-tab-pane="microphone"]')).not.toBeNull();
       expect(container.querySelector('[data-settings-tab-pane="models"]')).not.toBeNull();
       expect(container.querySelector('[data-settings-tab-pane="llm_service"]')).not.toBeNull();

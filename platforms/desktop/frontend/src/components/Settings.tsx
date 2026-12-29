@@ -16,13 +16,13 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
 import { useSettingsLogic } from '../hooks/useSettingsLogic';
 import { isAnyDialogOpen } from '../stores/dialogStore';
+import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
 import type { SettingsTab, SettingsTabInput } from '../types/settings';
 import { markSettingsPerf } from '../utils/settingsPerf';
 import { SettingsNavigationProvider } from './settings/SettingsNavigationContext';
 import { SettingsSidebarGroupHeader, SettingsTabButton } from './settings/SettingsTabButton';
 import {
   loadSettingsAboutTab,
-  loadSettingsDashboardTab,
   loadSettingsGeneralTab,
   loadSettingsLLMServiceTab,
   loadSettingsMicrophoneTab,
@@ -109,7 +109,6 @@ interface SettingsProps {
 }
 
 const SettingsGeneralTab = lazy(loadSettingsGeneralTab);
-const SettingsDashboardTab = lazy(loadSettingsDashboardTab);
 const SettingsMicrophoneTab = lazy(loadSettingsMicrophoneTab);
 const SettingsModelsPane = lazy(loadSettingsModelsPane);
 const SettingsVocabularyTab = lazy(loadSettingsVocabularyTab);
@@ -142,7 +141,7 @@ function renderSettingsPane(
         />
       );
     case 'dashboard':
-      return <SettingsDashboardTab isActive={isActive} />;
+      return null;
     case 'microphone':
       return <SettingsMicrophoneTab isActiveTab={isActive} isOpen={isOpen} />;
     case 'subtitle':
@@ -488,6 +487,22 @@ export function Settings({
 
   const handleSelectResult = useCallback(
     (hit: SettingsSearchHit) => {
+      if (hit.tab === 'dashboard') {
+        const targetTab =
+          hit.id === 'dashboard-llm-usage'
+            ? 'llm'
+            : hit.id === 'dashboard-speakers'
+              ? 'speakers'
+              : 'overview';
+        onClose();
+        useTranscriptRuntimeStore.getState().setMode('projects');
+        queueMicrotask(() => {
+          window.dispatchEvent(
+            new CustomEvent('sona:open-dashboard', { detail: { tab: targetTab } })
+          );
+        });
+        return;
+      }
       if (hit.tab === 'subtitle') {
         setMigratedSubtitleTool((hit.subTab as ToolId) || 'subtitles');
       }
@@ -548,7 +563,7 @@ export function Settings({
 
       scrollRafRef.current = requestAnimationFrame(findAndScroll);
     },
-    [applyHighlight, clearHighlight, navigateToTab]
+    [applyHighlight, clearHighlight, navigateToTab, onClose]
   );
 
   const handleQueryEmptied = useCallback(() => {

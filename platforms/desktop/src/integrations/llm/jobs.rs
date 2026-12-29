@@ -55,11 +55,54 @@ fn polish_chunk(
         .collect()
 }
 
+fn resolve_job_project_id(
+    services: &DesktopServices,
+    history_id: Option<&str>,
+    fallback_project_id: Option<&str>,
+) -> Option<String> {
+    let db = history_id.and_then(|_| services.sqlite.current_database().ok());
+    resolve_job_project_id_from_db(db.as_deref(), history_id, fallback_project_id)
+}
+
+fn resolve_job_project_id_from_db(
+    db: Option<&sona_sqlite::Database>,
+    history_id: Option<&str>,
+    fallback_project_id: Option<&str>,
+) -> Option<String> {
+    if let (Some(hid), Some(db)) = (history_id, db)
+        && let Ok(Some(pid)) = db.with_read_connection(|conn| {
+            let mut stmt =
+                conn.prepare_cached("SELECT project_id FROM history_items WHERE id = ?1")?;
+            let mut rows = stmt.query([hid])?;
+            match rows.next()? {
+                Some(row) => Ok(Some(row.get::<_, Option<String>>(0)?)),
+                None => Ok(None),
+            }
+        })
+    {
+        return pid
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+    }
+
+    fallback_project_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 async fn run_segment_rewrite_job(
     services: &DesktopServices,
     request: TranscriptLlmJobRequest,
 ) -> Result<TranscriptLlmJobResult, String> {
     let history_id = normalized_job_history_id(request.job_history_id.as_deref());
+    let project_id = resolve_job_project_id(
+        services,
+        history_id.as_deref(),
+        request.project_id.as_deref(),
+    );
     let reason = match request.task_type {
         LlmTaskType::Translate => TranscriptSnapshotReason::Translate,
         LlmTaskType::Polish => TranscriptSnapshotReason::Polish,
@@ -94,12 +137,16 @@ async fn run_segment_rewrite_job(
             keywords: request.keywords,
             post_process_replacements: request.post_process_replacements,
         };
-        let items =
-            commands::translate_transcript_segments_with_observer(services, llm_request, |items| {
+        let items = commands::translate_transcript_segments_with_observer(
+            services,
+            llm_request,
+            project_id.clone(),
+            |items| {
                 result.segments = Some(translation_chunk(&by_id, items));
                 emit_transcript_job_update(services.emitter.as_ref(), &result)
-            })
-            .await?;
+            },
+        )
+        .await?;
         result.segments = Some(merge_translated_items_into_segments(
             request.segments,
             &items,
@@ -115,12 +162,16 @@ async fn run_segment_rewrite_job(
             keywords: request.keywords,
             mode: request.mode,
         };
-        let items =
-            commands::polish_transcript_segments_with_observer(services, llm_request, |items| {
+        let items = commands::polish_transcript_segments_with_observer(
+            services,
+            llm_request,
+            project_id.clone(),
+            |items| {
                 result.segments = Some(polish_chunk(&by_id, items));
                 emit_transcript_job_update(services.emitter.as_ref(), &result)
-            })
-            .await?;
+            },
+        )
+        .await?;
         result.segments = Some(merge_polished_items_into_segments(request.segments, &items));
     }
     if let (Some(history_id), Some(before_segments)) =
@@ -155,6 +206,11 @@ async fn run_summary_job(
     request: TranscriptLlmJobRequest,
 ) -> Result<TranscriptLlmJobResult, String> {
     let history_id = normalized_job_history_id(request.job_history_id.as_deref());
+    let project_id = resolve_job_project_id(
+        services,
+        history_id.as_deref(),
+        request.project_id.as_deref(),
+    );
     let template = request
         .template
         .ok_or_else(|| "Summary template is required.".to_string())?;
@@ -165,7 +221,8 @@ async fn run_summary_job(
         segments: summary_inputs_from_transcript(&request.segments),
         chunk_char_budget: request.chunk_char_budget,
     };
-    let result = commands::summarize_transcript_command(services, summary_request).await?;
+    let result =
+        commands::summarize_transcript_with_project(services, summary_request, project_id).await?;
     let summary = HistorySummaryPayload {
         active_template_id: result.template_id.clone(),
         record: Some(TranscriptSummaryRecordPayload {
@@ -276,6 +333,68 @@ mod tests {
         assert_eq!(
             patched,
             merge_translated_items_into_segments(segments, &items)
+        );
+    }
+
+    #[test]
+    fn resolve_job_project_id_respects_inbox_null_and_falls_back_when_row_missing() {
+        let db = sona_sqlite::Database::open_in_memory().unwrap();
+        db.with_write_connection(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('proj-db', 'DB Project', 0, 0), ('   ', 'Blank', 0, 0)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO history_items (id, timestamp, duration, kind, status, project_id)
+                 VALUES ('item-proj', 1000, 1.0, 'recording', 'complete', 'proj-db')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO history_items (id, timestamp, duration, kind, status, project_id)
+                 VALUES ('item-inbox', 1000, 1.0, 'recording', 'complete', NULL)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO history_items (id, timestamp, duration, kind, status, project_id)
+                 VALUES ('item-blank', 1000, 1.0, 'recording', 'complete', '   ')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // Existing row with project_id overrides stale fallback.
+        assert_eq!(
+            resolve_job_project_id_from_db(Some(&db), Some("item-proj"), Some("proj-fallback")),
+            Some("proj-db".to_string())
+        );
+        // Existing Inbox row (SQL NULL) must NOT fall back to stale fallback.
+        assert_eq!(
+            resolve_job_project_id_from_db(Some(&db), Some("item-inbox"), Some("proj-fallback")),
+            None
+        );
+        // Existing row with whitespace-only project_id must NOT fall back.
+        assert_eq!(
+            resolve_job_project_id_from_db(Some(&db), Some("item-blank"), Some("proj-fallback")),
+            None
+        );
+        // Missing row falls back to trimmed request project_id.
+        assert_eq!(
+            resolve_job_project_id_from_db(Some(&db), Some("missing"), Some(" proj-fallback ")),
+            Some("proj-fallback".to_string())
+        );
+        assert_eq!(
+            resolve_job_project_id_from_db(Some(&db), Some("missing"), Some("   ")),
+            None
+        );
+        // No history_id or no database falls back cleanly.
+        assert_eq!(
+            resolve_job_project_id_from_db(None, Some("item-proj"), Some("proj-fallback")),
+            Some("proj-fallback".to_string())
+        );
+        assert_eq!(
+            resolve_job_project_id_from_db(Some(&db), None, Some("proj-fallback")),
+            Some("proj-fallback".to_string())
         );
     }
 

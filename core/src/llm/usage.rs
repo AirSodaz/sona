@@ -93,6 +93,7 @@ pub struct UsageRecord {
     pub provider: String,
     pub category: LlmUsageCategory,
     pub usage: Option<TokenUsage>,
+    pub project_id: Option<String>,
 }
 
 pub fn to_dashboard_stats_at(

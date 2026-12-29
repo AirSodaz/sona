@@ -1,5 +1,6 @@
 import i18n from '../i18n';
 import { useConfigStore } from '../stores/configStore';
+import { useHistoryStore } from '../stores/historyStore';
 import type { LlmGenerateCommandRequest } from '../types/dashboard';
 import type { TranscriptSegment } from '../types/transcript';
 import { normalizeError } from '../utils/errorUtils';
@@ -27,7 +28,10 @@ ${textSnippet}`;
  * @param segments The transcript segments to analyze.
  * @returns A promise that resolves to the generated title.
  */
-export async function generateAiTitle(segments: TranscriptSegment[]): Promise<string> {
+export async function generateAiTitle(
+  segments: TranscriptSegment[],
+  projectId?: string | null
+): Promise<string> {
   const config = useConfigStore.getState().config;
   const summaryEnabled = config.summaryEnabled ?? true;
 
@@ -59,6 +63,7 @@ export async function generateAiTitle(segments: TranscriptSegment[]): Promise<st
       config: llmConfig,
       input: prompt,
       source: 'title_generation',
+      ...(projectId?.trim() ? { projectId: projectId.trim() } : {}),
     } satisfies LlmGenerateCommandRequest);
     // Basic cleanup: remove surrounding quotes and extra whitespace
     return title.trim().replace(/^["']|["']$/g, '');
@@ -81,7 +86,9 @@ export async function generateAiTitleForHistoryItem(historyId: string): Promise<
         i18n.t('history.no_transcript', { defaultValue: 'No transcript available.' })
       );
     }
-    return await generateAiTitle(segments);
+    const projectId =
+      useHistoryStore.getState().items.find((item) => item.id === historyId)?.projectId ?? null;
+    return await generateAiTitle(segments, projectId);
   } catch (error) {
     throw Object.assign(new Error(normalizeError(error).message), { cause: error });
   }
