@@ -3569,7 +3569,7 @@
   },
   "polish": {
     "title": "文本润色",
-    "start": "LLM 润色",
+    "start": "开始润色",
     "polishing": "正在润色...",
     "retranscribe": "重新转录",
     "retranscribing": "正在重新转录...",

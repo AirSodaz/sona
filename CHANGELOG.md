@@ -6,7 +6,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Features
 
-- **desktop:** refine micro-animations for modals, popovers, menus, collapsibles, and controls with `prefers-reduced-motion` support, and polish dropdown menus with checkmarks, fixed search, group search, localization, and Export mode select (#640)
+- **desktop:** refine micro-animations for modals, popovers, menus, collapsibles, and controls with `prefers-reduced-motion` support, and polish dropdown menus with checkmarks, fixed search, group search, localization, and Export mode select (#640, #641)
 - **desktop:** localize and expand the macOS menu bar across all five languages with `File` (New Recording / Import), `Edit`, `View` (mode switches / Live Caption), `Window`, and `Help` entries, bundle localization metadata, and aligned Japanese tray update/quit labels (#639)
 - **android:** redesign project settings sheet and add 2D HSV color palette (#636)
 - **android:** unify record detail transitions with settings and cover mobile dock on sub-pages (#636)

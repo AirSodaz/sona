@@ -3569,7 +3569,7 @@
   },
   "polish": {
     "title": "テキストを Polish",
-    "start": "LLM Polish",
+    "start": "Polish を開始",
     "polishing": "Polish 中...",
     "retranscribe": "再転写",
     "retranscribing": "再文字起こし中...",

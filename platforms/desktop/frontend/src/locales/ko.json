@@ -3569,7 +3569,7 @@
   },
   "polish": {
     "title": "텍스트 정리",
-    "start": "LLM Polish",
+    "start": "정리 시작",
     "polishing": "정리 중...",
     "retranscribe": "다시 전사",
     "retranscribing": "다시 전사 중...",
