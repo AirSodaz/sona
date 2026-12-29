@@ -47,6 +47,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -108,12 +110,16 @@ internal fun LibraryProjectFormSheet(
     val haptic = LocalHapticFeedback.current
 
     val normalizedHex = normalizeProjectColorHex(color)
+    val customColorLabel = stringResource(R.string.project_custom_color_description)
+    val isPendingDismiss = pendingConfirmFields != null || pendingDeleteAfterDismiss != null
     val canSubmit = confirmEnabled &&
         name.isNotBlank() &&
-        pendingConfirmFields == null &&
-        pendingDeleteAfterDismiss == null
+        !isPendingDismiss
 
-    val hasReorderControls = isEditMode && (projectCount > 1 || onMoveEarlier != null || onMoveLater != null)
+    val hasReorderControls = isEditMode &&
+        projectIndex >= 0 &&
+        projectCount > 1 &&
+        (onMoveEarlier != null || onMoveLater != null)
     val showManageSection = isEditMode && (hasReorderControls || onRequestDelete != null)
 
     SonaSnapSheet(
@@ -140,6 +146,7 @@ internal fun LibraryProjectFormSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
+                    enabled = !isPendingDismiss,
                     onClick = {
                         keyboardController?.hide()
                         focusManager.clearFocus()
@@ -244,6 +251,9 @@ internal fun LibraryProjectFormSheet(
                         SonaTonalTag(
                             text = normalizedHex,
                             tone = SonaTagTone.Neutral,
+                            modifier = Modifier.semantics {
+                                contentDescription = "$customColorLabel: $normalizedHex"
+                            },
                             leadingIcon = {
                                 Box(
                                     modifier = Modifier
@@ -258,9 +268,11 @@ internal fun LibraryProjectFormSheet(
                                 )
                             },
                             onClick = {
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                                colorPaletteSheetVisible = true
+                                if (!isPendingDismiss) {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    colorPaletteSheetVisible = true
+                                }
                             },
                         )
                     },
@@ -289,11 +301,17 @@ internal fun LibraryProjectFormSheet(
                     )
                     ProjectColorSelector(
                         colorHex = color,
-                        onSelectPreset = { color = it },
+                        onSelectPreset = {
+                            if (!isPendingDismiss) {
+                                color = it
+                            }
+                        },
                         onOpenCustomPalette = {
-                            keyboardController?.hide()
-                            focusManager.clearFocus()
-                            colorPaletteSheetVisible = true
+                            if (!isPendingDismiss) {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                colorPaletteSheetVisible = true
+                            }
                         },
                     )
                 }
@@ -338,7 +356,7 @@ internal fun LibraryProjectFormSheet(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onMoveEarlier?.invoke()
                                     },
-                                    enabled = onMoveEarlier != null,
+                                    enabled = !isPendingDismiss && onMoveEarlier != null,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
@@ -359,7 +377,7 @@ internal fun LibraryProjectFormSheet(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onMoveLater?.invoke()
                                     },
-                                    enabled = onMoveLater != null,
+                                    enabled = !isPendingDismiss && onMoveLater != null,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f),
                                 ) {
@@ -381,9 +399,9 @@ internal fun LibraryProjectFormSheet(
 
                     onRequestDelete?.let { deleteAction ->
                         ProjectDeleteActionCard(
-                            enabled = pendingDeleteAfterDismiss == null && pendingConfirmFields == null,
+                            enabled = !isPendingDismiss,
                             onClick = {
-                                if (pendingDeleteAfterDismiss == null) {
+                                if (!isPendingDismiss) {
                                     keyboardController?.hide()
                                     focusManager.clearFocus()
                                     pendingDeleteAfterDismiss = deleteAction

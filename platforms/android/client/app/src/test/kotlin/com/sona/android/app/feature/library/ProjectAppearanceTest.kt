@@ -35,12 +35,17 @@ class ProjectAppearanceTest {
         assertTrue(isCustomProjectColor("2B638B"))
         assertFalse(isCustomProjectColor(""))
         assertFalse(isCustomProjectColor("invalid"))
+        assertFalse(isCustomProjectColor("-12345"))
+        assertFalse(isCustomProjectColor("+12345"))
+        assertFalse(isCustomProjectColor("#-00001"))
     }
 
     @Test
     fun `parse and normalize project color fall back to default stone gray`() {
         assertEquals(0xFF78716C.toInt(), parseProjectColorArgb(""))
         assertEquals(0xFF78716C.toInt(), parseProjectColorArgb("not-a-color"))
+        assertEquals(0xFF78716C.toInt(), parseProjectColorArgb("-12345"))
+        assertEquals(0xFF78716C.toInt(), parseProjectColorArgb("#-00001"))
         assertEquals(0xFFAC1298.toInt(), parseProjectColorArgb("#ac1298"))
 
         assertEquals(DEFAULT_PROJECT_COLOR, normalizeProjectColorHex(""))

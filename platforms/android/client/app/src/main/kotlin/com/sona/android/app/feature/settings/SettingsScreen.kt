@@ -1,5 +1,6 @@
 package com.sona.android.app.feature.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
@@ -34,10 +35,10 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.adaptive.layout.AnimatedPane
+import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffold
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
 import androidx.compose.material3.adaptive.layout.ThreePaneScaffoldDestinationItem
 import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
-import androidx.compose.material3.adaptive.navigation.NavigableListDetailPaneScaffold
 import androidx.compose.material3.adaptive.navigation.rememberListDetailPaneScaffoldNavigator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -213,11 +214,17 @@ internal fun SettingsScreen(
         val enterLeftOffset = if (isRtl) SonaNavMotion.EXIT_OFFSET_FRACTION else -SonaNavMotion.EXIT_OFFSET_FRACTION
         val exitRightSign = if (isRtl) -1f else 1f
         val exitOrigin = TransformOrigin(if (isRtl) 0.45f else 0.55f, 0.5f)
-        NavigableListDetailPaneScaffold(
+        BackHandler(enabled = isTabActive && navigator.canNavigateBack()) {
+            scope.launch {
+                navigator.navigateBack()
+            }
+        }
+        ListDetailPaneScaffold(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background),
-            navigator = navigator,
+            directive = navigator.scaffoldDirective,
+            value = navigator.scaffoldValue,
             listPane = {
                 AnimatedPane(
                     enterTransition = sonaSubPageEnterFromLeft(offsetFraction = enterLeftOffset),

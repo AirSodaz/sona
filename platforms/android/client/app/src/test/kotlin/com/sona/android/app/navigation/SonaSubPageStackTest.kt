@@ -98,5 +98,32 @@ class SonaSubPageStackTest {
         )
         assertEquals(mixedStack, mixedResult.remainingStack)
         assertNull(mixedResult.promotedSettingsSection)
+
+        // Empty stack stays empty without promoting a section
+        val emptyResult = SonaSubPageStackPolicy.reconcileForTwoPane(
+            stack = emptyList(),
+            activeRootTab = SonaDestination.SETTINGS,
+        )
+        assertEquals(emptyList<SonaSubPage>(), emptyResult.remainingStack)
+        assertNull(emptyResult.promotedSettingsSection)
+    }
+
+    @Test
+    fun `push deduplicates an earlier identical library detail and popIfTop guards concurrent pushes`() {
+        val rec1 = SonaSubPage.LibraryDetail("rec-1")
+        val rec2 = SonaSubPage.LibraryDetail("rec-2")
+        val llm = SonaSubPage.SettingsDetail(SettingsSection.LLM)
+
+        // Re-opening rec-1 from LibraryDetail(rec-1) -> SettingsDetail(LLM) moves rec-1 to top once
+        val stack = listOf(rec1, llm)
+        assertEquals(listOf(llm, rec1), SonaSubPageStackPolicy.push(stack, rec1))
+
+        // Opening a different record still stacks cleanly
+        assertEquals(listOf(rec1, rec2), SonaSubPageStackPolicy.push(listOf(rec1), rec2))
+
+        // popIfTop pops only when expectedTop is still at the top
+        assertEquals(listOf(rec1), SonaSubPageStackPolicy.popIfTop(listOf(rec1, llm), llm))
+        assertNull(SonaSubPageStackPolicy.popIfTop(listOf(rec1, llm, rec2), llm))
+        assertNull(SonaSubPageStackPolicy.popIfTop(emptyList(), rec1))
     }
 }

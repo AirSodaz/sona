@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -50,13 +51,13 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mic
 import com.composables.icons.lucide.Pipette
 import com.sona.android.app.R
+import com.sona.android.app.ui.liquid.LocalSonaSurfaceLevel
 import com.sona.android.app.ui.liquid.SonaColorPaletteMath
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaSurfaceLevel
 import com.sona.android.app.ui.liquid.liquidElasticPress
 import com.sona.android.app.ui.liquid.resolveColor
 import com.sona.android.application.library.ProjectRecord
-import kotlin.math.abs
 
 // Stored identifiers and presets match desktop `IconPicker.tsx` and `constants/colors.ts`.
 // Unknown icons (such as desktop-synced emojis) and custom hex colors remain untouched unless changed.
@@ -211,10 +212,12 @@ internal fun ProjectIconBadge(
 ) {
     val tintArgb = parseProjectColorArgb(colorHex)
     val tintColor = Color(tintArgb)
-    val baseSurfaceColor = SonaSurfaceLevel.Block.resolveColor()
-    val tintLum = SonaColorPaletteMath.relativeLuminance(tintArgb)
-    val surfaceLum = SonaColorPaletteMath.relativeLuminance(baseSurfaceColor.toArgb())
-    val lowContrast = abs(tintLum - surfaceLum) < 0.20f
+    val enclosingSurfaceColor = LocalSonaSurfaceLevel.current.resolveColor()
+    val tintedContainerColor = tintColor.copy(alpha = 0.14f).compositeOver(enclosingSurfaceColor)
+    val lowContrast = SonaColorPaletteMath.needsContrastBacking(
+        foregroundArgb = tintArgb,
+        backgroundArgb = tintedContainerColor.toArgb(),
+    )
 
     val containerColor = when {
         lowContrast && SonaColorPaletteMath.isLightColor(tintArgb) -> Color(0xFF2B2B30)
@@ -253,15 +256,24 @@ internal fun ProjectIconSelector(
     val effectiveSelectedId = if (icon.isBlank()) DEFAULT_PROJECT_ICON else icon
     val tintArgb = parseProjectColorArgb(colorHex)
     val tintColor = Color(tintArgb)
+    val enclosingSurfaceColor = LocalSonaSurfaceLevel.current.resolveColor()
     val tileUnselectedBg = SonaSurfaceLevel.Block.resolveColor()
-    val tintLum = SonaColorPaletteMath.relativeLuminance(tintArgb)
-    val tileLum = SonaColorPaletteMath.relativeLuminance(tileUnselectedBg.toArgb())
-    val needsContrastChip = abs(tintLum - tileLum) < 0.18f
+    val tileSelectedBg = MaterialTheme.colorScheme.primaryContainer
+        .copy(alpha = 0.65f)
+        .compositeOver(enclosingSurfaceColor)
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (icon.isNotBlank() && !isKnownSystemProjectIcon(icon)) {
+            Text(
+                text = stringResource(R.string.project_synced_icon_preserved),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -271,6 +283,11 @@ internal fun ProjectIconSelector(
             PROJECT_SYSTEM_ICONS.forEach { option ->
                 val selected = effectiveSelectedId == option.id
                 val label = stringResource(option.labelRes)
+                val effectiveTileBg = if (selected) tileSelectedBg else tileUnselectedBg
+                val needsContrastChip = SonaColorPaletteMath.needsContrastBacking(
+                    foregroundArgb = tintArgb,
+                    backgroundArgb = effectiveTileBg.toArgb(),
+                )
                 val containerColor by animateColorAsState(
                     targetValue = if (selected) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
@@ -306,11 +323,10 @@ internal fun ProjectIconSelector(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onIconSelected(option.id)
                             },
-                        )
-                        .semantics { contentDescription = label },
+                        ),
                     shape = shape,
                     color = containerColor,
-                    border = BorderStroke(if (selected) 1.8.dp else 0.dp, borderColor),
+                    border = BorderStroke(1.8.dp, borderColor),
                 ) {
                     Column(
                         modifier = Modifier
@@ -361,14 +377,6 @@ internal fun ProjectIconSelector(
                     }
                 }
             }
-        }
-
-        if (icon.isNotBlank() && !isKnownSystemProjectIcon(icon)) {
-            Text(
-                text = stringResource(R.string.project_synced_icon_preserved),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

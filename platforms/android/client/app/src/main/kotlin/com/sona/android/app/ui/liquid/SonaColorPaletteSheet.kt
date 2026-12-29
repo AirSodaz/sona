@@ -1,7 +1,6 @@
 package com.sona.android.app.ui.liquid
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -43,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -51,13 +50,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +74,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -143,7 +147,9 @@ internal object SonaColorPaletteMath {
 
     fun parseHexRgb(raw: String): Int? {
         val cleaned = raw.trim().removePrefix("#")
-        if (cleaned.length != 6) return null
+        if (cleaned.length != 6 || !cleaned.all { it in '0'..'9' || it in 'A'..'F' || it in 'a'..'f' }) {
+            return null
+        }
         val rgb = cleaned.toIntOrNull(16) ?: return null
         return OPAQUE_ALPHA_MASK or (rgb and RGB_MASK)
     }
@@ -165,9 +171,15 @@ internal object SonaColorPaletteMath {
         return saturation to value
     }
 
-    fun hueBarPositionToHue(x: Float, width: Float): Float {
-        if (width <= 0f) return 0f
-        return ((x / width).coerceIn(0f, 1f) * 360f).coerceIn(0f, 360f)
+    fun hueBarPositionToHue(
+        x: Float,
+        width: Float,
+        horizontalInset: Float = 0f,
+    ): Float {
+        val inset = horizontalInset.coerceAtLeast(0f)
+        val usableWidth = width - inset * 2f
+        if (usableWidth <= 0f) return 0f
+        return (((x - inset) / usableWidth).coerceIn(0f, 1f) * 360f).coerceIn(0f, 360f)
     }
 
     fun applyHueInteraction(current: SonaHsvColor, nextHue: Float): SonaHsvColor {
@@ -192,12 +204,36 @@ internal object SonaColorPaletteMath {
         return yiq >= 150f
     }
 
+    private fun linearizeSrgbChannel(channel: Float): Float =
+        if (channel <= 0.04045f) {
+            channel / 12.92f
+        } else {
+            ((channel + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
+        }
+
+    /**
+     * WCAG 2.1 sRGB-linearized relative luminance in `[0f, 1f]`.
+     */
     fun relativeLuminance(argb: Int): Float {
-        val r = ((argb shr 16) and 0xFF) / 255f
-        val g = ((argb shr 8) and 0xFF) / 255f
-        val b = (argb and 0xFF) / 255f
+        val r = linearizeSrgbChannel(((argb shr 16) and 0xFF) / 255f)
+        val g = linearizeSrgbChannel(((argb shr 8) and 0xFF) / 255f)
+        val b = linearizeSrgbChannel((argb and 0xFF) / 255f)
         return 0.2126f * r + 0.7152f * g + 0.0722f * b
     }
+
+    fun contrastRatio(foregroundArgb: Int, backgroundArgb: Int): Float {
+        val l1 = relativeLuminance(foregroundArgb)
+        val l2 = relativeLuminance(backgroundArgb)
+        val lighter = max(l1, l2)
+        val darker = min(l1, l2)
+        return (lighter + 0.05f) / (darker + 0.05f)
+    }
+
+    fun needsContrastBacking(
+        foregroundArgb: Int,
+        backgroundArgb: Int,
+        minContrastRatio: Float = 1.8f,
+    ): Boolean = contrastRatio(foregroundArgb, backgroundArgb) < minContrastRatio
 }
 
 private val HUE_SPECTRUM_COLORS = listOf(
@@ -209,6 +245,9 @@ private val HUE_SPECTRUM_COLORS = listOf(
     Color(0xFFFF00FF),
     Color(0xFFFF0000),
 )
+
+private val SV_WHITE_TO_TRANSPARENT = listOf(Color.White, Color.Transparent)
+private val SV_TRANSPARENT_TO_BLACK = listOf(Color.Transparent, Color.Black)
 
 /**
  * Reusable secondary [SonaSnapSheet] featuring a 2D Saturation/Value color board,
@@ -258,6 +297,10 @@ fun SonaColorPaletteSheet(
         hexInput = SonaColorPaletteMath.formatHexRgb(opaque)
         showValidationOnIncomplete = false
     }
+    val clearHexFocus: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+    }
 
     SonaSnapSheet(
         onDismissRequest = {
@@ -270,6 +313,7 @@ fun SonaColorPaletteSheet(
             }
         },
         title = title,
+        detents = listOf(0.90f),
         modifier = modifier,
         footer = { dismissWithAnimation ->
             Row(
@@ -323,6 +367,7 @@ fun SonaColorPaletteSheet(
                     swatches = quickSwatches,
                     selectedArgb = selectedArgb,
                     onSelect = { argb ->
+                        clearHexFocus()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         syncFromArgb(argb)
                     },
@@ -334,6 +379,7 @@ fun SonaColorPaletteSheet(
                 saturation = saturation,
                 value = value,
                 selectedColor = currentColor,
+                onInteractionStart = clearHexFocus,
                 onSaturationValueChange = { nextS, nextV ->
                     saturation = nextS
                     value = nextV
@@ -346,6 +392,7 @@ fun SonaColorPaletteSheet(
 
             SonaHueRainbowBar(
                 hue = hue,
+                onInteractionStart = clearHexFocus,
                 onHueChange = { nextHue ->
                     val updated = SonaColorPaletteMath.applyHueInteraction(
                         current = SonaHsvColor(hue, saturation, value),
@@ -544,8 +591,10 @@ private fun SonaSaturationValueBoard(
     saturation: Float,
     value: Float,
     selectedColor: Color,
+    onInteractionStart: () -> Unit,
     onSaturationValueChange: (Float, Float) -> Unit,
 ) {
+    val currentInteractionStart by rememberUpdatedState(onInteractionStart)
     val currentCallback by rememberUpdatedState(onSaturationValueChange)
     val boardDescription = stringResource(R.string.color_palette_board_description)
     val saturationLabel = stringResource(R.string.custom_color_saturation)
@@ -569,6 +618,7 @@ private fun SonaSaturationValueBoard(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
+                    currentInteractionStart()
                     val (initialS, initialV) = SonaColorPaletteMath.boardPositionToSv(
                         x = down.position.x,
                         y = down.position.y,
@@ -587,51 +637,54 @@ private fun SonaSaturationValueBoard(
                         currentCallback(nextS, nextV)
                     }
                 }
-            },
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(color = pureHueColor)
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(Color.White, Color.Transparent),
-                ),
-            )
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color.Black),
-                ),
-            )
+            }
+            .drawWithCache {
+                val whiteBrush = Brush.horizontalGradient(colors = SV_WHITE_TO_TRANSPARENT)
+                val blackBrush = Brush.verticalGradient(colors = SV_TRANSPARENT_TO_BLACK)
+                val thumbRadius = 11.dp.toPx()
+                val shadowRadius = thumbRadius + 2.dp.toPx()
+                val innerRadius = thumbRadius - 2.8.dp.toPx()
+                onDrawBehind {
+                    drawRect(color = pureHueColor)
+                    drawRect(brush = whiteBrush)
+                    drawRect(brush = blackBrush)
 
-            val thumbRadius = 11.dp.toPx()
-            val thumbCenter = Offset(
-                x = (saturation.coerceIn(0f, 1f) * size.width).coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius)),
-                y = ((1f - value.coerceIn(0f, 1f)) * size.height).coerceIn(thumbRadius, (size.height - thumbRadius).coerceAtLeast(thumbRadius)),
-            )
-            drawCircle(
-                color = Color.Black.copy(alpha = 0.28f),
-                radius = thumbRadius + 2.dp.toPx(),
-                center = thumbCenter,
-            )
-            drawCircle(
-                color = Color.White,
-                radius = thumbRadius,
-                center = thumbCenter,
-            )
-            drawCircle(
-                color = selectedColor,
-                radius = thumbRadius - 2.8.dp.toPx(),
-                center = thumbCenter,
-            )
-        }
-    }
+                    val thumbCenter = Offset(
+                        x = (saturation.coerceIn(0f, 1f) * size.width)
+                            .coerceIn(thumbRadius, (size.width - thumbRadius).coerceAtLeast(thumbRadius)),
+                        y = ((1f - value.coerceIn(0f, 1f)) * size.height)
+                            .coerceIn(thumbRadius, (size.height - thumbRadius).coerceAtLeast(thumbRadius)),
+                    )
+                    drawCircle(
+                        color = Color.Black.copy(alpha = 0.28f),
+                        radius = shadowRadius,
+                        center = thumbCenter,
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = thumbRadius,
+                        center = thumbCenter,
+                    )
+                    drawCircle(
+                        color = selectedColor,
+                        radius = innerRadius,
+                        center = thumbCenter,
+                    )
+                }
+            },
+    )
 }
 
 @Composable
 private fun SonaHueRainbowBar(
     hue: Float,
+    onInteractionStart: () -> Unit,
     onHueChange: (Float) -> Unit,
 ) {
+    val currentInteractionStart by rememberUpdatedState(onInteractionStart)
     val currentCallback by rememberUpdatedState(onHueChange)
+    val density = LocalDensity.current
+    val thumbRadiusPx = with(density) { 11.dp.toPx() }
     val hueLabel = stringResource(R.string.custom_color_hue)
     val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
     val thumbFillColor = remember(hue) {
@@ -660,19 +713,30 @@ private fun SonaHueRainbowBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                .height(48.dp)
                 .semantics {
                     contentDescription = hueLabel
                     stateDescription = "${hue.roundToInt()}°"
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = hue.coerceIn(0f, 360f),
+                        range = 0f..360f,
+                    )
+                    setProgress { target ->
+                        currentInteractionStart()
+                        currentCallback(target.coerceIn(0f, 360f))
+                        true
+                    }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(thumbRadiusPx) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
+                        currentInteractionStart()
                         currentCallback(
                             SonaColorPaletteMath.hueBarPositionToHue(
                                 x = down.position.x,
                                 width = size.width.toFloat(),
+                                horizontalInset = thumbRadiusPx,
                             ),
                         )
                         drag(down.id) { change ->
@@ -681,53 +745,60 @@ private fun SonaHueRainbowBar(
                                 SonaColorPaletteMath.hueBarPositionToHue(
                                     x = change.position.x,
                                     width = size.width.toFloat(),
+                                    horizontalInset = thumbRadiusPx,
                                 ),
                             )
                         }
                     }
+                }
+                .drawWithCache {
+                    val trackHeight = 16.dp.toPx()
+                    val trackTop = (size.height - trackHeight) / 2f
+                    val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+                    val usableWidth = (size.width - thumbRadiusPx * 2f).coerceAtLeast(0f)
+                    val rainbowBrush = Brush.horizontalGradient(
+                        colors = HUE_SPECTRUM_COLORS,
+                        startX = thumbRadiusPx,
+                        endX = (size.width - thumbRadiusPx).coerceAtLeast(thumbRadiusPx + 1f),
+                    )
+                    val borderStroke = Stroke(width = 1.dp.toPx())
+                    val shadowRadius = thumbRadiusPx + 1.8.dp.toPx()
+                    val innerRadius = thumbRadiusPx - 2.8.dp.toPx()
+                    onDrawBehind {
+                        drawRoundRect(
+                            brush = rainbowBrush,
+                            topLeft = Offset(0f, trackTop),
+                            size = androidx.compose.ui.geometry.Size(size.width, trackHeight),
+                            cornerRadius = corner,
+                        )
+                        drawRoundRect(
+                            color = borderColor,
+                            topLeft = Offset(0f, trackTop),
+                            size = androidx.compose.ui.geometry.Size(size.width, trackHeight),
+                            cornerRadius = corner,
+                            style = borderStroke,
+                        )
+
+                        val thumbX = thumbRadiusPx + ((hue.coerceIn(0f, 360f) / 360f) * usableWidth)
+                        val thumbCenter = Offset(thumbX, size.height / 2f)
+
+                        drawCircle(
+                            color = Color.Black.copy(alpha = 0.25f),
+                            radius = shadowRadius,
+                            center = thumbCenter,
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = thumbRadiusPx,
+                            center = thumbCenter,
+                        )
+                        drawCircle(
+                            color = thumbFillColor,
+                            radius = innerRadius,
+                            center = thumbCenter,
+                        )
+                    }
                 },
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val trackHeight = 16.dp.toPx()
-                val trackTop = (size.height - trackHeight) / 2f
-                val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
-
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(colors = HUE_SPECTRUM_COLORS),
-                    topLeft = Offset(0f, trackTop),
-                    size = androidx.compose.ui.geometry.Size(size.width, trackHeight),
-                    cornerRadius = corner,
-                )
-                drawRoundRect(
-                    color = borderColor,
-                    topLeft = Offset(0f, trackTop),
-                    size = androidx.compose.ui.geometry.Size(size.width, trackHeight),
-                    cornerRadius = corner,
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-
-                val thumbRadius = 11.dp.toPx()
-                val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(0f)
-                val thumbX = thumbRadius + ((hue.coerceIn(0f, 360f) / 360f) * usableWidth)
-                val thumbCenter = Offset(thumbX, size.height / 2f)
-
-                drawCircle(
-                    color = Color.Black.copy(alpha = 0.25f),
-                    radius = thumbRadius + 1.8.dp.toPx(),
-                    center = thumbCenter,
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = thumbRadius,
-                    center = thumbCenter,
-                )
-                drawCircle(
-                    color = thumbFillColor,
-                    radius = thumbRadius - 2.8.dp.toPx(),
-                    center = thumbCenter,
-                )
-            }
-        }
+        )
     }
 }

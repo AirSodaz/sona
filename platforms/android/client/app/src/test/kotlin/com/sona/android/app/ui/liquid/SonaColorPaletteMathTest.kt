@@ -49,10 +49,29 @@ class SonaColorPaletteMathTest {
         assertEquals(0xFF5B82E8.toInt(), SonaColorPaletteMath.parseHexRgb("5B82E8"))
         assertNull(SonaColorPaletteMath.parseHexRgb("#5B82E"))
         assertNull(SonaColorPaletteMath.parseHexRgb("ZZZZZZ"))
+        assertNull(SonaColorPaletteMath.parseHexRgb("-12345"))
+        assertNull(SonaColorPaletteMath.parseHexRgb("+12345"))
+        assertNull(SonaColorPaletteMath.parseHexRgb("#-00001"))
         assertNull(SonaColorPaletteMath.parseHexRgb(""))
 
         assertEquals("5B82E8", SonaColorPaletteMath.formatHexRgb(0x125B82E8))
         assertEquals("#5B82E8", SonaColorPaletteMath.formatHexRgb(0xFF5B82E8.toInt(), includeHash = true))
+    }
+
+    @Test
+    fun `hsvToArgb normalizes wrapped and negative hue angles`() {
+        assertEquals(
+            SonaColorPaletteMath.hsvToArgb(SonaHsvColor(0f, 1f, 1f)),
+            SonaColorPaletteMath.hsvToArgb(SonaHsvColor(360f, 1f, 1f)),
+        )
+        assertEquals(
+            SonaColorPaletteMath.hsvToArgb(SonaHsvColor(300f, 1f, 1f)),
+            SonaColorPaletteMath.hsvToArgb(SonaHsvColor(-60f, 1f, 1f)),
+        )
+        assertEquals(
+            SonaColorPaletteMath.hsvToArgb(SonaHsvColor(60f, 1f, 1f)),
+            SonaColorPaletteMath.hsvToArgb(SonaHsvColor(420f, 1f, 1f)),
+        )
     }
 
     @Test
@@ -68,6 +87,13 @@ class SonaColorPaletteMathTest {
         assertEquals(180f, SonaColorPaletteMath.hueBarPositionToHue(180f, 360f), 0.001f)
         assertEquals(360f, SonaColorPaletteMath.hueBarPositionToHue(500f, 360f), 0.001f)
         assertEquals(0f, SonaColorPaletteMath.hueBarPositionToHue(50f, 0f), 0.001f)
+
+        // With thumb inset, inset..width-inset maps directly to 0..360
+        assertEquals(0f, SonaColorPaletteMath.hueBarPositionToHue(20f, 400f, horizontalInset = 20f), 0.001f)
+        assertEquals(180f, SonaColorPaletteMath.hueBarPositionToHue(200f, 400f, horizontalInset = 20f), 0.001f)
+        assertEquals(360f, SonaColorPaletteMath.hueBarPositionToHue(380f, 400f, horizontalInset = 20f), 0.001f)
+        assertEquals(0f, SonaColorPaletteMath.hueBarPositionToHue(0f, 400f, horizontalInset = 20f), 0.001f)
+        assertEquals(360f, SonaColorPaletteMath.hueBarPositionToHue(400f, 400f, horizontalInset = 20f), 0.001f)
     }
 
     @Test
@@ -88,6 +114,22 @@ class SonaColorPaletteMathTest {
         assertEquals(1f, fromBlack.saturation, 0.001f)
         assertEquals(1f, fromBlack.value, 0.001f)
 
+        val fromMidGray = SonaColorPaletteMath.applyHueInteraction(
+            current = SonaHsvColor(hue = 0f, saturation = 0f, value = 0.5f),
+            nextHue = 90f,
+        )
+        assertEquals(90f, fromMidGray.hue, 0.001f)
+        assertEquals(1f, fromMidGray.saturation, 0.001f)
+        assertEquals(0.5f, fromMidGray.value, 0.001f)
+
+        val fromDarkChromatic = SonaColorPaletteMath.applyHueInteraction(
+            current = SonaHsvColor(hue = 15f, saturation = 0.5f, value = 0f),
+            nextHue = 270f,
+        )
+        assertEquals(270f, fromDarkChromatic.hue, 0.001f)
+        assertEquals(0.5f, fromDarkChromatic.saturation, 0.001f)
+        assertEquals(1f, fromDarkChromatic.value, 0.001f)
+
         val fromChromatic = SonaColorPaletteMath.applyHueInteraction(
             current = SonaHsvColor(hue = 30f, saturation = 0.6f, value = 0.8f),
             nextHue = 240f,
@@ -105,5 +147,37 @@ class SonaColorPaletteMathTest {
         assertFalse(SonaColorPaletteMath.isLightColor(0xFF1E1E21.toInt()))
         assertFalse(SonaColorPaletteMath.isLightColor(0xFF5B82E8.toInt()))
         assertFalse(SonaColorPaletteMath.isLightColor(0xFF78716C.toInt()))
+    }
+
+    @Test
+    fun `wcag contrast backing protects pure black on dark surfaces and ivory on light surfaces`() {
+        val darkCard = 0xFF242329.toInt()
+        val darkBlock = 0xFF36343B.toInt()
+        val lightCard = 0xFFFFFFFF.toInt()
+        val lightBlock = 0xFFF3EDF7.toInt()
+
+        // Pure black and deep graphite must trigger contrast backing in dark mode
+        assertTrue(SonaColorPaletteMath.needsContrastBacking(0xFF000000.toInt(), darkCard))
+        assertTrue(SonaColorPaletteMath.needsContrastBacking(0xFF000000.toInt(), darkBlock))
+        assertTrue(SonaColorPaletteMath.needsContrastBacking(0xFF1E1E21.toInt(), darkCard))
+        assertTrue(SonaColorPaletteMath.needsContrastBacking(0xFF1E1E21.toInt(), darkBlock))
+
+        // Warm ivory and pure white must trigger contrast backing in light mode
+        assertTrue(SonaColorPaletteMath.needsContrastBacking(0xFFF4F3EF.toInt(), lightCard))
+        assertTrue(SonaColorPaletteMath.needsContrastBacking(0xFFF4F3EF.toInt(), lightBlock))
+        assertTrue(SonaColorPaletteMath.needsContrastBacking(0xFFFFFFFF.toInt(), lightCard))
+
+        // Chromatic presets keep tinted surfaces without forced backing
+        val chromaticPresets = listOf(
+            0xFF78716C.toInt(),
+            0xFF5B82E8.toInt(),
+            0xFF4EC39D.toInt(),
+            0xFFE2A03F.toInt(),
+            0xFFC96F6B.toInt(),
+        )
+        chromaticPresets.forEach { preset ->
+            assertFalse("Expected no forced backing on dark card for $preset", SonaColorPaletteMath.needsContrastBacking(preset, darkCard))
+            assertFalse("Expected no forced backing on light card for $preset", SonaColorPaletteMath.needsContrastBacking(preset, lightCard))
+        }
     }
 }

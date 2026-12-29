@@ -81,6 +81,7 @@ import com.sona.android.app.composition.SonaAppViewModels
 import com.sona.android.app.composition.withoutHighFrequencyTicks
 import com.sona.android.app.composition.withoutPlaybackTicks
 import com.sona.android.app.feature.library.LibraryDetailScreen
+import com.sona.android.app.feature.library.LibraryDetailUiState
 import com.sona.android.app.feature.library.LibraryScreen
 import com.sona.android.app.feature.library.RetranscriptionSheet
 import com.sona.android.app.feature.library.SpeakerReviewSheet
@@ -150,8 +151,8 @@ internal fun SonaApp(
     )
 
     var cloudCredentialFocusRequested by remember { mutableStateOf(false) }
-    var requestedSettingsSection by remember { mutableStateOf<SettingsSection?>(null) }
-    var settingsSectionRequestToken by remember { mutableIntStateOf(0) }
+    var requestedSettingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    var settingsSectionRequestToken by rememberSaveable { mutableIntStateOf(0) }
     var libraryScrollToTopToken by remember { mutableIntStateOf(0) }
     var settingsScrollToTopToken by remember { mutableIntStateOf(0) }
     var activeRootTab by rememberSaveable { mutableStateOf(SonaDestination.LIBRARY) }
@@ -938,8 +939,22 @@ internal fun SonaApp(
                                 subPageContent = { page, _, isTopLayer ->
                                     when (page) {
                                         is SonaSubPage.LibraryDetail -> {
-                                            LaunchedEffect(page.historyId) {
-                                                viewModels.libraryViewModel.loadTranscript(page.historyId)
+                                            var hasRequestedInitialLoad by remember(page.historyId) {
+                                                mutableStateOf(false)
+                                            }
+                                            LaunchedEffect(page.historyId, isTopLayer) {
+                                                if (!isTopLayer) return@LaunchedEffect
+                                                val currentDetail = viewModels.libraryViewModel.state.value.detail
+                                                val detailMatchesPage = when (currentDetail) {
+                                                    is LibraryDetailUiState.Loading -> currentDetail.historyId == page.historyId
+                                                    is LibraryDetailUiState.Ready -> currentDetail.historyId == page.historyId
+                                                    is LibraryDetailUiState.Failed -> currentDetail.historyId == page.historyId
+                                                    LibraryDetailUiState.None -> false
+                                                }
+                                                if (!hasRequestedInitialLoad || !detailMatchesPage) {
+                                                    hasRequestedInitialLoad = true
+                                                    viewModels.libraryViewModel.loadTranscript(page.historyId)
+                                                }
                                             }
                                             LibraryDetailRoute(
                                                 historyId = page.historyId,

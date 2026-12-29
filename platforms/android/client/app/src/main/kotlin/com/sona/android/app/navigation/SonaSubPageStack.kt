@@ -20,12 +20,13 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.hideFromAccessibility
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -33,6 +34,7 @@ import com.sona.android.app.feature.settings.SettingsSection
 import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -95,11 +97,21 @@ internal object SonaSubPageStackPolicy {
     ): List<SonaSubPage> = when {
         resetStack -> listOf(target)
         stack.lastOrNull() == target -> stack
+        target is SonaSubPage.LibraryDetail && stack.any { it == target } -> {
+            stack.filterNot { it == target } + target
+        }
+
         else -> stack + target
     }
 
     fun pop(stack: List<SonaSubPage>): List<SonaSubPage> =
         if (stack.size <= 1) emptyList() else stack.dropLast(1)
+
+    fun popIfTop(
+        stack: List<SonaSubPage>,
+        expectedTop: SonaSubPage,
+    ): List<SonaSubPage>? =
+        if (stack.lastOrNull() == expectedTop) pop(stack) else null
 
     fun encodeAll(stack: List<SonaSubPage>): List<String> =
         stack.map(SonaSubPage::encode)
@@ -145,6 +157,9 @@ internal object SonaSubPageStackPolicy {
  * - Underlying parent (including the mobile floating dock inside Depth 0): 1->0.96 scale, -8% parallax,
  *   14% black scrim, skipped draw and blocked pointers once covered.
  */
+private fun subPageStateHolderKey(depth: Int, page: SonaSubPage): String =
+    "subpage_${depth}_${page.stateKey}"
+
 @Composable
 internal fun SonaSubPageStackHost(
     stack: List<SonaSubPage>,
@@ -165,14 +180,30 @@ internal fun SonaSubPageStackHost(
     val predictiveEdgeGapPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_EDGE_GAP_DP.dp.toPx() }
 
     var renderedStack by remember { mutableStateOf(stack) }
+    var activeStateKeys by remember {
+        mutableStateOf(
+            stack.mapIndexed { idx, page -> subPageStateHolderKey(idx + 1, page) }.toSet(),
+        )
+    }
     val stackDepthProgress = remember { Animatable(stack.size.toFloat()) }
     var predictiveBackCommitting by remember { mutableStateOf(false) }
     var isPopAnimation by remember { mutableStateOf(false) }
     var popSwipeEdge by remember { mutableIntStateOf(defaultSwipeEdge) }
     var isPredictiveScrubbing by remember { mutableStateOf(false) }
+    var predictiveBackGeneration by remember { mutableIntStateOf(0) }
+    var cancelAnimationJob by remember { mutableStateOf<Job?>(null) }
 
     val currentStack by rememberUpdatedState(stack)
     val currentOnPredictiveBackCommitted by rememberUpdatedState(onPredictiveBackCommitted)
+
+    val syncRenderedStack: (List<SonaSubPage>) -> Unit = { nextStack ->
+        val nextKeys = nextStack.mapIndexed { idx, page ->
+            subPageStateHolderKey(idx + 1, page)
+        }.toSet()
+        (activeStateKeys - nextKeys).forEach(stateHolder::removeState)
+        activeStateKeys = nextKeys
+        renderedStack = nextStack
+    }
 
     LaunchedEffect(stack, isPredictiveScrubbing) {
         if (isPredictiveScrubbing) return@LaunchedEffect
@@ -181,7 +212,7 @@ internal fun SonaSubPageStackHost(
         when {
             targetDepth > currentRendered.size -> {
                 isPopAnimation = false
-                renderedStack = stack
+                syncRenderedStack(stack)
                 stackDepthProgress.animateTo(
                     targetValue = targetDepth.toFloat(),
                     animationSpec = SonaLiquidMotion.spatialExpressive(),
@@ -195,14 +226,14 @@ internal fun SonaSubPageStackHost(
                     targetValue = targetDepth.toFloat(),
                     animationSpec = SonaLiquidMotion.spatialExpressive(),
                 )
-                renderedStack = stack
+                syncRenderedStack(stack)
                 isPopAnimation = false
             }
 
             stack != currentRendered -> {
                 val animateEnter = isPopAnimation || abs(stackDepthProgress.value - targetDepth.toFloat()) > 0.001f
                 isPopAnimation = false
-                renderedStack = stack
+                syncRenderedStack(stack)
                 if (animateEnter) {
                     stackDepthProgress.animateTo(
                         targetValue = targetDepth.toFloat(),
@@ -223,57 +254,6 @@ internal fun SonaSubPageStackHost(
         }
     }
 
-    PredictiveBackHandler(enabled = predictiveBackEnabled && stack.isNotEmpty()) { progress ->
-        if (predictiveBackCommitting) {
-            progress.collect { }
-            return@PredictiveBackHandler
-        }
-        val startStack = currentStack
-        val startDepth = startStack.size
-        if (startDepth <= 0) {
-            progress.collect { }
-            return@PredictiveBackHandler
-        }
-        val targetDepth = (startDepth - 1).coerceAtLeast(0)
-        isPredictiveScrubbing = true
-        isPopAnimation = true
-        popSwipeEdge = defaultSwipeEdge
-        renderedStack = startStack
-        try {
-            progress.collect { backEvent ->
-                popSwipeEdge = backEvent.swipeEdge
-                val scrub = SonaNavMotion.predictiveBackScrubProgress(backEvent.progress)
-                stackDepthProgress.snapTo((startDepth - scrub).coerceAtLeast(targetDepth.toFloat()))
-            }
-            predictiveBackCommitting = true
-            stackDepthProgress.animateTo(
-                targetValue = targetDepth.toFloat(),
-                animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
-            )
-            val poppedPage = startStack.last()
-            val updatedStack = SonaSubPageStackPolicy.pop(startStack)
-            renderedStack = updatedStack
-            currentOnPredictiveBackCommitted(updatedStack, poppedPage)
-            isPopAnimation = false
-            predictiveBackCommitting = false
-            isPredictiveScrubbing = false
-        } catch (cancelled: CancellationException) {
-            predictiveBackCommitting = false
-            scope.launch {
-                try {
-                    stackDepthProgress.animateTo(
-                        targetValue = startDepth.toFloat(),
-                        animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
-                    )
-                } finally {
-                    isPopAnimation = false
-                    isPredictiveScrubbing = false
-                }
-            }
-            throw cancelled
-        }
-    }
-
     val isBaseHiddenFromA11y by remember(stackDepthProgress) {
         derivedStateOf { stackDepthProgress.value.coerceIn(0f, 1f) > 0.5f }
     }
@@ -288,6 +268,14 @@ internal fun SonaSubPageStackHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        if (stackDepthProgress.value.coerceIn(0f, 1f) < 0.999f) {
+                            placeable.place(0, 0)
+                        }
+                    }
+                }
                 .graphicsLayer {
                     val cover = stackDepthProgress.value.coerceIn(0f, 1f)
                     val baseSign = if (isPopAnimation) {
@@ -318,13 +306,93 @@ internal fun SonaSubPageStackHost(
                 .blockPointerEventsWhen { stackDepthProgress.value.coerceIn(0f, 1f) > 0.01f }
                 .then(
                     if (isBaseHiddenFromA11y) {
-                        Modifier.semantics { hideFromAccessibility() }
+                        Modifier
+                            .clearAndSetSemantics {}
+                            .focusProperties {
+                                canFocus = false
+                                onEnter = { cancelFocusChange() }
+                            }
                     } else {
                         Modifier
                     },
                 ),
         ) {
             baseContent()
+        }
+
+        // Registered after baseContent() and before Depth 1..N sub-pages so stack pop always
+        // preempts Depth 0 back handlers while still allowing active sub-page inner handlers
+        // (such as search bar or dirty-editor confirmation) to take priority.
+        PredictiveBackHandler(enabled = predictiveBackEnabled && stack.isNotEmpty()) { progress ->
+            if (predictiveBackCommitting) {
+                progress.collect { }
+                return@PredictiveBackHandler
+            }
+            val startStack = currentStack
+            val startDepth = startStack.size
+            if (startDepth <= 0) {
+                progress.collect { }
+                return@PredictiveBackHandler
+            }
+            val targetDepth = (startDepth - 1).coerceAtLeast(0)
+            val generation = ++predictiveBackGeneration
+            cancelAnimationJob?.cancel()
+            cancelAnimationJob = null
+            isPredictiveScrubbing = true
+            isPopAnimation = true
+            popSwipeEdge = defaultSwipeEdge
+            syncRenderedStack(startStack)
+            var committed = false
+            try {
+                progress.collect { backEvent ->
+                    popSwipeEdge = backEvent.swipeEdge
+                    val scrub = SonaNavMotion.predictiveBackScrubProgress(backEvent.progress)
+                    stackDepthProgress.snapTo((startDepth - scrub).coerceAtLeast(targetDepth.toFloat()))
+                }
+                committed = true
+                predictiveBackCommitting = true
+                val poppedPage = startStack.last()
+                scope.launch {
+                    try {
+                        stackDepthProgress.animateTo(
+                            targetValue = targetDepth.toFloat(),
+                            animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
+                        )
+                        val updatedStack = SonaSubPageStackPolicy.popIfTop(
+                            stack = currentStack,
+                            expectedTop = poppedPage,
+                        )
+                        if (updatedStack != null) {
+                            syncRenderedStack(updatedStack)
+                            currentOnPredictiveBackCommitted(updatedStack, poppedPage)
+                        }
+                    } finally {
+                        if (predictiveBackGeneration == generation) {
+                            isPopAnimation = false
+                            predictiveBackCommitting = false
+                            isPredictiveScrubbing = false
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                if (!committed) {
+                    predictiveBackCommitting = false
+                    cancelAnimationJob = scope.launch {
+                        try {
+                            stackDepthProgress.animateTo(
+                                targetValue = startDepth.toFloat(),
+                                animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
+                            )
+                        } finally {
+                            if (predictiveBackGeneration == generation) {
+                                isPopAnimation = false
+                                isPredictiveScrubbing = false
+                            }
+                        }
+                    }
+                }
+                throw cancelled
+            }
         }
 
         // Depth 1..N: Foreground sub-pages (LibraryDetail & SettingsDetail)
@@ -334,8 +402,11 @@ internal fun SonaSubPageStackHost(
                 val isLayerVisible by remember(sectionDepth, stackDepthProgress) {
                     derivedStateOf { (stackDepthProgress.value - (sectionDepth - 1)) > 0.001f }
                 }
-                val isLayerHiddenFromA11y by remember(sectionDepth, stackDepthProgress) {
-                    derivedStateOf { (stackDepthProgress.value - sectionDepth) > 0.5f }
+                val isLayerHiddenFromA11y by remember(sectionDepth, renderedStack.size, stackDepthProgress) {
+                    derivedStateOf {
+                        sectionDepth < renderedStack.size &&
+                            (stackDepthProgress.value - sectionDepth) > 0.5f
+                    }
                 }
                 if (isLayerVisible) {
                     val cornerShape = rememberDynamicRoundedCornerShape(page.stateKey) {
@@ -346,9 +417,26 @@ internal fun SonaSubPageStackHost(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) {
+                                    val coverP = if (sectionDepth < renderedStack.size) {
+                                        (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    if (coverP < 0.999f) {
+                                        placeable.place(0, 0)
+                                    }
+                                }
+                            }
                             .graphicsLayer {
                                 val enterP = (stackDepthProgress.value - (sectionDepth - 1)).coerceIn(0f, 1f)
-                                val coverP = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                val coverP = if (sectionDepth < renderedStack.size) {
+                                    (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
                                 val detailSign = if (isPopAnimation) {
                                     SonaNavMotion.resolvePredictiveBackSign(popSwipeEdge)
                                 } else {
@@ -388,7 +476,11 @@ internal fun SonaSubPageStackHost(
                                 }
                             }
                             .drawWithContent {
-                                val coverP = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                val coverP = if (sectionDepth < renderedStack.size) {
+                                    (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
                                 if (coverP < 0.999f) {
                                     drawContent()
                                     val scrimAlpha = SonaNavMotion.PARENT_SCRIM_ALPHA * coverP
@@ -398,19 +490,28 @@ internal fun SonaSubPageStackHost(
                                 }
                             }
                             .blockPointerEventsWhen {
-                                val coverP = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                val coverP = if (sectionDepth < renderedStack.size) {
+                                    (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
                                 val enterP = (stackDepthProgress.value - (sectionDepth - 1)).coerceIn(0f, 1f)
                                 coverP > 0.01f || (enterP < 0.99f && isPopAnimation)
                             }
                             .then(
                                 if (isLayerHiddenFromA11y) {
-                                    Modifier.semantics { hideFromAccessibility() }
+                                    Modifier
+                                        .clearAndSetSemantics {}
+                                        .focusProperties {
+                                            canFocus = false
+                                            onEnter = { cancelFocusChange() }
+                                        }
                                 } else {
                                     Modifier
                                 },
                             ),
                     ) {
-                        stateHolder.SaveableStateProvider("subpage_${sectionDepth}_${page.stateKey}") {
+                        stateHolder.SaveableStateProvider(subPageStateHolderKey(sectionDepth, page)) {
                             subPageContent(page, sectionDepth, isTopLayer)
                         }
                     }
