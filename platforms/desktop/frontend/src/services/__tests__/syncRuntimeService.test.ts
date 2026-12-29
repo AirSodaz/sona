@@ -441,6 +441,7 @@ describe('syncRuntimeService', () => {
     });
     const notifySpy = vi.spyOn(settingsStore, 'notifyExternalUpdate').mockResolvedValue(undefined);
 
+    setPersistedConfigBaseline(null);
     useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, theme: 'dark' });
     await syncRuntimeService.notifySyncResultApplied({ appliedOperationCount: 1 });
 
@@ -449,8 +450,70 @@ describe('syncRuntimeService', () => {
 
     // Flush leftover timer cleanly before finishing test.
     await vi.advanceTimersByTimeAsync(600);
+    setPersistedConfigBaseline(null);
     setSpy.mockRestore();
     getSpy.mockRestore();
     notifySpy.mockRestore();
+  });
+
+  it('preserves higher-priority queued trigger and never delays an already-sooner run', async () => {
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    // Queue a debounced local change, then an immediate auto trigger -> preempts delay but keeps local_change priority
+    syncRuntimeService.requestSync(2_500, 'local_change');
+    syncRuntimeService.requestSync(0, 'auto');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('local_change');
+
+    testContext.runNow.mockClear();
+
+    // Queue an immediate manual trigger, then a delayed local change -> does NOT delay manual or downgrade trigger
+    syncRuntimeService.requestSync(0, 'manual');
+    syncRuntimeService.requestSync(2_500, 'local_change');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('manual');
+  });
+
+  it('coalesces multiple concurrent runNowManual calls behind an in-flight sync into one follow-up run', async () => {
+    let resolveFirstRun!: (value: unknown) => void;
+    const firstRunDeferred = new Promise((resolve) => {
+      resolveFirstRun = resolve;
+    });
+    const manualResult = {
+      ...RUN_RESULT,
+      appliedOperationCount: 4,
+    };
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.runNow
+      .mockImplementationOnce(() => firstRunDeferred)
+      .mockResolvedValueOnce(manualResult);
+
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(2_500);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    // Three rapid clicks while a sync is running coalesce into a single follow-up manual run
+    const p1 = syncRuntimeService.runNowManual();
+    const p2 = syncRuntimeService.runNowManual();
+    const p3 = syncRuntimeService.runNowManual();
+
+    resolveFirstRun(RUN_RESULT);
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1).toEqual(manualResult);
+    expect(r2).toEqual(manualResult);
+    expect(r3).toEqual(manualResult);
+    expect(testContext.runNow).toHaveBeenCalledTimes(2);
+    expect(testContext.runNow).toHaveBeenNthCalledWith(2, 'manual');
   });
 });

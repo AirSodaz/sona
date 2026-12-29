@@ -25,17 +25,33 @@ import org.junit.Test
 
 class SyncWorkerPolicyTest {
     @Test
-    fun `worker no-ops for non-runnable lifecycle states`() = runTest {
+    fun `worker no-ops for non-runnable lifecycle states and retries manual or local change on syncing`() = runTest {
         listOf(
             SyncLifecycleState.DISABLED,
             SyncLifecycleState.LOCKED,
             SyncLifecycleState.PAUSED,
-            SyncLifecycleState.SYNCING,
         ).forEach { state ->
             val sync = FakeSyncPort(status(state))
-            assertEquals(SyncWorkOutcome.SUCCESS, runSyncWork(sync))
+            assertEquals(SyncWorkOutcome.SUCCESS, runSyncWork(sync, SyncActivityTrigger.MANUAL))
             assertEquals(0, sync.runCount)
         }
+
+        val syncingAuto = FakeSyncPort(status(SyncLifecycleState.SYNCING))
+        assertEquals(SyncWorkOutcome.SUCCESS, runSyncWork(syncingAuto, SyncActivityTrigger.AUTO))
+        assertEquals(SyncWorkOutcome.SUCCESS, runSyncWork(syncingAuto, SyncActivityTrigger.FOREGROUND))
+        assertEquals(0, syncingAuto.runCount)
+
+        val syncingManual = FakeSyncPort(status(SyncLifecycleState.SYNCING))
+        assertEquals(SyncWorkOutcome.RETRY, runSyncWork(syncingManual, SyncActivityTrigger.MANUAL))
+        assertEquals(SyncWorkOutcome.RETRY, runSyncWork(syncingManual, SyncActivityTrigger.LOCAL_CHANGE))
+        assertEquals(0, syncingManual.runCount)
+
+        val inProgressError = FakeSyncPort(
+            current = status(SyncLifecycleState.IDLE),
+            runFailure = IllegalStateException("A sync run is already in progress."),
+        )
+        assertEquals(SyncWorkOutcome.SUCCESS, runSyncWork(inProgressError, SyncActivityTrigger.AUTO))
+        assertEquals(SyncWorkOutcome.RETRY, runSyncWork(inProgressError, SyncActivityTrigger.MANUAL))
     }
 
     @Test
@@ -91,6 +107,102 @@ class SyncWorkerPolicyTest {
         assertEquals(NetworkType.CONNECTED, syncNetworkConstraints().requiredNetworkType)
         assertEquals(NetworkType.CONNECTED, syncNetworkConstraints(wifiOnly = false).requiredNetworkType)
         assertEquals(NetworkType.UNMETERED, syncNetworkConstraints(wifiOnly = true).requiredNetworkType)
+    }
+
+    @Test
+    fun `queue coordinator preempts delayed local change with manual and never downgrades waiting work`() {
+        val coordinator = SyncQueueCoordinator()
+
+        val first = coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true))
+        assertEquals(QueueEnqueueAction.ENQUEUE_REPLACE, first.action)
+        assertEquals(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true), first.request)
+
+        // Repeated local change resets debounce
+        val reset = coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true))
+        assertEquals(QueueEnqueueAction.ENQUEUE_REPLACE, reset.action)
+
+        // Manual preempts delayed local change immediately and relaxes wifiOnly
+        val manual = coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false))
+        assertEquals(QueueEnqueueAction.ENQUEUE_REPLACE, manual.action)
+        assertEquals(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false), manual.request)
+
+        // Lower-priority auto or delayed local change does NOT downgrade or delay waiting manual work
+        val autoAfterManual = coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true))
+        assertEquals(QueueEnqueueAction.NONE, autoAfterManual.action)
+        val localAfterManual = coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true))
+        assertEquals(QueueEnqueueAction.NONE, localAfterManual.action)
+    }
+
+    @Test
+    fun `queue coordinator never cancels running work and coalesces follow-ups into one highest-priority item`() {
+        val coordinator = SyncQueueCoordinator()
+
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true))
+        coordinator.onWorkerStarted()
+        assertTrue(coordinator.isRunning())
+
+        // Requests arriving during execution do not trigger ENQUEUE_REPLACE
+        assertEquals(
+            QueueEnqueueAction.NONE,
+            coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true)).action,
+        )
+        assertEquals(
+            QueueEnqueueAction.NONE,
+            coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.AUTO, 0L, wifiOnly = true)).action,
+        )
+        assertEquals(
+            QueueEnqueueAction.NONE,
+            coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false)).action,
+        )
+        assertEquals(
+            QueueEnqueueAction.NONE,
+            coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.FOREGROUND, 0L, wifiOnly = true)).action,
+        )
+
+        val followUp = coordinator.onWorkerFinished()
+        assertFalse(coordinator.isRunning())
+        assertEquals(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false), followUp)
+
+        // Next finish has no further follow-up
+        coordinator.onWorkerStarted()
+        assertEquals(null, coordinator.onWorkerFinished())
+    }
+
+    @Test
+    fun `queue coordinator policy updates cancel non-manual waiting work but preserve manual work`() {
+        val coordinator = SyncQueueCoordinator()
+        val wifiPolicy = SyncPolicy(autoSyncEnabled = true, wifiOnly = true)
+        val disabledPolicy = SyncPolicy(autoSyncEnabled = false, wifiOnly = true)
+
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true))
+        assertTrue(coordinator.onPolicyChanged(wifiPolicy, disabledPolicy))
+
+        coordinator.enqueue(QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false))
+        assertFalse(coordinator.onPolicyChanged(wifiPolicy, disabledPolicy))
+    }
+
+    @Test
+    fun `buildQueuedWorkRequest applies expedited flag only for immediate manual sync on API 31+`() {
+        val manualApi31 = buildQueuedWorkRequest(
+            QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false),
+            sdkInt = 31,
+        )
+        assertTrue(manualApi31.workSpec.expedited)
+        assertEquals(NetworkType.CONNECTED, manualApi31.workSpec.constraints.requiredNetworkType)
+
+        val manualApi30 = buildQueuedWorkRequest(
+            QueuedSyncRequest(SyncActivityTrigger.MANUAL, 0L, wifiOnly = false),
+            sdkInt = 30,
+        )
+        assertFalse(manualApi30.workSpec.expedited)
+
+        val localWifi = buildQueuedWorkRequest(
+            QueuedSyncRequest(SyncActivityTrigger.LOCAL_CHANGE, 15L, wifiOnly = true),
+            sdkInt = 34,
+        )
+        assertFalse(localWifi.workSpec.expedited)
+        assertEquals(15_000L, localWifi.workSpec.initialDelay)
+        assertEquals(NetworkType.UNMETERED, localWifi.workSpec.constraints.requiredNetworkType)
     }
 
     @Test

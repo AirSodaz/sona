@@ -15,6 +15,7 @@ import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncDevicePlatform
 import com.sona.android.application.sync.SyncDeviceRecord
 import com.sona.android.application.sync.SyncError
+import com.sona.android.application.sync.SyncExecutionEvent
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncOperation
@@ -92,11 +93,26 @@ import uniffi.sona_uniffi_bind.syncUpgradeCurrentVaultV1
 import uniffi.sona_uniffi_bind.syncUpgradeLockedVaultV1
 import uniffi.sona_uniffi_bind.syncUpgradeRemoteVaultV1
 
-class UniffiSyncAdapter(
+class UniffiSyncAdapter internal constructor(
     private val appDataDir: String,
     private val onSyncDataChanged: suspend () -> Unit = {},
+    private val onSyncExecutionEvent: (SyncExecutionEvent) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val runSyncFfi: suspend (String, FfiSyncActivityTriggerV1) -> FfiSyncRunResultV1 = ::syncRunWithTriggerV1,
 ) : SyncPort {
+    constructor(
+        appDataDir: String,
+        onSyncDataChanged: suspend () -> Unit = {},
+        onSyncExecutionEvent: (SyncExecutionEvent) -> Unit = {},
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(
+        appDataDir = appDataDir,
+        onSyncDataChanged = onSyncDataChanged,
+        onSyncExecutionEvent = onSyncExecutionEvent,
+        ioDispatcher = ioDispatcher,
+        runSyncFfi = ::syncRunWithTriggerV1,
+    )
+
     init { require(appDataDir.isNotBlank()) { "Sync app data directory must not be blank." } }
 
     override suspend fun testProvider(provider: SyncProviderConfig): String = withContext(ioDispatcher) {
@@ -231,10 +247,15 @@ class UniffiSyncAdapter(
 
     override suspend fun runWithTrigger(trigger: SyncActivityTrigger): SyncRunResult {
         var notified = false
-        val result = try {
+        var completedResult: SyncRunResult? = null
+        var succeeded = false
+        onSyncExecutionEvent(SyncExecutionEvent.Started(trigger))
+        return try {
             val runResult = withContext(ioDispatcher) {
-                syncRunWithTriggerV1(appDataDir, trigger.toFfi()).toApplication()
+                runSyncFfi(appDataDir, trigger.toFfi()).toApplication()
             }
+            completedResult = runResult
+            succeeded = true
             if (runResult.appliedOperationCount > 0 || runResult.conflictCount > 0) {
                 notified = true
                 onSyncDataChanged()
@@ -245,8 +266,15 @@ class UniffiSyncAdapter(
                 onSyncDataChanged()
             }
             throw error
+        } finally {
+            onSyncExecutionEvent(
+                SyncExecutionEvent.Finished(
+                    trigger = trigger,
+                    result = completedResult,
+                    succeeded = succeeded,
+                ),
+            )
         }
-        return result
     }
 
     override suspend fun updateProviderConfig(provider: SyncProviderConfig): SyncPairingInfo =

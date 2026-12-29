@@ -5,10 +5,14 @@ import com.sona.android.application.sync.SyncActivityOutcome
 import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncDevicePlatform
+import com.sona.android.application.sync.SyncExecutionEvent
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.WebDavSyncProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
@@ -267,5 +271,91 @@ class UniffiSyncMappingTest {
             syncActiveEngineSelections = true,
         )
         assertEquals(SyncPreset.FULL, legacyFull.matchedPreset())
+    }
+
+    @Test
+    fun `runWithTrigger always emits Started and Finished for no-op, remote apply, failure, and cancellation`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        // 1. No-op run (0 applied, 0 conflicts): emits Started & Finished without firing heavy data reload
+        val noOpEvents = mutableListOf<SyncExecutionEvent>()
+        var noOpDataChanges = 0
+        val noOpAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { noOpDataChanges += 1 },
+            onSyncExecutionEvent = { noOpEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> FfiSyncRunResultV1(0uL, 0uL, 1uL, 0uL, 2uL, 0uL, false) },
+        )
+        val noOpResult = noOpAdapter.runWithTrigger(SyncActivityTrigger.AUTO)
+        assertEquals(0, noOpDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.AUTO),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.AUTO, noOpResult, succeeded = true),
+            ),
+            noOpEvents,
+        )
+
+        // 2. Remote changes applied: emits Started & Finished AND notifies data changed
+        val applyEvents = mutableListOf<SyncExecutionEvent>()
+        var applyDataChanges = 0
+        val applyAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { applyDataChanges += 1 },
+            onSyncExecutionEvent = { applyEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> FfiSyncRunResultV1(1uL, 0uL, 0uL, 3uL, 0uL, 0uL, false) },
+        )
+        val applyResult = applyAdapter.runWithTrigger(SyncActivityTrigger.FOREGROUND)
+        assertEquals(1, applyDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.FOREGROUND),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.FOREGROUND, applyResult, succeeded = true),
+            ),
+            applyEvents,
+        )
+
+        // 3. Failure: emits Started & Finished(succeeded = false) and notifies data changed
+        val errEvents = mutableListOf<SyncExecutionEvent>()
+        var errDataChanges = 0
+        val errAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { errDataChanges += 1 },
+            onSyncExecutionEvent = { errEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> throw IllegalStateException("network timeout") },
+        )
+        assertTrue(runCatching { errAdapter.runWithTrigger(SyncActivityTrigger.MANUAL) }.isFailure)
+        assertEquals(1, errDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.MANUAL),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.MANUAL, null, succeeded = false),
+            ),
+            errEvents,
+        )
+
+        // 4. Cancellation: still emits Finished(succeeded = false) without triggering data reload
+        val cancelEvents = mutableListOf<SyncExecutionEvent>()
+        var cancelDataChanges = 0
+        val cancelAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { cancelDataChanges += 1 },
+            onSyncExecutionEvent = { cancelEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> throw CancellationException("worker stopped") },
+        )
+        val thrown = runCatching { cancelAdapter.runWithTrigger(SyncActivityTrigger.AUTO) }.exceptionOrNull()
+        assertTrue(thrown is CancellationException)
+        assertEquals(0, cancelDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.AUTO),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.AUTO, null, succeeded = false),
+            ),
+            cancelEvents,
+        )
     }
 }

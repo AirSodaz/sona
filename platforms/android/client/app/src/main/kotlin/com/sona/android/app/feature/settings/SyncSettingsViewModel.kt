@@ -8,11 +8,11 @@ import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.PairingBundle
 import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncActivityEntry
-import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncDeviceRecord
+import com.sona.android.application.sync.SyncExecutionEvent
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPairingInfo
@@ -78,7 +78,7 @@ class SyncSettingsViewModel(
     private val policyPort: SyncPolicyPort? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(SyncSettingsUiState())
-    private val foregroundPollInFlight = AtomicBoolean(false)
+    private val pendingSilentRefresh = AtomicBoolean(false)
     val state: StateFlow<SyncSettingsUiState> = mutableState.asStateFlow()
 
     init {
@@ -133,6 +133,7 @@ class SyncSettingsViewModel(
                 mutableState.update { it.copy(testSuccessProviderName = null, testFailed = true) }
             } finally {
                 mutableState.update { it.copy(busy = false, busyAction = null) }
+                drainPendingSilentRefresh()
             }
         }
     }
@@ -390,42 +391,59 @@ class SyncSettingsViewModel(
     }
 
     fun refreshStatusSilently() {
-        if (mutableState.value.busy) return
+        if (mutableState.value.busy) {
+            pendingSilentRefresh.set(true)
+            return
+        }
+        pendingSilentRefresh.set(false)
         viewModelScope.launch {
             runCatching { refreshState() }
         }
     }
 
-    fun pollForegroundIfIdle(canPoll: Boolean = true) {
-        if (!canPoll) return
-        val current = mutableState.value
-        if (current.busy || !current.syncPolicy.autoSyncEnabled) return
-        if (current.status.state != SyncLifecycleState.IDLE) return
-        if (!foregroundPollInFlight.compareAndSet(false, true)) return
-        viewModelScope.launch {
-            try {
-                val result = runCatching {
-                    sync.runWithTrigger(SyncActivityTrigger.FOREGROUND)
-                }.getOrNull()
-                if (result != null) {
-                    mutableState.update { it.copy(lastRunResult = result) }
-                    if (
-                        result.appliedOperationCount > 0 ||
-                        result.conflictCount > 0 ||
-                        result.pushedSegmentCount > 0 ||
-                        result.publishedOperationCount > 0 ||
-                        current.status.pendingOperationCount > 0 ||
-                        current.status.lastError != null
+    private fun drainPendingSilentRefresh() {
+        if (pendingSilentRefresh.compareAndSet(true, false)) {
+            refreshStatusSilently()
+        }
+    }
+
+    fun onSyncExecutionEvent(event: SyncExecutionEvent) {
+        when (event) {
+            is SyncExecutionEvent.Started -> {
+                mutableState.update { state ->
+                    if (state.status.state in setOf(
+                            SyncLifecycleState.DISABLED,
+                            SyncLifecycleState.LOCKED,
+                            SyncLifecycleState.PAUSED,
+                        )
                     ) {
-                        runCatching { refreshState() }
+                        state
+                    } else {
+                        state.copy(status = state.status.copy(state = SyncLifecycleState.SYNCING))
                     }
-                } else {
-                    runCatching { refreshState() }
                 }
-            } finally {
-                foregroundPollInFlight.set(false)
+            }
+            is SyncExecutionEvent.Finished -> {
+                if (event.result != null) {
+                    mutableState.update { it.copy(lastRunResult = event.result) }
+                }
+                refreshStatusSilently()
             }
         }
+    }
+
+    fun pollForegroundIfIdle(canPoll: Boolean = true) {
+        val current = mutableState.value
+        if (current.status.state == SyncLifecycleState.SYNCING && !current.busy) {
+            refreshStatusSilently()
+            return
+        }
+        if (!canPoll) return
+        if (current.busy || !current.syncPolicy.autoSyncEnabled) return
+        val canTrigger = current.status.state == SyncLifecycleState.IDLE ||
+            (current.status.state == SyncLifecycleState.ERROR && current.status.lastError?.retryable == true)
+        if (!canTrigger) return
+        scheduler.scheduleForegroundPoll(current.syncPolicy)
     }
 
     fun runNow() = launchAction("run") {
@@ -680,6 +698,7 @@ class SyncSettingsViewModel(
                 }
             } finally {
                 mutableState.update { it.copy(busy = false, busyAction = null) }
+                drainPendingSilentRefresh()
             }
             if (succeeded) {
                 onCompleted?.invoke()

@@ -799,6 +799,20 @@ interface SyncPort {
     suspend fun listActivityLogs(limit: Int = 50): List<SyncActivityEntry> = emptyList()
 }
 
+sealed interface SyncExecutionEvent {
+    val trigger: SyncActivityTrigger
+
+    data class Started(
+        override val trigger: SyncActivityTrigger,
+    ) : SyncExecutionEvent
+
+    data class Finished(
+        override val trigger: SyncActivityTrigger,
+        val result: SyncRunResult? = null,
+        val succeeded: Boolean,
+    ) : SyncExecutionEvent
+}
+
 interface SyncSchedulerPort {
     fun schedulePeriodic()
     fun schedulePeriodic(policy: SyncPolicy) = schedulePeriodic()
@@ -806,6 +820,8 @@ interface SyncSchedulerPort {
     fun scheduleAfterLocalChange(policy: SyncPolicy) = scheduleAfterLocalChange()
     fun scheduleAutoForeground() = Unit
     fun scheduleAutoForeground(policy: SyncPolicy) = scheduleAutoForeground()
+    fun scheduleForegroundPoll() = scheduleAutoForeground()
+    fun scheduleForegroundPoll(policy: SyncPolicy) = scheduleAutoForeground(policy)
     fun scheduleImmediate()
     fun scheduleImmediate(policy: SyncPolicy) = scheduleImmediate()
     fun cancelAll()

@@ -68,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingInstallAppUpdate by mutableStateOf(false)
     private var onHostResumedInstallCheck: (() -> Unit)? = null
     private var onHostResumedAudioCleanupCheck: (() -> Unit)? = null
+    private var onHostResumedSyncStatusRefresh: (() -> Unit)? = null
     private var startupCleanupStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -179,6 +180,9 @@ class MainActivity : AppCompatActivity() {
                     container.syncPolicy,
                 ),
             )
+            SideEffect {
+                onHostResumedSyncStatusRefresh = syncSettingsViewModel::refreshStatusSilently
+            }
             val llmSettingsViewModel: LlmSettingsViewModel = viewModel(
                 factory = LlmSettingsViewModel.factory(
                     repository = container.llmConfiguration,
@@ -269,6 +273,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            LaunchedEffect(container.syncExecutionEvents, syncSettingsViewModel) {
+                container.syncExecutionEvents.collect { event ->
+                    syncSettingsViewModel.onSyncExecutionEvent(event)
+                }
+            }
+
+            LaunchedEffect(container.syncQueueTerminalEvents, syncSettingsViewModel) {
+                container.syncQueueTerminalEvents.collect {
+                    syncSettingsViewModel.refreshStatusSilently()
+                }
+            }
+
             LaunchedEffect(libraryViewModel, vocabularySettingsViewModel) {
                 libraryViewModel.state
                     .map { it.projects }
@@ -335,6 +351,7 @@ class MainActivity : AppCompatActivity() {
         if (startupCleanupStarted) {
             onHostResumedAudioCleanupCheck?.invoke()
         }
+        onHostResumedSyncStatusRefresh?.invoke()
         lifecycleScope.launch(Dispatchers.IO) {
             val status = runCatching { container.syncOperations.status() }.getOrNull() ?: return@launch
             val policy = runCatching { container.syncPolicy.load() }.getOrNull() ?: return@launch

@@ -35,13 +35,35 @@ export const PERIODIC_SYNC_INTERVAL_BACKGROUND_MS = 15 * 60 * 1_000;
 export const MIN_FOREGROUND_SYNC_INTERVAL_MS = 15_000;
 export const HEARTBEAT_INTERVAL_MS = 10_000;
 
+const TRIGGER_PRIORITY: Record<SyncActivityTrigger, number> = {
+  auto: 1,
+  foreground: 2,
+  local_change: 3,
+  manual: 4,
+  initial_join: 5,
+};
+
+function mergeTriggerPriority(
+  existing: SyncActivityTrigger,
+  incoming: SyncActivityTrigger
+): SyncActivityTrigger {
+  return TRIGGER_PRIORITY[incoming] >= TRIGGER_PRIORITY[existing] ? incoming : existing;
+}
+
+interface PendingManualWaiter {
+  promise: Promise<SyncRunResult>;
+  resolve: (result: SyncRunResult) => void;
+  reject: (error: unknown) => void;
+}
+
 export class SyncRuntimeService {
   constructor(private readonly ports?: SyncRuntimeServicePorts) {}
   private started = false;
   private running = false;
   private queued = false;
-  private activeRunPromise: Promise<void> | null = null;
   private pendingTrigger: SyncActivityTrigger = 'auto';
+  private scheduledRunAtMs: number | null = null;
+  private pendingManualWaiter: PendingManualWaiter | null = null;
   private lastSyncAtMs = 0;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -75,10 +97,10 @@ export class SyncRuntimeService {
         if (
           previous.config.syncAutoEnabled !== state.config.syncAutoEnabled &&
           state.config.syncAutoEnabled === false &&
-          this.syncTimer
+          this.pendingTrigger !== 'manual'
         ) {
-          clearTimeout(this.syncTimer);
-          this.syncTimer = null;
+          this.clearSyncTimer();
+          this.queued = false;
         }
       })
     );
@@ -148,10 +170,7 @@ export class SyncRuntimeService {
   }
 
   dispose(): void {
-    if (this.syncTimer) {
-      clearTimeout(this.syncTimer);
-      this.syncTimer = null;
-    }
+    this.clearSyncTimer();
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -162,7 +181,8 @@ export class SyncRuntimeService {
     this.started = false;
     this.running = false;
     this.queued = false;
-    this.activeRunPromise = null;
+    this.pendingTrigger = 'auto';
+    this.pendingManualWaiter = null;
     this.lastSyncAtMs = 0;
   }
 
@@ -192,10 +212,17 @@ export class SyncRuntimeService {
     if (trigger !== 'manual' && !this.isAutoSyncEnabled()) {
       return;
     }
-    if (!this.queued || this.pendingTrigger !== 'manual' || trigger === 'manual') {
-      this.pendingTrigger = trigger;
-    }
+    const previousTrigger = this.queued ? this.pendingTrigger : null;
+    const mergedTrigger = previousTrigger
+      ? mergeTriggerPriority(previousTrigger, trigger)
+      : trigger;
+    this.pendingTrigger = mergedTrigger;
     this.queued = true;
+
+    // Never cancel an in-flight run; the coalesced trigger drains in finally.
+    if (this.running) {
+      return;
+    }
     if (this.isBusinessBusy() || !this.isOnline()) {
       return;
     }
@@ -207,80 +234,74 @@ export class SyncRuntimeService {
       (snapshot.state === 'error' &&
         snapshot.lastError &&
         !snapshot.lastError.retryable &&
-        trigger !== 'manual')
+        mergedTrigger !== 'manual')
     ) {
       return;
     }
     const retryDelay =
-      trigger !== 'manual' && snapshot.nextRetryAtMs
+      mergedTrigger !== 'manual' && snapshot.nextRetryAtMs
         ? Math.max(0, snapshot.nextRetryAtMs - Date.now())
         : 0;
-    this.armSyncTimer(Math.max(delayMs, retryDelay));
+    const desiredDelayMs = Math.max(delayMs, retryDelay);
+    const desiredRunAtMs = Date.now() + desiredDelayMs;
+
+    const isLocalChangeDebounceReset =
+      previousTrigger === 'local_change' && trigger === 'local_change';
+    if (
+      this.syncTimer === null ||
+      isLocalChangeDebounceReset ||
+      desiredRunAtMs < (this.scheduledRunAtMs ?? Number.POSITIVE_INFINITY)
+    ) {
+      this.armSyncTimer(desiredDelayMs);
+    }
   }
-  private armSyncTimer(delayMs: number): void {
+
+  private clearSyncTimer(): void {
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
     }
+    this.scheduledRunAtMs = null;
+  }
+
+  private armSyncTimer(delayMs: number): void {
+    this.clearSyncTimer();
+    this.scheduledRunAtMs = Date.now() + delayMs;
     this.syncTimer = setTimeout(() => {
       this.syncTimer = null;
+      this.scheduledRunAtMs = null;
       void this.runScheduledSync();
     }, delayMs);
   }
 
   async runNowManual(): Promise<SyncRunResult> {
-    if (this.syncTimer) {
-      clearTimeout(this.syncTimer);
-      this.syncTimer = null;
-    }
-    while (this.activeRunPromise) {
-      await this.activeRunPromise.catch(() => undefined);
-    }
-    const previousSnapshot = useSyncStatusStore.getState().snapshot;
-    this.running = true;
-    this.queued = false;
-    if (previousSnapshot.state !== 'disabled') {
-      useSyncStatusStore.getState().setSnapshot({ ...previousSnapshot, state: 'syncing' });
-    }
-    const runPromise = (async () => {
-      try {
-        await flushConfigPersistence();
-        const result = this.ports?.runSyncNow
-          ? await this.ports.runSyncNow('manual')
-          : this.ports?.transport
-            ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, {
-                trigger: 'manual',
-              })
-            : await runSyncNow('manual');
-        this.lastSyncAtMs = Date.now();
-        useSyncStatusStore.getState().setLastRunResult(result);
-        await this.notifySyncResultApplied(result);
-        return result;
-      } finally {
-        this.running = false;
-        this.activeRunPromise = null;
-        const refreshed = await this.refreshStatus();
-        if (refreshed?.lastSuccessAtMs) {
-          this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
-        }
-        if (
-          (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
-          this.isAutoSyncEnabled()
-        ) {
-          this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
-        }
+    this.clearSyncTimer();
+    if (this.running) {
+      this.pendingTrigger = mergeTriggerPriority(
+        this.queued ? this.pendingTrigger : 'auto',
+        'manual'
+      );
+      this.queued = true;
+      if (!this.pendingManualWaiter) {
+        let resolve!: (result: SyncRunResult) => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<SyncRunResult>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        this.pendingManualWaiter = { promise, resolve, reject };
       }
-    })();
-    this.activeRunPromise = runPromise.then(
-      () => undefined,
-      () => undefined
-    );
-    return runPromise;
+      return this.pendingManualWaiter.promise;
+    }
+
+    const previousSnapshot = useSyncStatusStore.getState().snapshot;
+    return this.executeSyncRun('manual', previousSnapshot, { throwOnError: true });
   }
 
   private async runScheduledSync(): Promise<void> {
     if (this.pendingTrigger !== 'manual' && !this.isAutoSyncEnabled()) {
       this.queued = false;
+      this.pendingTrigger = 'auto';
       return;
     }
     if (this.running || this.isBusinessBusy() || !this.isOnline()) {
@@ -288,12 +309,18 @@ export class SyncRuntimeService {
       return;
     }
     const snapshot = await this.refreshStatus();
-    if (this.running || this.isBusinessBusy() || !this.isOnline()) {
+    if (this.running) {
+      // Another run (e.g. runNowManual) took over while we refreshed status.
+      return;
+    }
+    if (this.isBusinessBusy() || !this.isOnline()) {
       this.queued = true;
       return;
     }
     const trigger = this.pendingTrigger;
     if (!snapshot || !this.canRun(snapshot, trigger)) {
+      this.queued = false;
+      this.pendingTrigger = 'auto';
       return;
     }
     if (trigger !== 'manual' && snapshot.nextRetryAtMs && snapshot.nextRetryAtMs > Date.now()) {
@@ -301,41 +328,86 @@ export class SyncRuntimeService {
       return;
     }
 
+    await this.executeSyncRun(trigger, snapshot, { throwOnError: false });
+  }
+
+  private async executeSyncRun(
+    trigger: SyncActivityTrigger,
+    snapshot: SyncStatusSnapshot,
+    options: { throwOnError: boolean }
+  ): Promise<SyncRunResult> {
     this.running = true;
     this.queued = false;
-    useSyncStatusStore.getState().setSnapshot({ ...snapshot, state: 'syncing' });
-    const runPromise = (async () => {
-      try {
-        await flushConfigPersistence();
-        const result = this.ports?.runSyncNow
-          ? await this.ports.runSyncNow(trigger)
-          : this.ports?.transport
-            ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, {
-                trigger,
-              })
-            : await runSyncNow(trigger);
-        this.lastSyncAtMs = Date.now();
-        useSyncStatusStore.getState().setLastRunResult(result);
-        await this.notifySyncResultApplied(result);
-      } catch (error) {
-        logger.warn('[Sync] Scheduled run failed:', error);
-      } finally {
-        this.running = false;
-        this.activeRunPromise = null;
-        const refreshed = await this.refreshStatus();
-        if (refreshed?.lastSuccessAtMs) {
-          this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
-        }
-        if (
-          (this.queued || (refreshed?.pendingOperationCount ?? 0) > 0) &&
-          this.isAutoSyncEnabled()
-        ) {
-          this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
-        }
+    this.pendingTrigger = 'auto';
+    if (snapshot.state !== 'disabled') {
+      useSyncStatusStore.getState().setSnapshot({ ...snapshot, state: 'syncing' });
+    }
+
+    try {
+      await flushConfigPersistence();
+      const result = this.ports?.runSyncNow
+        ? await this.ports.runSyncNow(trigger)
+        : this.ports?.transport
+          ? await this.ports.transport.invoke<SyncRunResult>(TauriCommand.sync.runNow, {
+              trigger,
+            })
+          : await runSyncNow(trigger);
+      this.lastSyncAtMs = Date.now();
+      useSyncStatusStore.getState().setLastRunResult(result);
+      await this.notifySyncResultApplied(result);
+      return result;
+    } catch (error) {
+      if (options.throwOnError) {
+        throw error;
       }
-    })();
-    this.activeRunPromise = runPromise;
-    await runPromise;
+      logger.warn('[Sync] Scheduled run failed:', error);
+      return {
+        pulledSegmentCount: 0,
+        pulledCheckpointCount: 0,
+        pushedSegmentCount: 0,
+        appliedOperationCount: 0,
+        publishedOperationCount: 0,
+        conflictCount: 0,
+        checkpointPublished: false,
+      };
+    } finally {
+      this.running = false;
+      const refreshed = await this.refreshStatus();
+      if (refreshed?.lastSuccessAtMs) {
+        this.lastSyncAtMs = Math.max(this.lastSyncAtMs, refreshed.lastSuccessAtMs);
+      }
+      this.drainSingleQueue(refreshed);
+    }
+  }
+
+  private drainSingleQueue(refreshed: SyncStatusSnapshot | null): void {
+    const manualWaiter = this.pendingManualWaiter;
+    if (manualWaiter) {
+      this.pendingManualWaiter = null;
+      this.queued = false;
+      this.pendingTrigger = 'auto';
+      const nextSnapshot = refreshed ?? useSyncStatusStore.getState().snapshot;
+      void this.executeSyncRun('manual', nextSnapshot, { throwOnError: true }).then(
+        manualWaiter.resolve,
+        manualWaiter.reject
+      );
+      return;
+    }
+
+    if (this.queued) {
+      const nextTrigger = this.pendingTrigger;
+      this.queued = false;
+      this.pendingTrigger = 'auto';
+      if (nextTrigger === 'manual' || this.isAutoSyncEnabled()) {
+        const nextDelay = nextTrigger === 'manual' ? 0 : LOCAL_CHANGE_DEBOUNCE_MS;
+        this.requestSync(nextDelay, nextTrigger);
+      }
+      return;
+    }
+
+    if ((refreshed?.pendingOperationCount ?? 0) > 0 && this.isAutoSyncEnabled()) {
+      this.requestSync(LOCAL_CHANGE_DEBOUNCE_MS, 'auto');
+    }
   }
 
   private checkPeriodicSync(): void {
@@ -397,7 +469,7 @@ export class SyncRuntimeService {
 
   private flushQueuedSync(): void {
     if (this.queued) {
-      this.requestSync(0);
+      this.requestSync(0, this.pendingTrigger);
     }
   }
 
