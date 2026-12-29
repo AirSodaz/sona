@@ -72,7 +72,7 @@ vi.mock('../../utils/platform', () => ({
 import { render } from '@testing-library/react';
 import { createElement } from 'react';
 import { ModalDragStrip } from '../../components/titlebar/ModalDragStrip';
-import { useWindowChromeState } from '../useWindowChromeState';
+import { isTauriDragRegionEventTarget, useWindowChromeState } from '../useWindowChromeState';
 
 describe('useWindowChromeState', () => {
   const originalTauriInternals = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
@@ -376,16 +376,17 @@ describe('useWindowChromeState', () => {
     header.setAttribute('data-tauri-drag-region', '');
 
     const button = document.createElement('button');
+    const plainChild = document.createElement('span');
     const disabledChild = document.createElement('div');
     disabledChild.setAttribute('data-tauri-drag-region', 'false');
-    const directDragImg = document.createElement('img');
-    directDragImg.setAttribute('data-tauri-drag-region', '');
+    const ownDragImg = document.createElement('img');
+    ownDragImg.setAttribute('data-tauri-drag-region', '');
     const deepContainer = document.createElement('div');
     deepContainer.setAttribute('data-tauri-drag-region', 'deep');
     const deepInner = document.createElement('span');
     deepContainer.appendChild(deepInner);
 
-    header.append(button, disabledChild, directDragImg, deepContainer);
+    header.append(button, plainChild, disabledChild, ownDragImg, deepContainer);
     document.body.appendChild(header);
 
     const syntheticTargets: EventTarget[] = [];
@@ -398,16 +399,22 @@ describe('useWindowChromeState', () => {
 
     const { unmount } = renderHook(() => useWindowChromeState());
     try {
-      // Clickable control, explicit false opt-out, and right-click must NOT trigger synthetic outside mousedown.
+      // Clickable control, plain child without drag attr, explicit false opt-out,
+      // right-click, middle-click, and triple-click must NOT trigger synthetic outside mousedown.
       button.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+      plainChild.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })
+      );
       disabledChild.dispatchEvent(
         new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })
       );
       header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2, detail: 1 }));
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 1, detail: 1 }));
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 3 }));
       expect(syntheticTargets).toHaveLength(0);
 
-      // Direct drag-region child (e.g. logo img) and deep subtree DO trigger synthetic outside mousedown.
-      directDragImg.dispatchEvent(
+      // Element carrying its own drag-region attr (e.g. logo img) and deep subtree DO trigger.
+      ownDragImg.dispatchEvent(
         new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })
       );
       deepInner.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
@@ -419,7 +426,60 @@ describe('useWindowChromeState', () => {
     }
   });
 
-  it('bridges double-click drag-region mousedown on Linux and stays inactive outside Tauri', () => {
+  it('matches Tauri 2.13.1 drag region semantics for true, blockers, nested false, SVG, and Shadow DOM', () => {
+    const trueHeader = document.createElement('div');
+    trueHeader.setAttribute('data-tauri-drag-region', 'true');
+    const trueChild = document.createElement('span');
+    trueHeader.appendChild(trueChild);
+
+    const clickableWithAttr = document.createElement('button');
+    clickableWithAttr.setAttribute('data-tauri-drag-region', '');
+
+    const deep = document.createElement('div');
+    deep.setAttribute('data-tauri-drag-region', 'deep');
+    const editableTrue = document.createElement('div');
+    editableTrue.setAttribute('contenteditable', 'true');
+    const editableFalse = document.createElement('div');
+    editableFalse.setAttribute('contenteditable', 'false');
+    const tabZero = document.createElement('div');
+    tabZero.setAttribute('tabindex', '0');
+    const tabNeg = document.createElement('div');
+    tabNeg.setAttribute('tabindex', '-1');
+    const roleBtn = document.createElement('div');
+    roleBtn.setAttribute('role', 'button');
+    const nestedFalse = document.createElement('div');
+    nestedFalse.setAttribute('data-tauri-drag-region', 'false');
+    const nestedFalseChild = document.createElement('span');
+    nestedFalse.appendChild(nestedFalseChild);
+    const svgDeep = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    deep.append(editableTrue, editableFalse, tabZero, tabNeg, roleBtn, nestedFalse, svgDeep);
+
+    const bare = document.createElement('div');
+    bare.setAttribute('data-tauri-drag-region', '');
+    const svgBare = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    bare.appendChild(svgBare);
+
+    const host = document.createElement('div');
+    host.setAttribute('data-tauri-drag-region', 'deep');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const shadowSpan = document.createElement('span');
+    shadow.appendChild(shadowSpan);
+
+    expect(isTauriDragRegionEventTarget([trueHeader, document.body])).toBe(true);
+    expect(isTauriDragRegionEventTarget([trueChild, trueHeader, document.body])).toBe(false);
+    expect(isTauriDragRegionEventTarget([clickableWithAttr, document.body])).toBe(true);
+    expect(isTauriDragRegionEventTarget([editableTrue, deep])).toBe(false);
+    expect(isTauriDragRegionEventTarget([editableFalse, deep])).toBe(true);
+    expect(isTauriDragRegionEventTarget([tabZero, deep])).toBe(false);
+    expect(isTauriDragRegionEventTarget([tabNeg, deep])).toBe(true);
+    expect(isTauriDragRegionEventTarget([roleBtn, deep])).toBe(false);
+    expect(isTauriDragRegionEventTarget([nestedFalseChild, nestedFalse, deep])).toBe(false);
+    expect(isTauriDragRegionEventTarget([svgBare, bare])).toBe(false);
+    expect(isTauriDragRegionEventTarget([svgDeep, deep])).toBe(true);
+    expect(isTauriDragRegionEventTarget([shadowSpan, shadow, host, document.body])).toBe(true);
+  });
+
+  it('bridges single and double-click drag-region mousedown on Linux and stays inactive outside Tauri or on Windows', () => {
     mocks.platform = 'linux';
 
     const header = document.createElement('header');
@@ -441,12 +501,21 @@ describe('useWindowChromeState', () => {
       expect(syntheticTargets).toHaveLength(0);
       nonTauri.unmount();
 
-      // Active inside Tauri runtime, including detail === 2 on Linux (drag.js swallows it there).
+      // Active inside Tauri runtime on Linux for both detail === 1 and detail === 2.
       (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-      const tauri = renderHook(() => useWindowChromeState());
+      const linux = renderHook(() => useWindowChromeState());
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
       header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 2 }));
-      expect(syntheticTargets).toHaveLength(1);
-      tauri.unmount();
+      expect(syntheticTargets).toHaveLength(2);
+      linux.unmount();
+
+      // Windows uses native WM_NCLBUTTONDOWN IPC instead of the capture-phase bridge.
+      mocks.platform = 'windows';
+      syntheticTargets.length = 0;
+      const win = renderHook(() => useWindowChromeState());
+      header.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 }));
+      expect(syntheticTargets).toHaveLength(0);
+      win.unmount();
     } finally {
       document.removeEventListener('mousedown', onDocMouseDown);
       header.remove();

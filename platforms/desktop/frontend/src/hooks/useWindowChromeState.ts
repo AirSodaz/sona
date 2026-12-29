@@ -37,10 +37,13 @@ function isClickableDragRegionBlocker(el: HTMLElement): boolean {
 }
 
 /**
- * Mirrors Tauri 2's `drag.js` `isDragRegion` semantics so non-Windows hosts
- * can bridge outside-click dismissal before Tauri calls `stopImmediatePropagation()`
- * on bubble-phase `mousedown`.
+ * Mirrors `tauri 2.13.1`'s `src/window/scripts/drag.js` `isDragRegion` semantics
+ * so non-Windows hosts can bridge outside-click dismissal before Tauri calls
+ * `stopImmediatePropagation()` on bubble-phase `mousedown`. Re-verify parity
+ * (tags, roles, `detail`, SVG handling) when upgrading Tauri.
  */
+let isDispatchingSyntheticMouseDown = false;
+
 export function isTauriDragRegionEventTarget(composedPath: ReadonlyArray<EventTarget>): boolean {
   for (const node of composedPath) {
     if (!(node instanceof HTMLElement)) {
@@ -312,7 +315,6 @@ export function useWindowChromeState(): WindowChromeState {
       // `mousedown` on `data-tauri-drag-region` and calls `stopImmediatePropagation()`.
       // Bridge outside-click `mousedown` in capture phase without blocking drag or
       // double-click maximize (macOS `detail === 2` returns early in `drag.js`).
-      let isDispatchingSyntheticMouseDown = false;
       const handleDragRegionMouseDown = (event: MouseEvent) => {
         if (isDispatchingSyntheticMouseDown || event.button !== 0) {
           return;
