@@ -61,6 +61,18 @@ describe('Dropdown', () => {
     expect(mockOnChange).toHaveBeenCalledWith('hf-mirror');
   });
 
+  it('renders a checkmark icon inside the selected option', () => {
+    render(<Dropdown value="option2" onChange={mockOnChange} options={options} />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+
+    const selected = screen.getByRole('option', { name: 'Option 2' });
+    expect(selected.getAttribute('aria-selected')).toBe('true');
+    expect(selected.querySelector('.dropdown-item-check')).not.toBeNull();
+
+    const unselected = screen.getByRole('option', { name: 'Option 1' });
+    expect(unselected.querySelector('.dropdown-item-check')).toBeNull();
+  });
+
   describe('Keyboard Navigation (options.length <= 10)', () => {
     it('focuses first item or selected item when opened via keyboard', async () => {
       render(<Dropdown value="" onChange={mockOnChange} options={options} />);
@@ -136,6 +148,53 @@ describe('Dropdown', () => {
       const visibleOptions = screen.getAllByRole('option');
       expect(visibleOptions).toHaveLength(1);
       expect(visibleOptions[0].textContent).toContain('Language Option 10');
+    });
+
+    it('renders empty state when search matches no options', () => {
+      render(<Dropdown value="" onChange={mockOnChange} options={largeOptions} />);
+      fireEvent.click(screen.getByRole('button', { expanded: false }));
+
+      const searchInput = screen.getByPlaceholderText('Search...');
+      fireEvent.change(searchInput, { target: { value: 'zzzz-no-match' } });
+
+      expect(screen.queryAllByRole('option')).toHaveLength(0);
+      expect(screen.getByRole('listbox').querySelector('.dropdown-empty')).not.toBeNull();
+
+      // Clear search button inside empty state restores all options and refocuses the input
+      const emptyClearBtn = screen
+        .getByRole('listbox')
+        .querySelector('.dropdown-empty-clear') as HTMLButtonElement;
+      expect(emptyClearBtn).not.toBeNull();
+      fireEvent.click(emptyClearBtn);
+      expect(screen.getAllByRole('option')).toHaveLength(largeOptions.length);
+      expect(document.activeElement).toBe(searchInput);
+    });
+
+    it('matches options by description and group and separates search from scroll area', () => {
+      const richOptions = Array.from({ length: 12 }, (_, i) => ({
+        value: `item-${i + 1}`,
+        label: `Item ${i + 1}`,
+        description: i === 5 ? 'Whisper turbo engine' : undefined,
+        group: i < 6 ? 'Local' : 'Cloud',
+      }));
+
+      render(<Dropdown value="" onChange={mockOnChange} options={richOptions} />);
+      fireEvent.click(screen.getByRole('button', { expanded: false }));
+
+      const listbox = screen.getByRole('listbox');
+      const searchWrapper = listbox.querySelector('.dropdown-search-wrapper');
+      const scrollArea = listbox.querySelector('.dropdown-options-scroll');
+      expect(searchWrapper).not.toBeNull();
+      expect(scrollArea).not.toBeNull();
+      expect(scrollArea?.contains(searchWrapper)).toBe(false);
+
+      const searchInput = screen.getByPlaceholderText('Search...');
+      fireEvent.change(searchInput, { target: { value: 'turbo' } });
+      expect(screen.getAllByRole('option')).toHaveLength(1);
+      expect(screen.getAllByRole('option')[0].textContent).toContain('Item 6');
+
+      fireEvent.change(searchInput, { target: { value: 'cloud' } });
+      expect(screen.getAllByRole('option')).toHaveLength(6);
     });
 
     it('resets search query when dropdown closes and opens again', async () => {

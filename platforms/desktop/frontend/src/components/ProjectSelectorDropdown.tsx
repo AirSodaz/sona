@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { SearchInput } from './ui/SearchInput';
 
 function InboxIcon(props?: React.SVGProps<SVGSVGElement>): React.JSX.Element {
@@ -124,6 +125,10 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
   const isRecording = useTranscriptRuntimeStore((state) => state.isRecording);
   const recordingSessionId = useTranscriptStore((state) => state.recordingSessionId);
   const [open, setOpen] = useState(false);
+  const { isRendered: isPopoverRendered, isClosing: isPopoverClosing } = useAnimatedPresence(
+    open,
+    110
+  );
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
@@ -132,6 +137,7 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
   const [createColor, setCreateColor] = useState<string>(DEFAULT_PROJECT_COLOR);
   const [createIcon, setCreateIcon] = useState('');
   const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const countInbox = historyItems.filter(
     (i) => !i.deletedAt && !i.projectId && !(isRecording && recordingSessionId === i.id)
@@ -176,6 +182,7 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
     <>
       <div className="project-selector" ref={ref}>
         <button
+          ref={triggerRef}
           type="button"
           className="project-selector-trigger"
           onClick={() => setOpen((value) => !value)}
@@ -200,13 +207,20 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
           />
         </button>
 
-        {open && (
+        {isPopoverRendered && (
           <div
-            className="project-selector-popover"
+            className="project-selector-popover sona-popover-motion"
+            data-origin="top-left"
+            data-closing={isPopoverClosing ? 'true' : undefined}
+            aria-hidden={isPopoverClosing ? 'true' : undefined}
+            inert={isPopoverClosing || undefined}
             role="listbox"
             tabIndex={0}
             onKeyDown={(event) => {
-              if (event.key === 'Escape') setOpen(false);
+              if (event.key === 'Escape') {
+                setOpen(false);
+                triggerRef.current?.focus({ preventScroll: true });
+              }
               if (event.key === 'ArrowDown') {
                 event.preventDefault();
                 setIndex((value) => Math.min(value + 1, options.length - 1));
@@ -242,7 +256,14 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
             >
               <InboxIcon width={14} height={14} />
               <span>{t('projects.inbox', { defaultValue: 'Inbox' })}</span>
-              {activeProjectId === null && <CheckIcon width={14} height={14} />}
+              {activeProjectId === null && (
+                <CheckIcon
+                  className="project-selector-check"
+                  width={14}
+                  height={14}
+                  aria-hidden="true"
+                />
+              )}
               <span className="project-selector-count">{countInbox}</span>
             </button>
 
@@ -257,10 +278,23 @@ export function ProjectSelectorDropdown({ onOpenProjects }: Props): React.JSX.El
                 <ProjectVisual icon={project.icon} color={project.color} size="xs" />
                 <span>{project.name}</span>
                 {project.pipeline?.enabled && <ZapIcon />}
-                {activeProjectId === project.id && <CheckIcon width={14} height={14} />}
+                {activeProjectId === project.id && (
+                  <CheckIcon
+                    className="project-selector-check"
+                    width={14}
+                    height={14}
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="project-selector-count">{projectCounts.get(project.id) || 0}</span>
               </button>
             ))}
+
+            {query.trim() && filtered.length === 0 && (
+              <div className="project-selector-empty">
+                {t('common.no_results', { defaultValue: 'No matching options' })}
+              </div>
+            )}
 
             <div className="project-selector-footer">
               <button

@@ -827,6 +827,7 @@
   font-weight: 700;
   line-height: 1;
   margin-left: 4px;
+  animation: sona-badge-pop 160ms var(--transition-ease-out);
 }
 
 .projects-filter-popover {
@@ -839,7 +840,9 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-bg-elevated);
-  box-shadow: var(--shadow-lg);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-border) 50%, transparent),
+    var(--shadow-xl);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1006,7 +1009,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .projects-results-scroll {
+  .projects-results-scroll,
+  .projects-filter-trigger-count {
     animation: none;
   }
 }
@@ -1213,6 +1217,10 @@
 
   .projects-toolbar-left .projects-filter-popover {
     position: static;
+  }
+
+  .projects-toolbar-left .projects-filter-popover[data-closing="true"] {
+    display: none;
   }
 
   .projects-main-entry-actions .btn {

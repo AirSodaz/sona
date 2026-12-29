@@ -2,6 +2,7 @@ import { ChevronsUpDown, Pipette } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DEFAULT_PROJECT_COLOR } from '../constants/colors';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { lightTokens } from '../styles/tokens';
 import { ModalPortal } from './ModalPortal';
 import { IconButton } from './ui/Button';
@@ -110,6 +111,10 @@ export function ColorPicker({
   anchorRef,
 }: ColorPickerProps): React.JSX.Element | null {
   const pickerRef = useRef<HTMLDivElement>(null);
+  const { isRendered: isPopoverRendered, isClosing: isPopoverClosing } = useAnimatedPresence(
+    isOpen,
+    110
+  );
   const boardRef = useRef<HTMLDivElement>(null);
   const hueRef = useRef<HTMLDivElement>(null);
   const fallbackInputRef = useRef<HTMLInputElement>(null);
@@ -121,6 +126,7 @@ export function ColorPicker({
   const [format, setFormat] = useState<'rgb' | 'hex'>('rgb');
   const [hexInput, setHexInput] = useState(() => (color || DEFAULT_PROJECT_COLOR).toUpperCase());
   const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties>({});
+  const [placement, setPlacement] = useState<'top' | 'bottom'>('bottom');
 
   // Adjust state during render when color prop changes externally
   if (color !== prevColor) {
@@ -141,13 +147,16 @@ export function ColorPicker({
       const spaceAbove = rect.top;
 
       let top = rect.bottom + 6;
+      let nextPlacement: 'top' | 'bottom' = 'bottom';
       if (spaceBelow < height && spaceAbove > spaceBelow) {
         top = Math.max(8, rect.top - height - 6);
+        nextPlacement = 'top';
       }
 
       const maxLeft = Math.max(8, window.innerWidth - width - 12);
       const left = Math.max(8, Math.min(rect.left, maxLeft));
 
+      setPlacement(nextPlacement);
       setPopoverStyle({
         position: 'fixed',
         top,
@@ -376,14 +385,18 @@ export function ColorPicker({
     }
   };
 
-  if (!isOpen) {
+  if (!isPopoverRendered) {
     return null;
   }
   return (
     <ModalPortal>
       <div
         ref={pickerRef}
-        className="sona-color-picker-popover"
+        className="sona-color-picker-popover sona-popover-motion"
+        data-origin={placement === 'top' ? 'bottom-left' : 'top-left'}
+        data-closing={isPopoverClosing ? 'true' : undefined}
+        aria-hidden={isPopoverClosing ? 'true' : undefined}
+        inert={isPopoverClosing || undefined}
         onMouseDown={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
         style={{

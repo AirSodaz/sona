@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { lightTokens } from '../styles/tokens';
-import { ChevronDownIcon } from './Icons';
+import { CheckIcon, ChevronDownIcon } from './Icons';
 import { ModalPortal } from './ModalPortal';
 import { SearchInput } from './ui/SearchInput';
 import { Tooltip } from './ui/Tooltip';
@@ -45,11 +46,14 @@ export function Dropdown({
   'aria-label': ariaLabel,
 }: DropdownProps): React.JSX.Element {
   const [isOpen, setIsOpen] = useState(false);
+  const { isRendered: isMenuRendered, isClosing: isMenuClosing } = useAnimatedPresence(isOpen, 110);
   const [position, setPosition] = useState<'bottom' | 'top'>('bottom');
   const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
   const [searchQuery, setSearchQuery] = useState('');
+  const [scrollEdges, setScrollEdges] = useState({ top: false, bottom: false });
   const dropdownRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const initialTriggerRectRef = useRef<DOMRect | null>(null);
@@ -57,6 +61,17 @@ export function Dropdown({
 
   const showSearch = options.length > 10;
   const selectedOption = options.find((opt) => opt.value === value);
+
+  const updateScrollEdges = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) {
+      setScrollEdges({ top: false, bottom: false });
+      return;
+    }
+    const top = el.scrollTop > 2;
+    const bottom = el.scrollTop + el.clientHeight < el.scrollHeight - 2;
+    setScrollEdges((prev) => (prev.top === top && prev.bottom === bottom ? prev : { top, bottom }));
+  }, []);
 
   const calculatePosition = useCallback((): {
     position: 'bottom' | 'top';
@@ -73,10 +88,14 @@ export function Dropdown({
       newPosition = 'top';
     }
 
+    const minMenuWidth = showSearch ? 220 : 140;
+    const resolvedWidth = Math.min(Math.max(rect.width, minMenuWidth), window.innerWidth - 16);
+    const clampedLeft = Math.max(8, Math.min(rect.left, window.innerWidth - resolvedWidth - 8));
+
     const style: React.CSSProperties = {
       position: 'fixed',
-      left: rect.left,
-      width: rect.width,
+      left: clampedLeft,
+      width: resolvedWidth,
       zIndex: Number(lightTokens.zIndex.floatingMenu),
     };
 
@@ -87,7 +106,7 @@ export function Dropdown({
     }
 
     return { position: newPosition, style };
-  }, []);
+  }, [showSearch]);
 
   const updatePosition = useCallback(() => {
     const calculated = calculatePosition();
@@ -242,12 +261,37 @@ export function Dropdown({
         menuRef.current.querySelectorAll<HTMLButtonElement>('.dropdown-item:not(:disabled)')
       );
       const activeElement = document.activeElement;
+      const focusOption = (target: HTMLButtonElement | undefined) => {
+        if (!target) return;
+        target.focus();
+        target.scrollIntoView?.({ block: 'nearest' });
+      };
 
       if (searchInput && activeElement === searchInput) {
         if (e.key === 'ArrowDown') {
           e.preventDefault();
-          buttons[0]?.focus();
+          focusOption(buttons[0]);
+        } else if (e.key === 'Tab' && !e.shiftKey && filteredOptions.length > 0) {
+          e.preventDefault();
+          closeMenu();
+          triggerRef.current?.focus({ preventScroll: true });
+        } else if (e.key === 'Tab' && e.shiftKey) {
+          e.preventDefault();
+          closeMenu();
+          triggerRef.current?.focus({ preventScroll: true });
         }
+        return;
+      }
+
+      if (
+        searchInput &&
+        e.key === 'Tab' &&
+        e.shiftKey &&
+        activeElement instanceof HTMLElement &&
+        activeElement.classList.contains('dropdown-empty-clear')
+      ) {
+        e.preventDefault();
+        searchInput.focus();
         return;
       }
 
@@ -261,10 +305,10 @@ export function Dropdown({
             if (searchInput) {
               searchInput.focus();
             } else {
-              buttons[0]?.focus();
+              focusOption(buttons[0]);
             }
           } else {
-            buttons[currentIndex + 1]?.focus();
+            focusOption(buttons[currentIndex + 1]);
           }
           break;
 
@@ -275,25 +319,27 @@ export function Dropdown({
             if (searchInput) {
               searchInput.focus();
             } else {
-              buttons[buttons.length - 1]?.focus();
+              focusOption(buttons[buttons.length - 1]);
             }
           } else {
-            buttons[currentIndex - 1]?.focus();
+            focusOption(buttons[currentIndex - 1]);
           }
           break;
 
         case 'Home':
           e.preventDefault();
-          buttons[0]?.focus();
+          focusOption(buttons[0]);
           break;
 
         case 'End':
           e.preventDefault();
-          buttons[buttons.length - 1]?.focus();
+          focusOption(buttons[buttons.length - 1]);
           break;
 
         case 'Tab':
+          e.preventDefault();
           closeMenu();
+          triggerRef.current?.focus({ preventScroll: true });
           break;
 
         default: {
@@ -310,15 +356,39 @@ export function Dropdown({
     }
   };
 
-  const filteredOptions = showSearch
-    ? options.filter((opt) => {
-        const labelText = typeof opt.label === 'string' ? opt.label : (opt.ariaLabel ?? '');
-        return (
-          labelText.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          opt.value.toLowerCase().includes(searchQuery.toLowerCase())
-        );
-      })
-    : options;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredOptions =
+    showSearch && normalizedQuery
+      ? options.filter((opt) => {
+          const labelText = typeof opt.label === 'string' ? opt.label : (opt.ariaLabel ?? '');
+          return (
+            labelText.toLowerCase().includes(normalizedQuery) ||
+            opt.value.toLowerCase().includes(normalizedQuery) ||
+            (opt.description?.toLowerCase().includes(normalizedQuery) ?? false) ||
+            (opt.group?.toLowerCase().includes(normalizedQuery) ?? false)
+          );
+        })
+      : options;
+
+  const hasGroups = filteredOptions.some((option) => Boolean(option.group));
+
+  // Keep scroll-edge fades synced when menu opens, query changes, or container resizes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure scroll edges when query or result count changes
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      return undefined;
+    }
+    updateScrollEdges();
+    const scrollEl = scrollRef.current;
+    if (!scrollEl || typeof ResizeObserver !== 'function') {
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => {
+      updateScrollEdges();
+    });
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
+  }, [isOpen, normalizedQuery, filteredOptions.length, updateScrollEdges]);
 
   return (
     <div
@@ -353,11 +423,15 @@ export function Dropdown({
         <ChevronDownIcon className="dropdown-icon" />
       </button>
 
-      {isOpen && (
+      {isMenuRendered && (
         <ModalPortal>
           <div
             ref={menuRef}
-            className={`dropdown-menu position-${position}`}
+            className={`dropdown-menu position-${position} sona-popover-motion`}
+            data-origin={position === 'top' ? 'bottom-left' : 'top-left'}
+            data-closing={isMenuClosing ? 'true' : undefined}
+            aria-hidden={isMenuClosing ? 'true' : undefined}
+            inert={isMenuClosing || undefined}
             role="listbox"
             style={{
               position: 'fixed',
@@ -370,72 +444,101 @@ export function Dropdown({
             }}
           >
             {showSearch && (
-              <div
-                className="dropdown-search-wrapper"
-                style={{
-                  padding: '8px',
-                  borderBottom: '1px solid var(--border)',
-                  background: 'var(--bg-secondary)',
-                  position: 'sticky',
-                  top: 0,
-                  zIndex: 10,
-                }}
-              >
+              <div className="dropdown-search-wrapper">
                 <SearchInput
                   ref={searchInputRef}
                   size="sm"
-                  placeholder="Search..."
-                  aria-label={t('common.search', { defaultValue: 'Search options' })}
+                  placeholder={t('common.search_placeholder', { defaultValue: 'Search...' })}
+                  aria-label={t('common.search', { defaultValue: 'Search' })}
                   value={searchQuery}
                   onValueChange={setSearchQuery}
                   onClick={(e) => e.stopPropagation()}
-                  clearLabel={t('common.clear_search', { defaultValue: 'Clear search' })}
+                  clearLabel={t('common.clear_search', { defaultValue: 'Clear Search' })}
                 />
               </div>
             )}
-            {(() => {
-              let lastGroup: string | undefined = '';
-              return filteredOptions.map((option) => {
-                const header =
-                  option.group && option.group !== lastGroup ? (
-                    <div key={`group-${option.group}`} className="dropdown-group-header">
-                      {option.group}
-                    </div>
-                  ) : null;
-                lastGroup = option.group;
-                return (
-                  <React.Fragment key={option.value}>
-                    {header}
-                    <Tooltip
-                      content={option.description}
-                      placement="right"
-                      multiline
-                      disabled={!option.description}
+            <div
+              ref={scrollRef}
+              className="dropdown-options-scroll"
+              data-has-groups={hasGroups ? 'true' : undefined}
+              data-scroll-top={scrollEdges.top ? 'true' : undefined}
+              data-scroll-bottom={scrollEdges.bottom ? 'true' : undefined}
+              onScroll={updateScrollEdges}
+            >
+              {filteredOptions.length === 0 ? (
+                <div className="dropdown-empty">
+                  <span>{t('common.no_results', { defaultValue: 'No matching options' })}</span>
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      className="dropdown-empty-clear"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSearchQuery('');
+                        searchInputRef.current?.focus();
+                      }}
                     >
-                      <button
-                        type="button"
-                        className={`dropdown-item ${option.value === value ? 'selected' : ''}`}
-                        onClick={() => handleSelect(option)}
-                        role="option"
-                        aria-selected={option.value === value}
-                        aria-label={option.ariaLabel}
-                        aria-disabled={option.disabled || undefined}
-                        disabled={option.disabled}
-                        tabIndex={-1}
-                        style={option.style}
-                      >
-                        <span className="dropdown-item-content">
-                          <span>{option.label}</span>
-                          {option.description && (
-                            <span className="dropdown-item-description">{option.description}</span>
-                          )}
-                        </span>
-                      </button>
-                    </Tooltip>
-                  </React.Fragment>
-                );
-              });
-            })()}
+                      {t('common.clear_search', { defaultValue: 'Clear Search' })}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                (() => {
+                  let lastGroup: string | undefined = '';
+                  return filteredOptions.map((option) => {
+                    const isSelected = option.value === value;
+                    const header =
+                      option.group && option.group !== lastGroup ? (
+                        <div key={`group-${option.group}`} className="dropdown-group-header">
+                          {option.group}
+                        </div>
+                      ) : null;
+                    lastGroup = option.group;
+                    return (
+                      <React.Fragment key={option.value}>
+                        {header}
+                        <Tooltip
+                          content={option.description}
+                          placement="right"
+                          multiline
+                          disabled={!option.description}
+                        >
+                          <button
+                            type="button"
+                            className={`dropdown-item ${isSelected ? 'selected' : ''}`}
+                            onClick={() => handleSelect(option)}
+                            role="option"
+                            aria-selected={isSelected}
+                            aria-label={option.ariaLabel}
+                            aria-disabled={option.disabled || undefined}
+                            disabled={option.disabled}
+                            tabIndex={-1}
+                            style={option.style}
+                          >
+                            <span className="dropdown-item-content">
+                              <span>{option.label}</span>
+                              {option.description && (
+                                <span className="dropdown-item-description">
+                                  {option.description}
+                                </span>
+                              )}
+                            </span>
+                            {isSelected && (
+                              <CheckIcon
+                                className="dropdown-item-check"
+                                width={14}
+                                height={14}
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+                        </Tooltip>
+                      </React.Fragment>
+                    );
+                  });
+                })()
+              )}
+            </div>
           </div>
         </ModalPortal>
       )}

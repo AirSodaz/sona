@@ -140,7 +140,13 @@ export const themeTokens = {
   "transitions": {
     "fast": "var(--transition-fast)",
     "normal": "var(--transition-normal)",
-    "slow": "var(--transition-slow)"
+    "slow": "var(--transition-slow)",
+    "durationInstant": "var(--transition-duration-instant)",
+    "durationFast": "var(--transition-duration-fast)",
+    "durationNormal": "var(--transition-duration-normal)",
+    "durationSlow": "var(--transition-duration-slow)",
+    "easeOut": "var(--transition-ease-out)",
+    "easeExit": "var(--transition-ease-exit)"
   },
   "modal": {
     "backdropBg": "var(--modal-backdrop-bg)",
@@ -313,7 +319,13 @@ export const lightTokens = {
   "transitions": {
     "fast": "150ms ease-out",
     "normal": "250ms ease-out",
-    "slow": "350ms ease-out"
+    "slow": "350ms ease-out",
+    "durationInstant": "100ms",
+    "durationFast": "140ms",
+    "durationNormal": "180ms",
+    "durationSlow": "220ms",
+    "easeOut": "cubic-bezier(0.2, 0, 0, 1)",
+    "easeExit": "cubic-bezier(0.4, 0, 1, 1)"
   },
   "modal": {
     "backdropBg": "rgba(0, 0, 0, 0.22)",
@@ -484,7 +496,13 @@ export const darkTokens = {
   "transitions": {
     "fast": "150ms ease-out",
     "normal": "250ms ease-out",
-    "slow": "350ms ease-out"
+    "slow": "350ms ease-out",
+    "durationInstant": "100ms",
+    "durationFast": "140ms",
+    "durationNormal": "180ms",
+    "durationSlow": "220ms",
+    "easeOut": "cubic-bezier(0.2, 0, 0, 1)",
+    "easeExit": "cubic-bezier(0.4, 0, 1, 1)"
   },
   "modal": {
     "backdropBg": "rgba(0, 0, 0, 0.40)",

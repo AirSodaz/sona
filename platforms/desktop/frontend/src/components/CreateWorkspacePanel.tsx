@@ -118,7 +118,7 @@ export function CreateWorkspacePanel({
                 </span>
               </>
             ) : totalCount > 0 && !isBatchActive ? (
-              <span className="create-tab-badge batch-count">
+              <span key={totalCount} className="create-tab-badge batch-count">
                 <span aria-hidden="true">{totalCount}</span>
                 <span className="sr-only">
                   {' '}

@@ -339,7 +339,9 @@ export function EditorToolbar({
           aria-live="polite"
           tabIndex={saveStatus === 'error' ? 0 : undefined}
         >
-          <span className="editor-autosave-status-label">{saveStatusLabel}</span>
+          <span key={saveStatus} className="editor-autosave-status-label">
+            {saveStatusLabel}
+          </span>
           {saveStatus === 'error' && (
             <div className="editor-autosave-tooltip" role="tooltip">
               <div className="editor-autosave-tooltip-header">

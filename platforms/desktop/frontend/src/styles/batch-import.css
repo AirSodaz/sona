@@ -300,6 +300,11 @@
   align-items: center;
   justify-content: center;
   color: var(--color-text-muted);
+  transition: transform var(--transition-duration-fast) var(--transition-ease-out);
+}
+
+.queue-group-chevron.is-expanded {
+  transform: rotate(90deg);
 }
 
 .queue-group-title {
@@ -438,7 +443,9 @@
     animation: none;
   }
   .queue-summary-progress-fill,
-  .queue-item-progress-fill {
+  .queue-item-progress-fill,
+  .queue-group-chevron,
+  .queue-clear-chevron {
     transition: none;
   }
 }

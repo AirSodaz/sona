@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { useBoundSessionId } from '../../contexts/TranscriptSessionContext';
+import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import {
   buildSpeakerCorrectionProfileSections,
   speakerCorrectionService,
@@ -322,6 +323,8 @@ export function SegmentItem({
   const [showAllSpeakerProfiles, setShowAllSpeakerProfiles] = useState(false);
   const [isApplyingSpeakerProfile, setIsApplyingSpeakerProfile] = useState(false);
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const { isRendered: isDeleteConfirmRendered, isClosing: isDeleteConfirmClosing } =
+    useAnimatedPresence(isDeleteConfirmOpen, 110);
   const speakerMenuRef = useRef<HTMLDivElement>(null);
   const deleteConfirmRef = useRef<HTMLDivElement>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
@@ -947,9 +950,12 @@ export function SegmentItem({
               }
               aria-label={t('editor.delete_label', { time: formatDisplayTime(segment.start) })}
             />
-            {isDeleteConfirmOpen && (
+            {isDeleteConfirmRendered && (
               <div
-                className="segment-delete-confirm-popover"
+                className="segment-delete-confirm-popover sona-popover-motion"
+                data-closing={isDeleteConfirmClosing ? 'true' : undefined}
+                aria-hidden={isDeleteConfirmClosing ? 'true' : undefined}
+                inert={isDeleteConfirmClosing || undefined}
                 role="group"
                 aria-label={t('editor.delete_confirm_title', { defaultValue: 'Confirm Delete' })}
                 onClick={(e) => e.stopPropagation()}

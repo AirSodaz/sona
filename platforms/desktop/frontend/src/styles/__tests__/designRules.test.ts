@@ -238,4 +238,44 @@ describe('Desktop Design System Rules Guardrails', () => {
       );
     }
   });
+
+  it('defines @keyframes spin only in styles/motion.css', () => {
+    const cssFiles = walkFiles(srcDir, /\.css$/);
+    const violations: string[] = [];
+
+    for (const file of cssFiles) {
+      const rel = path.relative(srcDir, file).replace(/\\/g, '/');
+      if (rel === 'styles/motion.css') {
+        continue;
+      }
+      const content = fs.readFileSync(file, 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '');
+      if (/@keyframes\s+spin\b/.test(content)) {
+        violations.push(rel);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('forbids cross-file bare fadeIn animation references outside SettingsShared.css', () => {
+    const cssFiles = walkFiles(srcDir, /\.css$/);
+    const violations: string[] = [];
+
+    for (const file of cssFiles) {
+      const rel = path.relative(srcDir, file).replace(/\\/g, '/');
+      if (rel === 'components/settings/SettingsShared.css') {
+        continue;
+      }
+      const content = fs.readFileSync(file, 'utf-8').replace(/\/\*[\s\S]*?\*\//g, '');
+      const hasLocalKeyframes = /@keyframes\s+fadeIn\b/.test(content);
+      if (hasLocalKeyframes) {
+        continue;
+      }
+      if (/animation(?:-name)?:\s*[^;]*\bfadeIn\b/.test(content)) {
+        violations.push(rel);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
 });

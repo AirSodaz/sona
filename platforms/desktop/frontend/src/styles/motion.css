@@ -1,0 +1,160 @@
+/* ===========================
+   Shared Motion Primitives & Keyframes
+   =========================== */
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sona-popover-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sona-popover-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+}
+
+@keyframes sona-popover-enter-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sona-popover-exit-up {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+}
+
+@keyframes sona-badge-pop {
+  0% {
+    transform: scale(0.82);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes sona-check-pop {
+  0% {
+    scale: 0.6;
+    opacity: 0.4;
+  }
+  100% {
+    scale: 1;
+    opacity: 1;
+  }
+}
+
+@keyframes sona-status-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Unified Popover / Dropdown Motion */
+.sona-popover-motion {
+  transform-origin: top right;
+  animation: sona-popover-enter var(--transition-duration-fast) var(--transition-ease-out) both;
+}
+
+.sona-popover-motion[data-origin="top-left"] {
+  transform-origin: top left;
+}
+
+.sona-popover-motion[data-origin="bottom-left"] {
+  transform-origin: bottom left;
+  animation-name: sona-popover-enter-up;
+}
+
+.sona-popover-motion[data-origin="bottom-right"] {
+  transform-origin: bottom right;
+  animation-name: sona-popover-enter-up;
+}
+
+.sona-popover-motion[data-closing="true"] {
+  pointer-events: none;
+  animation: sona-popover-exit 110ms var(--transition-ease-exit) both;
+}
+
+.sona-popover-motion[data-closing="true"][data-origin="bottom-left"],
+.sona-popover-motion[data-closing="true"][data-origin="bottom-right"] {
+  animation-name: sona-popover-exit-up;
+}
+
+/* Cross-platform Collapsible Grid (0fr -> 1fr) */
+.sona-collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows var(--transition-duration-normal) var(--transition-ease-out),
+    opacity var(--transition-duration-fast) var(--transition-ease-out);
+}
+
+.sona-collapsible[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@starting-style {
+  .sona-collapsible[data-open="true"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+.sona-collapsible-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sona-popover-motion,
+  .sona-popover-motion[data-closing="true"] {
+    animation: none;
+  }
+
+  .sona-collapsible {
+    transition: none;
+  }
+}

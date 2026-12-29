@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import type { NotificationAction, NotificationEntry } from '../types/notification';
 import { CheckIcon, ChevronDownIcon, CloseIcon, CopyIcon } from './Icons';
 import { Button, type ButtonTier, IconButton } from './ui/Button';
@@ -80,6 +81,10 @@ export function NotificationCard({
   const [isBodyExpanded, setIsBodyExpanded] = useState(entry.defaultExpanded ?? false);
   const [isDetailExpanded, setIsDetailExpanded] = useState(entry.defaultExpanded ?? false);
   const [isItemsExpanded, setIsItemsExpanded] = useState(entry.defaultExpanded ?? false);
+  const { isRendered: isItemsRendered, isClosing: isItemsClosing } = useAnimatedPresence(
+    isItemsExpanded,
+    180
+  );
   const [isCopied, setIsCopied] = useState(false);
   const cardRef = useRef<HTMLLIElement>(null);
   const copyTimeoutRef = useRef<number | null>(null);
@@ -323,61 +328,72 @@ export function NotificationCard({
                   }))}
             </span>
           </Button>
-          {isItemsExpanded ? (
-            <ul className="notification-center-sublist">
-              {entry.items.map((subItem) => (
-                <li
-                  key={subItem.id}
-                  className={`notification-center-subitem notification-center-item-tone-${subItem.tone}`}
-                >
-                  <span className="notification-center-subitem-dot" aria-hidden="true" />
-                  <div className="notification-center-subitem-content">
-                    <div className="notification-center-subitem-main">
-                      <span className="notification-center-subitem-title">{subItem.title}</span>
-                      {subItem.progress != null ? (
-                        <span className="notification-center-subitem-progress">
-                          {Math.round(subItem.progress)}%
-                        </span>
+          {isItemsRendered ? (
+            <div
+              className="sona-collapsible"
+              data-open={isItemsExpanded && !isItemsClosing ? 'true' : 'false'}
+              aria-hidden={isItemsClosing || undefined}
+              inert={isItemsClosing || undefined}
+            >
+              <div className="sona-collapsible-inner">
+                <ul className="notification-center-sublist">
+                  {entry.items.map((subItem) => (
+                    <li
+                      key={subItem.id}
+                      className={`notification-center-subitem notification-center-item-tone-${subItem.tone}`}
+                    >
+                      <span className="notification-center-subitem-dot" aria-hidden="true" />
+                      <div className="notification-center-subitem-content">
+                        <div className="notification-center-subitem-main">
+                          <span className="notification-center-subitem-title">{subItem.title}</span>
+                          {subItem.progress != null ? (
+                            <span className="notification-center-subitem-progress">
+                              {Math.round(subItem.progress)}%
+                            </span>
+                          ) : null}
+                        </div>
+                        {subItem.subtitle ? (
+                          <div className="notification-center-subitem-subtitle">
+                            {subItem.subtitle}
+                          </div>
+                        ) : null}
+                        {subItem.detail ? (
+                          <div className="notification-center-subitem-detail">{subItem.detail}</div>
+                        ) : null}
+                      </div>
+                      {(subItem.actions && subItem.actions.length > 0) || subItem.closeAction ? (
+                        <div className="notification-center-subitem-actions">
+                          {subItem.actions?.map((subAction) => (
+                            <Button
+                              key={subAction.id}
+                              tier={getActionButtonTier(subAction)}
+                              size="xs"
+                              className="notification-center-subitem-action-btn"
+                              disabled={subAction.disabled}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!subAction.disabled) {
+                                  void subAction.run();
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                e.stopPropagation();
+                              }}
+                            >
+                              {subAction.label}
+                            </Button>
+                          ))}
+                          {renderCloseButton(subItem.closeAction, {
+                            className: 'notification-center-subitem-close',
+                            stopPropagation: true,
+                          })}
+                        </div>
                       ) : null}
-                    </div>
-                    {subItem.subtitle ? (
-                      <div className="notification-center-subitem-subtitle">{subItem.subtitle}</div>
-                    ) : null}
-                    {subItem.detail ? (
-                      <div className="notification-center-subitem-detail">{subItem.detail}</div>
-                    ) : null}
-                  </div>
-                  {(subItem.actions && subItem.actions.length > 0) || subItem.closeAction ? (
-                    <div className="notification-center-subitem-actions">
-                      {subItem.actions?.map((subAction) => (
-                        <Button
-                          key={subAction.id}
-                          tier={getActionButtonTier(subAction)}
-                          size="xs"
-                          className="notification-center-subitem-action-btn"
-                          disabled={subAction.disabled}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!subAction.disabled) {
-                              void subAction.run();
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            e.stopPropagation();
-                          }}
-                        >
-                          {subAction.label}
-                        </Button>
-                      ))}
-                      {renderCloseButton(subItem.closeAction, {
-                        className: 'notification-center-subitem-close',
-                        stopPropagation: true,
-                      })}
-                    </div>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
           ) : null}
         </div>
       ) : null}

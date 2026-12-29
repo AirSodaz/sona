@@ -2,6 +2,7 @@ import { type RefObject, useLayoutEffect } from 'react';
 import { getTopMostOverlay } from '../utils/focusUtils';
 
 export const MODAL_BACKDROP_OWNER_ATTR = 'data-modal-backdrop-owner';
+export const MODAL_CLOSING_BACKDROP_ATTR = 'data-closing-backdrop';
 const activeOverlays = new Set<HTMLElement>();
 
 export function syncModalBackdropOwner(): void {
@@ -24,11 +25,18 @@ export function useModalBackdropOwner(
     if (!isOpen || !element) {
       return;
     }
+    element.removeAttribute(MODAL_CLOSING_BACKDROP_ATTR);
     activeOverlays.add(element);
     syncModalBackdropOwner();
     return () => {
+      const wasOwner = element.hasAttribute(MODAL_BACKDROP_OWNER_ATTR);
       activeOverlays.delete(element);
       element.removeAttribute(MODAL_BACKDROP_OWNER_ATTR);
+      if (wasOwner && getTopMostOverlay(activeOverlays) === null) {
+        element.setAttribute(MODAL_CLOSING_BACKDROP_ATTR, 'true');
+      } else {
+        element.removeAttribute(MODAL_CLOSING_BACKDROP_ATTR);
+      }
       syncModalBackdropOwner();
     };
   }, [overlayRef, isOpen]);

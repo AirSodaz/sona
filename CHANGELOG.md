@@ -6,6 +6,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Features
 
+- **desktop:** refine micro-animations for modals, popovers, menus, collapsibles, and controls with `prefers-reduced-motion` support, and polish dropdown menus with checkmarks, fixed search, group search, localization, and Export mode select (#640)
 - **desktop:** localize and expand the macOS menu bar across all five languages with `File` (New Recording / Import), `Edit`, `View` (mode switches / Live Caption), `Window`, and `Help` entries, bundle localization metadata, and aligned Japanese tray update/quit labels (#639)
 - **android:** redesign project settings sheet and add 2D HSV color palette (#636)
 - **android:** unify record detail transitions with settings and cover mobile dock on sub-pages (#636)
@@ -14,6 +15,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Fixes
 
+- **desktop:** stretch sync pairing credentials to full width and prevent double modal backdrop darkening on nested close (#640)
 - **desktop:** dismiss open popovers and dropdowns when clicking the title bar on macOS and Linux, and keep Settings open when pressing Escape during shortcut recording or manual shortcut editing (#638)
 - **sync:** fix stale Android syncing state, unify single-queue scheduling across Android and desktop, and harden retry backoff and timeouts (#637)
 - **media-server:** support 302 direct stream probing, audio track mapping, cancellable resolution, and harden redirects and Emby-compatible queries (#632)

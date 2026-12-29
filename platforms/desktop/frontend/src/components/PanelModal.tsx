@@ -1,6 +1,7 @@
 import { ArrowLeft, X } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useModalBackdropOwner } from '../hooks/useModalBackdropOwner';
 import { joinClassNames } from '../utils/classNames';
@@ -82,13 +83,14 @@ export function PanelModal({
 
   const overlayRef = React.useRef<HTMLDivElement>(null);
   const internalRef = React.useRef<HTMLDivElement>(null);
+  const { isRendered, isClosing } = useAnimatedPresence(isOpen, 130);
 
   React.useImperativeHandle(shellRef, () => internalRef.current as HTMLDivElement);
 
   useFocusTrap(isOpen, onClose, internalRef);
   useModalBackdropOwner(overlayRef, isOpen);
 
-  if (!isOpen) {
+  if (!isRendered) {
     return null;
   }
 
@@ -101,12 +103,20 @@ export function PanelModal({
           `panel-modal-origin-${origin}`,
           overlayClassName
         )}
-        onClick={onClose}
+        data-closing={isClosing ? 'true' : undefined}
+        aria-hidden={isClosing ? 'true' : undefined}
+        inert={isClosing || undefined}
+        onClick={isOpen ? onClose : undefined}
       >
-        <ModalDragStrip shellRef={internalRef} onBackdropClick={onClose} stopClickPropagation />
+        <ModalDragStrip
+          shellRef={internalRef}
+          onBackdropClick={isOpen ? onClose : undefined}
+          stopClickPropagation
+        />
         <div
           ref={internalRef}
           className={joinClassNames('panel-modal-shell', `panel-modal-size-${size}`, className)}
+          data-closing={isClosing ? 'true' : undefined}
           onClick={(event) => event.stopPropagation()}
           role="dialog"
           aria-modal="true"

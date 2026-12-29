@@ -2,6 +2,7 @@ import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBoundSessionId } from '../contexts/TranscriptSessionContext';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePolishActions } from '../hooks/usePolishActions';
 import { resolveItemPipeline } from '../services/projectPipeline';
 import {
@@ -41,6 +42,7 @@ interface PolishButtonProps {
 export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.Element | null {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
+  const { isRendered: isMenuRendered, isClosing: isMenuClosing } = useAnimatedPresence(isOpen, 110);
   const [position, setPosition] = useState<'bottom' | 'top'>('bottom');
   const dropdownRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -238,11 +240,15 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
         <ChevronDownIcon className="export-menu-chevron" width={12} height={12} />
       </Button>
 
-      {isOpen && (
+      {isMenuRendered && (
         <div
           ref={menuRef}
           id="polish-menu-dropdown"
-          className={`export-dropdown position-${position}`}
+          className={`export-dropdown position-${position} sona-popover-motion`}
+          data-origin={position === 'top' ? 'bottom-right' : 'top-right'}
+          data-closing={isMenuClosing ? 'true' : undefined}
+          aria-hidden={isMenuClosing ? 'true' : undefined}
+          inert={isMenuClosing || undefined}
           role="menu"
           aria-labelledby="polish-menu-button"
         >
@@ -304,7 +310,7 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
               <button
                 key={option.value}
                 type="button"
-                className="export-dropdown-item"
+                className={`export-dropdown-item${isSelected ? ' selected' : ''}`}
                 onClick={() => handlePresetSelect(option.value)}
                 role="menuitemradio"
                 aria-checked={isSelected}
@@ -325,7 +331,7 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
                     flexShrink: 0,
                   }}
                 >
-                  {isSelected && <CheckIcon />}
+                  {isSelected && <CheckIcon className="dropdown-item-check" aria-hidden="true" />}
                 </span>
                 <span>{option.label}</span>
               </button>

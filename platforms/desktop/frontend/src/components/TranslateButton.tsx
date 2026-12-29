@@ -2,6 +2,7 @@ import type { FocusEvent, KeyboardEvent } from 'react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBoundSessionId } from '../contexts/TranscriptSessionContext';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { updateBatchTranslation } from '../services/batch/batchTranslationRuntime';
 import {
   getActiveLlmConfig,
@@ -59,6 +60,7 @@ export function TranslateButton({ className = '' }: TranslateButtonProps) {
   const { t } = useTranslation();
   const showError = useDialogStore((state) => state.showError);
   const [isOpen, setIsOpen] = useState(false);
+  const { isRendered: isMenuRendered, isClosing: isMenuClosing } = useAnimatedPresence(isOpen, 110);
   const [placement, setPlacement] = useState({ top: false, maxHeight: 390 });
   const menuId = useId();
   const triggerId = useId();
@@ -322,10 +324,14 @@ export function TranslateButton({ className = '' }: TranslateButtonProps) {
         <ChevronDownIcon className="export-menu-chevron" width={12} height={12} />
       </Button>
 
-      {isOpen && (
+      {isMenuRendered && (
         <div
           id={menuId}
-          className={`export-dropdown translation-menu-dropdown position-${placement.top ? 'top' : 'bottom'}`}
+          className={`export-dropdown translation-menu-dropdown position-${placement.top ? 'top' : 'bottom'} sona-popover-motion`}
+          data-origin={placement.top ? 'bottom-right' : 'top-right'}
+          data-closing={isMenuClosing ? 'true' : undefined}
+          aria-hidden={isMenuClosing ? 'true' : undefined}
+          inert={isMenuClosing || undefined}
           role="dialog"
           aria-labelledby={triggerId}
           style={{ maxHeight: placement.maxHeight }}

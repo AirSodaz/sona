@@ -2,6 +2,7 @@ import { SlidersHorizontal } from 'lucide-react';
 import type React from 'react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { Dropdown, type DropdownOption } from '../Dropdown';
 import { Button } from './Button';
 
@@ -32,6 +33,10 @@ export function FilterMenu({
 }: FilterMenuProps): React.JSX.Element {
   const { t } = useTranslation();
   const panelId = useId();
+  const { isRendered: isPopoverRendered, isClosing: isPopoverClosing } = useAnimatedPresence(
+    open,
+    110
+  );
   const hasActiveFilters = activeFilterCount > 0;
   return (
     <div className="projects-filter-menu" ref={menuRef}>
@@ -51,16 +56,23 @@ export function FilterMenu({
       >
         <SlidersHorizontal size={16} />
         {hasActiveFilters && (
-          <span className="projects-filter-trigger-count" aria-hidden="true">
+          <span
+            key={activeFilterCount}
+            className="projects-filter-trigger-count"
+            aria-hidden="true"
+          >
             {activeFilterCount}
           </span>
         )}
       </Button>
 
-      {open && (
+      {isPopoverRendered && (
         <div
           id={panelId}
-          className="projects-filter-popover"
+          className="projects-filter-popover sona-popover-motion"
+          data-closing={isPopoverClosing ? 'true' : undefined}
+          aria-hidden={isPopoverClosing ? 'true' : undefined}
+          inert={isPopoverClosing || undefined}
           role="dialog"
           aria-label={t('projects.filter_button', { defaultValue: 'Filter' })}
         >

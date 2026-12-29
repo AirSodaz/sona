@@ -51,6 +51,11 @@
   cursor: help;
 }
 
+.editor-autosave-status-label {
+  display: inline-block;
+  animation: sona-status-fade-in var(--transition-duration-fast) var(--transition-ease-out);
+}
+
 .editor-autosave-status.is-error:focus-visible {
   outline: 2px solid var(--color-error);
   outline-offset: 2px;
@@ -297,4 +302,17 @@
 .scroll-badge-word-count {
   line-height: 1;
   white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editor-toolbar,
+  .editor-autosave-status-label {
+    animation: none;
+  }
+
+  .editor-autosave-status,
+  .editor-autosave-tooltip,
+  .scroll-badge-action-btn {
+    transition: none;
+  }
 }

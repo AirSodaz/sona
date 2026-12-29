@@ -1,5 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
+import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import './SettingsShared.css';
 
 /**
@@ -159,6 +160,10 @@ export function SettingsAccordion({
   const [localOpen, setLocalOpen] = useState(defaultOpen);
 
   const isExpanded = isOpen !== undefined ? isOpen : localOpen;
+  const { isRendered: isContentRendered, isClosing: isContentClosing } = useAnimatedPresence(
+    isExpanded,
+    180
+  );
 
   const handleToggle = () => {
     if (onToggle) {
@@ -185,9 +190,18 @@ export function SettingsAccordion({
         </button>
         {actions && <div className="accordion-header-actions">{actions}</div>}
       </div>
-      {isExpanded && (
-        <div className="accordion-content-panel accordion-content" data-testid={contentTestId}>
-          {children}
+      {isContentRendered && (
+        <div
+          className="sona-collapsible"
+          data-open={isExpanded && !isContentClosing ? 'true' : 'false'}
+          aria-hidden={isContentClosing || undefined}
+          inert={isContentClosing || undefined}
+        >
+          <div className="sona-collapsible-inner">
+            <div className="accordion-content-panel accordion-content" data-testid={contentTestId}>
+              {children}
+            </div>
+          </div>
         </div>
       )}
     </div>
