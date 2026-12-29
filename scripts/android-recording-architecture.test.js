@@ -461,7 +461,8 @@ test('Android recording composition preserves foreground-service, permission, an
     false,
   );
 
-  assert.match(settingsScreen, /NavigableListDetailPaneScaffold/u);
+  assert.match(settingsScreen, /ListDetailPaneScaffold\(/u);
+  assert.match(settingsScreen, /BackHandler\(enabled = isTabActive && navigator\.canNavigateBack\(\)\)/u);
   assert.match(settingsScreen, /initialDestinationHistory/u);
   assert.match(settingsScreen, /requestCloudCredentialFocus/u);
   assert.match(settingsScreen, /cloudCredentialFocusSessionActive/u);
