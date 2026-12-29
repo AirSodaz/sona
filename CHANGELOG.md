@@ -6,6 +6,8 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Features
 
+- **android:** redesign project settings sheet and add 2D HSV color palette (#636)
+- **android:** unify record detail transitions with settings and cover mobile dock on sub-pages (#636)
 - **desktop:** read the MIT license and updated Third-Party Notices offline in Settings → About (#635)
 - **desktop:** keep the current settings page title visible in a translucent header as you scroll (#635)
 
