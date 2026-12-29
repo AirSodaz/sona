@@ -229,6 +229,7 @@ export function SyncHeaderPill({
           className="sync-header-popover sona-popover-motion"
           data-closing={isPopoverClosing ? 'true' : undefined}
           aria-hidden={isPopoverClosing ? 'true' : undefined}
+          inert={isPopoverClosing || undefined}
           role="dialog"
         >
           <div className="sync-popover-header">

@@ -286,6 +286,10 @@
   padding-top: 0;
 }
 
+.dropdown-options-scroll[data-has-groups="true"] > .dropdown-item:first-child {
+  margin-top: 5px;
+}
+
 .dropdown-options-scroll[data-scroll-top="true"]:not([data-has-groups="true"]) {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 100%);

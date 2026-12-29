@@ -33,6 +33,7 @@ export function NotificationPanel({
       className="notification-center-panel sona-popover-motion"
       data-closing={isClosing ? 'true' : undefined}
       aria-hidden={isClosing ? 'true' : undefined}
+      inert={isClosing || undefined}
       role="dialog"
       aria-label={t('task_center.panel_title', { defaultValue: 'Task Center' })}
     >

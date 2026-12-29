@@ -106,6 +106,7 @@ export function NotificationClearMenu({
           className="notification-clear-dropdown sona-popover-motion"
           data-closing={isMenuClosing ? 'true' : undefined}
           aria-hidden={isMenuClosing ? 'true' : undefined}
+          inert={isMenuClosing || undefined}
           role="menu"
           aria-label={t('task_center.clear_options', { defaultValue: 'Clear options' })}
         >

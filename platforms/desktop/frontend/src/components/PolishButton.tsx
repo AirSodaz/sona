@@ -248,6 +248,7 @@ export function PolishButton({ className = '' }: PolishButtonProps): React.JSX.E
           data-origin={position === 'top' ? 'bottom-right' : 'top-right'}
           data-closing={isMenuClosing ? 'true' : undefined}
           aria-hidden={isMenuClosing ? 'true' : undefined}
+          inert={isMenuClosing || undefined}
           role="menu"
           aria-labelledby="polish-menu-button"
         >

@@ -272,10 +272,26 @@ export function Dropdown({
           e.preventDefault();
           focusOption(buttons[0]);
         } else if (e.key === 'Tab' && !e.shiftKey && filteredOptions.length > 0) {
+          e.preventDefault();
           closeMenu();
+          triggerRef.current?.focus({ preventScroll: true });
         } else if (e.key === 'Tab' && e.shiftKey) {
+          e.preventDefault();
           closeMenu();
+          triggerRef.current?.focus({ preventScroll: true });
         }
+        return;
+      }
+
+      if (
+        searchInput &&
+        e.key === 'Tab' &&
+        e.shiftKey &&
+        activeElement instanceof HTMLElement &&
+        activeElement.classList.contains('dropdown-empty-clear')
+      ) {
+        e.preventDefault();
+        searchInput.focus();
         return;
       }
 
@@ -321,7 +337,9 @@ export function Dropdown({
           break;
 
         case 'Tab':
+          e.preventDefault();
           closeMenu();
+          triggerRef.current?.focus({ preventScroll: true });
           break;
 
         default: {
@@ -355,14 +373,12 @@ export function Dropdown({
   const hasGroups = filteredOptions.some((option) => Boolean(option.group));
 
   // Keep scroll-edge fades synced when menu opens, query changes, or container resizes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure scroll edges when query or result count changes
   useLayoutEffect(() => {
     if (!isOpen) {
       return undefined;
     }
-    const checkKey = `${normalizedQuery}:${filteredOptions.length}`;
-    if (checkKey.length >= 0) {
-      updateScrollEdges();
-    }
+    updateScrollEdges();
     const scrollEl = scrollRef.current;
     if (!scrollEl || typeof ResizeObserver !== 'function') {
       return undefined;

@@ -333,6 +333,7 @@ export function ParameterSettingsPopover({
       data-origin="bottom-left"
       data-closing={isPopoverClosing ? 'true' : undefined}
       aria-hidden={isPopoverClosing ? 'true' : undefined}
+      inert={isPopoverClosing || undefined}
     >
       <FormField
         id="parameter-settings-model"

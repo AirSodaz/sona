@@ -331,6 +331,7 @@ export function TranslateButton({ className = '' }: TranslateButtonProps) {
           data-origin={placement.top ? 'bottom-right' : 'top-right'}
           data-closing={isMenuClosing ? 'true' : undefined}
           aria-hidden={isMenuClosing ? 'true' : undefined}
+          inert={isMenuClosing || undefined}
           role="dialog"
           aria-labelledby={triggerId}
           style={{ maxHeight: placement.maxHeight }}

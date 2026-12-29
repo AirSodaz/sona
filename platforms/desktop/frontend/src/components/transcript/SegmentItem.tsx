@@ -955,6 +955,7 @@ export function SegmentItem({
                 className="segment-delete-confirm-popover sona-popover-motion"
                 data-closing={isDeleteConfirmClosing ? 'true' : undefined}
                 aria-hidden={isDeleteConfirmClosing ? 'true' : undefined}
+                inert={isDeleteConfirmClosing || undefined}
                 role="group"
                 aria-label={t('editor.delete_confirm_title', { defaultValue: 'Confirm Delete' })}
                 onClick={(e) => e.stopPropagation()}

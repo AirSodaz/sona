@@ -110,6 +110,7 @@ export function QueueClearMenu({
           className="queue-clear-dropdown sona-popover-motion"
           data-closing={isMenuClosing ? 'true' : undefined}
           aria-hidden={isMenuClosing ? 'true' : undefined}
+          inert={isMenuClosing || undefined}
           role="menu"
           aria-label={t('batch.clear_options', { defaultValue: 'Clear options' })}
         >

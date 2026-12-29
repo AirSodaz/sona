@@ -32,7 +32,7 @@ export function useModalBackdropOwner(
       const wasOwner = element.hasAttribute(MODAL_BACKDROP_OWNER_ATTR);
       activeOverlays.delete(element);
       element.removeAttribute(MODAL_BACKDROP_OWNER_ATTR);
-      if (wasOwner && activeOverlays.size === 0) {
+      if (wasOwner && getTopMostOverlay(activeOverlays) === null) {
         element.setAttribute(MODAL_CLOSING_BACKDROP_ATTR, 'true');
       } else {
         element.removeAttribute(MODAL_CLOSING_BACKDROP_ATTR);

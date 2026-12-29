@@ -72,6 +72,7 @@ export function FilterMenu({
           className="projects-filter-popover sona-popover-motion"
           data-closing={isPopoverClosing ? 'true' : undefined}
           aria-hidden={isPopoverClosing ? 'true' : undefined}
+          inert={isPopoverClosing || undefined}
           role="dialog"
           aria-label={t('projects.filter_button', { defaultValue: 'Filter' })}
         >
