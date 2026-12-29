@@ -163,4 +163,25 @@ describe('locale resources', () => {
       '状态：{{status}}'
     );
   });
+
+  it('interpolates {{app}} cleanly in macOS menu labels across all locales', async () => {
+    const instance = i18next.createInstance();
+    await instance.init({
+      lng: 'en',
+      interpolation: { escapeValue: false },
+      resources: {
+        en: { translation: en },
+        ja: { translation: ja },
+        ko: { translation: ko },
+        zh: { translation: zh },
+        'zh-TW': { translation: zhTW },
+      },
+    });
+
+    for (const lng of ['en', 'ja', 'ko', 'zh', 'zh-TW']) {
+      for (const key of ['menu.about', 'menu.hide', 'menu.quit', 'menu.github']) {
+        expect(instance.t(key, { lng, app: 'Sona' }), `${lng}:${key}`).toContain('Sona');
+      }
+    }
+  });
 });

@@ -21,10 +21,19 @@ vi.mock('../../services/quitGuard', () => ({
   forceExitWithGuard: (...args: unknown[]) => forceExitWithGuardMock(...args),
 }));
 
-const stopActiveRecordingMock = vi.fn().mockResolvedValue(true);
-vi.mock('../../stores/transcriptCoordinator', () => ({
-  stopActiveRecording: () => stopActiveRecordingMock(),
+const isMacPlatformMock = vi.fn(() => false);
+vi.mock('../../utils/platform', () => ({
+  isMacPlatform: () => isMacPlatformMock(),
 }));
+
+const stopActiveRecordingMock = vi.fn().mockResolvedValue(true);
+vi.mock('../../stores/transcriptCoordinator', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../stores/transcriptCoordinator')>();
+  return {
+    ...actual,
+    stopActiveRecording: () => stopActiveRecordingMock(),
+  };
+});
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, string>) =>
@@ -42,9 +51,15 @@ vi.mock('react-i18next', () => ({
 describe('useTrayHandling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    isMacPlatformMock.mockReturnValue(false);
     listeners.clear();
     useTranscriptStore.setState({
       isCaptionMode: false,
+      mode: 'create',
+      ingestionFocus: 'live',
+      isRecording: false,
+      activeSessionId: 'default',
+      createBatchAdhocSessionId: null,
     });
     useAppUpdaterStore.setState({
       status: 'idle',
@@ -189,5 +204,121 @@ describe('useTrayHandling', () => {
 
     expect(relaunchSpy).toHaveBeenCalledTimes(1);
     relaunchSpy.mockRestore();
+  });
+
+  it('sends localized macosAppMenu payload with activeMode on macOS', async () => {
+    isMacPlatformMock.mockReturnValue(true);
+    useTranscriptStore.setState({ mode: 'projects' });
+
+    renderHook(() => useTrayHandling(vi.fn(), vi.fn()));
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        'update_tray_menu',
+        expect.objectContaining({
+          macosAppMenu: expect.objectContaining({
+            fileMenuTitle: 'menu.file',
+            editMenuTitle: 'menu.edit',
+            viewMenuTitle: 'menu.view',
+            windowMenuTitle: 'menu.window',
+            helpMenuTitle: 'menu.help',
+            settingsText: 'menu.settings',
+            quitText: 'menu.quit',
+            activeMode: 'projects',
+            modeCreateText: 'panel.create',
+            modeProjectsText: 'panel.projects',
+            modeToolsText: 'panel.tools',
+            captionText: 'tray.live_caption',
+            openLogsText: 'settings.about_open_logs',
+            noticesText: 'settings.about_built_with',
+          }),
+        })
+      );
+    });
+  });
+
+  it('handles menu-file-new by clearing draft only when not recording', async () => {
+    useTranscriptStore.setState({
+      mode: 'tools',
+      ingestionFocus: 'batch',
+      isRecording: false,
+      activeSessionId: 'default',
+      segments: [{ id: 'seg-1', start: 0, end: 1, text: 'Draft line', isFinal: true }],
+      title: 'Draft Title',
+    });
+
+    renderHook(() => useTrayHandling(vi.fn(), vi.fn()));
+    await waitFor(() => {
+      expect(listeners.has('menu-file-new')).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get('menu-file-new')?.();
+    });
+
+    expect(useTranscriptStore.getState().mode).toBe('create');
+    expect(useTranscriptStore.getState().ingestionFocus).toBe('live');
+    expect(useTranscriptStore.getState().segments).toEqual([]);
+    expect(useTranscriptStore.getState().title).toBe('');
+
+    useTranscriptStore.setState({
+      mode: 'projects',
+      ingestionFocus: 'batch',
+      isRecording: true,
+      activeSessionId: 'default',
+      segments: [{ id: 'seg-2', start: 0, end: 1, text: 'Live line', isFinal: true }],
+    });
+
+    await act(async () => {
+      await listeners.get('menu-file-new')?.();
+    });
+
+    expect(useTranscriptStore.getState().mode).toBe('create');
+    expect(useTranscriptStore.getState().ingestionFocus).toBe('live');
+    expect(useTranscriptStore.getState().segments).toEqual([
+      { id: 'seg-2', start: 0, end: 1, text: 'Live line', isFinal: true },
+    ]);
+  });
+
+  it('handles menu-file-import by switching to batch mode and requesting the picker', async () => {
+    const pickerSpy = vi.fn();
+    window.addEventListener('sona:request-batch-import-picker', pickerSpy);
+    useTranscriptStore.setState({ mode: 'tools', ingestionFocus: 'live' });
+
+    renderHook(() => useTrayHandling(vi.fn(), vi.fn()));
+    await waitFor(() => {
+      expect(listeners.has('menu-file-import')).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get('menu-file-import')?.();
+    });
+
+    expect(useTranscriptStore.getState().mode).toBe('create');
+    expect(useTranscriptStore.getState().ingestionFocus).toBe('batch');
+    expect(pickerSpy).toHaveBeenCalledTimes(1);
+    window.removeEventListener('sona:request-batch-import-picker', pickerSpy);
+  });
+
+  it('handles menu-view-mode and ignores invalid payloads', async () => {
+    renderHook(() => useTrayHandling(vi.fn(), vi.fn()));
+    await waitFor(() => {
+      expect(listeners.has('menu-view-mode')).toBe(true);
+    });
+
+    await act(async () => {
+      await listeners.get('menu-view-mode')?.({ payload: 'tools' });
+    });
+    expect(useTranscriptStore.getState().mode).toBe('tools');
+
+    await act(async () => {
+      await listeners.get('menu-view-mode')?.({ payload: 'unknown' });
+    });
+    expect(useTranscriptStore.getState().mode).toBe('tools');
+
+    await act(async () => {
+      await listeners.get('menu-view-mode')?.({ payload: 'projects' });
+    });
+    expect(useTranscriptStore.getState().mode).toBe('projects');
   });
 });

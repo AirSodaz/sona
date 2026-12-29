@@ -17,6 +17,7 @@ import { useDialogStore } from '../stores/dialogStore';
 import { useOnboardingStore } from '../stores/onboardingStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
+import { REQUEST_BATCH_IMPORT_PICKER_EVENT } from '../utils/batchImportTrigger';
 import { logger } from '../utils/logger';
 import { getResumeOnboardingStep } from '../utils/onboarding';
 import { UrlStreamImportModal } from './batch/UrlStreamImportModal';
@@ -253,6 +254,16 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
       });
     };
   }, [handleTauriDrop]);
+
+  useEffect(() => {
+    const onRequestPicker = (): void => {
+      void handleClick();
+    };
+    window.addEventListener(REQUEST_BATCH_IMPORT_PICKER_EVENT, onRequestPicker);
+    return () => {
+      window.removeEventListener(REQUEST_BATCH_IMPORT_PICKER_EVENT, onRequestPicker);
+    };
+  }, [handleClick]);
 
   const handleDragOver = (e: React.DragEvent): void => {
     e.preventDefault();

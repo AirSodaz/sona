@@ -77,6 +77,7 @@ pub async fn update_tray_menu(
     status_idle_text: Option<String>,
     status_recording_text: Option<String>,
     status_agent_connected_text: Option<String>,
+    macos_app_menu: Option<crate::app::tray::MacosAppMenuUpdate>,
 ) -> Result<(), String> {
     crate::app::tray::update_tray_menu(
         app,
@@ -93,6 +94,7 @@ pub async fn update_tray_menu(
             status_idle_text,
             status_recording_text,
             status_agent_connected_text,
+            macos_app_menu,
         },
     )
     .await

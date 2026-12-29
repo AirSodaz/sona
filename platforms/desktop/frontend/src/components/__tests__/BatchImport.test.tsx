@@ -7,6 +7,7 @@ import { useBatchQueueStore } from '../../stores/batchQueueStore';
 import { useConfigStore } from '../../stores/configStore';
 import { useOnboardingStore } from '../../stores/onboardingStore';
 import { useTranscriptStore } from '../../test-utils/transcriptStoreTestUtils';
+import { requestBatchImportPicker } from '../../utils/batchImportTrigger';
 import { BatchImport } from '../BatchImport';
 
 // Mock dependencies
@@ -365,5 +366,18 @@ describe('BatchImport Integration', () => {
 
     expect(useOnboardingStore.getState().isOpen).toBe(true);
     expect(useOnboardingStore.getState().currentStep).toBe('models');
+  });
+
+  it('opens the file picker when requested via batch import trigger event', async () => {
+    vi.mocked(open).mockResolvedValue(['/path/to/test.wav']);
+    render(<BatchImport />);
+
+    await act(async () => {
+      requestBatchImportPicker();
+    });
+
+    await waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(1);
+    });
   });
 });

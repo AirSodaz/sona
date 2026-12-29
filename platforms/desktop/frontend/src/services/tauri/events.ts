@@ -22,6 +22,9 @@ export const TauriEvent = {
     checkUpdates: 'check-updates',
     requestQuit: 'request-quit',
     stopRecording: 'tray-stop-recording',
+    fileNew: 'menu-file-new',
+    fileImport: 'menu-file-import',
+    viewMode: 'menu-view-mode',
   },
   storage: {
     migrationProgress: 'storage-migration-progress',

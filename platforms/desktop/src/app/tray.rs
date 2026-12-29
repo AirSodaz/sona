@@ -17,6 +17,54 @@ pub(crate) const TRAY_OPEN_SETTINGS_EVENT: &str = "open-settings";
 pub(crate) const TRAY_TOGGLE_CAPTION_EVENT: &str = "toggle-caption";
 pub(crate) const TRAY_CHECK_UPDATES_EVENT: &str = "check-updates";
 pub(crate) const TRAY_REQUEST_QUIT_EVENT: &str = "request-quit";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const TRAY_FILE_NEW_EVENT: &str = "menu-file-new";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const TRAY_FILE_IMPORT_EVENT: &str = "menu-file-import";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const TRAY_VIEW_MODE_EVENT: &str = "menu-view-mode";
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const SONA_REPO_URL: &str = "https://github.com/AirSodaz/sona";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacosAppMenuUpdate {
+    pub file_menu_title: Option<String>,
+    pub edit_menu_title: Option<String>,
+    pub view_menu_title: Option<String>,
+    pub window_menu_title: Option<String>,
+    pub help_menu_title: Option<String>,
+    pub about_text: Option<String>,
+    pub updates_text: Option<String>,
+    pub settings_text: Option<String>,
+    pub services_text: Option<String>,
+    pub hide_text: Option<String>,
+    pub hide_others_text: Option<String>,
+    pub show_all_text: Option<String>,
+    pub quit_text: Option<String>,
+    pub new_text: Option<String>,
+    pub import_text: Option<String>,
+    pub close_window_text: Option<String>,
+    pub undo_text: Option<String>,
+    pub redo_text: Option<String>,
+    pub cut_text: Option<String>,
+    pub copy_text: Option<String>,
+    pub paste_text: Option<String>,
+    pub select_all_text: Option<String>,
+    pub mode_create_text: Option<String>,
+    pub mode_projects_text: Option<String>,
+    pub mode_tools_text: Option<String>,
+    pub caption_text: Option<String>,
+    pub fullscreen_text: Option<String>,
+    pub active_mode: Option<String>,
+    pub minimize_text: Option<String>,
+    pub zoom_text: Option<String>,
+    pub bring_all_to_front_text: Option<String>,
+    pub github_text: Option<String>,
+    pub open_logs_text: Option<String>,
+    pub notices_text: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrayTexts {
@@ -54,12 +102,71 @@ pub(crate) struct TrayMenuUpdate {
     pub status_idle_text: Option<String>,
     pub status_recording_text: Option<String>,
     pub status_agent_connected_text: Option<String>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub macos_app_menu: Option<MacosAppMenuUpdate>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn non_empty_menu_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn normalize_macos_menu_mode(mode: Option<&str>) -> Option<&'static str> {
+    match mode.map(str::trim) {
+        Some("create") => Some("create"),
+        Some("projects") => Some("projects"),
+        Some("tools") => Some("tools"),
+        _ => None,
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn resolve_macos_menu_view_mode(menu_id: &str) -> Option<&'static str> {
+    match menu_id {
+        "view_mode_create" => Some("create"),
+        "view_mode_projects" => Some("projects"),
+        "view_mode_tools" => Some("tools"),
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "macos")]
+#[derive(Clone)]
 struct MacosAppMenuItems {
+    file_submenu: tauri::menu::Submenu<tauri::Wry>,
+    edit_submenu: tauri::menu::Submenu<tauri::Wry>,
+    view_submenu: tauri::menu::Submenu<tauri::Wry>,
+    window_submenu: tauri::menu::Submenu<tauri::Wry>,
+    help_submenu: tauri::menu::Submenu<tauri::Wry>,
+    about_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    updates_item: tauri::menu::MenuItem<tauri::Wry>,
     settings_item: tauri::menu::MenuItem<tauri::Wry>,
+    services_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    hide_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    hide_others_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    show_all_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
     quit_item: tauri::menu::MenuItem<tauri::Wry>,
+    new_item: tauri::menu::MenuItem<tauri::Wry>,
+    import_item: tauri::menu::MenuItem<tauri::Wry>,
+    close_window_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    undo_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    redo_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    cut_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    copy_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    paste_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    select_all_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    mode_create_item: tauri::menu::CheckMenuItem<tauri::Wry>,
+    mode_projects_item: tauri::menu::CheckMenuItem<tauri::Wry>,
+    mode_tools_item: tauri::menu::CheckMenuItem<tauri::Wry>,
+    caption_item: tauri::menu::CheckMenuItem<tauri::Wry>,
+    fullscreen_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    minimize_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    zoom_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    bring_all_to_front_item: tauri::menu::PredefinedMenuItem<tauri::Wry>,
+    github_item: tauri::menu::MenuItem<tauri::Wry>,
+    open_logs_item: tauri::menu::MenuItem<tauri::Wry>,
+    notices_item: tauri::menu::MenuItem<tauri::Wry>,
 }
 
 struct TrayInner {
@@ -391,98 +498,209 @@ fn build_tray_menu<M: Manager<tauri::Wry>>(
     })
 }
 
-/// Installs a custom macOS application menu that keeps `Settings...` (`Cmd+,`) and
+/// Installs a custom macOS application menu that keeps `Settings…` (`Cmd+,`) and
 /// `Quit` (`Cmd+Q`) routed through Sona's own menu handlers (and `quitGuard`) instead of
 /// `PredefinedMenuItem::quit` which calls `NSApplication.terminate:` directly.
 #[cfg(target_os = "macos")]
 fn setup_macos_app_menu(app: &tauri::App) -> Result<MacosAppMenuItems, Box<dyn std::error::Error>> {
     use tauri::menu::{
-        AboutMetadata, HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu,
+        AboutMetadata, CheckMenuItem, HELP_SUBMENU_ID, Menu, MenuItem, PredefinedMenuItem, Submenu,
         WINDOW_SUBMENU_ID,
     };
 
     let app_handle = app.handle();
     let pkg_info = app_handle.package_info();
     let config = app_handle.config();
+    let app_name = pkg_info.name.clone();
     let about_metadata = AboutMetadata {
-        name: Some(pkg_info.name.clone()),
+        name: Some(app_name.clone()),
         version: Some(pkg_info.version.to_string()),
         copyright: config.bundle.copyright.clone(),
         authors: config.bundle.publisher.clone().map(|p| vec![p]),
         ..Default::default()
     };
 
-    let app_settings =
-        MenuItem::with_id(app_handle, "settings", "Settings...", true, Some("Cmd+,"))?;
-    let app_quit = MenuItem::with_id(
+    let about_item = PredefinedMenuItem::about(
+        app_handle,
+        Some(&format!("About {app_name}")),
+        Some(about_metadata),
+    )?;
+    let updates_item = MenuItem::with_id(
+        app_handle,
+        "check_updates",
+        "Check for Updates…",
+        true,
+        None::<&str>,
+    )?;
+    let settings_item =
+        MenuItem::with_id(app_handle, "settings", "Settings…", true, Some("Cmd+,"))?;
+    let services_item = PredefinedMenuItem::services(app_handle, Some("Services"))?;
+    let hide_item = PredefinedMenuItem::hide(app_handle, Some(&format!("Hide {app_name}")))?;
+    let hide_others_item = PredefinedMenuItem::hide_others(app_handle, Some("Hide Others"))?;
+    let show_all_item = PredefinedMenuItem::show_all(app_handle, Some("Show All"))?;
+    let quit_item = MenuItem::with_id(
         app_handle,
         "quit",
-        format!("Quit {}", pkg_info.name),
+        format!("Quit {app_name}"),
         true,
         Some("Cmd+Q"),
     )?;
 
     let app_submenu = Submenu::with_items(
         app_handle,
-        pkg_info.name.clone(),
+        app_name,
         true,
         &[
-            &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+            &about_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &app_settings,
+            &updates_item,
+            &settings_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &PredefinedMenuItem::services(app_handle, None)?,
+            &services_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &PredefinedMenuItem::hide(app_handle, None)?,
-            &PredefinedMenuItem::hide_others(app_handle, None)?,
+            &hide_item,
+            &hide_others_item,
+            &show_all_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &app_quit,
+            &quit_item,
         ],
     )?;
 
+    let new_item = MenuItem::with_id(app_handle, "file_new", "New Recording", true, Some("Cmd+N"))?;
+    let import_item = MenuItem::with_id(
+        app_handle,
+        "file_import",
+        "Import Audio/Video…",
+        true,
+        Some("Cmd+O"),
+    )?;
+    let close_window_item = PredefinedMenuItem::close_window(app_handle, Some("Close Window"))?;
     let file_submenu = Submenu::with_items(
         app_handle,
         "File",
         true,
-        &[&PredefinedMenuItem::close_window(app_handle, None)?],
+        &[
+            &new_item,
+            &import_item,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &close_window_item,
+        ],
     )?;
 
+    let undo_item = PredefinedMenuItem::undo(app_handle, Some("Undo"))?;
+    let redo_item = PredefinedMenuItem::redo(app_handle, Some("Redo"))?;
+    let cut_item = PredefinedMenuItem::cut(app_handle, Some("Cut"))?;
+    let copy_item = PredefinedMenuItem::copy(app_handle, Some("Copy"))?;
+    let paste_item = PredefinedMenuItem::paste(app_handle, Some("Paste"))?;
+    let select_all_item = PredefinedMenuItem::select_all(app_handle, Some("Select All"))?;
     let edit_submenu = Submenu::with_items(
         app_handle,
         "Edit",
         true,
         &[
-            &PredefinedMenuItem::undo(app_handle, None)?,
-            &PredefinedMenuItem::redo(app_handle, None)?,
+            &undo_item,
+            &redo_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &PredefinedMenuItem::cut(app_handle, None)?,
-            &PredefinedMenuItem::copy(app_handle, None)?,
-            &PredefinedMenuItem::paste(app_handle, None)?,
-            &PredefinedMenuItem::select_all(app_handle, None)?,
+            &cut_item,
+            &copy_item,
+            &paste_item,
+            &select_all_item,
         ],
     )?;
 
+    let mode_create_item = CheckMenuItem::with_id(
+        app_handle,
+        "view_mode_create",
+        "Create",
+        true,
+        true,
+        Some("Cmd+1"),
+    )?;
+    let mode_projects_item = CheckMenuItem::with_id(
+        app_handle,
+        "view_mode_projects",
+        "Projects",
+        true,
+        false,
+        Some("Cmd+2"),
+    )?;
+    let mode_tools_item = CheckMenuItem::with_id(
+        app_handle,
+        "view_mode_tools",
+        "Tools",
+        true,
+        false,
+        Some("Cmd+3"),
+    )?;
+    let caption_item = CheckMenuItem::with_id(
+        app_handle,
+        "toggle_caption",
+        DEFAULT_CAPTION_LABEL,
+        true,
+        false,
+        Some("Cmd+Shift+C"),
+    )?;
+    let fullscreen_item = PredefinedMenuItem::fullscreen(app_handle, Some("Enter Full Screen"))?;
     let view_submenu = Submenu::with_items(
         app_handle,
         "View",
         true,
-        &[&PredefinedMenuItem::fullscreen(app_handle, None)?],
+        &[
+            &mode_create_item,
+            &mode_projects_item,
+            &mode_tools_item,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &caption_item,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &fullscreen_item,
+        ],
     )?;
 
+    let minimize_item = PredefinedMenuItem::minimize(app_handle, Some("Minimize"))?;
+    let zoom_item = PredefinedMenuItem::maximize(app_handle, Some("Zoom"))?;
+    let bring_all_to_front_item =
+        PredefinedMenuItem::bring_all_to_front(app_handle, Some("Bring All to Front"))?;
     let window_submenu = Submenu::with_id_and_items(
         app_handle,
         WINDOW_SUBMENU_ID,
         "Window",
         true,
         &[
-            &PredefinedMenuItem::minimize(app_handle, None)?,
-            &PredefinedMenuItem::maximize(app_handle, None)?,
+            &minimize_item,
+            &zoom_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &PredefinedMenuItem::close_window(app_handle, None)?,
+            &bring_all_to_front_item,
         ],
     )?;
 
-    let help_submenu = Submenu::with_id_and_items(app_handle, HELP_SUBMENU_ID, "Help", true, &[])?;
+    let github_item = MenuItem::with_id(
+        app_handle,
+        "help_github",
+        format!("{app_name} on GitHub"),
+        true,
+        None::<&str>,
+    )?;
+    let open_logs_item = MenuItem::with_id(
+        app_handle,
+        "help_logs",
+        "Open Log Folder",
+        true,
+        None::<&str>,
+    )?;
+    let notices_item = MenuItem::with_id(
+        app_handle,
+        "help_notices",
+        "Third-Party Notices",
+        true,
+        None::<&str>,
+    )?;
+    let help_submenu = Submenu::with_id_and_items(
+        app_handle,
+        HELP_SUBMENU_ID,
+        "Help",
+        true,
+        &[&github_item, &open_logs_item, &notices_item],
+    )?;
 
     let menu = Menu::with_items(
         app_handle,
@@ -498,9 +716,189 @@ fn setup_macos_app_menu(app: &tauri::App) -> Result<MacosAppMenuItems, Box<dyn s
 
     app.set_menu(menu)?;
     Ok(MacosAppMenuItems {
-        settings_item: app_settings,
-        quit_item: app_quit,
+        file_submenu,
+        edit_submenu,
+        view_submenu,
+        window_submenu,
+        help_submenu,
+        about_item,
+        updates_item,
+        settings_item,
+        services_item,
+        hide_item,
+        hide_others_item,
+        show_all_item,
+        quit_item,
+        new_item,
+        import_item,
+        close_window_item,
+        undo_item,
+        redo_item,
+        cut_item,
+        copy_item,
+        paste_item,
+        select_all_item,
+        mode_create_item,
+        mode_projects_item,
+        mode_tools_item,
+        caption_item,
+        fullscreen_item,
+        minimize_item,
+        zoom_item,
+        bring_all_to_front_item,
+        github_item,
+        open_logs_item,
+        notices_item,
     })
+}
+
+#[cfg(target_os = "macos")]
+fn set_menu_text_if_present(
+    label: &str,
+    value: Option<&str>,
+    apply: impl FnOnce(&str) -> tauri::Result<()>,
+) {
+    if let Some(text) = non_empty_menu_text(value)
+        && let Err(err) = apply(text)
+    {
+        log::warn!("[Tray] Failed to update macOS app menu {label}: {err}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_app_menu_update(
+    app: &tauri::AppHandle,
+    items: MacosAppMenuItems,
+    caption_checked: bool,
+    fallback_updates_text: String,
+    menu_update: Option<MacosAppMenuUpdate>,
+) {
+    if let Err(err) = app.run_on_main_thread(move || {
+        if let Err(err) = items.caption_item.set_checked(caption_checked) {
+            log::warn!("[Tray] Failed to update macOS app menu Live Caption state: {err}");
+        }
+
+        let Some(m) = menu_update else {
+            return;
+        };
+
+        set_menu_text_if_present("File submenu", m.file_menu_title.as_deref(), |t| {
+            items.file_submenu.set_text(t)
+        });
+        set_menu_text_if_present("Edit submenu", m.edit_menu_title.as_deref(), |t| {
+            items.edit_submenu.set_text(t)
+        });
+        set_menu_text_if_present("View submenu", m.view_menu_title.as_deref(), |t| {
+            items.view_submenu.set_text(t)
+        });
+        set_menu_text_if_present("Window submenu", m.window_menu_title.as_deref(), |t| {
+            items.window_submenu.set_text(t)
+        });
+        set_menu_text_if_present("Help submenu", m.help_menu_title.as_deref(), |t| {
+            items.help_submenu.set_text(t)
+        });
+
+        set_menu_text_if_present("About", m.about_text.as_deref(), |t| {
+            items.about_item.set_text(t)
+        });
+        let effective_updates_text = non_empty_menu_text(m.updates_text.as_deref())
+            .or_else(|| non_empty_menu_text(Some(&fallback_updates_text)));
+        set_menu_text_if_present("Check for Updates", effective_updates_text, |t| {
+            items.updates_item.set_text(t)
+        });
+        set_menu_text_if_present("Settings", m.settings_text.as_deref(), |t| {
+            items.settings_item.set_text(t)
+        });
+        set_menu_text_if_present("Services", m.services_text.as_deref(), |t| {
+            items.services_item.set_text(t)
+        });
+        set_menu_text_if_present("Hide", m.hide_text.as_deref(), |t| {
+            items.hide_item.set_text(t)
+        });
+        set_menu_text_if_present("Hide Others", m.hide_others_text.as_deref(), |t| {
+            items.hide_others_item.set_text(t)
+        });
+        set_menu_text_if_present("Show All", m.show_all_text.as_deref(), |t| {
+            items.show_all_item.set_text(t)
+        });
+        set_menu_text_if_present("Quit", m.quit_text.as_deref(), |t| {
+            items.quit_item.set_text(t)
+        });
+
+        set_menu_text_if_present("New Recording", m.new_text.as_deref(), |t| {
+            items.new_item.set_text(t)
+        });
+        set_menu_text_if_present("Import", m.import_text.as_deref(), |t| {
+            items.import_item.set_text(t)
+        });
+        set_menu_text_if_present("Close Window", m.close_window_text.as_deref(), |t| {
+            items.close_window_item.set_text(t)
+        });
+
+        set_menu_text_if_present("Undo", m.undo_text.as_deref(), |t| {
+            items.undo_item.set_text(t)
+        });
+        set_menu_text_if_present("Redo", m.redo_text.as_deref(), |t| {
+            items.redo_item.set_text(t)
+        });
+        set_menu_text_if_present("Cut", m.cut_text.as_deref(), |t| items.cut_item.set_text(t));
+        set_menu_text_if_present("Copy", m.copy_text.as_deref(), |t| {
+            items.copy_item.set_text(t)
+        });
+        set_menu_text_if_present("Paste", m.paste_text.as_deref(), |t| {
+            items.paste_item.set_text(t)
+        });
+        set_menu_text_if_present("Select All", m.select_all_text.as_deref(), |t| {
+            items.select_all_item.set_text(t)
+        });
+
+        set_menu_text_if_present("View Create", m.mode_create_text.as_deref(), |t| {
+            items.mode_create_item.set_text(t)
+        });
+        set_menu_text_if_present("View Projects", m.mode_projects_text.as_deref(), |t| {
+            items.mode_projects_item.set_text(t)
+        });
+        set_menu_text_if_present("View Tools", m.mode_tools_text.as_deref(), |t| {
+            items.mode_tools_item.set_text(t)
+        });
+        set_menu_text_if_present("Live Caption", m.caption_text.as_deref(), |t| {
+            items.caption_item.set_text(t)
+        });
+        set_menu_text_if_present("Enter Full Screen", m.fullscreen_text.as_deref(), |t| {
+            items.fullscreen_item.set_text(t)
+        });
+        if let Some(active_mode) = normalize_macos_menu_mode(m.active_mode.as_deref()) {
+            let _ = items.mode_create_item.set_checked(active_mode == "create");
+            let _ = items
+                .mode_projects_item
+                .set_checked(active_mode == "projects");
+            let _ = items.mode_tools_item.set_checked(active_mode == "tools");
+        }
+
+        set_menu_text_if_present("Minimize", m.minimize_text.as_deref(), |t| {
+            items.minimize_item.set_text(t)
+        });
+        set_menu_text_if_present("Zoom", m.zoom_text.as_deref(), |t| {
+            items.zoom_item.set_text(t)
+        });
+        set_menu_text_if_present(
+            "Bring All to Front",
+            m.bring_all_to_front_text.as_deref(),
+            |t| items.bring_all_to_front_item.set_text(t),
+        );
+
+        set_menu_text_if_present("GitHub", m.github_text.as_deref(), |t| {
+            items.github_item.set_text(t)
+        });
+        set_menu_text_if_present("Open Log Folder", m.open_logs_text.as_deref(), |t| {
+            items.open_logs_item.set_text(t)
+        });
+        set_menu_text_if_present("Third-Party Notices", m.notices_text.as_deref(), |t| {
+            items.notices_item.set_text(t)
+        });
+    }) {
+        log::warn!("[Tray] Failed to schedule macOS app menu update on main thread: {err}");
+    }
 }
 
 pub(crate) async fn update_tray_menu(
@@ -552,10 +950,7 @@ pub(crate) async fn update_tray_menu(
             inner.status_item = built.status_item;
             inner.disconnect_item = built.disconnect_item;
             inner.stop_recording_item = built.stop_recording_item;
-            (
-                inner.macos_app_menu.settings_item.clone(),
-                inner.macos_app_menu.quit_item.clone(),
-            )
+            inner.macos_app_menu.clone()
         };
         #[cfg(not(target_os = "macos"))]
         {
@@ -566,15 +961,13 @@ pub(crate) async fn update_tray_menu(
         }
 
         #[cfg(target_os = "macos")]
-        {
-            let (app_settings, app_quit) = macos_app_menu;
-            if let Err(err) = app_settings.set_text(&update.settings_text) {
-                log::warn!("[Tray] Failed to update macOS app menu Settings item: {err}");
-            }
-            if let Err(err) = app_quit.set_text(&update.quit_text) {
-                log::warn!("[Tray] Failed to update macOS app menu Quit item: {err}");
-            }
-        }
+        apply_macos_app_menu_update(
+            &app,
+            macos_app_menu,
+            update.caption_checked,
+            update.updates_text.clone(),
+            update.macos_app_menu,
+        );
 
         if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
             tray.set_menu(Some(built.menu)).map_err(|e| e.to_string())?;
@@ -674,6 +1067,49 @@ pub(crate) fn setup_tray(app: &mut tauri::App) -> Result<(), Box<dyn std::error:
                 "stop_recording" => {
                     crate::platform::agent_control::stop_recording_from_tray(app);
                 }
+                "file_new" => {
+                    crate::app::window::show_main_window(app);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit(TRAY_FILE_NEW_EVENT, ());
+                    }
+                }
+                "file_import" => {
+                    crate::app::window::show_main_window(app);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit(TRAY_FILE_IMPORT_EVENT, ());
+                    }
+                }
+                id if resolve_macos_menu_view_mode(id).is_some() => {
+                    if let Some(mode) = resolve_macos_menu_view_mode(id) {
+                        crate::app::window::show_main_window(app);
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.emit(TRAY_VIEW_MODE_EVENT, mode);
+                        }
+                    }
+                }
+                "help_github" => {
+                    use tauri_plugin_opener::OpenerExt;
+                    if let Err(err) = app.opener().open_url(SONA_REPO_URL, None::<&str>) {
+                        log::warn!("[Tray] Failed to open repository URL: {err}");
+                    }
+                }
+                "help_logs" => {
+                    let app_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(err) =
+                            crate::platform::runtime_status::open_log_folder(app_handle).await
+                        {
+                            log::warn!("[Tray] Failed to open log folder: {err}");
+                        }
+                    });
+                }
+                "help_notices" => {
+                    if let Err(err) =
+                        crate::platform::runtime_status::open_third_party_notices(app.clone())
+                    {
+                        log::warn!("[Tray] Failed to open third-party notices: {err}");
+                    }
+                }
                 _ => {}
             });
 
@@ -727,7 +1163,42 @@ mod tests {
             status_idle_text: None,
             status_recording_text: None,
             status_agent_connected_text: None,
+            macos_app_menu: None,
         }
+    }
+
+    #[test]
+    fn normalizes_macos_menu_mode_and_view_ids() {
+        assert_eq!(normalize_macos_menu_mode(Some("create")), Some("create"));
+        assert_eq!(
+            normalize_macos_menu_mode(Some("  projects ")),
+            Some("projects")
+        );
+        assert_eq!(normalize_macos_menu_mode(Some("tools")), Some("tools"));
+        assert_eq!(normalize_macos_menu_mode(Some("invalid")), None);
+        assert_eq!(normalize_macos_menu_mode(None), None);
+
+        assert_eq!(
+            resolve_macos_menu_view_mode("view_mode_create"),
+            Some("create")
+        );
+        assert_eq!(
+            resolve_macos_menu_view_mode("view_mode_projects"),
+            Some("projects")
+        );
+        assert_eq!(
+            resolve_macos_menu_view_mode("view_mode_tools"),
+            Some("tools")
+        );
+        assert_eq!(resolve_macos_menu_view_mode("settings"), None);
+    }
+
+    #[test]
+    fn filters_blank_macos_menu_labels() {
+        assert_eq!(non_empty_menu_text(None), None);
+        assert_eq!(non_empty_menu_text(Some("")), None);
+        assert_eq!(non_empty_menu_text(Some("   \t  ")), None);
+        assert_eq!(non_empty_menu_text(Some("  设置… ")), Some("设置…"));
     }
 
     #[test]
