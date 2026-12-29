@@ -31,6 +31,11 @@ const LIST_CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_LIST_CACHE_ENTRIES: usize = 8;
 const MAX_OBJECT_BYTES: usize = 72 * 1024 * 1024;
 const MAX_RATE_LIMIT_RETRIES: usize = 2;
+const WEBDAV_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WEBDAV_READ_TIMEOUT: Duration = Duration::from_secs(20);
+const WEBDAV_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const WEBDAV_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+const WEBDAV_TCP_KEEPALIVE: Duration = Duration::from_secs(15);
 const CONDITIONAL_CREATE_UNKNOWN: u8 = 0;
 const CONDITIONAL_CREATE_SUPPORTED: u8 = 1;
 const CONDITIONAL_CREATE_UNSUPPORTED: u8 = 2;
@@ -192,8 +197,11 @@ impl WebDavObjectStore {
     fn build_client(server_url: &Url, root_url: &Url) -> Result<Client, SyncError> {
         let builder = Client::builder()
             .user_agent("Sona/1.0")
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
+            .connect_timeout(WEBDAV_CONNECT_TIMEOUT)
+            .read_timeout(WEBDAV_READ_TIMEOUT)
+            .timeout(WEBDAV_REQUEST_TIMEOUT)
+            .pool_idle_timeout(WEBDAV_POOL_IDLE_TIMEOUT)
+            .tcp_keepalive(WEBDAV_TCP_KEEPALIVE)
             .https_only(server_url.scheme() == "https")
             .redirect(webdav_redirect_policy(server_url.clone(), root_url.clone()));
         let proxy_cfg = sona_core::network::global_network_proxy_config();

@@ -10,11 +10,14 @@ import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
+import com.sona.android.application.sync.SyncContentionException
+import com.sona.android.application.sync.SyncContentionKind
 import com.sona.android.application.sync.SyncCreateResult
 import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncDevicePlatform
 import com.sona.android.application.sync.SyncDeviceRecord
 import com.sona.android.application.sync.SyncError
+import com.sona.android.application.sync.SyncExecutionEvent
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncOperation
@@ -59,6 +62,7 @@ import uniffi.sona_uniffi_bind.FfiSyncRunResultV1
 import uniffi.sona_uniffi_bind.FfiSyncScopeConfigV1
 import uniffi.sona_uniffi_bind.FfiSyncStatusSnapshotV1
 import uniffi.sona_uniffi_bind.FfiSyncUnlockRequestV1
+import uniffi.sona_uniffi_bind.SonaCoreBindingException
 import uniffi.sona_uniffi_bind.syncChangeMasterPasswordV1
 import uniffi.sona_uniffi_bind.syncChangePresetV1
 import uniffi.sona_uniffi_bind.syncCreatePairingBundleV1
@@ -92,11 +96,26 @@ import uniffi.sona_uniffi_bind.syncUpgradeCurrentVaultV1
 import uniffi.sona_uniffi_bind.syncUpgradeLockedVaultV1
 import uniffi.sona_uniffi_bind.syncUpgradeRemoteVaultV1
 
-class UniffiSyncAdapter(
+class UniffiSyncAdapter internal constructor(
     private val appDataDir: String,
     private val onSyncDataChanged: suspend () -> Unit = {},
+    private val onSyncExecutionEvent: (SyncExecutionEvent) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val runSyncFfi: suspend (String, FfiSyncActivityTriggerV1) -> FfiSyncRunResultV1 = ::syncRunWithTriggerV1,
 ) : SyncPort {
+    constructor(
+        appDataDir: String,
+        onSyncDataChanged: suspend () -> Unit = {},
+        onSyncExecutionEvent: (SyncExecutionEvent) -> Unit = {},
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(
+        appDataDir = appDataDir,
+        onSyncDataChanged = onSyncDataChanged,
+        onSyncExecutionEvent = onSyncExecutionEvent,
+        ioDispatcher = ioDispatcher,
+        runSyncFfi = ::syncRunWithTriggerV1,
+    )
+
     init { require(appDataDir.isNotBlank()) { "Sync app data directory must not be blank." } }
 
     override suspend fun testProvider(provider: SyncProviderConfig): String = withContext(ioDispatcher) {
@@ -231,22 +250,38 @@ class UniffiSyncAdapter(
 
     override suspend fun runWithTrigger(trigger: SyncActivityTrigger): SyncRunResult {
         var notified = false
-        val result = try {
+        var completedResult: SyncRunResult? = null
+        var succeeded = false
+        onSyncExecutionEvent(SyncExecutionEvent.Started(trigger))
+        return try {
             val runResult = withContext(ioDispatcher) {
-                syncRunWithTriggerV1(appDataDir, trigger.toFfi()).toApplication()
+                runSyncFfi(appDataDir, trigger.toFfi()).toApplication()
             }
+            completedResult = runResult
             if (runResult.appliedOperationCount > 0 || runResult.conflictCount > 0) {
                 notified = true
                 onSyncDataChanged()
             }
+            succeeded = true
             runResult
         } catch (error: Throwable) {
+            val contention = mapSyncContention(error)
+            if (contention != null) {
+                throw contention
+            }
             if (error !is CancellationException && !notified) {
                 onSyncDataChanged()
             }
             throw error
+        } finally {
+            onSyncExecutionEvent(
+                SyncExecutionEvent.Finished(
+                    trigger = trigger,
+                    result = completedResult,
+                    succeeded = succeeded,
+                ),
+            )
         }
-        return result
     }
 
     override suspend fun updateProviderConfig(provider: SyncProviderConfig): SyncPairingInfo =
@@ -680,6 +715,26 @@ internal fun FfiSyncActivityEntryV1.toApplication() = SyncActivityEntry(
     errorCode = errorCode,
     errorMessage = errorMessage,
 )
+
+private const val SYNC_RUN_IN_PROGRESS_CODE = "sync_run_in_progress"
+private const val SYNC_LIFECYCLE_IN_PROGRESS_CODE = "sync_lifecycle_in_progress"
+
+internal fun mapSyncContention(error: Throwable): SyncContentionException? {
+    if (error !is SonaCoreBindingException.Sync) return null
+    return when (error.code) {
+        SYNC_RUN_IN_PROGRESS_CODE -> SyncContentionException(
+            kind = SyncContentionKind.RUN_IN_PROGRESS,
+            message = error.reason,
+            cause = error,
+        )
+        SYNC_LIFECYCLE_IN_PROGRESS_CODE -> SyncContentionException(
+            kind = SyncContentionKind.LIFECYCLE_IN_PROGRESS,
+            message = error.reason,
+            cause = error,
+        )
+        else -> null
+    }
+}
 
 private fun ULong.toLongChecked(label: String): Long {
     require(this <= Long.MAX_VALUE.toULong()) { "$label exceeds the Android Long range." }

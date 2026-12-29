@@ -1211,8 +1211,8 @@ async fn concurrent_run_reports_syncing_and_rejects_the_second_run() {
     );
     assert!(matches!(
         application.run().await,
-        Err(SyncApplicationError::InvalidState(message))
-            if message == "A sync run is already in progress."
+        Err(ref error @ SyncApplicationError::RunAlreadyInProgress)
+            if error.to_string() == "A sync run is already in progress."
     ));
 
     store.release.notify_one();

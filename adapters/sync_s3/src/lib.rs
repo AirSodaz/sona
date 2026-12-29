@@ -24,6 +24,11 @@ use self::xml::{parse_error_response, parse_list_objects_v2_response};
 const MAX_OBJECT_BYTES: usize = 72 * 1024 * 1024; // 72MB limit, same as WebDAV
 const PROBE_PREFIX: &str = ".sona-sync-probe";
 const MAX_RATE_LIMIT_RETRIES: usize = 2;
+const S3_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const S3_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const S3_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const S3_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const S3_TCP_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn parse_retry_after_ms(headers: &HeaderMap) -> Option<u64> {
     headers
@@ -213,8 +218,11 @@ impl S3ObjectStore {
     fn build_client(endpoint_url: &Url) -> Result<Client, SyncError> {
         let builder = Client::builder()
             .user_agent("Sona/1.0")
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(60))
+            .connect_timeout(S3_CONNECT_TIMEOUT)
+            .read_timeout(S3_READ_TIMEOUT)
+            .timeout(S3_REQUEST_TIMEOUT)
+            .pool_idle_timeout(S3_POOL_IDLE_TIMEOUT)
+            .tcp_keepalive(S3_TCP_KEEPALIVE)
             .https_only(endpoint_url.scheme() == "https")
             .redirect(reqwest::redirect::Policy::none());
         let proxy_cfg = sona_core::network::global_network_proxy_config();

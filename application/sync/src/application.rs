@@ -49,6 +49,10 @@ pub enum SyncApplicationError {
     UnknownProvider(String),
     #[error("{0}")]
     InvalidState(String),
+    #[error("A sync run is already in progress.")]
+    RunAlreadyInProgress,
+    #[error("Another sync lifecycle operation is in progress.")]
+    LifecycleOperationInProgress,
     #[error(transparent)]
     Sync(#[from] SyncError),
     #[error(transparent)]
@@ -1267,11 +1271,9 @@ impl SyncApplication {
     ) -> Result<SyncRunResult, SyncApplicationError> {
         let _lifecycle = self.lifecycle.try_lock().map_err(|_| {
             if self.syncing.load(Ordering::SeqCst) {
-                SyncApplicationError::InvalidState("A sync run is already in progress.".to_string())
+                SyncApplicationError::RunAlreadyInProgress
             } else {
-                SyncApplicationError::InvalidState(
-                    "Another sync lifecycle operation is in progress.".to_string(),
-                )
+                SyncApplicationError::LifecycleOperationInProgress
             }
         })?;
         self.run_with_lifecycle_held(trigger).await
@@ -1303,9 +1305,7 @@ impl SyncApplication {
         }
         self.syncing
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .map_err(|_| {
-                SyncApplicationError::InvalidState("A sync run is already in progress.".to_string())
-            })?;
+            .map_err(|_| SyncApplicationError::RunAlreadyInProgress)?;
         let _guard = SyncRunGuard(&self.syncing);
         let started_ms = self.environment.now_ms();
         if !self.manually_locked.load(Ordering::SeqCst)
@@ -3323,11 +3323,13 @@ async fn update_remote_device_head_revocation(
     )))
 }
 
-fn sync_application_error_code(error: &SyncApplicationError) -> &'static str {
+pub fn sync_application_error_code(error: &SyncApplicationError) -> &'static str {
     match error {
         SyncApplicationError::Config(_) => "config_error",
         SyncApplicationError::UnknownProvider(_) => "unknown_provider",
         SyncApplicationError::InvalidState(_) => "invalid_state",
+        SyncApplicationError::RunAlreadyInProgress => "sync_run_in_progress",
+        SyncApplicationError::LifecycleOperationInProgress => "sync_lifecycle_in_progress",
         SyncApplicationError::Sync(sync_err) => sync_error_code(sync_err),
         SyncApplicationError::Preset(_) => "preset_error",
     }

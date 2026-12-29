@@ -16,6 +16,7 @@ import com.sona.android.application.sync.SyncCreateResult
 import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncDevicePlatform
 import com.sona.android.application.sync.SyncDeviceRecord
+import com.sona.android.application.sync.SyncExecutionEvent
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPairingInfo
@@ -31,6 +32,7 @@ import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.WebDavSyncProvider
 import com.sona.android.application.sync.decodeSyncPairingToken
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -429,7 +431,7 @@ class SyncSettingsViewModelTest {
     }
 
     @Test
-    fun `foreground polling skips when disabled or recording and never calls listDevices eagerly`() = runTest {
+    fun `foreground polling enqueues through unified scheduler and never calls listDevices eagerly`() = runTest {
         val sync = FakeSyncPort().apply {
             current = status(SyncLifecycleState.IDLE)
             devicesToReturn = mutableListOf(
@@ -446,12 +448,14 @@ class SyncSettingsViewModelTest {
         // Recording/editing active -> foreground poll skipped completely
         viewModel.pollForegroundIfIdle(canPoll = false)
         advanceUntilIdle()
+        assertEquals(0, scheduler.foregroundPoll)
         assertEquals(0, sync.runCalls)
 
-        // Idle poll with 0 changes runs sync once, never calls listDevices
+        // Idle poll delegates to unified scheduler instead of bypassing queue
         viewModel.pollForegroundIfIdle(canPoll = true)
         advanceUntilIdle()
-        assertEquals(1, sync.runCalls)
+        assertEquals(1, scheduler.foregroundPoll)
+        assertEquals(0, sync.runCalls)
         assertEquals(0, sync.listDevicesCalls)
 
         // Expanding Devices & Activity explicitly triggers listDevices
@@ -459,6 +463,258 @@ class SyncSettingsViewModelTest {
         advanceUntilIdle()
         assertEquals(1, sync.listDevicesCalls)
         assertEquals(1, viewModel.state.value.devices.size)
+    }
+
+    @Test
+    fun `sync execution events transition syncing immediately and clear spinner even on no-op completion`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+
+        // Any trigger (including auto/foreground) enters SYNCING immediately
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+
+        // Finishing with 0 applied ops and 0 conflicts still refreshes status and exits SYNCING
+        val noOpResult = SyncRunResult(0, 0, 0, 0, 0)
+        sync.current = status(SyncLifecycleState.IDLE).copy(lastSuccessAtEpochMillis = 1234L)
+        viewModel.onSyncExecutionEvent(
+            SyncExecutionEvent.Finished(
+                trigger = SyncActivityTrigger.AUTO,
+                result = noOpResult,
+                succeeded = true,
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(1234L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+        assertEquals(noOpResult, viewModel.state.value.lastRunResult)
+    }
+
+    @Test
+    fun `silent refresh queued during busy action drains once action completes instead of being dropped`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.SYNCING)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+
+        var finishTriggered = false
+        sync.onStatusRead = {
+            if (!finishTriggered) {
+                finishTriggered = true
+                // Simulate background worker finishing while refresh() is still busy
+                sync.current = status(SyncLifecycleState.IDLE).copy(lastSuccessAtEpochMillis = 5678L)
+                viewModel.onSyncExecutionEvent(
+                    SyncExecutionEvent.Finished(
+                        trigger = SyncActivityTrigger.AUTO,
+                        result = SyncRunResult(0, 0, 0, 0, 0),
+                        succeeded = true,
+                    ),
+                )
+            }
+        }
+
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        // Pending silent refresh must have drained after refresh() finished so UI is NOT stuck in SYNCING
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(5678L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+    }
+
+    @Test
+    fun `foreground polling self-heals stale syncing state`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.SYNCING)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+
+        // Rust already settled to IDLE; foreground tick reconciles stale UI state
+        sync.current = status(SyncLifecycleState.IDLE).copy(lastSuccessAtEpochMillis = 777L)
+        viewModel.pollForegroundIfIdle(canPoll = true)
+        advanceUntilIdle()
+
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(777L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+        assertEquals(0, scheduler.foregroundPoll)
+    }
+
+    @Test
+    fun `stale silent refresh cannot overwrite newer syncing event or newer silent refresh`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.SYNCING)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        val staleGate = CompletableDeferred<Unit>()
+        var callCount = 0
+        sync.onStatusReadSuspend = {
+            callCount += 1
+            if (callCount == 1) {
+                // First silent refresh stalls after reading stale SYNCING snapshot
+                staleGate.await()
+            }
+        }
+
+        // First silent refresh reads SYNCING and stalls
+        viewModel.refreshStatusSilently()
+        testScheduler.runCurrent()
+
+        // Second silent refresh reads IDLE and completes immediately
+        sync.current = status(SyncLifecycleState.IDLE).copy(lastSuccessAtEpochMillis = 900L)
+        viewModel.refreshStatusSilently()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(900L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+
+        // Unblocking stale refresh must NOT overwrite state back to SYNCING
+        staleGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(900L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+
+        // Started event also invalidates an in-flight silent refresh
+        val preStartGate = CompletableDeferred<Unit>()
+        sync.onStatusReadSuspend = { preStartGate.await() }
+        sync.current = status(SyncLifecycleState.IDLE)
+        viewModel.refreshStatusSilently()
+        testScheduler.runCurrent()
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+        preStartGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+    }
+
+    @Test
+    fun `disconnect and pause invalidate an in-flight silent refresh`() = runTest {
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        val pauseGate = CompletableDeferred<Unit>()
+        sync.onStatusReadSuspend = { pauseGate.await() }
+        viewModel.refreshStatusSilently()
+        testScheduler.runCurrent()
+
+        sync.onStatusReadSuspend = null
+        viewModel.setPaused(true)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.PAUSED, viewModel.state.value.status.state)
+        pauseGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.PAUSED, viewModel.state.value.status.state)
+
+        val disconnectGate = CompletableDeferred<Unit>()
+        sync.onStatusReadSuspend = { disconnectGate.await() }
+        viewModel.refreshStatusSilently()
+        testScheduler.runCurrent()
+
+        sync.onStatusReadSuspend = null
+        viewModel.disconnect()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.DISABLED, viewModel.state.value.status.state)
+        disconnectGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.DISABLED, viewModel.state.value.status.state)
+
+        // Late Finished event after disconnect must not repopulate lastRunResult
+        viewModel.onSyncExecutionEvent(
+            SyncExecutionEvent.Finished(
+                trigger = SyncActivityTrigger.AUTO,
+                result = SyncRunResult(1, 0, 1, 0, 0),
+                succeeded = true,
+            ),
+        )
+        assertEquals(null, viewModel.state.value.lastRunResult)
+    }
+
+    @Test
+    fun `onSyncQueueTerminated skips duplicate refresh when Finished refresh is active and recovers stale syncing`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var statusReads = 0
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+
+        sync.onStatusReadSuspend = {
+            statusReads += 1
+            gate.await()
+        }
+
+        // Started enters SYNCING; Finished starts a silent refresh held at gate
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+        viewModel.onSyncExecutionEvent(
+            SyncExecutionEvent.Finished(SyncActivityTrigger.AUTO, result = null, succeeded = true),
+        )
+        testScheduler.runCurrent()
+        assertEquals(1, statusReads)
+
+        // Terminal signal arriving while Finished's refresh is already active must not duplicate status reads
+        viewModel.onSyncQueueTerminated()
+        testScheduler.runCurrent()
+        assertEquals(1, statusReads)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+
+        // If Finished never arrived (OS kill) while stuck in SYNCING, terminal signal recovers state
+        sync.onStatusReadSuspend = { statusReads += 1 }
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+        viewModel.onSyncQueueTerminated()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+        assertEquals(2, statusReads)
+    }
+
+    @Test
+    fun `explicit refresh does not regress SYNCING back to stale IDLE when Started arrives mid-refresh`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val sync = FakeSyncPort().apply {
+            current = status(SyncLifecycleState.IDLE)
+        }
+        val scheduler = FakeScheduler()
+        val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
+        viewModel.refresh()
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.IDLE, viewModel.state.value.status.state)
+
+        sync.onPairingInfoReadSuspend = { gate.await() }
+        viewModel.refresh()
+        testScheduler.runCurrent()
+
+        // Started arrives after refresh() already read IDLE and is awaiting getPairingInfo()
+        viewModel.onSyncExecutionEvent(SyncExecutionEvent.Started(SyncActivityTrigger.AUTO))
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(SyncLifecycleState.SYNCING, viewModel.state.value.status.state)
     }
 
     @Test
@@ -482,16 +738,9 @@ class SyncSettingsViewModelTest {
     }
 
     @Test
-    fun `foreground polling refreshes state after local push with zero remote ops`() = runTest {
+    fun `foreground completion event refreshes state after local push with zero remote ops`() = runTest {
         val sync = FakeSyncPort().apply {
             current = status(SyncLifecycleState.IDLE).copy(pendingOperationCount = 2)
-            nextRunResult = SyncRunResult(
-                pulledSegmentCount = 0,
-                pushedSegmentCount = 1,
-                appliedOperationCount = 0,
-                publishedOperationCount = 2,
-                conflictCount = 0,
-            )
         }
         val scheduler = FakeScheduler()
         val viewModel = SyncSettingsViewModel(sync, scheduler, FakeFiles)
@@ -499,12 +748,26 @@ class SyncSettingsViewModelTest {
         advanceUntilIdle()
         assertEquals(2L, viewModel.state.value.status.pendingOperationCount)
 
+        val pushResult = SyncRunResult(
+            pulledSegmentCount = 0,
+            pushedSegmentCount = 1,
+            appliedOperationCount = 0,
+            publishedOperationCount = 2,
+            conflictCount = 0,
+        )
         sync.current = status(SyncLifecycleState.IDLE).copy(pendingOperationCount = 0, lastSuccessAtEpochMillis = 999L)
-        viewModel.pollForegroundIfIdle(canPoll = true)
+        viewModel.onSyncExecutionEvent(
+            SyncExecutionEvent.Finished(
+                trigger = SyncActivityTrigger.FOREGROUND,
+                result = pushResult,
+                succeeded = true,
+            ),
+        )
         advanceUntilIdle()
 
         assertEquals(0L, viewModel.state.value.status.pendingOperationCount)
         assertEquals(999L, viewModel.state.value.status.lastSuccessAtEpochMillis)
+        assertEquals(pushResult, viewModel.state.value.lastRunResult)
     }
 
     @Test
@@ -570,15 +833,22 @@ class SyncSettingsViewModelTest {
     private class FakeScheduler : SyncSchedulerPort {
         var periodic = 0
         var immediate = 0
+        var foregroundPoll = 0
         var cancelled = 0
         var lastPeriodicPolicy: SyncPolicy? = null
         var lastImmediatePolicy: SyncPolicy? = null
+        var lastForegroundPollPolicy: SyncPolicy? = null
         override fun schedulePeriodic() { periodic += 1 }
         override fun schedulePeriodic(policy: SyncPolicy) {
             lastPeriodicPolicy = policy
             periodic += 1
         }
         override fun scheduleAfterLocalChange() = Unit
+        override fun scheduleForegroundPoll() { foregroundPoll += 1 }
+        override fun scheduleForegroundPoll(policy: SyncPolicy) {
+            lastForegroundPollPolicy = policy
+            foregroundPoll += 1
+        }
         override fun scheduleImmediate() { immediate += 1 }
         override fun scheduleImmediate(policy: SyncPolicy) {
             lastImmediatePolicy = policy
@@ -607,12 +877,23 @@ class SyncSettingsViewModelTest {
         var listDevicesCalls = 0
         var lastLockedUpgradeArgs: Pair<String, String>? = null
         var logsToReturn: List<SyncActivityEntry> = emptyList()
-        override suspend fun status(): SyncStatus = failure?.let { throw it } ?: current
+        var onStatusRead: (() -> Unit)? = null
+        var onStatusReadSuspend: (suspend () -> Unit)? = null
+        override suspend fun status(): SyncStatus {
+            val snapshot = failure?.let { throw it } ?: current
+            onStatusRead?.invoke()
+            onStatusReadSuspend?.invoke()
+            return snapshot
+        }
         override suspend fun hasSavedProviderCredential(): Boolean = savedCred
         var discovered = emptyList<DiscoveredVaultSummary>()
         var pairingInfo: SyncPairingInfo? = SyncPairingInfo("webdav", "vault", "https://dav.example", "Sona", "alice")
+        var onPairingInfoReadSuspend: (suspend () -> Unit)? = null
         override suspend fun discoverVaults(provider: SyncProviderConfig) = discovered
-        override suspend fun getPairingInfo() = pairingInfo
+        override suspend fun getPairingInfo(): SyncPairingInfo? {
+            onPairingInfoReadSuspend?.invoke()
+            return pairingInfo
+        }
         override suspend fun createVault(
             provider: SyncProviderConfig,
             preset: SyncPreset,

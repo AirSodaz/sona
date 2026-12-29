@@ -61,7 +61,8 @@ class UniffiSyncSecretStoreAdapterTest {
             adapter.get("vault-key:vault-a")
             fail("expected the generated Sync error variant")
         } catch (error: SonaCoreBindingException.Sync) {
-            assertTrue(error.message.orEmpty().contains("secure storage unavailable"))
+            assertEquals("secret_store_error", error.code)
+            assertTrue(error.reason.contains("secure storage unavailable"))
         }
     }
 }

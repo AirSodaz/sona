@@ -3,12 +3,18 @@ package com.sona.android.adapters.uniffi.sync
 import com.sona.android.application.sync.S3SyncProvider
 import com.sona.android.application.sync.SyncActivityOutcome
 import com.sona.android.application.sync.SyncActivityTrigger
+import com.sona.android.application.sync.SyncContentionException
+import com.sona.android.application.sync.SyncContentionKind
 import com.sona.android.application.sync.SyncCredentialScopes
 import com.sona.android.application.sync.SyncDevicePlatform
+import com.sona.android.application.sync.SyncExecutionEvent
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPreset
 import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.WebDavSyncProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
@@ -31,6 +37,7 @@ import uniffi.sona_uniffi_bind.FfiSyncPresetV1
 import uniffi.sona_uniffi_bind.FfiSyncRunResultV1
 import uniffi.sona_uniffi_bind.FfiSyncScopeConfigV1
 import uniffi.sona_uniffi_bind.FfiSyncStatusSnapshotV1
+import uniffi.sona_uniffi_bind.SonaCoreBindingException
 
 class UniffiSyncMappingTest {
     @Test
@@ -267,5 +274,150 @@ class UniffiSyncMappingTest {
             syncActiveEngineSelections = true,
         )
         assertEquals(SyncPreset.FULL, legacyFull.matchedPreset())
+    }
+
+    @Test
+    fun `runWithTrigger always emits Started and Finished for no-op, remote apply, failure, and cancellation`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        // 1. No-op run (0 applied, 0 conflicts): emits Started & Finished without firing heavy data reload
+        val noOpEvents = mutableListOf<SyncExecutionEvent>()
+        var noOpDataChanges = 0
+        val noOpAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { noOpDataChanges += 1 },
+            onSyncExecutionEvent = { noOpEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> FfiSyncRunResultV1(0uL, 0uL, 1uL, 0uL, 2uL, 0uL, false) },
+        )
+        val noOpResult = noOpAdapter.runWithTrigger(SyncActivityTrigger.AUTO)
+        assertEquals(0, noOpDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.AUTO),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.AUTO, noOpResult, succeeded = true),
+            ),
+            noOpEvents,
+        )
+
+        // 2. Remote changes applied: emits Started & Finished AND notifies data changed
+        val applyEvents = mutableListOf<SyncExecutionEvent>()
+        var applyDataChanges = 0
+        val applyAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { applyDataChanges += 1 },
+            onSyncExecutionEvent = { applyEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> FfiSyncRunResultV1(1uL, 0uL, 0uL, 3uL, 0uL, 0uL, false) },
+        )
+        val applyResult = applyAdapter.runWithTrigger(SyncActivityTrigger.FOREGROUND)
+        assertEquals(1, applyDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.FOREGROUND),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.FOREGROUND, applyResult, succeeded = true),
+            ),
+            applyEvents,
+        )
+
+        // 3. Failure: emits Started & Finished(succeeded = false) and notifies data changed
+        val errEvents = mutableListOf<SyncExecutionEvent>()
+        var errDataChanges = 0
+        val errAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { errDataChanges += 1 },
+            onSyncExecutionEvent = { errEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> throw IllegalStateException("network timeout") },
+        )
+        assertTrue(runCatching { errAdapter.runWithTrigger(SyncActivityTrigger.MANUAL) }.isFailure)
+        assertEquals(1, errDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.MANUAL),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.MANUAL, null, succeeded = false),
+            ),
+            errEvents,
+        )
+
+        // 4. Cancellation: still emits Finished(succeeded = false) without triggering data reload
+        val cancelEvents = mutableListOf<SyncExecutionEvent>()
+        var cancelDataChanges = 0
+        val cancelAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { cancelDataChanges += 1 },
+            onSyncExecutionEvent = { cancelEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ -> throw CancellationException("worker stopped") },
+        )
+        val thrown = runCatching { cancelAdapter.runWithTrigger(SyncActivityTrigger.AUTO) }.exceptionOrNull()
+        assertTrue(thrown is CancellationException)
+        assertEquals(0, cancelDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.AUTO),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.AUTO, null, succeeded = false),
+            ),
+            cancelEvents,
+        )
+
+        // 5. Run contention (structured error code): maps to SyncContentionException without data reload
+        val contentionEvents = mutableListOf<SyncExecutionEvent>()
+        var contentionDataChanges = 0
+        val contentionAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { contentionDataChanges += 1 },
+            onSyncExecutionEvent = { contentionEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ ->
+                throw SonaCoreBindingException.Sync(
+                    code = "sync_run_in_progress",
+                    reason = "A sync run is already in progress.",
+                )
+            },
+        )
+        val runContentionError =
+            runCatching { contentionAdapter.runWithTrigger(SyncActivityTrigger.MANUAL) }.exceptionOrNull()
+        assertTrue(runContentionError is SyncContentionException)
+        assertEquals(SyncContentionKind.RUN_IN_PROGRESS, (runContentionError as SyncContentionException).kind)
+        assertEquals(0, contentionDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.MANUAL),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.MANUAL, null, succeeded = false),
+            ),
+            contentionEvents,
+        )
+
+        // 6. Lifecycle contention (structured error code): maps to SyncContentionException without data reload
+        val lifecycleEvents = mutableListOf<SyncExecutionEvent>()
+        var lifecycleDataChanges = 0
+        val lifecycleAdapter = UniffiSyncAdapter(
+            appDataDir = "/tmp/sona-test",
+            onSyncDataChanged = { lifecycleDataChanges += 1 },
+            onSyncExecutionEvent = { lifecycleEvents += it },
+            ioDispatcher = dispatcher,
+            runSyncFfi = { _, _ ->
+                throw SonaCoreBindingException.Sync(
+                    code = "sync_lifecycle_in_progress",
+                    reason = "Another sync lifecycle operation is in progress.",
+                )
+            },
+        )
+        val lifecycleContentionError =
+            runCatching { lifecycleAdapter.runWithTrigger(SyncActivityTrigger.AUTO) }.exceptionOrNull()
+        assertTrue(lifecycleContentionError is SyncContentionException)
+        assertEquals(
+            SyncContentionKind.LIFECYCLE_IN_PROGRESS,
+            (lifecycleContentionError as SyncContentionException).kind,
+        )
+        assertEquals(0, lifecycleDataChanges)
+        assertEquals(
+            listOf(
+                SyncExecutionEvent.Started(SyncActivityTrigger.AUTO),
+                SyncExecutionEvent.Finished(SyncActivityTrigger.AUTO, null, succeeded = false),
+            ),
+            lifecycleEvents,
+        )
     }
 }

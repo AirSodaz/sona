@@ -8,11 +8,11 @@ import com.sona.android.application.sync.DiscoveredVaultSummary
 import com.sona.android.application.sync.PairingBundle
 import com.sona.android.application.sync.PairingSecretMode
 import com.sona.android.application.sync.SyncActivityEntry
-import com.sona.android.application.sync.SyncActivityTrigger
 import com.sona.android.application.sync.SyncConflict
 import com.sona.android.application.sync.SyncConflictDetail
 import com.sona.android.application.sync.SyncConflictResolution
 import com.sona.android.application.sync.SyncDeviceRecord
+import com.sona.android.application.sync.SyncExecutionEvent
 import com.sona.android.application.sync.SyncJoinPreview
 import com.sona.android.application.sync.SyncLifecycleState
 import com.sona.android.application.sync.SyncPairingInfo
@@ -28,7 +28,10 @@ import com.sona.android.application.sync.SyncScopeConfig
 import com.sona.android.application.sync.SyncStatus
 import com.sona.android.application.sync.decodeSyncPairingToken
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,7 +81,9 @@ class SyncSettingsViewModel(
     private val policyPort: SyncPolicyPort? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(SyncSettingsUiState())
-    private val foregroundPollInFlight = AtomicBoolean(false)
+    private val pendingSilentRefresh = AtomicBoolean(false)
+    private val refreshGeneration = AtomicLong(0L)
+    private val silentRefreshJob = AtomicReference<Job?>(null)
     val state: StateFlow<SyncSettingsUiState> = mutableState.asStateFlow()
 
     init {
@@ -133,6 +138,7 @@ class SyncSettingsViewModel(
                 mutableState.update { it.copy(testSuccessProviderName = null, testFailed = true) }
             } finally {
                 mutableState.update { it.copy(busy = false, busyAction = null) }
+                drainPendingSilentRefresh()
             }
         }
     }
@@ -389,43 +395,90 @@ class SyncSettingsViewModel(
         scheduler.scheduleImmediate(mutableState.value.syncPolicy)
     }
 
+    private fun cancelSilentRefresh() {
+        refreshGeneration.incrementAndGet()
+        silentRefreshJob.getAndSet(null)?.cancel()
+    }
+
     fun refreshStatusSilently() {
-        if (mutableState.value.busy) return
-        viewModelScope.launch {
-            runCatching { refreshState() }
+        if (mutableState.value.busy) {
+            pendingSilentRefresh.set(true)
+            return
+        }
+        pendingSilentRefresh.set(false)
+        cancelSilentRefresh()
+        val generation = refreshGeneration.get()
+        val job = viewModelScope.launch {
+            runCatching { refreshState(expectedGeneration = generation) }
+        }
+        if (refreshGeneration.get() == generation) {
+            silentRefreshJob.set(job)
+        } else {
+            job.cancel()
+        }
+    }
+
+    private fun drainPendingSilentRefresh() {
+        if (pendingSilentRefresh.compareAndSet(true, false)) {
+            refreshStatusSilently()
+        }
+    }
+
+    fun onSyncQueueTerminated() {
+        val hasActiveSilentRefresh = silentRefreshJob.get()?.isActive == true
+        val hasPendingSilentRefresh = pendingSilentRefresh.get()
+        if (!hasActiveSilentRefresh &&
+            !hasPendingSilentRefresh &&
+            mutableState.value.status.state == SyncLifecycleState.SYNCING
+        ) {
+            refreshStatusSilently()
+        }
+    }
+
+    fun onSyncExecutionEvent(event: SyncExecutionEvent) {
+        when (event) {
+            is SyncExecutionEvent.Started -> {
+                cancelSilentRefresh()
+                mutableState.update { state ->
+                    if (state.status.state in setOf(
+                            SyncLifecycleState.DISABLED,
+                            SyncLifecycleState.LOCKED,
+                            SyncLifecycleState.PAUSED,
+                        )
+                    ) {
+                        state
+                    } else {
+                        state.copy(status = state.status.copy(state = SyncLifecycleState.SYNCING))
+                    }
+                }
+            }
+            is SyncExecutionEvent.Finished -> {
+                if (event.result != null) {
+                    mutableState.update { state ->
+                        if (state.status.state == SyncLifecycleState.DISABLED) {
+                            state
+                        } else {
+                            state.copy(lastRunResult = event.result)
+                        }
+                    }
+                }
+                refreshStatusSilently()
+            }
         }
     }
 
     fun pollForegroundIfIdle(canPoll: Boolean = true) {
-        if (!canPoll) return
         val current = mutableState.value
-        if (current.busy || !current.syncPolicy.autoSyncEnabled) return
-        if (current.status.state != SyncLifecycleState.IDLE) return
-        if (!foregroundPollInFlight.compareAndSet(false, true)) return
-        viewModelScope.launch {
-            try {
-                val result = runCatching {
-                    sync.runWithTrigger(SyncActivityTrigger.FOREGROUND)
-                }.getOrNull()
-                if (result != null) {
-                    mutableState.update { it.copy(lastRunResult = result) }
-                    if (
-                        result.appliedOperationCount > 0 ||
-                        result.conflictCount > 0 ||
-                        result.pushedSegmentCount > 0 ||
-                        result.publishedOperationCount > 0 ||
-                        current.status.pendingOperationCount > 0 ||
-                        current.status.lastError != null
-                    ) {
-                        runCatching { refreshState() }
-                    }
-                } else {
-                    runCatching { refreshState() }
-                }
-            } finally {
-                foregroundPollInFlight.set(false)
-            }
+        if (current.status.state == SyncLifecycleState.SYNCING && !current.busy) {
+            refreshStatusSilently()
+            return
         }
+        if (!canPoll) return
+        if (current.busy || !current.syncPolicy.autoSyncEnabled) return
+        val canTrigger = current.status.state == SyncLifecycleState.IDLE ||
+            (current.status.state == SyncLifecycleState.ERROR && current.status.lastError?.retryable == true)
+        if (!canTrigger) return
+        scheduler.scheduleForegroundPoll(current.syncPolicy)
     }
 
     fun runNow() = launchAction("run") {
@@ -434,7 +487,9 @@ class SyncSettingsViewModel(
     }
 
     fun setPaused(paused: Boolean) = launchAction(if (paused) "pause" else "resume") {
+        cancelSilentRefresh()
         val status = sync.setPaused(paused)
+        cancelSilentRefresh()
         mutableState.update { it.copy(status = status) }
         if (paused) scheduler.cancelAll() else scheduler.schedulePeriodic(mutableState.value.syncPolicy)
     }
@@ -446,9 +501,12 @@ class SyncSettingsViewModel(
     }
 
     fun disconnect() = launchAction("disconnect") {
+        cancelSilentRefresh()
+        val status = sync.disconnect()
+        cancelSilentRefresh()
         mutableState.update {
             it.copy(
-                status = sync.disconnect(),
+                status = status,
                 conflicts = emptyList(),
                 joinPreview = null,
                 pairingInfo = null,
@@ -596,10 +654,12 @@ class SyncSettingsViewModel(
     private suspend fun refreshDevicesAndLogs(
         state: SyncLifecycleState,
         includeDevices: Boolean = false,
+        expectedGeneration: Long? = null,
     ) {
         if (state in setOf(SyncLifecycleState.DISABLED, SyncLifecycleState.LOCKED)) return
         val devices = if (includeDevices) runCatching { sync.listDevices() }.getOrNull() else null
         val logs = runCatching { sync.listActivityLogs(50) }.getOrNull()
+        if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
         mutableState.update {
             it.copy(
                 devices = devices ?: it.devices,
@@ -608,9 +668,18 @@ class SyncSettingsViewModel(
         }
     }
 
-    private suspend fun refreshState(includeDevices: Boolean = false) {
+    private suspend fun refreshState(
+        includeDevices: Boolean = false,
+        expectedGeneration: Long? = null,
+    ) {
+        if (expectedGeneration == null) {
+            cancelSilentRefresh()
+        }
+        val effectiveGeneration = expectedGeneration ?: refreshGeneration.get()
         val status = sync.status()
+        if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
         val pairing = if (status.state != SyncLifecycleState.DISABLED) sync.getPairingInfo() else null
+        if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
         val savedCred = if (status.state != SyncLifecycleState.DISABLED) {
             runCatching { sync.hasSavedProviderCredential() }.getOrDefault(false)
         } else {
@@ -624,16 +693,31 @@ class SyncSettingsViewModel(
                 runCatching { sync.conflictDetail(currentSelectedId) }.getOrNull()
             else -> runCatching { sync.conflictDetail(conflicts.first().id) }.getOrNull()
         }
+        if (expectedGeneration != null && refreshGeneration.get() != expectedGeneration) return
+        val invalidatedByNewerEvent =
+            expectedGeneration == null && refreshGeneration.get() != effectiveGeneration
         mutableState.update {
+            val nextStatus = if (
+                invalidatedByNewerEvent &&
+                it.status.state == SyncLifecycleState.SYNCING
+            ) {
+                it.status
+            } else {
+                status
+            }
             it.copy(
-                status = status,
+                status = nextStatus,
                 conflicts = conflicts,
                 conflictDetail = nextConflictDetail,
                 pairingInfo = pairing,
                 hasSavedProviderCredential = savedCred,
             )
         }
-        refreshDevicesAndLogs(status.state, includeDevices = includeDevices)
+        refreshDevicesAndLogs(
+            mutableState.value.status.state,
+            includeDevices = includeDevices,
+            expectedGeneration = expectedGeneration,
+        )
     }
 
     private fun launchAction(
@@ -680,6 +764,7 @@ class SyncSettingsViewModel(
                 }
             } finally {
                 mutableState.update { it.copy(busy = false, busyAction = null) }
+                drainPendingSilentRefresh()
             }
             if (succeeded) {
                 onCompleted?.invoke()

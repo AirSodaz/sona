@@ -122,6 +122,7 @@ import com.sona.android.application.speaker.SpeakerModelCatalogPort
 import com.sona.android.application.speaker.SpeakerModelStoragePort
 import com.sona.android.application.speaker.SpeakerProfilePort
 import com.sona.android.application.speaker.SpeakerSettingsPort
+import com.sona.android.application.sync.SyncExecutionEvent
 import com.sona.android.application.sync.SyncPolicyPort
 import com.sona.android.application.sync.SyncPort
 import com.sona.android.application.sync.SyncSchedulerPort
@@ -132,6 +133,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -244,12 +246,18 @@ class SonaAppContainer(context: Context) {
     )
     private val _syncDataChangedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val syncDataChangedEvents: SharedFlow<Unit> = _syncDataChangedEvents.asSharedFlow()
+    private val _syncExecutionEvents = MutableSharedFlow<SyncExecutionEvent>(extraBufferCapacity = 16)
+    val syncExecutionEvents: SharedFlow<SyncExecutionEvent> = _syncExecutionEvents.asSharedFlow()
+    val syncQueueTerminalEvents: Flow<Unit> = syncScheduler.observeQueueTerminalEvents()
     private val sync = UniffiSyncAdapter(
         appDataDir = appDataDir,
         onSyncDataChanged = {
             appConfigStore.reloadConfig()
             unifiedConfigRepository.reload()
             _syncDataChangedEvents.tryEmit(Unit)
+        },
+        onSyncExecutionEvent = { event ->
+            _syncExecutionEvents.tryEmit(event)
         },
     )
     private val recovery = UniffiRecoveryAdapter(appDataDir)
@@ -426,7 +434,7 @@ class SonaAppContainer(context: Context) {
             recovery = recoveryCoordinator,
             onSlotFinished = audioImportJobs::onWorkerSlotFinished,
         ),
-        SyncWorkerFactory(sync),
+        SyncWorkerFactory(sync, syncScheduler),
     )
     internal val recordingGateway = RecordingForegroundGateway(
         launcher = AndroidRecordingServiceCommandLauncher(appContext),

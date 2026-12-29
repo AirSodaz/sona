@@ -441,6 +441,7 @@ describe('syncRuntimeService', () => {
     });
     const notifySpy = vi.spyOn(settingsStore, 'notifyExternalUpdate').mockResolvedValue(undefined);
 
+    setPersistedConfigBaseline(null);
     useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, theme: 'dark' });
     await syncRuntimeService.notifySyncResultApplied({ appliedOperationCount: 1 });
 
@@ -449,8 +450,355 @@ describe('syncRuntimeService', () => {
 
     // Flush leftover timer cleanly before finishing test.
     await vi.advanceTimersByTimeAsync(600);
+    setPersistedConfigBaseline(null);
     setSpy.mockRestore();
     getSpy.mockRestore();
     notifySpy.mockRestore();
+  });
+
+  it('preserves higher-priority queued trigger and never delays an already-sooner run', async () => {
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    // Queue a debounced local change, then an immediate auto trigger -> preempts delay but keeps local_change priority
+    syncRuntimeService.requestSync(2_500, 'local_change');
+    syncRuntimeService.requestSync(0, 'auto');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('local_change');
+
+    testContext.runNow.mockClear();
+
+    // Queue an immediate manual trigger, then a delayed local change -> does NOT delay manual or downgrade trigger
+    syncRuntimeService.requestSync(0, 'manual');
+    syncRuntimeService.requestSync(2_500, 'local_change');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('manual');
+  });
+
+  it('coalesces multiple concurrent runNowManual calls behind an in-flight sync into one follow-up run', async () => {
+    let resolveFirstRun!: (value: unknown) => void;
+    const firstRunDeferred = new Promise((resolve) => {
+      resolveFirstRun = resolve;
+    });
+    const manualResult = {
+      ...RUN_RESULT,
+      appliedOperationCount: 4,
+    };
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.runNow
+      .mockImplementationOnce(() => firstRunDeferred)
+      .mockResolvedValueOnce(manualResult);
+
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(2_500);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    // Three rapid clicks while a sync is running coalesce into a single follow-up manual run
+    const p1 = syncRuntimeService.runNowManual();
+    const p2 = syncRuntimeService.runNowManual();
+    const p3 = syncRuntimeService.runNowManual();
+
+    resolveFirstRun(RUN_RESULT);
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1).toEqual(manualResult);
+    expect(r2).toEqual(manualResult);
+    expect(r3).toEqual(manualResult);
+    expect(testContext.runNow).toHaveBeenCalledTimes(2);
+    expect(testContext.runNow).toHaveBeenNthCalledWith(2, 'manual');
+  });
+
+  it('prevents concurrent execution when runNowManual arrives during post-run refreshStatus', async () => {
+    let resolveFirstRun!: (value: unknown) => void;
+    const firstRunDeferred = new Promise((resolve) => {
+      resolveFirstRun = resolve;
+    });
+    let resolvePostRunStatus!: (value: SyncStatusSnapshot) => void;
+    const postRunStatusDeferred = new Promise<SyncStatusSnapshot>((resolve) => {
+      resolvePostRunStatus = resolve;
+    });
+    const manualResult = {
+      ...RUN_RESULT,
+      appliedOperationCount: 7,
+    };
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.runNow
+      .mockImplementationOnce(() => firstRunDeferred)
+      .mockResolvedValueOnce(manualResult);
+
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(2_500);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    const p1 = syncRuntimeService.runNowManual();
+
+    // Hold refreshStatus() inside executeSyncRun's finally block.
+    testContext.getStatus.mockImplementationOnce(() => postRunStatusDeferred);
+    resolveFirstRun(RUN_RESULT);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Click manual again while refreshStatus() is still in flight.
+    const p2 = syncRuntimeService.runNowManual();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+
+    resolvePostRunStatus(IDLE_STATUS);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual(manualResult);
+    expect(r2).toEqual(manualResult);
+    expect(testContext.runNow).toHaveBeenCalledTimes(2);
+    expect(testContext.runNow).toHaveBeenNthCalledWith(2, 'manual');
+  });
+
+  it('rejects queued manual waiter when disposed', async () => {
+    let resolveFirstRun!: (value: unknown) => void;
+    const firstRunDeferred = new Promise((resolve) => {
+      resolveFirstRun = resolve;
+    });
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+    testContext.runNow.mockImplementationOnce(() => firstRunDeferred);
+
+    notifySyncLocalChangeForCommand('project_update');
+    await vi.advanceTimersByTimeAsync(2_500);
+    await Promise.resolve();
+
+    const manualPromise = syncRuntimeService.runNowManual();
+    syncRuntimeService.dispose();
+
+    await expect(manualPromise).rejects.toThrow('SyncRuntimeService disposed');
+    resolveFirstRun(RUN_RESULT);
+  });
+
+  it('aborts scheduled run when disposed while awaiting refreshStatus', async () => {
+    let resolveStatus!: (value: SyncStatusSnapshot) => void;
+    const statusDeferred = new Promise<SyncStatusSnapshot>((resolve) => {
+      resolveStatus = resolve;
+    });
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.getStatus.mockImplementationOnce(() => statusDeferred);
+    syncRuntimeService.requestSync(0, 'auto');
+    await vi.advanceTimersByTimeAsync(0);
+
+    syncRuntimeService.dispose();
+    resolveStatus(IDLE_STATUS);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('allows initial_join while auto-sync is disabled and resets pendingTrigger when auto-sync turns off', async () => {
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: false });
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    syncRuntimeService.requestSync(0, 'initial_join');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('initial_join');
+
+    testContext.runNow.mockClear();
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: true });
+    syncRuntimeService.requestSync(2_500, 'local_change');
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: false });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('does not push back an already-immediate local_change when another local_change arrives', async () => {
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    syncRuntimeService.requestSync(2_500, 'local_change');
+    // Preempt delayed local_change to immediate execution while keeping local_change priority
+    syncRuntimeService.requestSync(0, 'auto');
+    // A subsequent debounced local_change before the timer fires must not delay it back to 2500ms
+    syncRuntimeService.requestSync(2_500, 'local_change');
+
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('local_change');
+  });
+
+  it('ignores late runSyncNow completion after dispose without reloading or overwriting state', async () => {
+    let resolveRun!: (value: unknown) => void;
+    const runDeferred = new Promise((resolve) => {
+      resolveRun = resolve;
+    });
+    const reloadSpy = vi.spyOn(syncRuntimeService, 'notifySyncResultApplied');
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+    testContext.getStatus.mockClear();
+    reloadSpy.mockClear();
+    testContext.runNow.mockImplementationOnce(() => runDeferred);
+
+    syncRuntimeService.requestSync(0, 'auto');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    testContext.getStatus.mockClear();
+    reloadSpy.mockClear();
+
+    syncRuntimeService.dispose();
+    resolveRun({ ...RUN_RESULT, appliedOperationCount: 5 });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(testContext.getStatus).not.toHaveBeenCalled();
+    reloadSpy.mockRestore();
+  });
+
+  it('ignores late refreshStatus completion after dispose without updating state or arming retry timer', async () => {
+    let resolveStatus!: (value: SyncStatusSnapshot) => void;
+    const statusDeferred = new Promise<SyncStatusSnapshot>((resolve) => {
+      resolveStatus = resolve;
+    });
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    testContext.getStatus.mockImplementationOnce(() => statusDeferred);
+    const refreshPromise = syncRuntimeService.refreshStatus();
+    syncRuntimeService.dispose();
+
+    const retrySnapshot: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: {
+        code: 'network',
+        message: 'offline',
+        retryable: true,
+      },
+      nextRetryAtMs: Date.now() + 5_000,
+    };
+    resolveStatus(retrySnapshot);
+    expect(await refreshPromise).toBeNull();
+    expect(useSyncStatusStore.getState().snapshot.state).toBe('idle');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('allows initial_join to bypass non-retryable error and backoff delay', async () => {
+    const errorSnapshot: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: {
+        code: 'auth',
+        message: 'token expired',
+        retryable: false,
+      },
+      nextRetryAtMs: Date.now() + 60_000,
+    };
+    testContext.getStatus.mockResolvedValue(errorSnapshot);
+    useSyncStatusStore.getState().setSnapshot(errorSnapshot);
+
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    syncRuntimeService.requestSync(0, 'initial_join');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('initial_join');
+  });
+
+  it('preserves queued initial_join trigger when runNowManual starts while idle', async () => {
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: false });
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    syncRuntimeService.requestSync(2_500, 'initial_join');
+    await syncRuntimeService.runNowManual();
+
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('initial_join');
+  });
+
+  it('aborts runScheduledSync if auto sync is disabled while refreshing status', async () => {
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+
+    let resolveStatus!: (value: SyncStatusSnapshot) => void;
+    const statusDeferred = new Promise<SyncStatusSnapshot>((resolve) => {
+      resolveStatus = resolve;
+    });
+    testContext.getStatus.mockImplementationOnce(() => statusDeferred);
+
+    syncRuntimeService.requestSync(0, 'local_change');
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Disable auto sync while refreshStatus inside runScheduledSync is still pending.
+    useConfigStore.getState().setConfig({ ...DEFAULT_CONFIG, syncAutoEnabled: false });
+    resolveStatus(IDLE_STATUS);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(testContext.runNow).not.toHaveBeenCalled();
+  });
+
+  it('clears retry timer armed during refreshStatus before executing an exempt run', async () => {
+    const retrySnapshot: SyncStatusSnapshot = {
+      ...IDLE_STATUS,
+      state: 'error',
+      lastError: {
+        code: 'network',
+        message: 'temporary failure',
+        retryable: true,
+      },
+      nextRetryAtMs: Date.now() + 5_000,
+    };
+    syncRuntimeService.init();
+    await flushStartup();
+    testContext.runNow.mockClear();
+    testContext.getStatus.mockResolvedValueOnce(retrySnapshot);
+    testContext.getStatus.mockResolvedValue(IDLE_STATUS);
+
+    syncRuntimeService.requestSync(0, 'manual');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
+    expect(testContext.runNow).toHaveBeenCalledWith('manual');
+
+    // Advance past the 5s retry delay armed during runScheduledSync's refreshStatus;
+    // no stale retry timer should fire.
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(testContext.runNow).toHaveBeenCalledTimes(1);
   });
 });

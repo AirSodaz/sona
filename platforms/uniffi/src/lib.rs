@@ -173,7 +173,7 @@ pub enum SonaCoreBindingError {
     #[error("{reason}")]
     Backup { reason: String },
     #[error("{reason}")]
-    Sync { reason: String },
+    Sync { code: String, reason: String },
     #[error("{reason}")]
     ModelDownload { code: String, reason: String },
 }
