@@ -1,14 +1,11 @@
 package com.sona.android.app.feature.settings
 
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,12 +24,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -47,7 +42,6 @@ import androidx.compose.material3.adaptive.navigation.rememberListDetailPaneScaf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,37 +49,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.hideFromAccessibility
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.composables.icons.lucide.Languages
+import com.composables.icons.lucide.Lucide
 import com.sona.android.app.R
 import com.sona.android.app.composition.SettingsRootSummary
 import com.sona.android.app.composition.SonaAppViewModels
 import com.sona.android.app.navigation.NavMotionDirection
 import com.sona.android.app.navigation.SonaNavMotion
-import com.sona.android.app.navigation.blockPointerEventsWhen
-import com.sona.android.app.navigation.rememberDynamicRoundedCornerShape
 import com.sona.android.app.navigation.sonaSubPageEnterFromLeft
 import com.sona.android.app.navigation.sonaSubPageEnterFromRight
 import com.sona.android.app.navigation.sonaSubPageExitToLeft
@@ -96,22 +82,16 @@ import com.sona.android.app.ui.component.SettingsCategoryHeader
 import com.sona.android.app.ui.component.SingleLineSettingRow
 import com.sona.android.app.ui.component.SonaBackButton
 import com.sona.android.app.ui.component.SonaCardDefaults
+import com.sona.android.app.ui.component.SonaIcons
 import com.sona.android.app.ui.component.SonaOptionItem
 import com.sona.android.app.ui.component.SonaSettingsBadge
 import com.sona.android.app.ui.component.SonaTopAppBar
 import com.sona.android.app.ui.component.TwoLineItemDivider
 import com.sona.android.app.ui.component.rememberSonaListHorizontalPadding
-import com.sona.android.app.ui.liquid.SonaLiquidMotion
 import com.sona.android.app.ui.liquid.SonaOptionSheet
 import com.sona.android.app.ui.liquid.rememberSonaCollapsibleHeaderState
 import com.sona.android.app.ui.liquid.sonaCollapsibleHeader
-import com.sona.android.application.recording.AsrSelectionSlot
-import kotlin.coroutines.cancellation.CancellationException
-import kotlin.math.abs
 import kotlinx.coroutines.launch
-import com.composables.icons.lucide.Languages
-import com.composables.icons.lucide.Lucide
-import com.sona.android.app.ui.component.SonaIcons
 
 /**
  * Pure single-source-of-truth stack transitions for single-pane mobile Settings navigation.
@@ -140,9 +120,7 @@ internal fun SettingsScreen(
     sectionRequestToken: Int = 0,
     requestCloudCredentialFocus: Boolean,
     onCloudCredentialFocusConsumed: () -> Unit,
-    onReturnedToSettingsList: () -> Unit = {},
-    onShowingSinglePaneDetailChanged: (Boolean) -> Unit = {},
-    onShowingSinglePaneListChanged: (Boolean) -> Unit = {},
+    onOpenSinglePaneSection: (SettingsSection) -> Unit = {},
     onCloseToLibrary: (() -> Unit)? = null,
     isTabActive: Boolean = true,
     scrollToTopToken: Int = 0,
@@ -157,9 +135,6 @@ internal fun SettingsScreen(
     var selectedSectionRoute by rememberSaveable {
         mutableStateOf(initialSection?.route ?: SettingsSection.APPEARANCE.route)
     }
-    var detailSectionStack by rememberSaveable {
-        mutableStateOf(listOfNotNull(initialSection?.route))
-    }
     var handledSectionRequestToken by rememberSaveable {
         mutableIntStateOf(sectionRequestToken)
     }
@@ -167,17 +142,9 @@ internal fun SettingsScreen(
         mutableStateOf(requestCloudCredentialFocus)
     }
     val currentOnCloudCredentialFocusConsumed by rememberUpdatedState(onCloudCredentialFocusConsumed)
-    val currentOnReturnedToSettingsList by rememberUpdatedState(onReturnedToSettingsList)
-    val currentOnShowingSinglePaneDetailChanged by rememberUpdatedState(onShowingSinglePaneDetailChanged)
-    val currentOnShowingSinglePaneListChanged by rememberUpdatedState(onShowingSinglePaneListChanged)
 
-    val parsedDetailStack = remember(detailSectionStack) {
-        detailSectionStack.mapNotNull(SettingsSection::fromRoute)
-    }
     val selectedSection = SettingsSection.fromRoute(selectedSectionRoute)
         ?: SettingsSection.APPEARANCE
-    val showingSinglePaneList = !isTwoPane && parsedDetailStack.isEmpty()
-    val showingSinglePaneDetail = !isTwoPane && parsedDetailStack.isNotEmpty()
 
     val consumeCloudCredentialFocusSession = {
         if (cloudCredentialFocusSessionActive) {
@@ -192,21 +159,6 @@ internal fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(isTabActive, showingSinglePaneDetail) {
-        if (isTabActive) {
-            currentOnShowingSinglePaneDetailChanged(showingSinglePaneDetail)
-        }
-    }
-    LaunchedEffect(isTabActive, showingSinglePaneList) {
-        if (isTabActive) {
-            currentOnShowingSinglePaneListChanged(showingSinglePaneList)
-            if (showingSinglePaneList) {
-                detailSectionStack = emptyList()
-                consumeCloudCredentialFocusSession()
-                currentOnReturnedToSettingsList()
-            }
-        }
-    }
     LaunchedEffect(requestCloudCredentialFocus) {
         if (requestCloudCredentialFocus) {
             cloudCredentialFocusSessionActive = true
@@ -215,8 +167,6 @@ internal fun SettingsScreen(
     DisposableEffect(Unit) {
         onDispose {
             currentOnCloudCredentialFocusConsumed()
-            currentOnShowingSinglePaneDetailChanged(false)
-            currentOnShowingSinglePaneListChanged(false)
         }
     }
 
@@ -242,7 +192,6 @@ internal fun SettingsScreen(
         }
         val pushTwoPaneSection: (SettingsSection) -> Unit = { section ->
             selectedSectionRoute = section.route
-            detailSectionStack = listOf(section.route)
             val currentDestination = navigator.currentDestination
             if (
                 currentDestination?.pane != ListDetailPaneScaffoldRole.Detail ||
@@ -320,331 +269,28 @@ internal fun SettingsScreen(
             },
         )
     } else {
-        // Single-pane mobile: single-source-of-truth navigation stack with zero-recomposition transitions.
-        val scope = rememberCoroutineScope()
-        val stateHolder = rememberSaveableStateHolder()
-        val density = LocalDensity.current
-        val maxCornerRadius = SonaNavMotion.PREDICTIVE_BACK_CORNER_RADIUS_DP.dp
-        val maxElevationPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_ELEVATION_DP.dp.toPx() }
-        val predictiveEdgeGapPx = with(density) { SonaNavMotion.PREDICTIVE_BACK_EDGE_GAP_DP.dp.toPx() }
-        var renderedDetailStack by remember { mutableStateOf(parsedDetailStack) }
-        val stackDepthProgress = remember { Animatable(parsedDetailStack.size.toFloat()) }
-        var predictiveBackCommitting by remember { mutableStateOf(false) }
-        var isPopAnimation by remember { mutableStateOf(false) }
-        var popSwipeEdge by remember { mutableIntStateOf(0) }
-        var isPredictiveScrubbing by remember { mutableStateOf(false) }
-        var rootListScrollToTopToken by remember { mutableIntStateOf(0) }
-        var handledScrollToTopToken by remember { mutableIntStateOf(scrollToTopToken) }
-        val reselectHaptic = LocalHapticFeedback.current
-        val currentConsumeCloudFocus by rememberUpdatedState(consumeCloudCredentialFocusSession)
-        val currentParsedStack by rememberUpdatedState(parsedDetailStack)
-
-        LaunchedEffect(scrollToTopToken) {
-            if (scrollToTopToken > handledScrollToTopToken) {
-                handledScrollToTopToken = scrollToTopToken
-                if (currentParsedStack.isNotEmpty()) {
-                    reselectHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    currentConsumeCloudFocus()
-                    detailSectionStack = emptyList()
-                } else {
-                    rootListScrollToTopToken += 1
+        SettingsRootList(
+            selectedSection = selectedSection,
+            showSelection = false,
+            appLanguage = viewModels.appLanguageProvider(),
+            onAppLanguageChanged = viewModels.onAppLanguageChanged,
+            summary = rootSummary,
+            scrollToTopToken = scrollToTopToken,
+            extraBottomPadding = bottomOverlayPadding,
+            onSectionSelected = { section ->
+                selectedSectionRoute = section.route
+                if (section != SettingsSection.ONLINE_MODELS) {
+                    consumeCloudCredentialFocusSession()
                 }
-            }
-        }
-
-        val pushSinglePaneSection: (SettingsSection, Boolean) -> Unit = { section, resetStack ->
-            predictiveBackCommitting = false
-            val updated = SettingsSinglePaneStackPolicy.push(
-                stack = parsedDetailStack,
-                target = section,
-                resetStack = resetStack,
-            )
-            selectedSectionRoute = section.route
-            detailSectionStack = updated.map(SettingsSection::route)
-        }
-
-        val navigateBack: () -> Unit = {
-            predictiveBackCommitting = false
-            consumeCloudCredentialFocusSession()
-            if (parsedDetailStack.isNotEmpty()) {
-                val updated = SettingsSinglePaneStackPolicy.pop(parsedDetailStack)
-                detailSectionStack = updated.map(SettingsSection::route)
-                updated.lastOrNull()?.let { selectedSectionRoute = it.route }
-            } else {
-                onCloseToLibrary?.invoke()
-            }
-        }
-
-        LaunchedEffect(initialSection, requestedSection, sectionRequestToken) {
-            if (sectionRequestToken > 0 && sectionRequestToken != handledSectionRequestToken) {
-                handledSectionRequestToken = sectionRequestToken
-                (requestedSection ?: initialSection)?.let { section ->
-                    pushSinglePaneSection(section, parsedDetailStack.isEmpty())
-                }
-            }
-        }
-
-        LaunchedEffect(parsedDetailStack, isPredictiveScrubbing) {
-            if (isPredictiveScrubbing) return@LaunchedEffect
-            val targetDepth = parsedDetailStack.size
-            val currentRendered = renderedDetailStack
-            when {
-                targetDepth > currentRendered.size -> {
-                    isPopAnimation = false
-                    renderedDetailStack = parsedDetailStack
-                    stackDepthProgress.animateTo(
-                        targetValue = targetDepth.toFloat(),
-                        animationSpec = SonaLiquidMotion.spatialExpressive(),
-                    )
-                }
-
-                targetDepth < currentRendered.size -> {
-                    isPopAnimation = true
-                    stackDepthProgress.animateTo(
-                        targetValue = targetDepth.toFloat(),
-                        animationSpec = SonaLiquidMotion.spatialExpressive(),
-                    )
-                    renderedDetailStack = parsedDetailStack
-                    isPopAnimation = false
-                }
-
-                parsedDetailStack != currentRendered -> {
-                    isPopAnimation = false
-                    renderedDetailStack = parsedDetailStack
-                    stackDepthProgress.snapTo(targetDepth.toFloat())
-                }
-
-                abs(stackDepthProgress.value - targetDepth.toFloat()) > 0.001f -> {
-                    isPopAnimation = false
-                    stackDepthProgress.animateTo(
-                        targetValue = targetDepth.toFloat(),
-                        animationSpec = SonaLiquidMotion.spatialExpressive(),
-                    )
-                }
-            }
-        }
-
-        PredictiveBackHandler(enabled = isTabActive && parsedDetailStack.isNotEmpty()) { progress ->
-            if (predictiveBackCommitting) {
-                progress.collect { }
-                return@PredictiveBackHandler
-            }
-            val startDepth = currentParsedStack.size
-            if (startDepth <= 0) {
-                progress.collect { }
-                return@PredictiveBackHandler
-            }
-            val targetDepth = (startDepth - 1).coerceAtLeast(0)
-            isPredictiveScrubbing = true
-            isPopAnimation = true
-            renderedDetailStack = currentParsedStack
-            try {
-                progress.collect { backEvent ->
-                    popSwipeEdge = backEvent.swipeEdge
-                    val scrub = SonaNavMotion.predictiveBackScrubProgress(backEvent.progress)
-                    stackDepthProgress.snapTo((startDepth - scrub).coerceAtLeast(targetDepth.toFloat()))
-                }
-                predictiveBackCommitting = true
-                currentConsumeCloudFocus()
-                stackDepthProgress.animateTo(
-                    targetValue = targetDepth.toFloat(),
-                    animationSpec = SonaNavMotion.fastSpatialSpringSpec(),
-                )
-                val updatedStack = SettingsSinglePaneStackPolicy.pop(currentParsedStack)
-                updatedStack.lastOrNull()?.let { selectedSectionRoute = it.route }
-                detailSectionStack = updatedStack.map(SettingsSection::route)
-                renderedDetailStack = updatedStack
-                isPopAnimation = false
-                predictiveBackCommitting = false
-                isPredictiveScrubbing = false
-            } catch (cancelled: CancellationException) {
-                predictiveBackCommitting = false
-                scope.launch {
-                    try {
-                        stackDepthProgress.animateTo(
-                            targetValue = startDepth.toFloat(),
-                            animationSpec = SonaNavMotion.predictiveBackCancelSpringSpec(),
-                        )
-                    } finally {
-                        isPopAnimation = false
-                        isPredictiveScrubbing = false
-                    }
-                }
-                throw cancelled
-            }
-        }
-
-        val isListHiddenFromA11y by remember(stackDepthProgress) {
-            derivedStateOf { stackDepthProgress.value.coerceIn(0f, 1f) > 0.5f }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .blockPointerEventsWhen { predictiveBackCommitting },
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val cover = stackDepthProgress.value.coerceIn(0f, 1f)
-                        val listSign = if (isPopAnimation) {
-                            SonaNavMotion.resolvePredictiveBackSign(popSwipeEdge)
-                        } else {
-                            1f
-                        }
-                        if (cover >= 0.999f) {
-                            alpha = 0f
-                        } else if (cover > 0.001f) {
-                            val scale = lerp(1f, SonaNavMotion.PREDICTIVE_BACK_UNDERLYING_SCALE, cover)
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = -size.width * SonaNavMotion.EXIT_OFFSET_FRACTION * listSign * cover
-                            alpha = 1f
-                        }
-                    }
-                    .drawWithContent {
-                        val cover = stackDepthProgress.value.coerceIn(0f, 1f)
-                        if (cover < 0.999f) {
-                            drawContent()
-                            val scrimAlpha = SonaNavMotion.PARENT_SCRIM_ALPHA * cover
-                            if (scrimAlpha > 0.001f) {
-                                drawRect(color = Color.Black.copy(alpha = scrimAlpha))
-                            }
-                        }
-                    }
-                    .blockPointerEventsWhen { stackDepthProgress.value.coerceIn(0f, 1f) > 0.01f }
-                    .then(
-                        if (isListHiddenFromA11y) {
-                            Modifier.semantics { hideFromAccessibility() }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                stateHolder.SaveableStateProvider("settings_list") {
-                    SettingsRootList(
-                        selectedSection = selectedSection,
-                        showSelection = false,
-                        appLanguage = viewModels.appLanguageProvider(),
-                        onAppLanguageChanged = viewModels.onAppLanguageChanged,
-                        summary = rootSummary,
-                        scrollToTopToken = rootListScrollToTopToken,
-                        extraBottomPadding = bottomOverlayPadding,
-                        onSectionSelected = { section ->
-                            if (section != SettingsSection.ONLINE_MODELS) {
-                                consumeCloudCredentialFocusSession()
-                            }
-                            pushSinglePaneSection(section, true)
-                        },
-                    )
-                }
-            }
-
-            renderedDetailStack.forEachIndexed { index, section ->
-                val sectionDepth = index + 1
-                val isLayerVisible by remember(sectionDepth, stackDepthProgress) {
-                    derivedStateOf { (stackDepthProgress.value - (sectionDepth - 1)) > 0.001f }
-                }
-                val isLayerHiddenFromA11y by remember(sectionDepth, stackDepthProgress) {
-                    derivedStateOf { (stackDepthProgress.value - sectionDepth) > 0.5f }
-                }
-                if (isLayerVisible) {
-                    val cornerShape = rememberDynamicRoundedCornerShape(section) {
-                        val enterP = (stackDepthProgress.value - (sectionDepth - 1)).coerceIn(0f, 1f)
-                        if (enterP < 0.998f) (1f - enterP) * maxCornerRadius.toPx() else 0f
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val enterP = (stackDepthProgress.value - (sectionDepth - 1)).coerceIn(0f, 1f)
-                                val coverP = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
-                                val detailSign = if (isPopAnimation) {
-                                    SonaNavMotion.resolvePredictiveBackSign(popSwipeEdge)
-                                } else {
-                                    1f
-                                }
-                                if (coverP >= 0.999f) {
-                                    alpha = 0f
-                                } else if (coverP > 0.001f) {
-                                    val s = lerp(1f, SonaNavMotion.PREDICTIVE_BACK_UNDERLYING_SCALE, coverP)
-                                    scaleX = s
-                                    scaleY = s
-                                    translationX = -size.width * SonaNavMotion.EXIT_OFFSET_FRACTION * detailSign * coverP
-                                } else if (enterP < 0.999f) {
-                                    val exitP = 1f - enterP
-                                    if (isPopAnimation) {
-                                        val s = lerp(SonaNavMotion.PREDICTIVE_BACK_EXIT_SCALE, 1f, enterP)
-                                        scaleX = s
-                                        scaleY = s
-                                        val shiftPx = if (isPredictiveScrubbing) {
-                                            SonaNavMotion.computePredictiveBackShiftPx(
-                                                widthPx = size.width,
-                                                edgeGapPx = predictiveEdgeGapPx,
-                                            )
-                                        } else {
-                                            size.width * SonaNavMotion.ENTER_OFFSET_FRACTION
-                                        }
-                                        translationX = shiftPx * detailSign * exitP
-                                        transformOrigin = SonaNavMotion.resolvePredictiveBackTransformOrigin(popSwipeEdge)
-                                        alpha = SonaNavMotion.evaluatePredictiveFadeOutAlpha(exitP)
-                                    } else {
-                                        translationX = size.width * SonaNavMotion.ENTER_OFFSET_FRACTION * detailSign * exitP
-                                        alpha = SonaNavMotion.evaluateSubPageEnterAlpha(enterP)
-                                    }
-                                    shape = cornerShape
-                                    clip = true
-                                    shadowElevation = maxElevationPx * exitP
-                                }
-                            }
-                            .drawWithContent {
-                                val coverP = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
-                                if (coverP < 0.999f) {
-                                    drawContent()
-                                    val scrimAlpha = SonaNavMotion.PARENT_SCRIM_ALPHA * coverP
-                                    if (scrimAlpha > 0.001f) {
-                                        drawRect(color = Color.Black.copy(alpha = scrimAlpha))
-                                    }
-                                }
-                            }
-                            .blockPointerEventsWhen {
-                                val coverP = (stackDepthProgress.value - sectionDepth).coerceIn(0f, 1f)
-                                val enterP = (stackDepthProgress.value - (sectionDepth - 1)).coerceIn(0f, 1f)
-                                coverP > 0.01f || (enterP < 0.99f && isPopAnimation)
-                            }
-                            .then(
-                                if (isLayerHiddenFromA11y) {
-                                    Modifier.semantics { hideFromAccessibility() }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
-                        stateHolder.SaveableStateProvider("settings_detail_${sectionDepth}_${section.route}") {
-                            SettingsDetailHost(
-                                section = section,
-                                isTwoPane = false,
-                                showBack = true,
-                                viewModels = viewModels,
-                                requestCloudCredentialFocus = cloudCredentialFocusSessionActive,
-                                onCloudCredentialFocusConsumed = consumeCloudCredentialFocusSession,
-                                onOpenModelsSettings = { target -> pushSinglePaneSection(target, false) },
-                                onBack = navigateBack,
-                                bottomOverlayPadding = bottomOverlayPadding,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+                onOpenSinglePaneSection(section)
+            },
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsDetailHost(
+internal fun SettingsDetailHost(
     section: SettingsSection,
     isTwoPane: Boolean,
     showBack: Boolean,

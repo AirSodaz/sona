@@ -180,6 +180,7 @@ internal fun LibraryDetailScreen(
     onConfigureLlm: () -> Unit = {},
     onClearLlmConfigurationPrompt: () -> Unit = {},
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
+    isActiveLayer: Boolean = true,
     exitRequestToken: Int,
     onExitRequestConsumed: () -> Unit = {},
     onExitCancelled: () -> Unit = {},
@@ -310,7 +311,7 @@ internal fun LibraryDetailScreen(
         previousScrolledDown = isScrolledDownInReading
     }
 
-    BackHandler(enabled = searchOpen && !isEditingThis && selectedTab == DetailWorkspaceTab.TRANSCRIPT) {
+    BackHandler(enabled = isActiveLayer && searchOpen && !isEditingThis && selectedTab == DetailWorkspaceTab.TRANSCRIPT) {
         searchOpen = false
         searchQuery = ""
     }
@@ -329,7 +330,7 @@ internal fun LibraryDetailScreen(
             )
         }
     }
-    PredictiveBackHandler(enabled = editor.dirty) { progress ->
+    PredictiveBackHandler(enabled = isActiveLayer && editor.dirty) { progress ->
         try {
             progress.collect { backEvent ->
                 dirtyBackEdge = backEvent.swipeEdge

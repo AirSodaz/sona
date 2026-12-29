@@ -75,9 +75,9 @@ object SonaFloatingDockDefaults {
 
     fun shouldShow(
         route: String?,
-        @Suppress("UNUSED_PARAMETER") sectionArg: String? = null,
+        sectionArg: String? = null,
     ): Boolean =
-        SonaDestination.entries.any { it.matches(route) }
+        SonaNavMotion.isRootTab(route, sectionArg)
 
     internal fun resolveLayoutSpec(
         availableWidthDp: Dp,
