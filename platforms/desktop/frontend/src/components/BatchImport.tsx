@@ -1,6 +1,6 @@
 import { Globe } from 'lucide-react';
 import type React from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_MEDIA_EXTENSIONS } from '../constants/mediaExtensions';
 import { usePlatform } from '../platform';
@@ -17,6 +17,7 @@ import { useDialogStore } from '../stores/dialogStore';
 import { useOnboardingStore } from '../stores/onboardingStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
+import { REQUEST_BATCH_IMPORT_PICKER_EVENT } from '../utils/batchImportTrigger';
 import { logger } from '../utils/logger';
 import { getResumeOnboardingStep } from '../utils/onboarding';
 import { UrlStreamImportModal } from './batch/UrlStreamImportModal';
@@ -43,6 +44,7 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
   const showError = useDialogStore((state) => state.showError);
   const [isStreamModalOpen, setIsStreamModalOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const filePickerInFlightRef = useRef(false);
   const { t } = useTranslation();
   const platform = usePlatform();
 
@@ -155,6 +157,10 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
   );
 
   const handleClick = useCallback(async (): Promise<void> => {
+    if (filePickerInFlightRef.current) {
+      return;
+    }
+    filePickerInFlightRef.current = true;
     try {
       const selected = await platform.ports.dialog.openFile({
         multiple: true,
@@ -169,6 +175,7 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
           },
         ],
       });
+      filePickerInFlightRef.current = false;
 
       if (!selected) {
         return;
@@ -204,11 +211,14 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
         }
       }
     } catch (err) {
+      filePickerInFlightRef.current = false;
       await showError({
         code: 'batch.file_picker_failed',
         messageKey: 'errors.batch.file_picker_failed',
         cause: err,
       });
+    } finally {
+      filePickerInFlightRef.current = false;
     }
   }, [queueFiles, showError, platform.ports.dialog.openFile, platform.transport.invoke]);
 
@@ -253,6 +263,16 @@ export function BatchImport({ className = '' }: BatchImportProps): React.JSX.Ele
       });
     };
   }, [handleTauriDrop]);
+
+  useEffect(() => {
+    const onRequestPicker = (): void => {
+      void handleClick();
+    };
+    window.addEventListener(REQUEST_BATCH_IMPORT_PICKER_EVENT, onRequestPicker);
+    return () => {
+      window.removeEventListener(REQUEST_BATCH_IMPORT_PICKER_EVENT, onRequestPicker);
+    };
+  }, [handleClick]);
 
   const handleDragOver = (e: React.DragEvent): void => {
     e.preventDefault();

@@ -6,6 +6,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Features
 
+- **desktop:** localize and expand the macOS menu bar across all five languages with `File` (New Recording / Import), `Edit`, `View` (mode switches / Live Caption), `Window`, and `Help` entries, bundle localization metadata, and aligned Japanese tray update/quit labels (#639)
 - **android:** redesign project settings sheet and add 2D HSV color palette (#636)
 - **android:** unify record detail transitions with settings and cover mobile dock on sub-pages (#636)
 - **desktop:** read the MIT license and updated Third-Party Notices offline in Settings → About (#635)

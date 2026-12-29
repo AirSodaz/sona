@@ -437,6 +437,11 @@ describe('tauri boundary wrappers', () => {
             statusIdleText: 'Idle',
             statusRecordingText: 'Recording',
             statusAgentConnectedText: 'Agent Connected',
+            macosAppMenu: {
+              fileMenuTitle: 'File',
+              settingsText: 'Settings…',
+              activeMode: 'create',
+            },
           });
         },
         expected: [
@@ -459,6 +464,11 @@ describe('tauri boundary wrappers', () => {
               statusIdleText: 'Idle',
               statusRecordingText: 'Recording',
               statusAgentConnectedText: 'Agent Connected',
+              macosAppMenu: {
+                fileMenuTitle: 'File',
+                settingsText: 'Settings…',
+                activeMode: 'create',
+              },
             },
           ],
         ],

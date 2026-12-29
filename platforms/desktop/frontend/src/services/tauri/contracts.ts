@@ -181,6 +181,43 @@ type DownloadPresetModelArgs = {
   mirrorPrefs?: MirrorPreferences;
 };
 
+type MacosAppMenuUpdate = {
+  fileMenuTitle?: string;
+  editMenuTitle?: string;
+  viewMenuTitle?: string;
+  windowMenuTitle?: string;
+  helpMenuTitle?: string;
+  aboutText?: string;
+  updatesText?: string;
+  settingsText?: string;
+  servicesText?: string;
+  hideText?: string;
+  hideOthersText?: string;
+  showAllText?: string;
+  quitText?: string;
+  newText?: string;
+  importText?: string;
+  closeWindowText?: string;
+  undoText?: string;
+  redoText?: string;
+  cutText?: string;
+  copyText?: string;
+  pasteText?: string;
+  selectAllText?: string;
+  modeCreateText?: string;
+  modeProjectsText?: string;
+  modeToolsText?: string;
+  captionText?: string;
+  fullscreenText?: string;
+  activeMode?: 'create' | 'projects' | 'tools';
+  minimizeText?: string;
+  zoomText?: string;
+  bringAllToFrontText?: string;
+  githubText?: string;
+  openLogsText?: string;
+  noticesText?: string;
+};
+
 type UpdateTrayMenuArgs = {
   showText: string;
   settingsText: string;
@@ -194,6 +231,7 @@ type UpdateTrayMenuArgs = {
   statusIdleText?: string;
   statusRecordingText?: string;
   statusAgentConnectedText?: string;
+  macosAppMenu?: MacosAppMenuUpdate;
 };
 
 type StartAudioCaptureArgs = {

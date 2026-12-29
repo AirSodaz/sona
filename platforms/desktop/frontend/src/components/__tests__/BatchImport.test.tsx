@@ -5,8 +5,10 @@ import { historyService } from '../../services/historyService';
 import { transcriptionService } from '../../services/transcriptionService';
 import { useBatchQueueStore } from '../../stores/batchQueueStore';
 import { useConfigStore } from '../../stores/configStore';
+import { useDialogStore } from '../../stores/dialogStore';
 import { useOnboardingStore } from '../../stores/onboardingStore';
 import { useTranscriptStore } from '../../test-utils/transcriptStoreTestUtils';
+import { requestBatchImportPicker } from '../../utils/batchImportTrigger';
 import { BatchImport } from '../BatchImport';
 
 // Mock dependencies
@@ -365,5 +367,69 @@ describe('BatchImport Integration', () => {
 
     expect(useOnboardingStore.getState().isOpen).toBe(true);
     expect(useOnboardingStore.getState().currentStep).toBe('models');
+  });
+
+  it('opens the file picker when requested via batch import trigger event', async () => {
+    vi.mocked(open).mockResolvedValue(['/path/to/test.wav']);
+    render(<BatchImport />);
+
+    await act(async () => {
+      requestBatchImportPicker();
+    });
+
+    await waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('ignores overlapping picker triggers while a file dialog is already open', async () => {
+    let resolvePicker!: (value: string[] | null) => void;
+    vi.mocked(open).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePicker = resolve;
+        })
+    );
+    render(<BatchImport />);
+
+    await act(async () => {
+      requestBatchImportPicker();
+      requestBatchImportPicker();
+    });
+
+    expect(open).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolvePicker(null);
+    });
+
+    await act(async () => {
+      requestBatchImportPicker();
+    });
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('resets the picker in-flight lock after an error so subsequent triggers work', async () => {
+    const showErrorSpy = vi.spyOn(useDialogStore.getState(), 'showError').mockResolvedValue();
+    vi.mocked(open)
+      .mockRejectedValueOnce(new Error('Dialog failed'))
+      .mockResolvedValueOnce(['/path/to/retry.wav']);
+    render(<BatchImport />);
+
+    await act(async () => {
+      requestBatchImportPicker();
+    });
+    await waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(showErrorSpy).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      requestBatchImportPicker();
+    });
+    await waitFor(() => {
+      expect(open).toHaveBeenCalledTimes(2);
+    });
+    showErrorSpy.mockRestore();
   });
 });

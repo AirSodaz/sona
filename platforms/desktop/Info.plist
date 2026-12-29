@@ -4,5 +4,15 @@
 <dict>
     <key>NSMicrophoneUsageDescription</key>
     <string>Request microphone access for recording audio</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+        <string>zh-Hant</string>
+        <string>ja</string>
+        <string>ko</string>
+    </array>
 </dict>
 </plist>

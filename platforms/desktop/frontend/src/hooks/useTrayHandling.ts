@@ -7,22 +7,45 @@ import { TauriEvent } from '../services/tauri/events';
 import { listen, type UnlistenFn } from '../services/tauri/platform/events';
 import { stopLiveTranscription, stopNativeLiveTranscription } from '../services/tauri/recognizer';
 import { useAppUpdaterStore } from '../stores/appUpdaterStore';
+import { isAnyDialogOpen, useDialogStore } from '../stores/dialogStore';
+import { useOnboardingStore } from '../stores/onboardingStore';
 import { stopActiveRecording } from '../stores/transcriptCoordinator';
 import { useTranscriptRuntimeStore } from '../stores/transcriptRuntimeStore';
 import { useTranscriptStore } from '../stores/transcriptStore';
 import type { SettingsTab } from '../types/settings';
+import type { AppMode } from '../types/transcript';
+import { requestBatchImportPicker } from '../utils/batchImportTrigger';
 import { logger } from '../utils/logger';
+import { isMacPlatform } from '../utils/platform';
+
+const APP_NAME = 'Sona';
+
+function isValidAppMode(value: unknown): value is AppMode {
+  return value === 'create' || value === 'projects' || value === 'tools';
+}
+
+function isBlockingOverlayOpen(): boolean {
+  return (
+    useOnboardingStore.getState().isOpen ||
+    isAnyDialogOpen() ||
+    Boolean(
+      document.querySelector('.settings-overlay, .panel-modal-overlay, .shared-modal-overlay')
+    )
+  );
+}
 
 /**
- * Hook to handle system tray events.
+ * Hook to handle system tray and macOS application menu events.
  *
- * Routes tray actions into the existing settings, caption, updater, and quit flows.
+ * Routes tray and menu actions into the existing settings, navigation, import,
+ * caption, updater, and quit flows.
  */
 export function useTrayHandling(
   setIsSettingsOpen: (open: boolean) => void,
   setSettingsInitialTab: (tab: SettingsTab) => void
 ) {
   const { t, i18n } = useTranslation();
+  const mode = useTranscriptRuntimeStore((state) => state.mode);
   const isCaptionMode = useTranscriptRuntimeStore((state) => state.isCaptionMode);
   const updateReadyVersion = useAppUpdaterStore((state) =>
     state.status === 'downloaded' ? (state.updateInfo?.version ?? null) : null
@@ -30,10 +53,12 @@ export function useTrayHandling(
 
   const callbacksRef = useRef({ setIsSettingsOpen, setSettingsInitialTab });
   callbacksRef.current = { setIsSettingsOpen, setSettingsInitialTab };
+  const tRef = useRef(t);
+  tRef.current = t;
   const trayUpdateSeqRef = useRef(0);
   const trayUpdateChainRef = useRef<Promise<void>>(Promise.resolve());
 
-  // Serialize tray menu updates so rapid locale/caption transitions never resolve out of order.
+  // Serialize menu updates so rapid locale/mode/caption transitions never resolve out of order.
   useEffect(() => {
     if (!i18n.language) return;
     const seq = ++trayUpdateSeqRef.current;
@@ -43,6 +68,48 @@ export function useTrayHandling(
           defaultValue: `Restart to update (v${updateReadyVersion})`,
         })
       : t('tray.check_updates');
+    const macosAppMenu = isMacPlatform()
+      ? {
+          fileMenuTitle: t('menu.file'),
+          editMenuTitle: t('menu.edit'),
+          viewMenuTitle: t('menu.view'),
+          windowMenuTitle: t('menu.window'),
+          helpMenuTitle: t('menu.help'),
+          aboutText: t('menu.about', { app: APP_NAME }),
+          updatesText: updateReadyVersion
+            ? updatesText
+            : t('menu.check_updates', { defaultValue: 'Check for Updates…' }),
+          settingsText: t('menu.settings', { defaultValue: 'Settings…' }),
+          servicesText: t('menu.services', { defaultValue: 'Services' }),
+          hideText: t('menu.hide', { app: APP_NAME }),
+          hideOthersText: t('menu.hide_others', { defaultValue: 'Hide Others' }),
+          showAllText: t('menu.show_all', { defaultValue: 'Show All' }),
+          quitText: t('menu.quit', { app: APP_NAME }),
+          newText: t('menu.new_recording', { defaultValue: 'New Recording' }),
+          importText: t('menu.import_media', { defaultValue: 'Import Audio/Video…' }),
+          closeWindowText: t('menu.close_window', { defaultValue: 'Close Window' }),
+          undoText: t('menu.undo', { defaultValue: 'Undo' }),
+          redoText: t('menu.redo', { defaultValue: 'Redo' }),
+          cutText: t('common.cut'),
+          copyText: t('common.copy'),
+          pasteText: t('common.paste'),
+          selectAllText: t('common.select_all'),
+          modeCreateText: t('panel.create'),
+          modeProjectsText: t('panel.projects'),
+          modeToolsText: t('panel.tools'),
+          captionText: t('tray.live_caption'),
+          fullscreenText: t('menu.fullscreen', { defaultValue: 'Enter Full Screen' }),
+          activeMode: mode,
+          minimizeText: t('menu.minimize', { defaultValue: 'Minimize' }),
+          zoomText: t('menu.zoom', { defaultValue: 'Zoom' }),
+          bringAllToFrontText: t('menu.bring_all_to_front', {
+            defaultValue: 'Bring All to Front',
+          }),
+          githubText: t('menu.github', { app: APP_NAME }),
+          openLogsText: t('settings.about_open_logs'),
+          noticesText: t('menu.notices'),
+        }
+      : undefined;
     const request = {
       showText: t('tray.show'),
       settingsText: t('tray.settings'),
@@ -57,6 +124,7 @@ export function useTrayHandling(
       statusIdleText: t('tray.status_idle'),
       statusRecordingText: t('tray.status_recording'),
       statusAgentConnectedText: t('tray.status_agent_connected'),
+      ...(macosAppMenu ? { macosAppMenu } : {}),
     };
 
     trayUpdateChainRef.current = trayUpdateChainRef.current
@@ -67,7 +135,7 @@ export function useTrayHandling(
       .catch((err) => {
         logger.warn('Failed to update tray menu language:', err);
       });
-  }, [i18n.language, t, isCaptionMode, updateReadyVersion]);
+  }, [i18n.language, t, mode, isCaptionMode, updateReadyVersion]);
 
   useEffect(() => {
     let isMounted = true;
@@ -149,6 +217,75 @@ export function useTrayHandling(
         });
         if (isMounted) unlistenFunctions.push(unlistenStopRecording);
         else unlistenStopRecording();
+
+        const unlistenFileNew = await listen(TauriEvent.tray.fileNew, async () => {
+          if (!isMounted || isBlockingOverlayOpen()) return;
+          const runtimeStore = useTranscriptRuntimeStore.getState();
+          const transcriptState = useTranscriptStore.getState();
+          const isBusyRecording =
+            transcriptState.isRecording ||
+            transcriptState.isAgentRecording ||
+            Boolean(transcriptState.recordingSessionId);
+          runtimeStore.setMode('create');
+          if (isBusyRecording) {
+            transcriptState.setIngestionFocus('live');
+            return;
+          }
+
+          const targetLiveSessionId = transcriptState.createLiveSessionId || 'default';
+          const targetSession = transcriptState.sessions[targetLiveSessionId];
+          const hasDraftContent = Boolean(
+            targetSession &&
+              (targetSession.segments.length > 0 ||
+                targetSession.audioUrl ||
+                targetSession.audioFile ||
+                targetSession.sourceHistoryId ||
+                targetSession.title.trim().length > 0)
+          );
+          transcriptState.setIngestionFocus('live');
+
+          if (hasDraftContent) {
+            const confirmed = await useDialogStore
+              .getState()
+              .confirm(tRef.current('menu.new_recording_confirm_message'), {
+                title: tRef.current('menu.new_recording_confirm_title'),
+                variant: 'warning',
+                confirmLabel: tRef.current('menu.new_recording_confirm_action'),
+              });
+            if (!confirmed || !isMounted) return;
+          }
+
+          const latest = useTranscriptStore.getState();
+          if (latest.isRecording || latest.isAgentRecording || latest.recordingSessionId) {
+            return;
+          }
+          latest.clearTranscriptSession(targetLiveSessionId, { clearAudio: true, title: '' });
+        });
+        if (isMounted) unlistenFunctions.push(unlistenFileNew);
+        else unlistenFileNew();
+
+        const unlistenFileImport = await listen(TauriEvent.tray.fileImport, () => {
+          if (!isMounted || isBlockingOverlayOpen()) return;
+          useTranscriptRuntimeStore.getState().setMode('create');
+          useTranscriptStore.getState().setIngestionFocus('batch');
+          requestBatchImportPicker();
+        });
+        if (isMounted) unlistenFunctions.push(unlistenFileImport);
+        else unlistenFileImport();
+
+        const unlistenViewMode = await listen<unknown>(TauriEvent.tray.viewMode, (event) => {
+          if (!isMounted || isBlockingOverlayOpen()) return;
+          if (!isValidAppMode(event.payload)) return;
+          if (
+            document.activeElement instanceof HTMLElement &&
+            document.activeElement.isContentEditable
+          ) {
+            document.activeElement.blur();
+          }
+          useTranscriptRuntimeStore.getState().setMode(event.payload);
+        });
+        if (isMounted) unlistenFunctions.push(unlistenViewMode);
+        else unlistenViewMode();
       } catch (error) {
         logger.error('Failed to setup tray listeners:', error);
       }
