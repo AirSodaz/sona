@@ -14,14 +14,24 @@ use super::types::{
     MediaServerSubtitleUploadPayload, MediaServerType, MediaSortOrder,
 };
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::Instant;
+use tokio::sync::Mutex;
+
+const ADMIN_USER_CACHE_TTL: Duration = Duration::from_secs(300);
+const ADMIN_USER_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug)]
+struct CachedAdminUserId {
+    value: Option<String>,
+    expires_at: Instant,
+}
 
 #[derive(Clone, Debug)]
 pub struct EmbyClient {
     http: crate::platform::network::ProxyAwareHttpClient,
     profile: MediaServerProfile,
     base_url: String,
-    cached_admin_user_id: Arc<RwLock<Option<String>>>,
+    cached_admin_user_id: Arc<Mutex<Option<CachedAdminUserId>>>,
 }
 
 impl EmbyClient {
@@ -47,7 +57,7 @@ impl EmbyClient {
             http,
             profile,
             base_url,
-            cached_admin_user_id: Arc::new(RwLock::new(None)),
+            cached_admin_user_id: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -188,14 +198,27 @@ impl EmbyClient {
                 return Some(trimmed.to_string());
             }
         }
-        if let Some(cached) = self.cached_admin_user_id.read().await.clone() {
-            return Some(cached);
+        let mut guard = self.cached_admin_user_id.lock().await;
+        if let Some(entry) = guard.as_ref()
+            && entry.expires_at > Instant::now()
+        {
+            return entry.value.clone();
         }
         let discovered = self.discover_admin_user_id().await;
-        if let Some(ref id) = discovered {
-            *self.cached_admin_user_id.write().await = Some(id.clone());
-        }
+        let ttl = if discovered.is_some() {
+            ADMIN_USER_CACHE_TTL
+        } else {
+            ADMIN_USER_NEGATIVE_CACHE_TTL
+        };
+        *guard = Some(CachedAdminUserId {
+            value: discovered.clone(),
+            expires_at: Instant::now() + ttl,
+        });
         discovered
+    }
+
+    async fn invalidate_cached_admin_user_id(&self) {
+        *self.cached_admin_user_id.lock().await = None;
     }
 }
 
@@ -262,7 +285,21 @@ impl MediaServerClient for EmbyClient {
                 .query(&[("api_key", &self.profile.api_key)]),
         );
 
-        let (sys_res, plugins_res) = tokio::join!(sys_req.send(), plugins_req.send());
+        let sys_fut = sys_req.send();
+        let plugins_fut = plugins_req.send();
+        tokio::pin!(sys_fut);
+        tokio::pin!(plugins_fut);
+
+        // Fail fast if /System/Info errors or returns 401/403 instead of waiting for /Plugins.
+        let mut plugins_res: Option<Result<reqwest::Response, reqwest::Error>> = None;
+        let sys_res = loop {
+            tokio::select! {
+                res = &mut sys_fut => break res,
+                res = &mut plugins_fut, if plugins_res.is_none() => {
+                    plugins_res = Some(res);
+                }
+            }
+        };
 
         let resp = sys_res.map_err(|e| {
             MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
@@ -287,6 +324,11 @@ impl MediaServerClient for EmbyClient {
             .json()
             .await
             .map_err(|e| MediaServerError::ServerError(format!("Invalid system info JSON: {e}")))?;
+
+        let plugins_res = match plugins_res {
+            Some(res) => res,
+            None => plugins_fut.await,
+        };
 
         let id = json
             .get("Id")
@@ -327,14 +369,20 @@ impl MediaServerClient for EmbyClient {
     async fn get_libraries(&self) -> Result<Vec<MediaServerLibrary>, MediaServerError> {
         let client = self.http_client()?;
         let user_id = self.resolve_admin_user_id().await;
-        fetch_libraries_common(
+        let res = fetch_libraries_common(
             &client,
             &self.base_url,
             &self.profile.api_key,
             user_id.as_deref(),
             None,
         )
-        .await
+        .await;
+        if matches!(res, Err(MediaServerError::Unauthorized))
+            && self.profile.admin_user_id.is_none()
+        {
+            self.invalidate_cached_admin_user_id().await;
+        }
+        res
     }
 
     async fn get_items(
@@ -347,7 +395,7 @@ impl MediaServerClient for EmbyClient {
     ) -> Result<MediaServerItemListResult, MediaServerError> {
         let client = self.http_client()?;
         let user_id = self.resolve_admin_user_id().await;
-        fetch_items_common(
+        let res = fetch_items_common(
             &client,
             &self.base_url,
             &self.profile.api_key,
@@ -359,7 +407,13 @@ impl MediaServerClient for EmbyClient {
             start_index,
             sort_order,
         )
-        .await
+        .await;
+        if matches!(res, Err(MediaServerError::Unauthorized))
+            && self.profile.admin_user_id.is_none()
+        {
+            self.invalidate_cached_admin_user_id().await;
+        }
+        res
     }
 
     async fn get_additional_parts(
@@ -716,6 +770,153 @@ mod tests {
             Some("cached-admin")
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_connection_fails_fast_on_system_info_401_while_plugins_hangs() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 2048];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /System/Info") {
+                        let resp = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    } else {
+                        // Simulate a hung /Plugins endpoint.
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    }
+                });
+            }
+        });
+
+        let profile = MediaServerProfile {
+            id: "emby-fast-fail".to_string(),
+            name: "Fast Fail Emby".to_string(),
+            server_type: MediaServerType::Emby,
+            server_url: format!("http://127.0.0.1:{}", addr.port()),
+            api_key: "bad_key".to_string(),
+            username: None,
+            admin_user_id: None,
+            allow_invalid_certs: false,
+            stream_mode: Default::default(),
+            created_at: 1000,
+            updated_at: 1000,
+        };
+        let client = EmbyClient::new(profile).unwrap();
+        let start = std::time::Instant::now();
+        let err = client.test_connection().await.unwrap_err();
+        assert!(matches!(err, MediaServerError::Unauthorized));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "test_connection should fail fast instead of waiting for /Plugins, took {:?}",
+            start.elapsed()
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_resolve_admin_user_id_negative_caches_and_invalidates_on_unauthorized() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let users_hits = Arc::new(AtomicUsize::new(0));
+        let users_hits_clone = Arc::clone(&users_hits);
+        let views_hits = Arc::new(AtomicUsize::new(0));
+        let views_hits_clone = Arc::clone(&views_hits);
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let users_hits = Arc::clone(&users_hits_clone);
+                let views_hits = Arc::clone(&views_hits_clone);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 2048];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /Users?") || req.starts_with("GET /Users ") {
+                        let hit = users_hits.fetch_add(1, Ordering::SeqCst);
+                        let body = if hit == 0 {
+                            // First lookup finds no users (negative cache test).
+                            "[]"
+                        } else {
+                            r#"[{"Id":"admin-after-invalidate","Policy":{"IsAdministrator":true}}]"#
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    } else if req.starts_with("GET /Users/admin-after-invalidate/Views") {
+                        let hit = views_hits.fetch_add(1, Ordering::SeqCst);
+                        let resp = if hit == 0 {
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_string()
+                        } else {
+                            let body = r#"{"Items":[{"Id":"lib-1","Name":"Movies"}]}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            )
+                        };
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    } else {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    }
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let profile = MediaServerProfile {
+            id: "emby-neg-cache".to_string(),
+            name: "Neg Cache Emby".to_string(),
+            server_type: MediaServerType::Emby,
+            server_url: format!("http://127.0.0.1:{}", addr.port()),
+            api_key: "test_key".to_string(),
+            username: None,
+            admin_user_id: None,
+            allow_invalid_certs: false,
+            stream_mode: Default::default(),
+            created_at: 1000,
+            updated_at: 1000,
+        };
+        let client = EmbyClient::new(profile).unwrap();
+
+        // Negative cache avoids repeating /Users immediately.
+        assert_eq!(client.resolve_admin_user_id().await, None);
+        assert_eq!(client.resolve_admin_user_id().await, None);
+        assert_eq!(users_hits.load(Ordering::SeqCst), 1);
+
+        // Explicit invalidation allows re-fetching and discovering the admin user.
+        client.invalidate_cached_admin_user_id().await;
+        assert_eq!(
+            client.resolve_admin_user_id().await.as_deref(),
+            Some("admin-after-invalidate")
+        );
+        assert_eq!(users_hits.load(Ordering::SeqCst), 2);
+
+        // Unauthorized from get_libraries invalidates cache so next call re-resolves /Users.
+        let err = client.get_libraries().await.unwrap_err();
+        assert!(matches!(err, MediaServerError::Unauthorized));
+        let libs = client.get_libraries().await.unwrap();
+        assert_eq!(libs.len(), 1);
+        assert_eq!(users_hits.load(Ordering::SeqCst), 3);
+
         server.abort();
     }
 }

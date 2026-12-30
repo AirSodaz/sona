@@ -15,14 +15,24 @@ use super::types::{
     MediaServerSubtitleUploadPayload, MediaServerType, MediaSortOrder,
 };
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use std::time::Instant;
+use tokio::sync::Mutex;
+
+const ADMIN_USER_CACHE_TTL: Duration = Duration::from_secs(300);
+const ADMIN_USER_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug)]
+struct CachedAdminUserId {
+    value: Option<String>,
+    expires_at: Instant,
+}
 
 #[derive(Clone, Debug)]
 pub struct JellyfinClient {
     http: crate::platform::network::ProxyAwareHttpClient,
     profile: MediaServerProfile,
     base_url: String,
-    cached_admin_user_id: Arc<RwLock<Option<String>>>,
+    cached_admin_user_id: Arc<Mutex<Option<CachedAdminUserId>>>,
 }
 
 impl JellyfinClient {
@@ -48,7 +58,7 @@ impl JellyfinClient {
             http,
             profile,
             base_url,
-            cached_admin_user_id: Arc::new(RwLock::new(None)),
+            cached_admin_user_id: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -188,14 +198,27 @@ impl JellyfinClient {
                 return Some(trimmed.to_string());
             }
         }
-        if let Some(cached) = self.cached_admin_user_id.read().await.clone() {
-            return Some(cached);
+        let mut guard = self.cached_admin_user_id.lock().await;
+        if let Some(entry) = guard.as_ref()
+            && entry.expires_at > Instant::now()
+        {
+            return entry.value.clone();
         }
         let discovered = self.discover_admin_user_id().await;
-        if let Some(ref id) = discovered {
-            *self.cached_admin_user_id.write().await = Some(id.clone());
-        }
+        let ttl = if discovered.is_some() {
+            ADMIN_USER_CACHE_TTL
+        } else {
+            ADMIN_USER_NEGATIVE_CACHE_TTL
+        };
+        *guard = Some(CachedAdminUserId {
+            value: discovered.clone(),
+            expires_at: Instant::now() + ttl,
+        });
         discovered
+    }
+
+    async fn invalidate_cached_admin_user_id(&self) {
+        *self.cached_admin_user_id.lock().await = None;
     }
 }
 
@@ -271,14 +294,20 @@ impl MediaServerClient for JellyfinClient {
         let client = self.http_client()?;
         let user_id = self.resolve_admin_user_id().await;
         let auth_header = self.auth_header();
-        fetch_libraries_common(
+        let res = fetch_libraries_common(
             &client,
             &self.base_url,
             &self.profile.api_key,
             user_id.as_deref(),
             Some(&auth_header),
         )
-        .await
+        .await;
+        if matches!(res, Err(MediaServerError::Unauthorized))
+            && self.profile.admin_user_id.is_none()
+        {
+            self.invalidate_cached_admin_user_id().await;
+        }
+        res
     }
 
     async fn get_items(
@@ -292,7 +321,7 @@ impl MediaServerClient for JellyfinClient {
         let client = self.http_client()?;
         let user_id = self.resolve_admin_user_id().await;
         let auth_header = self.auth_header();
-        fetch_items_common(
+        let res = fetch_items_common(
             &client,
             &self.base_url,
             &self.profile.api_key,
@@ -304,7 +333,13 @@ impl MediaServerClient for JellyfinClient {
             start_index,
             sort_order,
         )
-        .await
+        .await;
+        if matches!(res, Err(MediaServerError::Unauthorized))
+            && self.profile.admin_user_id.is_none()
+        {
+            self.invalidate_cached_admin_user_id().await;
+        }
+        res
     }
 
     async fn get_additional_parts(

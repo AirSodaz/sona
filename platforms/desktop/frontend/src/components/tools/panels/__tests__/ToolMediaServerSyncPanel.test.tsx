@@ -185,7 +185,7 @@ describe('ToolMediaServerSyncPanel', () => {
     await screen.findByText('Epic Film');
     expect(mediaServerService.getMediaServerAdditionalParts).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Expand 2 parts' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Expand 2 parts - Epic Film' }));
     expect(await screen.findByText(/Parts unavailable/)).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -198,6 +198,57 @@ describe('ToolMediaServerSyncPanel', () => {
     const queue = useBatchQueueStore.getState().queueItems;
     expect(queue).toHaveLength(1);
     expect(queue[0].mediaServerContext?.itemId).toBe('m1-part2');
+  });
+
+  it('preserves P3 badge numbering when P2 is filtered out by subtitle status', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([mockEmbyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue(mockEmbyInfo);
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue(mockEmbyLibraries);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: 1,
+      items: [{ ...base, id: 'm1', name: 'Trilogy Cut', itemType: 'Movie', partCount: 3 }],
+    });
+    vi.mocked(mediaServerService.getMediaServerAdditionalParts).mockResolvedValue([
+      {
+        ...base,
+        id: 'm1-p2',
+        name: 'Part Two Has Sub',
+        itemType: 'Movie',
+        hasChineseSubtitles: true,
+        mediaStreams: [
+          {
+            index: 1,
+            streamType: 'Subtitle',
+            language: 'chi',
+            isExternal: true,
+            isForced: false,
+            isDefault: false,
+          },
+        ],
+      },
+      { ...base, id: 'm1-p3', name: 'Part Three Missing Sub', itemType: 'Movie' },
+    ]);
+
+    render(<ToolMediaServerSyncPanel />);
+    await screen.findByText('Trilogy Cut');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand 3 parts - Trilogy Cut' }));
+    await screen.findByText('Part Two Has Sub');
+    expect(screen.getByText('P2')).toBeDefined();
+    expect(screen.getByText('P3')).toBeDefined();
+
+    // Filter to missing subtitles only: P2 is hidden, P3 must stay P3 (not renumbered to P2).
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Subtitle status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Missing Subtitles' }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Part Two Has Sub')).toBeNull();
+    });
+    expect(screen.getByText('Part Three Missing Sub')).toBeDefined();
+    expect(screen.queryByText('P2')).toBeNull();
+    expect(screen.getByText('P3')).toBeDefined();
   });
 
   it('shows only confirmed uploads for the selected server and language after the queue clears', async () => {

@@ -84,25 +84,28 @@ export function EmbyLibraryToolbar({
     });
   }, []);
 
-  const libraryCount = libraries.length;
+  const tabLabelsKey = libraries.map((lib) => `${lib.id}:${lib.name}`).join('\0');
   useEffect(() => {
-    if (libraryCount === 0) return;
+    if (!tabLabelsKey) return;
     updateTabsScrollState();
     const el = tabsRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateTabsScrollState);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [libraryCount, updateTabsScrollState]);
-
-  const handleTabsWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
-    const el = tabsRef.current;
-    if (!el || el.scrollWidth <= el.clientWidth) return;
-    if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
-      el.scrollLeft += event.deltaY;
-      event.preventDefault();
-    }
-  }, []);
+    if (!el) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+        el.scrollLeft += event.deltaY;
+        event.preventDefault();
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateTabsScrollState);
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+      observer?.disconnect();
+    };
+  }, [tabLabelsKey, updateTabsScrollState]);
 
   useEffect(() => {
     if (!open) return;
@@ -141,7 +144,6 @@ export function EmbyLibraryToolbar({
             className="emby-library-tabs"
             role="tablist"
             onScroll={updateTabsScrollState}
-            onWheel={handleTabsWheel}
           >
             {libraries.map((lib) => {
               const isSelected = lib.id === selectedLibraryId;

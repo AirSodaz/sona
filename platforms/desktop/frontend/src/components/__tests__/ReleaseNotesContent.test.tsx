@@ -217,4 +217,24 @@ describe('ReleaseNotesContent', () => {
     expect(screen.getByText(/media server pagination/)).toBeDefined();
     expect(screen.getByText(/unify legacy Emby client/)).toBeDefined();
   });
+
+  it('handles Chinese commas, duplicate PRs, trailing punctuation, and malformed groups', () => {
+    const markdown = [
+      '### Fixes',
+      '',
+      '- **desktop:** handle mixed list (#640， #641, #640).',
+      '- **core:** leave malformed group (#640, oops) as plain text',
+    ].join('\n');
+
+    render(<ReleaseNotesContent body={markdown} />);
+
+    const pr640Buttons = screen.getAllByRole('button', { name: '#640' });
+    expect(pr640Buttons).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: '#641' }));
+    expect(openUrlMock).toHaveBeenCalledWith('https://github.com/AirSodaz/sona/pull/641');
+
+    // Malformed group must not become clickable PR buttons.
+    expect(screen.queryByRole('button', { name: '(#640, oops)' })).toBeNull();
+    expect(screen.getByText(/leave malformed group/)).toBeDefined();
+  });
 });

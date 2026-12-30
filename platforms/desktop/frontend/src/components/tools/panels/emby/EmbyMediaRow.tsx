@@ -106,11 +106,11 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
               onClick={() => onToggleParts?.(item)}
               aria-label={
                 isPartsExpanded
-                  ? t('emby.parts_collapse', { defaultValue: 'Collapse additional parts' })
-                  : t('emby.parts_expand', {
+                  ? `${t('emby.parts_collapse', { defaultValue: 'Collapse additional parts' })} - ${item.name}`
+                  : `${t('emby.parts_expand', {
                       count: partCount,
                       defaultValue: `Expand ${partCount} parts`,
-                    })
+                    })} - ${item.name}`
               }
             >
               {isPartsLoading ? (

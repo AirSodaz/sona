@@ -726,13 +726,15 @@ pub async fn emby_get_additional_parts(
     emby_state: State<'_, EmbyState>,
     item_id: String,
 ) -> Result<Vec<EmbyMediaItem>, String> {
+    let clean_id =
+        crate::integrations::media_server::validate_item_id(&item_id).map_err(|e| e.to_string())?;
     let client = emby_state
         .get_client()
         .await
         .map_err(|e| sanitize_emby_error(e, None))?;
     let api_key = client.config().api_key.clone();
     client
-        .get_additional_parts(&item_id)
+        .get_additional_parts(clean_id)
         .await
         .map_err(|e| sanitize_emby_error(e, Some(&api_key)))
 }
@@ -916,7 +918,15 @@ pub async fn emby_upload_subtitle(
     let refresh_client = client.clone();
     let refresh_item_id = payload.item_id.clone();
     let refresh_api_key = api_key.clone();
+    static REFRESH_SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    let semaphore = std::sync::Arc::clone(
+        REFRESH_SEMAPHORE.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4))),
+    );
     tokio::spawn(async move {
+        let Ok(_permit) = semaphore.acquire_owned().await else {
+            return;
+        };
         if let Err(e) = refresh_client.refresh_item_metadata(&refresh_item_id).await {
             log::warn!(
                 "Failed to refresh metadata after upload for {}: {}",

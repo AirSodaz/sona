@@ -481,3 +481,77 @@ test('findPreviousTag throws on git failure and generateDraftMarkdown rejects ta
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('buildRangeChangelogGroups handles missing changelog, older edits, version bumps, nested bullets, and non-PR hashes', () => {
+  const commits = [
+    { subject: 'fix(core): real fix (issue #42)', body: '' },
+    { subject: 'feat(ui): fallback commit (#700)', body: '' },
+  ];
+
+  // Missing fromChangelog falls back to commits cleanly.
+  const missingFrom = buildRangeChangelogGroups(null, '## [0.10.14]\n', commits);
+  assert.deepEqual(missingFrom.groups.Fixes, ['- **core:** real fix (issue #42)']);
+  assert.deepEqual(missingFrom.groups.Features, ['- **ui:** fallback commit (#700)']);
+
+  // Typo edit in an older version is ignored; nested sub-bullets are ignored; non-PR (#42) does not suppress commit.
+  const fromSameVersion = `# Changelog
+
+## [0.10.14]
+
+### Fixes
+
+- **old:** existing item (#42)
+
+## [0.10.13]
+
+### Fixes
+
+- **legacy:** typo word (#100)
+`;
+  const toSameVersion = `# Changelog
+
+## [0.10.14]
+
+### Fixes
+
+- **old:** existing item (#42)
+- **media:** curated entry (#645)
+  - nested implementation detail (#645)
+
+## [0.10.13]
+
+### Fixes
+
+- **legacy:** fixed typo word (#100)
+`;
+  const sameVerGrouped = buildRangeChangelogGroups(fromSameVersion, toSameVersion, [
+    { subject: 'fix(core): issue fix (issue #42)', body: '' },
+    { subject: 'fix(media): squash title (#645)', body: '' },
+  ]);
+  assert.deepEqual(sameVerGrouped.groups.Fixes, [
+    '- **media:** curated entry (#645)',
+    '- **core:** issue fix (issue #42)',
+  ]);
+
+  // Across a version bump, an identically worded bullet in the new top version is NOT suppressed.
+  const fromPrevVer = `# Changelog
+
+## [0.10.13]
+
+### Fixes
+
+- **deps:** update dependencies (#600)
+`;
+  const toNextVer = `# Changelog
+
+## [0.10.14]
+
+### Fixes
+
+- **deps:** update dependencies (#600)
+`;
+  const addedOnBump = extractAddedChangelogEntries(fromPrevVer, toNextVer);
+  assert.deepEqual(addedOnBump, [
+    { section: 'Fixes', bullet: '- **deps:** update dependencies (#600)' },
+  ]);
+});

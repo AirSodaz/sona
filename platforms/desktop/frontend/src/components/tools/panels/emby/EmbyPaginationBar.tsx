@@ -175,7 +175,9 @@ export function EmbyPaginationBar({
                 setJumpValue(digits);
               }}
               onBlur={() => {
-                if (!jumpValue.trim()) {
+                const trimmed = jumpValue.trim();
+                const parsed = Number.parseInt(trimmed, 10);
+                if (!/^\d+$/.test(trimmed) || parsed < 1 || parsed > totalPages) {
                   setJumpValue(String(currentPage));
                 }
               }}

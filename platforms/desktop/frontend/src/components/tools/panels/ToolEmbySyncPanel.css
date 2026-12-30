@@ -298,6 +298,7 @@
   flex: 1;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
   gap: 12px;
   padding: 0 0 8px 0;
 }
@@ -549,8 +550,13 @@
 }
 
 .emby-parts-error-row {
+  flex-wrap: wrap;
   justify-content: space-between;
   color: var(--color-error, #e03e3e);
+}
+
+.emby-parts-error-row .btn {
+  flex-shrink: 0;
 }
 
 /* --- Pagination Bar (Calm 3-Zone Pill Aesthetic) --- */
@@ -703,12 +709,12 @@
 }
 
 .emby-page-jump .emby-page-jump-input[type="text"] {
-  width: 30px;
+  width: 38px;
   min-width: 0;
   height: 24px;
   min-height: 0;
   min-block-size: 0;
-  padding: 0 2px;
+  padding: 0 3px;
   padding-block: 0;
   border: none;
   border-radius: var(--radius-sm, 6px);
@@ -804,20 +810,23 @@
   padding: 0 11px;
   padding-block: 0;
   border-radius: var(--radius-full, 9999px);
-  background: var(--color-bg-secondary);
-  border-color: var(--color-border);
   font-size: 0.75rem;
   font-weight: 500;
+}
+
+.emby-page-size-dropdown .dropdown-trigger:not(.active):not(:focus-visible) {
+  background: var(--color-bg-secondary);
+  border-color: var(--color-border);
   color: var(--color-text-secondary);
   box-shadow: none;
 }
 
-.emby-page-size-dropdown .dropdown-trigger:hover:not(:disabled) {
+.emby-page-size-dropdown .dropdown-trigger:hover:not(:disabled):not(.active):not(:focus-visible) {
   background: var(--color-bg-tertiary);
   color: var(--color-text-primary);
 }
 
-@media (max-width: 760px) {
+@container (max-width: 680px) {
   .emby-pagination-bar {
     grid-template-columns: 1fr;
     justify-items: center;

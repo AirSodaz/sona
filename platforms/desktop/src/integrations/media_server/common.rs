@@ -755,34 +755,43 @@ pub async fn extract_audio_from_direct_url_cancellable(
     Ok(meta.len())
 }
 
-/// Normalizes server URL by trimming whitespace, ensuring scheme, and removing trailing slashes.
+/// Normalizes server URL by trimming whitespace, matching http/https case-insensitively,
+/// rejecting scheme-only/hostless values, and removing trailing slashes.
 pub fn normalize_server_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
 
-    let with_scheme = if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        format!("http://{}", trimmed)
-    } else {
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "http:" | "https:" | "http://" | "https://") {
+        return String::new();
+    }
+
+    let with_scheme = if lower.starts_with("http://") || lower.starts_with("https://") {
         trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
     };
 
     let without_trailing = with_scheme.trim_end_matches('/');
-
-    match reqwest::Url::parse(without_trailing) {
-        Ok(parsed) => {
-            let scheme = parsed.scheme();
-            let host = parsed.host_str().unwrap_or("");
-            let port_part = match parsed.port() {
-                Some(p) => format!(":{}", p),
-                None => String::new(),
-            };
-            let path = parsed.path().trim_end_matches('/');
-            format!("{}://{}{}{}", scheme, host, port_part, path)
-        }
-        Err(_) => without_trailing.to_string(),
+    let Ok(parsed) = reqwest::Url::parse(without_trailing) else {
+        return String::new();
+    };
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none_or(|h| h.is_empty())
+    {
+        return String::new();
     }
+
+    let scheme = parsed.scheme();
+    let host = parsed.host_str().unwrap_or("");
+    let port_part = match parsed.port() {
+        Some(p) => format!(":{p}"),
+        None => String::new(),
+    };
+    let path = parsed.path().trim_end_matches('/');
+    format!("{scheme}://{host}{port_part}{path}")
 }
 
 pub struct PartFileGuard<'a> {
@@ -1344,8 +1353,10 @@ fn apply_common_auth(
 }
 
 /// Fetches libraries in the user's server-configured display order via `/Users/{userId}/Views`
-/// (which respects `OrderedViews`), falling back to `/Library/MediaFolders` when no user ID is
-/// available or the views endpoint fails/returns empty.
+/// (which respects `OrderedViews`). Only falls back to `/Library/MediaFolders` when no user ID is
+/// available or `/Users/{userId}/Views` is unsupported/unreachable (404/405/network error).
+/// Returns `Ok(vec![])` when `/Users/{uid}/Views` validly returns an empty list so restricted users
+/// never receive server-wide folders.
 pub async fn fetch_libraries_common(
     client: &reqwest::Client,
     base_url: &str,
@@ -1355,42 +1366,58 @@ pub async fn fetch_libraries_common(
 ) -> Result<Vec<MediaServerLibrary>, MediaServerError> {
     let clean_base = base_url.trim_end_matches('/');
 
-    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(clean_uid) = validate_item_id(uid)
-    {
-        let views_url = format!("{clean_base}/Users/{clean_uid}/Views");
-        let req = apply_common_auth(
-            client.get(&views_url).query(&[("api_key", api_key)]),
-            api_key,
-            auth_header,
-        );
-        match req.send().await {
-            Ok(resp) => {
-                let status = resp.status();
-                if status == reqwest::StatusCode::UNAUTHORIZED
-                    || status == reqwest::StatusCode::FORBIDDEN
-                {
-                    return Err(MediaServerError::Unauthorized);
-                }
-                if status.is_success() {
-                    if let Ok(json) = resp.json::<Value>().await {
-                        let libs = parse_libraries_response(&json);
-                        if !libs.is_empty() {
-                            return Ok(libs);
+    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match validate_item_id(uid) {
+            Ok(clean_uid) => {
+                let views_url = format!("{clean_base}/Users/{clean_uid}/Views");
+                let req = apply_common_auth(
+                    client.get(&views_url).query(&[("api_key", api_key)]),
+                    api_key,
+                    auth_header,
+                );
+                match req.send().await {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status == reqwest::StatusCode::UNAUTHORIZED
+                            || status == reqwest::StatusCode::FORBIDDEN
+                        {
+                            return Err(MediaServerError::Unauthorized);
+                        }
+                        if status.is_success() {
+                            let json: Value = resp.json().await.map_err(|e| {
+                                MediaServerError::ServerError(format!(
+                                    "Invalid libraries response: {e}"
+                                ))
+                            })?;
+                            return Ok(parse_libraries_response(&json));
+                        }
+                        if matches!(
+                            status,
+                            reqwest::StatusCode::NOT_FOUND
+                                | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                        ) {
+                            log::warn!(
+                                "[MediaServer] /Users/{{id}}/Views returned HTTP {status}; falling back to /Library/MediaFolders"
+                            );
+                        } else {
+                            return Err(MediaServerError::ServerError(format!(
+                                "Failed to fetch libraries: HTTP {status}"
+                            )));
                         }
                     }
-                } else {
-                    log::warn!(
-                        "[MediaServer] /Users/{{id}}/Views returned HTTP {status}; falling back to /Library/MediaFolders"
-                    );
+                    Err(e) => {
+                        log::warn!(
+                            "[MediaServer] /Users/{{id}}/Views request failed ({}); falling back to /Library/MediaFolders",
+                            sona_core::network::sanitize_global_proxy_error_text(
+                                &e.without_url().to_string()
+                            )
+                        );
+                    }
                 }
             }
-            Err(e) => {
+            Err(err) => {
                 log::warn!(
-                    "[MediaServer] /Users/{{id}}/Views request failed ({}); falling back to /Library/MediaFolders",
-                    sona_core::network::sanitize_global_proxy_error_text(
-                        &e.without_url().to_string()
-                    )
+                    "[MediaServer] Ignoring invalid cached user_id in fetch_libraries_common: {err}"
                 );
             }
         }
@@ -1456,18 +1483,21 @@ pub async fn fetch_items_common(
         ("api_key", api_key),
     ];
     query.extend(sort_order.query());
-    if let Some(pid) = parent_id.filter(|s| !s.is_empty()) {
+    if let Some(pid) = parent_id.map(str::trim).filter(|s| !s.is_empty()) {
         query.push(("ParentId", pid));
     }
-    if let Some(st) = search_term.filter(|s| !s.is_empty()) {
+    if let Some(st) = search_term.map(str::trim).filter(|s| !s.is_empty()) {
         query.push(("SearchTerm", st));
     }
 
     let mut urls: Vec<String> = Vec::with_capacity(2);
-    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(clean_uid) = validate_item_id(uid)
-    {
-        urls.push(format!("{clean_base}/Users/{clean_uid}/Items"));
+    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match validate_item_id(uid) {
+            Ok(clean_uid) => urls.push(format!("{clean_base}/Users/{clean_uid}/Items")),
+            Err(err) => {
+                log::warn!("[MediaServer] Ignoring invalid user_id in fetch_items_common: {err}");
+            }
+        }
     }
     urls.push(format!("{clean_base}/Items"));
 
@@ -1549,12 +1579,15 @@ pub async fn fetch_additional_parts_common(
 
     let mut query: Vec<(&str, &str)> =
         vec![("Fields", ADDITIONAL_PART_FIELDS), ("api_key", api_key)];
-    let validated_uid = user_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|uid| validate_item_id(uid).ok());
-    if let Some(uid) = validated_uid {
-        query.push(("UserId", uid));
+    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match validate_item_id(uid) {
+            Ok(clean_uid) => query.push(("UserId", clean_uid)),
+            Err(err) => {
+                log::warn!(
+                    "[MediaServer] Ignoring invalid user_id in fetch_additional_parts_common: {err}"
+                );
+            }
+        }
     }
 
     let req = apply_common_auth(client.get(&url).query(&query), api_key, auth_header);
@@ -2031,6 +2064,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_libraries_returns_empty_views_without_leaking_media_folders() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"Items":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            req
+        });
+
+        let client = reqwest::Client::new();
+        let libs = fetch_libraries_common(&client, &base_url, "tok", Some("restricted"), None)
+            .await
+            .unwrap();
+        assert!(libs.is_empty());
+        let req = server.await.unwrap();
+        assert!(req.starts_with("GET /Users/restricted/Views?"));
+    }
+
+    #[tokio::test]
     async fn fetch_items_uses_default_added_desc_and_includes_part_count() {
         use super::super::MediaSortOrder;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2130,6 +2195,10 @@ mod tests {
             "http://localhost:8096"
         );
         assert_eq!(
+            normalize_server_url("HTTP://localhost:8096/"),
+            "http://localhost:8096"
+        );
+        assert_eq!(
             normalize_server_url("localhost:8096"),
             "http://localhost:8096"
         );
@@ -2137,6 +2206,10 @@ mod tests {
             normalize_server_url("https://emby.example.com/emby/"),
             "https://emby.example.com/emby"
         );
+        assert_eq!(normalize_server_url("http:"), "");
+        assert_eq!(normalize_server_url("https:"), "");
+        assert_eq!(normalize_server_url("http://"), "");
+        assert_eq!(normalize_server_url("https://"), "");
     }
 
     #[test]
@@ -2679,5 +2752,43 @@ mod tests {
         assert!(reqs[1].starts_with("GET /Users/user1/Items/131121"));
         assert_eq!(resolve_audio_stream_ordinal(&streams, Some(1)), Some(0));
         assert_eq!(resolve_audio_stream_ordinal(&streams, Some(2)), Some(1));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_libraries_invalid_json_returns_server_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let body = "{not-valid-json";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+
+        let client = reqwest::Client::new();
+        let err = fetch_libraries_common(&client, &base_url, "tok", Some("user1"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MediaServerError::ServerError(_)));
+        let _ = server.await;
+    }
+
+    #[test]
+    fn test_validate_item_id_rejects_traversal_and_special_chars() {
+        assert_eq!(validate_item_id(" abc_123-XYZ ").unwrap(), "abc_123-XYZ");
+        assert!(validate_item_id("").is_err());
+        assert!(validate_item_id("../System/Info").is_err());
+        assert!(validate_item_id("123?api_key=x").is_err());
+        assert!(validate_item_id("123/AdditionalParts").is_err());
     }
 }

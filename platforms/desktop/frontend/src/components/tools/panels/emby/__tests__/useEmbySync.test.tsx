@@ -1217,4 +1217,232 @@ describe('useEmbySync', () => {
     });
     expect(result.current.selectedItemIds).toBe(prevSelectedSet);
   });
+
+  it('clamps currentPage and refetches when totalCount shrinks below the active page', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Movies' },
+    ]);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    vi.mocked(mediaServerService.getMediaServerItems)
+      .mockResolvedValueOnce({
+        totalRecordCount: 120,
+        items: [{ ...base, id: 'p1', name: 'Page 1' }],
+      })
+      .mockResolvedValueOnce({
+        totalRecordCount: 120,
+        items: [{ ...base, id: 'p3', name: 'Page 3' }],
+      })
+      .mockResolvedValueOnce({
+        totalRecordCount: 60,
+        items: [],
+      })
+      .mockResolvedValueOnce({
+        totalRecordCount: 60,
+        items: [{ ...base, id: 'p2-final', name: 'Page 2 Final' }],
+      });
+
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => expect(result.current.totalPages).toBe(3));
+
+    act(() => result.current.goToPage(3));
+    await waitFor(() => expect(result.current.items.map((i) => i.id)).toEqual(['p3']));
+
+    await act(async () => {
+      await result.current.fetchItems();
+    });
+    await waitFor(() => {
+      expect(result.current.currentPage).toBe(2);
+      expect(result.current.items.map((i) => i.id)).toEqual(['p2-final']);
+    });
+  });
+
+  it('debounces searchTerm requests by 300ms', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Movies' },
+    ]);
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: 0,
+      items: [],
+    });
+
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => {
+      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(1);
+    });
+
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        result.current.setSearchTerm('d');
+      });
+      act(() => {
+        vi.advanceTimersByTime(150);
+        result.current.setSearchTerm('du');
+      });
+      act(() => {
+        vi.advanceTimersByTime(299);
+      });
+      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+        await Promise.resolve();
+      });
+      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(2);
+      expect(mediaServerService.getMediaServerItems).toHaveBeenLastCalledWith(
+        expect.objectContaining({ searchTerm: 'du', startIndex: 0 })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('guards concurrent toggleMovieParts requests for the same movie', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Movies' },
+    ]);
+    const mainMovie = {
+      id: 'movie-race',
+      name: 'Race Film',
+      itemType: 'Movie',
+      partCount: 2,
+      hasChineseSubtitles: false,
+      hasEmbeddedChinese: false,
+      mediaStreams: [],
+    };
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: 1,
+      items: [mainMovie],
+    });
+    let resolveParts: (parts: (typeof mainMovie)[]) => void = () => {};
+    vi.mocked(mediaServerService.getMediaServerAdditionalParts).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveParts = resolve;
+        })
+    );
+
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+
+    await act(async () => {
+      const p1 = result.current.toggleMovieParts(mainMovie, { retry: true });
+      const p2 = result.current.toggleMovieParts(mainMovie, { retry: true });
+      resolveParts([{ ...mainMovie, id: 'movie-race-p2', name: 'Part 2' }]);
+      await Promise.all([p1, p2]);
+    });
+
+    expect(mediaServerService.getMediaServerAdditionalParts).toHaveBeenCalledTimes(1);
+    expect(result.current.additionalPartsMap['movie-race']?.[0].id).toBe('movie-race-p2');
+  });
+
+  it('handleSubmitBatch uses prefix match for short parentMovieName and respects live uploadedSubtitleLanguages', async () => {
+    const { useMediaServerSubtitleStore } = await import(
+      '../../../../../stores/mediaServerSubtitleStore'
+    );
+    useMediaServerSubtitleStore.setState({ uploads: [] });
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Movies' },
+    ]);
+    const mainMovie = {
+      id: 'movie-her',
+      name: 'Her',
+      itemType: 'Movie',
+      partCount: 2,
+      hasChineseSubtitles: true,
+      hasEmbeddedChinese: false,
+      mediaStreams: [
+        {
+          index: 4,
+          streamType: 'Subtitle',
+          language: 'chi',
+          isExternal: true,
+          isForced: false,
+          isDefault: false,
+        },
+      ],
+    };
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: 1,
+      items: [mainMovie],
+    });
+    vi.mocked(mediaServerService.getMediaServerAdditionalParts).mockResolvedValue([
+      {
+        id: 'movie-her-p2',
+        name: 'Another Chapter',
+        itemType: 'Movie',
+        hasChineseSubtitles: false,
+        hasEmbeddedChinese: false,
+        mediaStreams: [],
+      },
+    ]);
+
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+
+    await act(async () => {
+      await result.current.toggleMovieParts(mainMovie);
+    });
+    act(() => {
+      result.current.toggleItemSelection('movie-her');
+      result.current.toggleItemSelection('movie-her-p2');
+    });
+    // Simulate a live upload completing after selection snapshot was captured.
+    act(() => {
+      useMediaServerSubtitleStore.setState({
+        uploads: [
+          {
+            serverId: 'default-emby',
+            itemId: 'movie-her',
+            language: 'zh-CN',
+            uploadedAt: Date.now(),
+          },
+        ],
+      });
+    });
+    act(() => {
+      result.current.handleSubmitBatch();
+    });
+
+    const queue = useBatchQueueStore.getState().queueItems;
+    const mainEntry = queue.find((q) => q.mediaServerContext?.itemId === 'movie-her');
+    const partEntry = queue.find((q) => q.mediaServerContext?.itemId === 'movie-her-p2');
+    // Live upload suppresses existingExternalSubtitleIndex overwrite hint.
+    expect(mainEntry?.mediaServerContext?.existingExternalSubtitleIndex).toBeUndefined();
+    // "Another Chapter" contains "her" inside "Another" — prefix check still prepends "Her - ".
+    expect(partEntry?.mediaServerContext?.itemName).toBe('Her - Another Chapter');
+    useMediaServerSubtitleStore.setState({ uploads: [] });
+  });
 });

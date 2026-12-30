@@ -368,12 +368,17 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                             const isPartsLoading = hasParts && loadingPartsIds.has(item.id);
                             const partsError = hasParts ? partsErrorMap[item.id] : undefined;
                             const parts = isPartsExpanded
-                              ? (additionalPartsMap[item.id] ?? []).filter((part) =>
-                                  subtitleFilter === 'all'
-                                    ? true
-                                    : itemHasTargetSubtitle(part, targetLanguage) ===
-                                      (subtitleFilter === 'present')
-                                )
+                              ? (additionalPartsMap[item.id] ?? [])
+                                  .map((part, originalIdx) => ({
+                                    part,
+                                    partNumber: originalIdx + 2,
+                                  }))
+                                  .filter(({ part }) =>
+                                    subtitleFilter === 'all'
+                                      ? true
+                                      : itemHasTargetSubtitle(part, targetLanguage) ===
+                                        (subtitleFilter === 'present')
+                                  )
                               : [];
                             const rows: React.JSX.Element[] = [
                               <EmbyMediaRow
@@ -422,6 +427,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                                   <Button
                                     tier="secondary"
                                     size="xs"
+                                    disabled={isPartsLoading}
                                     onClick={() => void toggleMovieParts(item, { retry: true })}
                                   >
                                     {t('common.retry', { defaultValue: 'Retry' })}
@@ -429,8 +435,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                                 </div>
                               );
                             } else if (isPartsExpanded) {
-                              for (let idx = 0; idx < parts.length; idx++) {
-                                const part = parts[idx];
+                              for (const { part, partNumber } of parts) {
                                 rows.push(
                                   <EmbyMediaRow
                                     key={part.id}
@@ -443,8 +448,8 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                                     onAudioTrackChange={handleAudioTrackChange}
                                     isPartRow
                                     partBadge={t('emby.part_label', {
-                                      part: idx + 2,
-                                      defaultValue: `P${idx + 2}`,
+                                      part: partNumber,
+                                      defaultValue: `P${partNumber}`,
                                     })}
                                   />
                                 );

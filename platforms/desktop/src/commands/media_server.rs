@@ -35,10 +35,14 @@ fn emit_config_updated(services: &DesktopServices, config: &Value, credentials_u
 pub async fn media_server_test_connection(
     mut profile: MediaServerProfile,
 ) -> Result<MediaServerInfo, String> {
+    let raw_server_url_empty = profile.server_url.trim().is_empty();
     profile.server_url = normalize_server_url(&profile.server_url);
     profile.api_key = profile.api_key.trim().to_string();
-    if profile.server_url.is_empty() || profile.api_key.is_empty() {
+    if raw_server_url_empty || profile.api_key.is_empty() {
         return Err("Server URL and API key cannot be empty".to_string());
+    }
+    if profile.server_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
 
     let api_key = profile.api_key.clone();
@@ -316,10 +320,14 @@ pub(crate) fn save_profile_to_state(
     registry: &MediaServerRegistry,
     mut profile: MediaServerProfile,
 ) -> Result<LegacyEmbySyncAction, String> {
+    let raw_server_url_empty = profile.server_url.trim().is_empty();
     profile.server_url = normalize_server_url(&profile.server_url);
     profile.api_key = profile.api_key.trim().to_string();
-    if profile.server_url.is_empty() || profile.api_key.is_empty() {
+    if raw_server_url_empty || profile.api_key.is_empty() {
         return Err("Server URL and API key cannot be empty".to_string());
+    }
+    if profile.server_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
     let parsed_url =
         reqwest::Url::parse(&profile.server_url).map_err(|e| format!("Invalid server URL: {e}"))?;
@@ -714,13 +722,15 @@ pub async fn media_server_get_additional_parts(
     server_id: Option<String>,
     item_id: String,
 ) -> Result<Vec<MediaServerMediaItem>, String> {
+    let clean_id =
+        crate::integrations::media_server::validate_item_id(&item_id).map_err(|e| e.to_string())?;
     let client = registry
         .get(server_id.as_deref())
         .map_err(|e| e.to_string())?;
     let api_key = client.profile().api_key.clone();
 
     client
-        .get_additional_parts(&item_id)
+        .get_additional_parts(clean_id)
         .await
         .map_err(|e| sanitize_media_server_error(e, Some(&api_key)))
 }
@@ -1326,7 +1336,14 @@ pub async fn media_server_upload_subtitle(
     let refresh_client = Arc::clone(&client);
     let refresh_item_id = payload.item_id.clone();
     let refresh_api_key = api_key.clone();
+    static REFRESH_SEMAPHORE: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    let semaphore =
+        Arc::clone(REFRESH_SEMAPHORE.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4))));
     tokio::spawn(async move {
+        let Ok(_permit) = semaphore.acquire_owned().await else {
+            return;
+        };
         if let Err(e) = refresh_client.refresh_item_metadata(&refresh_item_id).await {
             log::warn!(
                 "Failed to refresh metadata after upload for {}: {}",

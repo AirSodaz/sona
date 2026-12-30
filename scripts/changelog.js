@@ -179,7 +179,8 @@ function normalizeSectionHeading(heading) {
   return null;
 }
 
-function parseChangelogBulletsBySection(changelogContent) {
+function parseChangelogBulletsBySection(changelogContent, options = {}) {
+  const { activeVersionOnly = false } = options;
   const entries = [];
   if (typeof changelogContent !== 'string' || !changelogContent.trim()) {
     return entries;
@@ -187,12 +188,17 @@ function parseChangelogBulletsBySection(changelogContent) {
   const lines = changelogContent.split(/\r?\n/u);
   const tracker = createFenceTracker();
   let currentSection = null;
+  let seenVersionHeading = false;
   for (const rawLine of lines) {
     if (tracker.consume(rawLine)) {
       continue;
     }
     const line = rawLine.trim();
     if (/^##\s+/u.test(line)) {
+      if (activeVersionOnly && seenVersionHeading) {
+        break;
+      }
+      seenVersionHeading = true;
       currentSection = null;
       continue;
     }
@@ -204,7 +210,8 @@ function parseChangelogBulletsBySection(changelogContent) {
     if (!currentSection) {
       continue;
     }
-    const bulletMatch = /^[-*+]\s+(.+)$/u.exec(line);
+    // Only match top-level bullets (ignore indented nested sub-bullets).
+    const bulletMatch = /^[-*+]\s+(.+)$/u.exec(rawLine);
     if (bulletMatch) {
       entries.push({
         section: currentSection,
@@ -217,27 +224,35 @@ function parseChangelogBulletsBySection(changelogContent) {
 
 function extractPrNumbersFromText(text) {
   const numbers = new Set();
-  for (const groupMatch of String(text ?? '').matchAll(/\(([^)]*#\d+[^)]*)\)/gu)) {
-    for (const numMatch of groupMatch[1].matchAll(/#(\d+)/gu)) {
-      numbers.add(numMatch[1]);
-    }
+  const trailingMatch = /\s+\((#\d+(?:\s*[,，]\s*#\d+)*)\)\s*$/u.exec(String(text ?? ''));
+  if (!trailingMatch) {
+    return numbers;
+  }
+  for (const numMatch of trailingMatch[1].matchAll(/#(\d+)/gu)) {
+    numbers.add(numMatch[1]);
   }
   return numbers;
 }
 
 /**
- * Extracts user-facing bullet entries added in `toChangelog` compared to `fromChangelog`,
- * preserving multiple entries that share the same PR `#NNN` tag across or within sections.
+ * Extracts user-facing bullet entries added in the active (top) version section of `toChangelog`
+ * compared to `fromChangelog`, preserving multiple entries that share the same PR `#NNN` tag.
  */
 export function extractAddedChangelogEntries(fromChangelog, toChangelog) {
-  const existing = new Set(
-    parseChangelogBulletsBySection(fromChangelog).map(
-      (entry) => `${entry.section}::${entry.bullet.toLowerCase()}`,
-    ),
-  );
+  const fromTop = findFirstVersionHeading(fromChangelog);
+  const toTop = findFirstVersionHeading(toChangelog);
+  const bumpedVersion =
+    Boolean(fromTop?.version) && Boolean(toTop?.version) && fromTop.version !== toTop.version;
+  const existing = bumpedVersion
+    ? new Set()
+    : new Set(
+        parseChangelogBulletsBySection(fromChangelog, { activeVersionOnly: true }).map(
+          (entry) => `${entry.section}::${entry.bullet.toLowerCase()}`,
+        ),
+      );
   const added = [];
   const seen = new Set();
-  for (const entry of parseChangelogBulletsBySection(toChangelog)) {
+  for (const entry of parseChangelogBulletsBySection(toChangelog, { activeVersionOnly: true })) {
     const key = `${entry.section}::${entry.bullet.toLowerCase()}`;
     if (existing.has(key) || seen.has(key)) {
       continue;
