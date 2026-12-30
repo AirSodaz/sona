@@ -1264,7 +1264,52 @@ describe('useEmbySync', () => {
     });
   });
 
-  it('debounces searchTerm requests by 300ms', async () => {
+  it('clamps currentPage to 1 when totalCount becomes 0 on a later page', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Movies' },
+    ]);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    vi.mocked(mediaServerService.getMediaServerItems)
+      .mockResolvedValueOnce({
+        totalRecordCount: 120,
+        items: [{ ...base, id: 'p1', name: 'Page 1' }],
+      })
+      .mockResolvedValueOnce({
+        totalRecordCount: 120,
+        items: [{ ...base, id: 'p2', name: 'Page 2' }],
+      })
+      .mockResolvedValueOnce({
+        totalRecordCount: 0,
+        items: [],
+      })
+      .mockResolvedValueOnce({
+        totalRecordCount: 0,
+        items: [],
+      });
+
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => expect(result.current.totalPages).toBe(3));
+    act(() => result.current.goToPage(2));
+    await waitFor(() => expect(result.current.currentPage).toBe(2));
+
+    await act(async () => {
+      await result.current.fetchItems();
+    });
+    await waitFor(() => {
+      expect(result.current.currentPage).toBe(1);
+      expect(result.current.totalCount).toBe(0);
+    });
+  });
+
+  it('debounces searchTerm requests by 300ms without stale page-1 flash and flushes immediately on manual refresh', async () => {
     vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
     vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
       id: 'srv-emby-guid',
@@ -1277,7 +1322,7 @@ describe('useEmbySync', () => {
       { id: 'lib-1', name: 'Movies' },
     ]);
     vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
-      totalRecordCount: 0,
+      totalRecordCount: 120,
       items: [],
     });
 
@@ -1285,12 +1330,17 @@ describe('useEmbySync', () => {
     await waitFor(() => {
       expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(1);
     });
+    act(() => result.current.goToPage(2));
+    await waitFor(() => {
+      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(2);
+    });
 
     vi.useFakeTimers();
     try {
       act(() => {
         result.current.setSearchTerm('d');
       });
+      expect(result.current.isLoadingItems).toBe(true);
       act(() => {
         vi.advanceTimersByTime(150);
         result.current.setSearchTerm('du');
@@ -1298,16 +1348,35 @@ describe('useEmbySync', () => {
       act(() => {
         vi.advanceTimersByTime(299);
       });
-      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(1);
+      // Still on page 2 with NO stale unfiltered page-1 request during the debounce window.
+      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(2);
 
       await act(async () => {
         vi.advanceTimersByTime(1);
         await Promise.resolve();
+        await Promise.resolve();
       });
-      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(2);
+      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(3);
       expect(mediaServerService.getMediaServerItems).toHaveBeenLastCalledWith(
         expect.objectContaining({ searchTerm: 'du', startIndex: 0 })
       );
+
+      // Typing a new query and immediately calling fetchItems sends the latest term once.
+      act(() => {
+        result.current.setSearchTerm('dune');
+      });
+      await act(async () => {
+        await result.current.fetchItems();
+      });
+      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(4);
+      expect(mediaServerService.getMediaServerItems).toHaveBeenLastCalledWith(
+        expect.objectContaining({ searchTerm: 'dune', startIndex: 0 })
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+        await Promise.resolve();
+      });
+      expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
     }
@@ -1401,7 +1470,7 @@ describe('useEmbySync', () => {
     vi.mocked(mediaServerService.getMediaServerAdditionalParts).mockResolvedValue([
       {
         id: 'movie-her-p2',
-        name: 'Another Chapter',
+        name: 'Hero',
         itemType: 'Movie',
         hasChineseSubtitles: false,
         hasEmbeddedChinese: false,
@@ -1441,8 +1510,8 @@ describe('useEmbySync', () => {
     const partEntry = queue.find((q) => q.mediaServerContext?.itemId === 'movie-her-p2');
     // Live upload suppresses existingExternalSubtitleIndex overwrite hint.
     expect(mainEntry?.mediaServerContext?.existingExternalSubtitleIndex).toBeUndefined();
-    // "Another Chapter" contains "her" inside "Another" — prefix check still prepends "Her - ".
-    expect(partEntry?.mediaServerContext?.itemName).toBe('Her - Another Chapter');
+    // "Hero" starts with "Her" without a word boundary — still prepends "Her - ".
+    expect(partEntry?.mediaServerContext?.itemName).toBe('Her - Hero');
     useMediaServerSubtitleStore.setState({ uploads: [] });
   });
 });

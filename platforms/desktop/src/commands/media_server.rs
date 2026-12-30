@@ -70,11 +70,15 @@ pub async fn media_server_test_connection(
 pub async fn media_server_login(
     payload: MediaServerLoginPayload,
 ) -> Result<MediaServerLoginResult, String> {
+    let raw_server_url_empty = payload.server_url.trim().is_empty();
     let clean_url = normalize_server_url(&payload.server_url);
     let clean_user = payload.username.trim().to_string();
     let password = payload.password.unwrap_or_default();
-    if clean_url.is_empty() || clean_user.is_empty() {
+    if raw_server_url_empty || clean_user.is_empty() {
         return Err("Server URL and username cannot be empty".to_string());
+    }
+    if clean_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
 
     let result = match payload.server_type {
@@ -327,13 +331,6 @@ pub(crate) fn save_profile_to_state(
         return Err("Server URL and API key cannot be empty".to_string());
     }
     if profile.server_url.is_empty() {
-        return Err("Invalid server URL: must include a valid http/https host".to_string());
-    }
-    let parsed_url =
-        reqwest::Url::parse(&profile.server_url).map_err(|e| format!("Invalid server URL: {e}"))?;
-    if !matches!(parsed_url.scheme(), "http" | "https")
-        || parsed_url.host_str().is_none_or(|h| h.is_empty())
-    {
         return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
 

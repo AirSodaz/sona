@@ -555,3 +555,89 @@ test('buildRangeChangelogGroups handles missing changelog, older edits, version 
     { section: 'Fixes', bullet: '- **deps:** update dependencies (#600)' },
   ]);
 });
+
+test('buildRangeChangelogGroups handles Unreleased transitions, preamble headings, trailing punctuation, and markdown PR links', () => {
+  // Renaming Unreleased -> 0.10.14 should NOT re-emit pre-existing Unreleased bullets.
+  const fromUnreleased = `# Changelog
+
+## [Unreleased]
+
+### Features
+
+- **desktop:** existing pending feature (#644)
+
+## [0.10.13]
+
+### Fixes
+
+- **core:** released fix (#600)
+`;
+  const toRenamed = `# Changelog
+
+## [0.10.14]
+
+### Features
+
+- **desktop:** existing pending feature (#644)
+- **desktop:** new feature after rename (#645).
+
+## [0.10.13]
+
+### Fixes
+
+- **core:** released fix (#600)
+`;
+  const renamedGrouped = buildRangeChangelogGroups(fromUnreleased, toRenamed, [
+    { subject: 'feat(desktop): squash title (#645)', body: '' },
+  ]);
+  assert.deepEqual(renamedGrouped.groups.Features, [
+    '- **desktop:** new feature after rename (#645).',
+  ]);
+
+  // Inserting a new Unreleased above 0.10.13 should NOT suppress matching text from 0.10.13.
+  const fromReleased = `# Changelog
+
+## [0.10.13]
+
+### Fixes
+
+- **deps:** update dependencies ([#600](https://github.com/AirSodaz/sona/pull/600))
+`;
+  const toNewUnreleased = `# Changelog
+
+## [Unreleased]
+
+### Fixes
+
+- **deps:** update dependencies ([#600](https://github.com/AirSodaz/sona/pull/600))
+
+## [0.10.13]
+
+### Fixes
+
+- **deps:** update dependencies ([#600](https://github.com/AirSodaz/sona/pull/600))
+`;
+  const newUnreleasedGrouped = buildRangeChangelogGroups(fromReleased, toNewUnreleased, [
+    { subject: 'fix(deps): commit title (#600)', body: '' },
+  ]);
+  assert.deepEqual(newUnreleasedGrouped.groups.Fixes, [
+    '- **deps:** update dependencies ([#600](https://github.com/AirSodaz/sona/pull/600))',
+  ]);
+
+  // Non-semver preamble heading like "## Notes" must not stop activeVersionOnly before "## [0.10.14]".
+  const withPreamble = `# Changelog
+
+## Notes
+
+Some release notes intro.
+
+## [0.10.14]
+
+### Fixes
+
+- **media:** preamble-safe fix (#650)
+`;
+  assert.deepEqual(extractAddedChangelogEntries('# Changelog\n', withPreamble), [
+    { section: 'Fixes', bullet: '- **media:** preamble-safe fix (#650)' },
+  ]);
+});

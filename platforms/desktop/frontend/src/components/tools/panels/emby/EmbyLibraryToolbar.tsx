@@ -78,21 +78,33 @@ export function EmbyLibraryToolbar({
     const el = tabsRef.current;
     if (!el) return;
     const maxScroll = el.scrollWidth - el.clientWidth;
-    setTabsScrollState({
-      left: el.scrollLeft > 2,
-      right: maxScroll > 2 && el.scrollLeft < maxScroll - 2,
-    });
+    const nextLeft = el.scrollLeft > 2;
+    const nextRight = maxScroll > 2 && el.scrollLeft < maxScroll - 2;
+    setTabsScrollState((prev) =>
+      prev.left === nextLeft && prev.right === nextRight
+        ? prev
+        : { left: nextLeft, right: nextRight }
+    );
   }, []);
 
   const tabLabelsKey = libraries.map((lib) => `${lib.id}:${lib.name}`).join('\0');
   useEffect(() => {
-    if (!tabLabelsKey) return;
+    if (!tabLabelsKey) {
+      setTabsScrollState((prev) =>
+        prev.left || prev.right ? { left: false, right: false } : prev
+      );
+      return;
+    }
     updateTabsScrollState();
     const el = tabsRef.current;
     if (!el) return;
     const handleWheel = (event: WheelEvent) => {
-      if (el.scrollWidth <= el.clientWidth) return;
+      const maxScroll = el.scrollWidth - el.clientWidth;
+      if (maxScroll <= 0) return;
       if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+        const scrollingLeft = event.deltaY < 0;
+        const canScroll = scrollingLeft ? el.scrollLeft > 0 : el.scrollLeft < maxScroll - 1;
+        if (!canScroll) return;
         el.scrollLeft += event.deltaY;
         event.preventDefault();
       }

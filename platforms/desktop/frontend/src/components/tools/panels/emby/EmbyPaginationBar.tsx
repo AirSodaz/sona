@@ -174,7 +174,15 @@ export function EmbyPaginationBar({
                 const digits = event.target.value.replace(/\D/g, '');
                 setJumpValue(digits);
               }}
-              onBlur={() => {
+              onBlur={(event) => {
+                // Keep the raw value when focus moves to the form's submit ("Go") button so
+                // handleJumpSubmit can clamp and navigate instead of silently resetting.
+                if (
+                  event.relatedTarget instanceof Node &&
+                  event.currentTarget.form?.contains(event.relatedTarget)
+                ) {
+                  return;
+                }
                 const trimmed = jumpValue.trim();
                 const parsed = Number.parseInt(trimmed, 10);
                 if (!/^\d+$/.test(trimmed) || parsed < 1 || parsed > totalPages) {

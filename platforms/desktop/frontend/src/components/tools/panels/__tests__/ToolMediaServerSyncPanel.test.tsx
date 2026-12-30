@@ -465,4 +465,35 @@ describe('ToolMediaServerSyncPanel', () => {
       expect(screen.getByText('Remote Jellyfin Server (v10.9.1)')).toBeDefined();
     });
   });
+
+  it('clamps out-of-range page jump when clicking Go instead of resetting on blur', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([mockJellyfinProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue(mockJellyfinInfo);
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue(mockJellyfinLibraries);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    vi.mocked(mediaServerService.getMediaServerItems)
+      .mockResolvedValueOnce({
+        totalRecordCount: 150,
+        items: [{ ...base, id: 'p1', name: 'Page One', itemType: 'Movie' }],
+      })
+      .mockResolvedValueOnce({
+        totalRecordCount: 150,
+        items: [{ ...base, id: 'p3', name: 'Last Page', itemType: 'Movie' }],
+      });
+
+    render(<ToolMediaServerSyncPanel />);
+    await screen.findByText('Page One');
+
+    const input = screen.getByRole('textbox', { name: 'Jump to page' });
+    const goButton = screen.getByRole('button', { name: 'Go' });
+    fireEvent.change(input, { target: { value: '99' } });
+    // Simulate browser focus moving from input to the Go submit button before submit fires.
+    fireEvent.blur(input, { relatedTarget: goButton });
+    fireEvent.click(goButton);
+
+    await screen.findByText('Last Page');
+    expect(mediaServerService.getMediaServerItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startIndex: 100, limit: 50 })
+    );
+  });
 });

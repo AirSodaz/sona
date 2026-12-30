@@ -179,6 +179,24 @@ function normalizeSectionHeading(heading) {
   return null;
 }
 
+function findActiveTopHeading(changelogContent) {
+  const lines = String(changelogContent ?? '').split(/\r?\n/u);
+  const tracker = createFenceTracker();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (tracker.consume(lines[i])) {
+      continue;
+    }
+    if (UNRELEASED_HEADING_PATTERN.test(lines[i])) {
+      return { kind: 'unreleased', version: null, lineIndex: i };
+    }
+    const match = VERSION_HEADING_PATTERN.exec(lines[i]);
+    if (match) {
+      return { kind: 'version', version: normalizeVersion(match[1]), lineIndex: i };
+    }
+  }
+  return null;
+}
+
 function parseChangelogBulletsBySection(changelogContent, options = {}) {
   const { activeVersionOnly = false } = options;
   const entries = [];
@@ -188,23 +206,30 @@ function parseChangelogBulletsBySection(changelogContent, options = {}) {
   const lines = changelogContent.split(/\r?\n/u);
   const tracker = createFenceTracker();
   let currentSection = null;
-  let seenVersionHeading = false;
+  let seenReleaseHeading = false;
   for (const rawLine of lines) {
     if (tracker.consume(rawLine)) {
       continue;
     }
-    const line = rawLine.trim();
-    if (/^##\s+/u.test(line)) {
-      if (activeVersionOnly && seenVersionHeading) {
+    // Allow up to 3 leading spaces per CommonMark; ignore 4-space indented lines.
+    const h2Match = /^[ ]{0,3}##\s+/u.test(rawLine);
+    if (h2Match) {
+      const isReleaseHeading =
+        VERSION_HEADING_PATTERN.test(rawLine) || UNRELEASED_HEADING_PATTERN.test(rawLine);
+      if (activeVersionOnly && seenReleaseHeading) {
         break;
       }
-      seenVersionHeading = true;
+      if (isReleaseHeading) {
+        seenReleaseHeading = true;
+      }
       currentSection = null;
       continue;
     }
-    const h3Match = /^###\s+(.+)$/u.exec(line);
+    const h3Match = /^[ ]{0,3}###\s+(.+)$/u.exec(rawLine);
     if (h3Match) {
-      currentSection = normalizeSectionHeading(h3Match[1]);
+      currentSection = activeVersionOnly && !seenReleaseHeading
+        ? null
+        : normalizeSectionHeading(h3Match[1]);
       continue;
     }
     if (!currentSection) {
@@ -224,12 +249,15 @@ function parseChangelogBulletsBySection(changelogContent, options = {}) {
 
 function extractPrNumbersFromText(text) {
   const numbers = new Set();
-  const trailingMatch = /\s+\((#\d+(?:\s*[,，]\s*#\d+)*)\)\s*$/u.exec(String(text ?? ''));
+  const trailingMatch =
+    /\s+\((?:\[#\d+\]\([^)]+\)|#\d+)(?:\s*[,，]\s*(?:\[#\d+\]\([^)]+\)|#\d+))*\)[.,;:!?。；！？，：]*\s*$/u.exec(
+      String(text ?? ''),
+    );
   if (!trailingMatch) {
     return numbers;
   }
-  for (const numMatch of trailingMatch[1].matchAll(/#(\d+)/gu)) {
-    numbers.add(numMatch[1]);
+  for (const numMatch of trailingMatch[0].matchAll(/\[#(\d+)\]\([^)]+\)|#(\d+)/gu)) {
+    numbers.add(numMatch[1] ?? numMatch[2]);
   }
   return numbers;
 }
@@ -239,11 +267,12 @@ function extractPrNumbersFromText(text) {
  * compared to `fromChangelog`, preserving multiple entries that share the same PR `#NNN` tag.
  */
 export function extractAddedChangelogEntries(fromChangelog, toChangelog) {
-  const fromTop = findFirstVersionHeading(fromChangelog);
-  const toTop = findFirstVersionHeading(toChangelog);
-  const bumpedVersion =
-    Boolean(fromTop?.version) && Boolean(toTop?.version) && fromTop.version !== toTop.version;
-  const existing = bumpedVersion
+  const fromTop = findActiveTopHeading(fromChangelog);
+  const toTop = findActiveTopHeading(toChangelog);
+  const openedNewSection =
+    (fromTop?.kind === 'version' && toTop?.kind === 'unreleased') ||
+    (fromTop?.kind === 'version' && toTop?.kind === 'version' && fromTop.version !== toTop.version);
+  const existing = openedNewSection
     ? new Set()
     : new Set(
         parseChangelogBulletsBySection(fromChangelog, { activeVersionOnly: true }).map(

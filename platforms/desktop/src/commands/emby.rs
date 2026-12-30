@@ -172,10 +172,14 @@ fn sync_legacy_emby_to_registry(
 pub async fn emby_test_connection(
     mut config: EmbyConnectionConfig,
 ) -> Result<EmbyServerInfo, String> {
+    let raw_server_url_empty = config.server_url.trim().is_empty();
     config.server_url = crate::integrations::emby::normalize_server_url(&config.server_url);
     config.api_key = config.api_key.trim().to_string();
-    if config.server_url.is_empty() || config.api_key.is_empty() {
+    if raw_server_url_empty || config.api_key.is_empty() {
         return Err("Server URL and API key cannot be empty".to_string());
+    }
+    if config.server_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
     let api_key = config.api_key.clone();
     let client = EmbyClient::new(config).map_err(|e| sanitize_emby_error(e, Some(&api_key)))?;
@@ -193,11 +197,15 @@ pub async fn emby_login(
     registry: State<'_, MediaServerRegistry>,
     payload: EmbyLoginPayload,
 ) -> Result<EmbyServerInfo, String> {
+    let raw_server_url_empty = payload.server_url.trim().is_empty();
     let clean_url = crate::integrations::emby::normalize_server_url(&payload.server_url);
     let clean_user = payload.username.trim().to_string();
     let password = payload.password.unwrap_or_default();
-    if clean_url.is_empty() || clean_user.is_empty() {
+    if raw_server_url_empty || clean_user.is_empty() {
         return Err("Server URL and username cannot be empty".to_string());
+    }
+    if clean_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
 
     let login_res = EmbyClient::authenticate_by_name(
@@ -323,10 +331,14 @@ pub async fn emby_save_config(
     config: EmbyConnectionConfig,
 ) -> Result<(), String> {
     let mut config = config;
+    let raw_server_url_empty = config.server_url.trim().is_empty();
     config.server_url = crate::integrations::emby::normalize_server_url(&config.server_url);
     config.api_key = config.api_key.trim().to_string();
-    if config.server_url.is_empty() || config.api_key.is_empty() {
+    if raw_server_url_empty || config.api_key.is_empty() {
         return Err("Server URL and API key cannot be empty".to_string());
+    }
+    if config.server_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
     config.username = config
         .username

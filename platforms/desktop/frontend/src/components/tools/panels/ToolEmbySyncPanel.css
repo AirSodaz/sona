@@ -141,6 +141,9 @@
 
 /* --- Unified Library Toolbar Surface --- */
 .emby-library-toolbar {
+  position: relative;
+  z-index: 20;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   background: var(--color-bg-primary);
@@ -250,7 +253,6 @@
 .emby-search-controls {
   display: flex;
   align-items: center;
-  container-type: inline-size;
   flex: 1 1 270px;
   min-width: 0;
   gap: 8px;
@@ -262,7 +264,7 @@
   max-width: 340px;
 }
 
-.emby-search-controls .projects-filter-popover {
+.emby-library-toolbar .projects-filter-popover {
   max-width: 100cqw;
 }
 

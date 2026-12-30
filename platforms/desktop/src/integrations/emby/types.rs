@@ -179,31 +179,9 @@ impl From<serde_json::Error> for EmbyError {
         EmbyError::ServerError(err.to_string())
     }
 }
-/// Normalizes server URL by trimming whitespace, ensuring scheme, and removing trailing slashes.
+/// Normalizes server URL by delegating to the unified media server URL normalizer.
 pub fn normalize_server_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "http:" || lower == "https:" || lower == "http://" || lower == "https://" {
-        return String::new();
-    }
-
-    let with_scheme = if lower.starts_with("http://") || lower.starts_with("https://") {
-        trimmed.to_string()
-    } else {
-        format!("http://{trimmed}")
-    };
-
-    let without_trailing = with_scheme.trim_end_matches('/');
-    if without_trailing.eq_ignore_ascii_case("http:")
-        || without_trailing.eq_ignore_ascii_case("https:")
-    {
-        return String::new();
-    }
-    without_trailing.to_string()
+    crate::integrations::media_server::normalize_server_url(raw)
 }
 
 /// Extracts the base language tag before any '-' or '_' subtag separator.
@@ -386,11 +364,11 @@ mod tests {
         assert_eq!(normalize_server_url(""), "");
         assert_eq!(
             normalize_server_url("HTTP://localhost:8096/"),
-            "HTTP://localhost:8096"
+            "http://localhost:8096"
         );
         assert_eq!(
             normalize_server_url("HTTPS://localhost:8920/"),
-            "HTTPS://localhost:8920"
+            "https://localhost:8920"
         );
         assert_eq!(normalize_server_url("http:"), "");
         assert_eq!(normalize_server_url("https:"), "");

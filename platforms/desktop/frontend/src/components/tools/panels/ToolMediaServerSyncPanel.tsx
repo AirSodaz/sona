@@ -427,7 +427,6 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                                   <Button
                                     tier="secondary"
                                     size="xs"
-                                    disabled={isPartsLoading}
                                     onClick={() => void toggleMovieParts(item, { retry: true })}
                                   >
                                     {t('common.retry', { defaultValue: 'Retry' })}

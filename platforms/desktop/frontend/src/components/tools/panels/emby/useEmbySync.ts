@@ -333,6 +333,12 @@ export function useEmbySync(): UseEmbySyncReturn {
   const sortOrderRef = useRef(sortOrder);
   sortOrderRef.current = sortOrder;
 
+  const searchTermRef = useRef(searchTerm);
+  searchTermRef.current = searchTerm;
+  const debouncedSearchTermRef = useRef(debouncedSearchTerm);
+  debouncedSearchTermRef.current = debouncedSearchTerm;
+  const skipAutoFetchKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     return () => {
       clearTimeout(noticeTimeoutRef.current ?? undefined);
@@ -342,8 +348,12 @@ export function useEmbySync(): UseEmbySyncReturn {
   // StrictMode-safe 300ms debounce for search input
   useEffect(() => {
     if (searchTerm === debouncedSearchTerm) return;
+    if (serverInfoRef.current) {
+      setIsLoadingItems(true);
+    }
     const timer = window.setTimeout(() => {
       setDebouncedSearchTerm(searchTerm);
+      setCurrentPage(1);
     }, 300);
     return () => clearTimeout(timer);
   }, [searchTerm, debouncedSearchTerm]);
@@ -378,7 +388,6 @@ export function useEmbySync(): UseEmbySyncReturn {
   const setSearchTerm = useCallback(
     (term: string) => {
       setSearchTermState(term);
-      setCurrentPage(1);
       setCollapsedSeasons(new Set());
       clearSelection();
     },
@@ -495,6 +504,9 @@ export function useEmbySync(): UseEmbySyncReturn {
 
       const seq = ++connectSeqRef.current;
       fetchSeqRef.current++;
+      setSearchTermState('');
+      setDebouncedSearchTerm('');
+      setSubtitleFilter('all');
       setIsLoadingItems(false);
       setIsConnecting(true);
       setConnectionError(null);
@@ -654,6 +666,9 @@ export function useEmbySync(): UseEmbySyncReturn {
 
       const seq = ++connectSeqRef.current;
       fetchSeqRef.current++;
+      setSearchTermState('');
+      setDebouncedSearchTerm('');
+      setSubtitleFilter('all');
       setIsLoadingItems(false);
       setIsConnecting(true);
       setConnectionError(null);
@@ -787,7 +802,12 @@ export function useEmbySync(): UseEmbySyncReturn {
   const requestItems = useCallback(
     async (
       mode: 'auto' | 'refresh',
-      override?: { page?: number; size?: MediaPageSize; order?: MediaSortOrder }
+      override?: {
+        page?: number;
+        size?: MediaPageSize;
+        order?: MediaSortOrder;
+        searchTerm?: string;
+      }
     ) => {
       if (!serverInfo) return;
       const seq = ++fetchSeqRef.current;
@@ -799,7 +819,9 @@ export function useEmbySync(): UseEmbySyncReturn {
       const targetPage = Math.max(1, override?.page ?? currentPageRef.current);
       const targetSize = override?.size ?? pageSizeRef.current;
       const targetOrder = override?.order ?? sortOrderRef.current;
+      const targetSearch = override?.searchTerm ?? debouncedSearchTerm;
       const startIndex = (targetPage - 1) * targetSize;
+      let didClamp = false;
 
       setIsLoadingItems(true);
       setConnectionError(null);
@@ -809,7 +831,7 @@ export function useEmbySync(): UseEmbySyncReturn {
           !profile || (profile.serverType === 'emby' && profile.id === 'default-emby');
         const params = {
           parentId: selectedLibraryId || undefined,
-          searchTerm: debouncedSearchTerm.trim() || undefined,
+          searchTerm: targetSearch.trim() || undefined,
           startIndex,
           limit: targetSize,
           sortOrder: targetOrder,
@@ -836,20 +858,17 @@ export function useEmbySync(): UseEmbySyncReturn {
         const pageItems = res.items;
         const total = res.totalRecordCount;
         const maxPage = total > 0 ? Math.max(1, Math.ceil(total / targetSize)) : 1;
-        if (total > 0 && targetPage > maxPage) {
+        if (targetPage > maxPage) {
+          didClamp = true;
           setTotalCount(total);
           setCurrentPage(maxPage);
           return;
         }
 
         setTotalCount(total);
-        const reconcileIds = new Set(pageItems.map((item) => item.id));
-        if (mode === 'refresh') {
-          for (const parts of Object.values(additionalPartsMapRef.current)) {
-            for (const part of parts) reconcileIds.add(part.id);
-          }
-        }
-        reconcileSubtitleUploads(beforeFetch, serverIds, reconcileIds);
+        // Only reconcile items present in the freshly fetched snapshot; additional parts are
+        // cleared on refresh and will be reconciled when the user re-expands them.
+        reconcileSubtitleUploads(beforeFetch, serverIds, new Set(pageItems.map((item) => item.id)));
         setItems(pageItems);
 
         // Keep snapshots in sync if an already-selected item is on the freshly fetched page
@@ -885,7 +904,9 @@ export function useEmbySync(): UseEmbySyncReturn {
           setConnectionError(extractErrorMessage(err) || String(err));
         }
       } finally {
-        if (seq === fetchSeqRef.current) setIsLoadingItems(false);
+        if (seq === fetchSeqRef.current && !didClamp) {
+          setIsLoadingItems(false);
+        }
       }
     },
     [serverInfo, serverIds, selectedLibraryId, debouncedSearchTerm]
@@ -896,19 +917,45 @@ export function useEmbySync(): UseEmbySyncReturn {
       setIsLoadingItems(false);
       return;
     }
+    const fetchKey = `${selectedLibraryId ?? ''}\0${debouncedSearchTerm}\0${currentPage}\0${pageSize}\0${sortOrder}`;
+    if (skipAutoFetchKeyRef.current === fetchKey) {
+      return;
+    }
+    skipAutoFetchKeyRef.current = null;
     const override = { page: currentPage, size: pageSize, order: sortOrder };
     void requestItems('auto', override);
     return () => {
       fetchSeqRef.current++;
     };
-  }, [serverInfo, currentPage, pageSize, sortOrder, requestItems]);
+  }, [
+    serverInfo,
+    selectedLibraryId,
+    debouncedSearchTerm,
+    currentPage,
+    pageSize,
+    sortOrder,
+    requestItems,
+  ]);
 
   const totalPages = useMemo(
     () => Math.max(1, Math.ceil(totalCount / pageSize)),
     [totalCount, pageSize]
   );
 
-  const fetchItems = useCallback(() => requestItems('refresh'), [requestItems]);
+  const fetchItems = useCallback(() => {
+    const latestSearch = searchTermRef.current;
+    const searchChanged = latestSearch !== debouncedSearchTermRef.current;
+    const targetPage = searchChanged ? 1 : currentPageRef.current;
+    if (searchChanged) {
+      skipAutoFetchKeyRef.current = `${selectedLibraryId ?? ''}\0${latestSearch}\0${targetPage}\0${pageSizeRef.current}\0${sortOrderRef.current}`;
+      setDebouncedSearchTerm(latestSearch);
+      setCurrentPage(1);
+    }
+    return requestItems('refresh', {
+      searchTerm: latestSearch,
+      page: searchChanged ? 1 : undefined,
+    });
+  }, [requestItems, selectedLibraryId]);
 
   const goToPage = useCallback(
     (page: number) => {
@@ -1210,15 +1257,20 @@ export function useEmbySync(): UseEmbySyncReturn {
     const effectiveOverwrite =
       overwriteExistingExternal ?? overrides.overwriteExistingExternal ?? true;
 
+    const liveItemsById = new Map<string, EmbyMediaItem>();
+    for (const entry of items) {
+      liveItemsById.set(entry.id, entry);
+    }
+    for (const parts of Object.values(additionalPartsMap)) {
+      for (const part of parts) {
+        liveItemsById.set(part.id, part);
+      }
+    }
+
     const entries: AddEmbyItemEntry[] = [];
     for (const id of selectedItemIds) {
       if (queuedItemIds.has(id)) continue;
-      const item =
-        items.find((entry) => entry.id === id) ??
-        Object.values(additionalPartsMap)
-          .flat()
-          .find((part) => part.id === id) ??
-        selectedItemsMapRef.current.get(id);
+      const item = liveItemsById.get(id) ?? selectedItemsMapRef.current.get(id);
       if (!item) continue;
 
       const bestAudio = findBestAudioStream(item.mediaStreams);
@@ -1255,15 +1307,27 @@ export function useEmbySync(): UseEmbySyncReturn {
         item.episodeIndex !== undefined && item.episodeIndex !== null
           ? `E${item.episodeIndex} - `
           : '';
-      const displayName = item.seriesName
-        ? `${item.seriesName} ${seasonPart} ${episodePart}${item.name}`.replace(/\s+/g, ' ').trim()
-        : partMeta
-          ? !item.name
-            ? `${partMeta.parentMovieName} - Part ${partMeta.partNumber}`
-            : item.name.toLowerCase().startsWith(partMeta.parentMovieName.toLowerCase())
-              ? item.name
-              : `${partMeta.parentMovieName} - ${item.name}`
-          : item.name;
+      let displayName = item.name;
+      if (item.seriesName) {
+        displayName = `${item.seriesName} ${seasonPart} ${episodePart}${item.name}`
+          .replace(/\s+/g, ' ')
+          .trim();
+      } else if (partMeta) {
+        const rawName = item.name.trim();
+        const rawParent = partMeta.parentMovieName.trim();
+        const lowerName = rawName.toLowerCase();
+        const lowerParent = rawParent.toLowerCase();
+        const hasParentPrefix =
+          Boolean(lowerParent) &&
+          (lowerName === lowerParent ||
+            (lowerName.startsWith(lowerParent) &&
+              !/^[\p{L}\p{N}]/u.test(lowerName.slice(lowerParent.length))));
+        displayName = !rawName
+          ? `${rawParent} - Part ${partMeta.partNumber}`
+          : hasParentPrefix
+            ? rawName
+            : `${rawParent} - ${rawName}`;
+      }
       entries.push({
         itemId: item.id,
         itemName: displayName,

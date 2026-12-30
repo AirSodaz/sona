@@ -217,8 +217,14 @@ impl EmbyClient {
         discovered
     }
 
-    async fn invalidate_cached_admin_user_id(&self) {
-        *self.cached_admin_user_id.lock().await = None;
+    async fn invalidate_cached_admin_user_id(&self, expected: Option<&str>) {
+        let mut guard = self.cached_admin_user_id.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|entry| entry.value.as_deref() == expected)
+        {
+            *guard = None;
+        }
     }
 }
 
@@ -378,9 +384,14 @@ impl MediaServerClient for EmbyClient {
         )
         .await;
         if matches!(res, Err(MediaServerError::Unauthorized))
-            && self.profile.admin_user_id.is_none()
+            && self
+                .profile
+                .admin_user_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
         {
-            self.invalidate_cached_admin_user_id().await;
+            self.invalidate_cached_admin_user_id(user_id.as_deref())
+                .await;
         }
         res
     }
@@ -409,9 +420,14 @@ impl MediaServerClient for EmbyClient {
         )
         .await;
         if matches!(res, Err(MediaServerError::Unauthorized))
-            && self.profile.admin_user_id.is_none()
+            && self
+                .profile
+                .admin_user_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
         {
-            self.invalidate_cached_admin_user_id().await;
+            self.invalidate_cached_admin_user_id(user_id.as_deref())
+                .await;
         }
         res
     }
@@ -779,12 +795,14 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let conn_tasks = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let conn_tasks_clone = Arc::clone(&conn_tasks);
         let server = tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
-                tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     let mut buf = vec![0u8; 2048];
                     let n = socket.read(&mut buf).await.unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
@@ -797,6 +815,7 @@ mod tests {
                         tokio::time::sleep(Duration::from_secs(10)).await;
                     }
                 });
+                conn_tasks_clone.lock().await.push(task);
             }
         });
 
@@ -814,15 +833,15 @@ mod tests {
             updated_at: 1000,
         };
         let client = EmbyClient::new(profile).unwrap();
-        let start = std::time::Instant::now();
-        let err = client.test_connection().await.unwrap_err();
+        let err = tokio::time::timeout(Duration::from_secs(3), client.test_connection())
+            .await
+            .expect("test_connection should fail fast instead of waiting for /Plugins")
+            .unwrap_err();
         assert!(matches!(err, MediaServerError::Unauthorized));
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "test_connection should fail fast instead of waiting for /Plugins, took {:?}",
-            start.elapsed()
-        );
         server.abort();
+        for task in conn_tasks.lock().await.drain(..) {
+            task.abort();
+        }
     }
 
     #[tokio::test]
@@ -903,7 +922,17 @@ mod tests {
         assert_eq!(users_hits.load(Ordering::SeqCst), 1);
 
         // Explicit invalidation allows re-fetching and discovering the admin user.
-        client.invalidate_cached_admin_user_id().await;
+        client.invalidate_cached_admin_user_id(None).await;
+        assert_eq!(
+            client.resolve_admin_user_id().await.as_deref(),
+            Some("admin-after-invalidate")
+        );
+        assert_eq!(users_hits.load(Ordering::SeqCst), 2);
+
+        // Stale invalidation for a different user ID must NOT evict the current cached ID.
+        client
+            .invalidate_cached_admin_user_id(Some("stale-other-admin"))
+            .await;
         assert_eq!(
             client.resolve_admin_user_id().await.as_deref(),
             Some("admin-after-invalidate")

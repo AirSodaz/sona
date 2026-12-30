@@ -217,8 +217,14 @@ impl JellyfinClient {
         discovered
     }
 
-    async fn invalidate_cached_admin_user_id(&self) {
-        *self.cached_admin_user_id.lock().await = None;
+    async fn invalidate_cached_admin_user_id(&self, expected: Option<&str>) {
+        let mut guard = self.cached_admin_user_id.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|entry| entry.value.as_deref() == expected)
+        {
+            *guard = None;
+        }
     }
 }
 
@@ -303,9 +309,14 @@ impl MediaServerClient for JellyfinClient {
         )
         .await;
         if matches!(res, Err(MediaServerError::Unauthorized))
-            && self.profile.admin_user_id.is_none()
+            && self
+                .profile
+                .admin_user_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
         {
-            self.invalidate_cached_admin_user_id().await;
+            self.invalidate_cached_admin_user_id(user_id.as_deref())
+                .await;
         }
         res
     }
@@ -335,9 +346,14 @@ impl MediaServerClient for JellyfinClient {
         )
         .await;
         if matches!(res, Err(MediaServerError::Unauthorized))
-            && self.profile.admin_user_id.is_none()
+            && self
+                .profile
+                .admin_user_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
         {
-            self.invalidate_cached_admin_user_id().await;
+            self.invalidate_cached_admin_user_id(user_id.as_deref())
+                .await;
         }
         res
     }

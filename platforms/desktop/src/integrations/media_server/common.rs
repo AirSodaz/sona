@@ -1531,7 +1531,11 @@ pub async fn fetch_items_common(
         if !status.is_success() {
             let err =
                 MediaServerError::ServerError(format!("Failed to fetch items: HTTP {status}"));
-            if is_fallback {
+            let can_fallback = matches!(
+                status,
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+            );
+            if is_fallback || !can_fallback {
                 return Err(err);
             }
             log::warn!(
@@ -1548,7 +1552,8 @@ pub async fn fetch_items_common(
         let total_record_count = json
             .get("TotalRecordCount")
             .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32;
+            .map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+            .unwrap_or(0);
         let items = json
             .get("Items")
             .and_then(|v| v.as_array())
@@ -2790,5 +2795,47 @@ mod tests {
         assert!(validate_item_id("../System/Info").is_err());
         assert!(validate_item_id("123?api_key=x").is_err());
         assert!(validate_item_id("123/AdditionalParts").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_items_common_does_not_fallback_on_500() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+
+        let client = reqwest::Client::new();
+        let err = fetch_items_common(
+            &client,
+            &base_url,
+            "tok",
+            Some("user1"),
+            None,
+            None,
+            None,
+            50,
+            0,
+            MediaSortOrder::AddedDesc,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, MediaServerError::ServerError(msg) if msg.contains("500")));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let _ = server.await;
     }
 }
