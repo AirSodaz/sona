@@ -224,11 +224,11 @@ pub async fn start_native_live_transcription(
             services
                 .local_model_pool
                 .clear_live_prepare_handoff_for(&handoff_key);
-            services.asr.live_coordinator().set_translation(None);
-            if !services.asr.live_coordinator().is_active().await
-                && services.local_model_pool.should_purge_on_task_end()
-            {
-                services.local_model_pool.purge_idle_on_task_end().await;
+            if !services.asr.live_coordinator().is_active().await {
+                services.asr.live_coordinator().set_translation(None);
+                if services.local_model_pool.should_purge_on_task_end() {
+                    services.local_model_pool.purge_idle_on_task_end().await;
+                }
             }
             return Err(AsrPortError::runtime(err));
         }
@@ -316,11 +316,11 @@ pub async fn start_native_live_transcription(
             })
         }
         Err(error) => {
-            services.asr.live_coordinator().set_translation(None);
-            if !services.asr.live_coordinator().is_active().await
-                && services.local_model_pool.should_purge_on_task_end()
-            {
-                services.local_model_pool.purge_idle_on_task_end().await;
+            if !services.asr.live_coordinator().is_active().await {
+                services.asr.live_coordinator().set_translation(None);
+                if services.local_model_pool.should_purge_on_task_end() {
+                    services.local_model_pool.purge_idle_on_task_end().await;
+                }
             }
             let _ = crate::integrations::audio::stop_native_live_capture(
                 &services.audio,
@@ -551,10 +551,11 @@ pub async fn resume_native_live_transcription(
             services
                 .local_model_pool
                 .clear_live_prepare_handoff_for(&handoff_key);
-            if !services.asr.live_coordinator().is_active().await
-                && services.local_model_pool.should_purge_on_task_end()
-            {
-                services.local_model_pool.purge_idle_on_task_end().await;
+            if !services.asr.live_coordinator().is_active().await {
+                services.asr.live_coordinator().set_translation(None);
+                if services.local_model_pool.should_purge_on_task_end() {
+                    services.local_model_pool.purge_idle_on_task_end().await;
+                }
             }
             return Err(AsrPortError::runtime(err.to_string()));
         }
@@ -606,10 +607,11 @@ pub async fn resume_native_live_transcription(
             })
         }
         Err(error) => {
-            if !services.asr.live_coordinator().is_active().await
-                && services.local_model_pool.should_purge_on_task_end()
-            {
-                services.local_model_pool.purge_idle_on_task_end().await;
+            if !services.asr.live_coordinator().is_active().await {
+                services.asr.live_coordinator().set_translation(None);
+                if services.local_model_pool.should_purge_on_task_end() {
+                    services.local_model_pool.purge_idle_on_task_end().await;
+                }
             }
             let _ = crate::integrations::audio::set_native_live_capture_paused(
                 &services.audio,

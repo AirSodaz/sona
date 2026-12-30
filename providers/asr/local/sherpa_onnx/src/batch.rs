@@ -121,13 +121,14 @@ pub(crate) enum OfflineRecognizerUse {
 }
 
 pub(crate) struct AcquiredOfflineRecognizer {
+    // Field order matters: refresh `last_used_at` before releasing the `recognizer` Arc.
+    pub _touch_on_drop: TouchOnDrop,
     pub recognizer: Arc<SafeOfflineRecognizer>,
     pub provider: Option<String>,
     pub created: bool,
     pub model_entry_id: String,
     pub load_measurement: Option<CompletedLoadMeasurement>,
     pub shared_recognizer_refs: Arc<AtomicUsize>,
-    pub _touch_on_drop: TouchOnDrop,
 }
 
 type OfflineRecognizerCache = Vec<CachedOfflineRecognizer>;
@@ -1134,11 +1135,11 @@ impl BatchTranscriptionJob {
             ))
         })??;
 
-        let (aligner, _aligner_touch) = match aligner {
+        let (aligner, aligner_touch) = match aligner {
             Some((model, touch)) => (Some(model), Some(touch)),
             None => (None, None),
         };
-        let (punctuation, _punct_touch) = match punctuation {
+        let (punctuation, punct_touch) = match punctuation {
             Some((model, touch)) => (Some(model), Some(touch)),
             None => (None, None),
         };
@@ -1170,21 +1171,29 @@ impl BatchTranscriptionJob {
         self.transcribe_with_recognizer(
             Arc::clone(&recognizer.recognizer),
             aligner,
+            aligner_touch,
             punctuation,
+            punct_touch,
             observer,
             fail_on_speaker_error,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn transcribe_with_recognizer(
         &self,
         recognizer: Arc<SafeOfflineRecognizer>,
         aligner: Option<Arc<dyn SegmentAlignerPort>>,
+        aligner_touch: Option<TouchOnDrop>,
         punctuation: Option<Arc<dyn PunctuationModel>>,
+        punct_touch: Option<TouchOnDrop>,
         observer: Arc<dyn BatchTranscriptionObserver>,
         fail_on_speaker_error: bool,
     ) -> Result<(Vec<TranscriptSegment>, Option<String>), AsrPortError> {
+        // Bind after parameters so touches refresh `last_used_at` before the Arcs drop.
+        let _aligner_touch = aligner_touch;
+        let _punct_touch = punct_touch;
         let progress_plan = LocalBatchProgressPlan::new(
             aligner.is_some(),
             self.speaker_processing.is_some(),

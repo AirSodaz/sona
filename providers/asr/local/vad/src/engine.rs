@@ -476,9 +476,11 @@ impl VadEnginePort for SileroOnnxEngine {
         reject_unsupported_rate("SileroOnnxEngine", options.sample_rate)?;
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::SileroOnnx)?;
-        let (session, _touch) =
+        let (session, touch) =
             get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::SileroOnnx)?;
         let mut runner = SileroVadRunner::from_session(session)?;
+        // Declare after `runner` so `touch` refreshes `last_used_at` before `session` drops.
+        let _touch = touch;
 
         let probs = runner.predict_probs_batch(samples)?;
         let mut batch_options = options.clone();
@@ -556,9 +558,11 @@ impl VadEnginePort for FsmnVadOnnxEngine {
         reject_unsupported_rate("FsmnVadOnnxEngine", options.sample_rate)?;
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FsmnVadOnnx)?;
-        let (session, _touch) =
+        let (session, touch) =
             get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::FsmnVadOnnx)?;
         let mut runner = FsmnVadRunner::from_session(session, Some(&onnx_path))?;
+        // Declare after `runner` so `touch` refreshes `last_used_at` before `session` drops.
+        let _touch = touch;
 
         let probs = runner.predict_probs_batch(samples)?;
         let mut batch_options = options.clone();
@@ -637,9 +641,11 @@ impl VadEnginePort for FireRedVadOnnxEngine {
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FireRedVadOnnx)?;
         let (meta, cmvn) = FireRedVadRunner::validate_bundle_files(&onnx_path)?;
-        let (session, _touch) =
+        let (session, touch) =
             get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::FireRedVadOnnx)?;
         let mut runner = FireRedVadRunner::from_session_with_bundle(session, meta, cmvn)?;
+        // Declare after `runner` so `touch` refreshes `last_used_at` before `session` drops.
+        let _touch = touch;
 
         let probs = runner.predict_probs_batch(samples)?;
         let mut batch_options = options.clone();

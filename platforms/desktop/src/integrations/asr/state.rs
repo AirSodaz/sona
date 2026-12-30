@@ -329,7 +329,7 @@ impl AsrState {
     }
 
     pub async fn clear_model_caches(&self) {
-        self.registry.prune_idle_resources().await;
+        self.registry.clear_prepared_live_leases().await;
         self.recognizer_pool.clear().await;
         sona_llama_cpp::clear_all_llama_models();
         sona_llama_cpp::clear_all_llm_models();

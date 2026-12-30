@@ -986,6 +986,8 @@ impl LocalModelPool {
         if !self.is_batch_queue_active()
             && !self.has_active_live_prepare_handoff()
             && !self.check_asr_busy().await
+            && !self.is_batch_queue_active()
+            && !self.has_active_live_prepare_handoff()
         {
             let _ = self.prune_external_idle(None).await;
         }
@@ -1059,7 +1061,13 @@ impl LocalModelPool {
 
         let external_policy =
             if (mode == ModelReleaseMode::Immediate || is_game_fg) && !suppress_immediate {
-                Some(None)
+                // Re-check right before pruning so a batch queue start or live prepare
+                // that began during `check_asr_busy().await` or model drops is respected.
+                if self.is_batch_queue_active() || self.has_active_live_prepare_handoff() {
+                    None
+                } else {
+                    Some(None)
+                }
             } else if mode == ModelReleaseMode::Standard {
                 Some(Some(ttl))
             } else {

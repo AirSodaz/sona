@@ -318,13 +318,14 @@ impl LlamaBatchTranscriptionJob {
         }
         let gpu_backend = resolve_asr_gpu_offload(self.gpu_offload);
         let backend = backend()?;
-        let (mut model, mut mtmd, mut used_gpu, mut _touch_on_drop) = init_inference_with_fallback(
+        let (mut model, mut mtmd, mut used_gpu, initial_touch) = init_inference_with_fallback(
             backend,
             &self.model_path,
             &self.mmproj_path,
             self.num_threads,
             gpu_backend,
         )?;
+        let mut touch_on_drop = Some(initial_touch);
         if !mtmd.support_audio() {
             return Err(AsrPortError::new(
                 AsrPortErrorKind::Model,
@@ -467,6 +468,7 @@ impl LlamaBatchTranscriptionJob {
                     log::warn!(
                         "llama.cpp GPU inference failed on segment {segment_index}; reloading on CPU: {error}"
                     );
+                    drop(touch_on_drop.take());
                     drop(mtmd);
                     drop(model);
                     let _ = prune_idle_llama_models_with_policy(None);
@@ -479,7 +481,7 @@ impl LlamaBatchTranscriptionJob {
                     )?;
                     model = cpu_model;
                     mtmd = cpu_mtmd;
-                    _touch_on_drop = cpu_touch;
+                    touch_on_drop = Some(cpu_touch);
                     used_gpu = false;
                     prompt = qwen3_asr_prompt(&model, &self.hotwords, self.language_prefill)?;
                     transcribe_segment(

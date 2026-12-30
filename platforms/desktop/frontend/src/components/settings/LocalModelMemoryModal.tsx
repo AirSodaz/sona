@@ -93,6 +93,11 @@ export function LocalModelMemoryModal({
   const policyRefreshTimerRef = useRef<number | null>(null);
   const memoryRequestIdRef = useRef(0);
   const isMountedRef = useRef(true);
+  const isOpenRef = useRef(isOpen);
+
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+  }, [isOpen]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -145,7 +150,7 @@ export function LocalModelMemoryModal({
     ) => {
       void persistConfigImmediately(patch)
         .then(() => {
-          if (!isMountedRef.current) {
+          if (!isMountedRef.current || !isOpenRef.current) {
             return;
           }
           if (refreshMode === 'immediate') {

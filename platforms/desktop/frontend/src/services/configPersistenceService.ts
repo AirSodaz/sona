@@ -1000,6 +1000,24 @@ export function scheduleConfigPersistence(config: AppConfig): void {
   }, 500);
 }
 
+function hasSurvivingConfigDirtyChanges(
+  baseline: AppConfig | null,
+  candidate: AppConfig,
+  hadPriorPending: boolean
+): boolean {
+  if (baseline === null) {
+    return hadPriorPending;
+  }
+  const plan = diffConfigsForPersistence(baseline, candidate);
+  return (
+    plan.fallbackToFullSave ||
+    plan.credentialSets.length > 0 ||
+    plan.credentialDeletes.length > 0 ||
+    plan.devicePatch !== null ||
+    plan.portablePatch !== null
+  );
+}
+
 export async function persistConfigImmediately(patch: Partial<AppConfig>): Promise<void> {
   const run = async (): Promise<void> => {
     // Wait for any in-flight flush before capturing the baseline and applying this patch
@@ -1009,6 +1027,7 @@ export async function persistConfigImmediately(patch: Partial<AppConfig>): Promi
     }
 
     const { config, setConfig } = useConfigStore.getState();
+    const hadPriorPending = pendingConfig !== null;
     const rollbackSource = persistedBaseline ?? config;
     const previousEntries = new Map<keyof AppConfig, unknown>();
     for (const key of Object.keys(patch) as (keyof AppConfig)[]) {
@@ -1027,23 +1046,60 @@ export async function persistConfigImmediately(patch: Partial<AppConfig>): Promi
     try {
       await flushPromise;
     } catch (error) {
-      if (pendingGeneration === targetGeneration) {
-        pendingConfig = null;
-        committedGeneration = targetGeneration;
-      }
       const latest = useConfigStore.getState().config;
       const rollbackPatch: Partial<AppConfig> = {};
       let shouldRollback = false;
       for (const [key, attemptedValue] of Object.entries(patch) as [keyof AppConfig, unknown][]) {
-        if (latest[key] === attemptedValue) {
-          (rollbackPatch as Record<string, unknown>)[key] = previousEntries.get(key);
+        const previousValue = previousEntries.get(key);
+        if (deepEqual(latest[key], attemptedValue) && !deepEqual(previousValue, attemptedValue)) {
+          (rollbackPatch as Record<string, unknown>)[key] = previousValue;
           shouldRollback = true;
         }
       }
+      const rolledBack = shouldRollback ? { ...latest, ...rollbackPatch } : latest;
       if (shouldRollback) {
-        const rolledBack = { ...latest, ...rollbackPatch };
         immediateHandledConfig = rolledBack;
         setConfig(rolledBack);
+      }
+
+      if (pendingGeneration === targetGeneration) {
+        if (hasSurvivingConfigDirtyChanges(persistedBaseline, rolledBack, hadPriorPending)) {
+          pendingConfig = rolledBack;
+          clearTimeout(pendingTimer);
+          pendingTimer = setTimeout(() => {
+            void flushConfigPersistence().catch((e) => {
+              logger.error('Failed to persist config changes:', e);
+            });
+          }, 500);
+        } else {
+          pendingConfig = null;
+          committedGeneration = targetGeneration;
+        }
+      } else if (pendingConfig !== null) {
+        // Revert failed patch fields from a newer pending debounced snapshot so its
+        // timer does not silently replay a value that was rolled back in the UI.
+        const sanitizedPending = { ...pendingConfig };
+        let modifiedPending = false;
+        for (const [key, attemptedValue] of Object.entries(patch) as [keyof AppConfig, unknown][]) {
+          const previousValue = previousEntries.get(key);
+          if (
+            deepEqual(sanitizedPending[key], attemptedValue) &&
+            !deepEqual(previousValue, attemptedValue)
+          ) {
+            (sanitizedPending as Record<string, unknown>)[key] = previousValue;
+            modifiedPending = true;
+          }
+        }
+        if (modifiedPending) {
+          if (hasSurvivingConfigDirtyChanges(persistedBaseline, sanitizedPending, true)) {
+            pendingConfig = sanitizedPending;
+          } else {
+            clearTimeout(pendingTimer);
+            pendingTimer = undefined;
+            pendingConfig = null;
+            committedGeneration = pendingGeneration;
+          }
+        }
       }
       throw error;
     }
