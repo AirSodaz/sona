@@ -13,17 +13,48 @@ use ort::session::builder::GraphOptimizationLevel;
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use sona_core::ports::vad::{
     SpeechSpan, StreamingVadPort, VadDetectionOptions, VadEngineKind, VadEnginePort,
+    VadSessionLease,
 };
 use sona_core::runtime::model_memory::{
-    LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
-    RegisteredModelSpec, path_size_mb,
+    EvictedModelSummary, LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint,
+    ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+pub(crate) struct TouchOnDrop(Arc<Mutex<Instant>>);
+
+impl Drop for TouchOnDrop {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+}
+
+struct NativeVadSessionLease {
+    // Field order matters: refresh `last_used_at` before releasing the `session` Arc.
+    _touch: TouchOnDrop,
+    _session: Arc<Mutex<Session>>,
+}
+
+fn acquire_session_lease_for_kind(
+    model_path: &Path,
+    kind: VadEngineKind,
+) -> Result<VadSessionLease, AsrPortError> {
+    let onnx_path = resolve_model_onnx_path_for_kind(model_path, kind)?;
+    let (session, touch) = get_or_create_session_for_kind_with_touch(&onnx_path, kind)?;
+    Ok(Box::new(NativeVadSessionLease {
+        _touch: touch,
+        _session: session,
+    }))
+}
 
 struct GuardedVadSession {
     engine_kind: VadEngineKind,
+    model_entry_id: String,
+    last_used_at: Arc<Mutex<Instant>>,
+    // Field order matters: drop `session` before `_memory_guard` unregisters.
     session: Arc<Mutex<Session>>,
     _memory_guard: LoadedModelGuard,
 }
@@ -52,58 +83,187 @@ fn ensure_ort_initialized() -> Result<(), AsrPortError> {
         .map_err(|e| AsrPortError::new(AsrPortErrorKind::Model, e.to_string()))
 }
 
+fn should_retain_cached_vad(
+    strong_count: usize,
+    idle_elapsed: Duration,
+    max_idle: Option<Duration>,
+) -> bool {
+    if strong_count > 1 {
+        return true;
+    }
+    if let Some(ttl) = max_idle
+        && idle_elapsed < ttl
+    {
+        return true;
+    }
+    false
+}
+
+/// Prunes unleased idle VAD sessions according to `max_idle`.
+///
+/// Drops evicted native ONNX sessions outside the cache mutex and returns their memory summaries.
+pub fn prune_idle_sessions_with_policy(max_idle: Option<Duration>) -> Vec<EvictedModelSummary> {
+    let evicted = {
+        let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut dropped = Vec::new();
+        let keys_to_remove: Vec<PathBuf> = cache
+            .iter()
+            .filter_map(|(path, entry)| {
+                let idle_elapsed = entry
+                    .last_used_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .elapsed();
+                let retain = should_retain_cached_vad(
+                    Arc::strong_count(&entry.session),
+                    idle_elapsed,
+                    max_idle,
+                );
+                (!retain).then(|| path.clone())
+            })
+            .collect();
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
+        }
+        dropped
+    };
+
+    let registry = ModelMemoryRegistry::global();
+    let summaries: Vec<EvictedModelSummary> = evicted
+        .iter()
+        .map(|entry| {
+            registry
+                .entry_summary_for_id(&entry.model_entry_id)
+                .unwrap_or(EvictedModelSummary {
+                    id: entry.model_entry_id.clone(),
+                    family: ModelFamily::Vad,
+                    display_name: entry.model_entry_id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                })
+        })
+        .collect();
+    drop(evicted);
+    summaries
+}
+
 /// Prunes idle VAD sessions from the global cache.
 ///
 /// Retains any session currently held by an active runner or stream (`Arc::strong_count > 1`)
 /// or matching the designated active model path.
 pub fn prune_idle_sessions(active_path: Option<&Path>) {
-    let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let active_canonical = active_path
-        .map(|p| resolve_model_onnx_path(p).unwrap_or_else(|_| p.to_path_buf()))
-        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
-    cache.retain(|path, entry| {
-        if let Some(ref active) = active_canonical
-            && path == active
-        {
-            return true;
+    let evicted = {
+        let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let active_canonical = active_path
+            .map(|p| resolve_model_onnx_path(p).unwrap_or_else(|_| p.to_path_buf()))
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+        let mut dropped = Vec::new();
+        let keys_to_remove: Vec<PathBuf> = cache
+            .iter()
+            .filter_map(|(path, entry)| {
+                if let Some(ref active) = active_canonical
+                    && path == active
+                {
+                    return None;
+                }
+                (Arc::strong_count(&entry.session) <= 1).then(|| path.clone())
+            })
+            .collect();
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
         }
-        Arc::strong_count(&entry.session) > 1
-    });
+        dropped
+    };
+    drop(evicted);
 }
 
 fn prune_idle_sessions_for_kind(kind: VadEngineKind, active_path: Option<&Path>) {
-    let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let active_canonical = active_path
-        .map(|p| resolve_model_onnx_path_for_kind(p, kind).unwrap_or_else(|_| p.to_path_buf()))
-        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
-    cache.retain(|path, entry| {
-        if entry.engine_kind != kind {
-            return true;
+    let evicted = {
+        let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let active_canonical = active_path
+            .map(|p| resolve_model_onnx_path_for_kind(p, kind).unwrap_or_else(|_| p.to_path_buf()))
+            .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+        let keys_to_remove: Vec<PathBuf> = cache
+            .iter()
+            .filter_map(|(path, entry)| {
+                if entry.engine_kind != kind {
+                    return None;
+                }
+                if let Some(ref active) = active_canonical
+                    && path == active
+                {
+                    return None;
+                }
+                (Arc::strong_count(&entry.session) <= 1).then(|| path.clone())
+            })
+            .collect();
+        let mut dropped = Vec::with_capacity(keys_to_remove.len());
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
         }
-        if let Some(ref active) = active_canonical
-            && path == active
-        {
-            return true;
+        dropped
+    };
+    drop(evicted);
+}
+
+fn prune_idle_session_for_kind_path(kind: VadEngineKind, path: &Path) {
+    let canonical =
+        resolve_model_onnx_path_for_kind(path, kind).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = canonical.canonicalize().unwrap_or(canonical);
+    let evicted = {
+        let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let should_remove = cache.get(&canonical).is_some_and(|entry| {
+            entry.engine_kind == kind && Arc::strong_count(&entry.session) <= 1
+        });
+        if should_remove {
+            cache.remove(&canonical)
+        } else {
+            None
         }
-        Arc::strong_count(&entry.session) > 1
-    });
+    };
+    drop(evicted);
 }
 
 /// Clears all cached ONNX sessions unconditionally.
 pub fn clear_session_cache() {
-    let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.clear();
+    let evicted: Vec<GuardedVadSession> = {
+        let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.drain().map(|(_, entry)| entry).collect()
+    };
+    drop(evicted);
 }
 
 /// Clears cached ONNX sessions whose path matches `predicate`.
 pub fn clear_session_cache_matching<F: Fn(&Path) -> bool>(predicate: F) {
-    let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|path, _| !predicate(path));
+    let evicted: Vec<GuardedVadSession> = {
+        let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<PathBuf> = cache
+            .keys()
+            .filter(|path| predicate(path))
+            .cloned()
+            .collect();
+        keys.into_iter().filter_map(|k| cache.remove(&k)).collect()
+    };
+    drop(evicted);
 }
 
 fn clear_session_cache_for_kind(kind: VadEngineKind) {
-    let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|_, entry| entry.engine_kind != kind);
+    let evicted: Vec<GuardedVadSession> = {
+        let mut cache = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<PathBuf> = cache
+            .iter()
+            .filter(|(_, entry)| entry.engine_kind == kind)
+            .map(|(path, _)| path.clone())
+            .collect();
+        keys.into_iter().filter_map(|k| cache.remove(&k)).collect()
+    };
+    drop(evicted);
 }
 
 /// Returns the current number of cached sessions.
@@ -151,6 +311,13 @@ pub(crate) fn get_or_create_session_for_kind(
     path: &Path,
     engine_kind: VadEngineKind,
 ) -> Result<Arc<Mutex<Session>>, AsrPortError> {
+    get_or_create_session_for_kind_with_touch(path, engine_kind).map(|(session, _)| session)
+}
+
+fn get_or_create_session_for_kind_with_touch(
+    path: &Path,
+    engine_kind: VadEngineKind,
+) -> Result<(Arc<Mutex<Session>>, TouchOnDrop), AsrPortError> {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let model_id = format!("vad:{}", canonical.display());
     {
@@ -167,8 +334,12 @@ pub(crate) fn get_or_create_session_for_kind(
                     ),
                 ));
             }
+            *entry.last_used_at.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
             ModelMemoryRegistry::global().touch_model(&model_id);
-            return Ok(entry.session.clone());
+            return Ok((
+                entry.session.clone(),
+                TouchOnDrop(Arc::clone(&entry.last_used_at)),
+            ));
         }
     }
 
@@ -215,8 +386,15 @@ pub(crate) fn get_or_create_session_for_kind(
                 ),
             ));
         }
+        *existing
+            .last_used_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
         registry.touch_model(&model_id);
-        return Ok(existing.session.clone());
+        return Ok((
+            existing.session.clone(),
+            TouchOnDrop(Arc::clone(&existing.last_used_at)),
+        ));
     }
 
     let file_size_mb = path_size_mb(&canonical);
@@ -231,7 +409,7 @@ pub(crate) fn get_or_create_session_for_kind(
         },
     );
     let guard = registry.register_model(RegisteredModelSpec {
-        id: model_id,
+        id: model_id.clone(),
         family: ModelFamily::Vad,
         display_name: canonical
             .file_name()
@@ -251,15 +429,18 @@ pub(crate) fn get_or_create_session_for_kind(
         lease_counter: Some(LeaseCounter::from_arc_refs(&session_arc)),
         default_leases: 0,
     });
+    let last_used_at = Arc::new(Mutex::new(Instant::now()));
     cache.insert(
         canonical,
         GuardedVadSession {
             engine_kind,
+            model_entry_id: model_id,
+            last_used_at: Arc::clone(&last_used_at),
             session: session_arc.clone(),
             _memory_guard: guard,
         },
     );
-    Ok(session_arc)
+    Ok((session_arc, TouchOnDrop(last_used_at)))
 }
 
 /// Silero VAD engine running on native ONNX Runtime.
@@ -295,8 +476,11 @@ impl VadEnginePort for SileroOnnxEngine {
         reject_unsupported_rate("SileroOnnxEngine", options.sample_rate)?;
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::SileroOnnx)?;
-        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::SileroOnnx)?;
+        let (session, touch) =
+            get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::SileroOnnx)?;
         let mut runner = SileroVadRunner::from_session(session)?;
+        // Declare after `runner` so `touch` refreshes `last_used_at` before `session` drops.
+        let _touch = touch;
 
         let probs = runner.predict_probs_batch(samples)?;
         let mut batch_options = options.clone();
@@ -318,17 +502,25 @@ impl VadEnginePort for SileroOnnxEngine {
         reject_unsupported_rate("SileroOnnxEngine", options.sample_rate)?;
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::SileroOnnx)?;
-        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::SileroOnnx)?;
+        let (session, touch) =
+            get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::SileroOnnx)?;
         let runner = SileroVadRunner::from_session(session)?;
-        Ok(Box::new(NativeStreamingVad::new(
-            Box::new(runner),
-            options,
-            SUPPORTED_SAMPLE_RATE,
-        )))
+        Ok(Box::new(
+            NativeStreamingVad::new(Box::new(runner), options, SUPPORTED_SAMPLE_RATE)
+                .with_touch_on_drop(touch),
+        ))
+    }
+
+    fn acquire_session_lease(&self, model_path: &Path) -> Result<VadSessionLease, AsrPortError> {
+        acquire_session_lease_for_kind(model_path, VadEngineKind::SileroOnnx)
     }
 
     fn prune_idle(&self, active_path: Option<&Path>) {
         prune_idle_sessions_for_kind(VadEngineKind::SileroOnnx, active_path);
+    }
+
+    fn prune_idle_path(&self, path: &Path) {
+        prune_idle_session_for_kind_path(VadEngineKind::SileroOnnx, path);
     }
 
     fn clear_cache(&self) {
@@ -366,8 +558,11 @@ impl VadEnginePort for FsmnVadOnnxEngine {
         reject_unsupported_rate("FsmnVadOnnxEngine", options.sample_rate)?;
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FsmnVadOnnx)?;
-        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::FsmnVadOnnx)?;
+        let (session, touch) =
+            get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::FsmnVadOnnx)?;
         let mut runner = FsmnVadRunner::from_session(session, Some(&onnx_path))?;
+        // Declare after `runner` so `touch` refreshes `last_used_at` before `session` drops.
+        let _touch = touch;
 
         let probs = runner.predict_probs_batch(samples)?;
         let mut batch_options = options.clone();
@@ -389,17 +584,25 @@ impl VadEnginePort for FsmnVadOnnxEngine {
         reject_unsupported_rate("FsmnVadOnnxEngine", options.sample_rate)?;
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FsmnVadOnnx)?;
-        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::FsmnVadOnnx)?;
+        let (session, touch) =
+            get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::FsmnVadOnnx)?;
         let runner = FsmnVadRunner::from_session(session, Some(&onnx_path))?;
-        Ok(Box::new(NativeStreamingVad::new(
-            Box::new(runner),
-            options,
-            SUPPORTED_SAMPLE_RATE,
-        )))
+        Ok(Box::new(
+            NativeStreamingVad::new(Box::new(runner), options, SUPPORTED_SAMPLE_RATE)
+                .with_touch_on_drop(touch),
+        ))
+    }
+
+    fn acquire_session_lease(&self, model_path: &Path) -> Result<VadSessionLease, AsrPortError> {
+        acquire_session_lease_for_kind(model_path, VadEngineKind::FsmnVadOnnx)
     }
 
     fn prune_idle(&self, active_path: Option<&Path>) {
         prune_idle_sessions_for_kind(VadEngineKind::FsmnVadOnnx, active_path);
+    }
+
+    fn prune_idle_path(&self, path: &Path) {
+        prune_idle_session_for_kind_path(VadEngineKind::FsmnVadOnnx, path);
     }
 
     fn clear_cache(&self) {
@@ -438,8 +641,11 @@ impl VadEnginePort for FireRedVadOnnxEngine {
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FireRedVadOnnx)?;
         let (meta, cmvn) = FireRedVadRunner::validate_bundle_files(&onnx_path)?;
-        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::FireRedVadOnnx)?;
+        let (session, touch) =
+            get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::FireRedVadOnnx)?;
         let mut runner = FireRedVadRunner::from_session_with_bundle(session, meta, cmvn)?;
+        // Declare after `runner` so `touch` refreshes `last_used_at` before `session` drops.
+        let _touch = touch;
 
         let probs = runner.predict_probs_batch(samples)?;
         let mut batch_options = options.clone();
@@ -462,17 +668,25 @@ impl VadEnginePort for FireRedVadOnnxEngine {
         let onnx_path =
             resolve_model_onnx_path_for_kind(&options.model_path, VadEngineKind::FireRedVadOnnx)?;
         let (meta, cmvn) = FireRedVadRunner::validate_bundle_files(&onnx_path)?;
-        let session = get_or_create_session_for_kind(&onnx_path, VadEngineKind::FireRedVadOnnx)?;
+        let (session, touch) =
+            get_or_create_session_for_kind_with_touch(&onnx_path, VadEngineKind::FireRedVadOnnx)?;
         let runner = FireRedVadRunner::from_session_with_bundle(session, meta, cmvn)?;
-        Ok(Box::new(NativeStreamingVad::new(
-            Box::new(runner),
-            options,
-            SUPPORTED_SAMPLE_RATE,
-        )))
+        Ok(Box::new(
+            NativeStreamingVad::new(Box::new(runner), options, SUPPORTED_SAMPLE_RATE)
+                .with_touch_on_drop(touch),
+        ))
+    }
+
+    fn acquire_session_lease(&self, model_path: &Path) -> Result<VadSessionLease, AsrPortError> {
+        acquire_session_lease_for_kind(model_path, VadEngineKind::FireRedVadOnnx)
     }
 
     fn prune_idle(&self, active_path: Option<&Path>) {
         prune_idle_sessions_for_kind(VadEngineKind::FireRedVadOnnx, active_path);
+    }
+
+    fn prune_idle_path(&self, path: &Path) {
+        prune_idle_session_for_kind_path(VadEngineKind::FireRedVadOnnx, path);
     }
 
     fn clear_cache(&self) {
@@ -974,5 +1188,33 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cached_vad_retention_policy_respects_leases_and_ttl() {
+        let ttl = Duration::from_secs(300);
+
+        // Any active or live-prepared lease (strong_count > 1) is always retained.
+        assert!(should_retain_cached_vad(2, Duration::from_secs(600), None));
+        assert!(should_retain_cached_vad(
+            2,
+            Duration::from_secs(600),
+            Some(ttl)
+        ));
+
+        // Unleased session respects TTL window.
+        assert!(should_retain_cached_vad(
+            1,
+            Duration::from_secs(60),
+            Some(ttl)
+        ));
+        assert!(!should_retain_cached_vad(
+            1,
+            Duration::from_secs(300),
+            Some(ttl)
+        ));
+
+        // Immediate purge (max_idle = None) evicts unleased session right away.
+        assert!(!should_retain_cached_vad(1, Duration::from_secs(0), None));
     }
 }

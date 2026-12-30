@@ -464,7 +464,17 @@ class CaptionSessionRuntime {
 
     const captionService = captionTranscriptionService;
     this.activeService = captionService;
-    await captionService.restartStream();
+    try {
+      await captionService.restartStream();
+    } catch (error) {
+      await this.stop().catch((stopError) => {
+        logger.warn(
+          '[CaptionSession] Failed to tear down session after restart failure:',
+          stopError
+        );
+      });
+      throw error;
+    }
   }
 
   async updateStyle(config: AppConfig): Promise<void> {

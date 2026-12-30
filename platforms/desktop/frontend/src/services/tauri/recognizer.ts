@@ -262,6 +262,11 @@ export async function cancelBatchTask(instanceId: string): Promise<void> {
   await invokeTauri(TauriCommand.recognizer.cancelBatchTask, { instanceId });
 }
 
+/** Notifies the backend whether the frontend batch queue has active or pending items. */
+export async function setBatchQueueActive(active: boolean): Promise<void> {
+  await invokeTauri(TauriCommand.recognizer.setBatchQueueActive, { active });
+}
+
 /** Tests the connectivity and authentication of an online ASR provider. */
 export async function testOnlineAsrProvider(
   providerId: string,

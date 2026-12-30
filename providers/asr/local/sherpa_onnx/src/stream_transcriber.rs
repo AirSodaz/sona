@@ -549,7 +549,7 @@ impl StreamTranscriptionJob {
         )
         .await?;
 
-        self.transcribe_with_recognizer(recognizer.recognizer, observer)
+        self.transcribe_with_recognizer(Arc::clone(&recognizer.recognizer), observer)
             .await
     }
 
@@ -558,10 +558,17 @@ impl StreamTranscriptionJob {
         recognizer: Arc<SafeOfflineRecognizer>,
         observer: Arc<dyn BatchTranscriptionObserver>,
     ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
-        let punctuation =
-            get_or_create_punctuation(&self.punct_engines, self.punctuation_model.as_deref())?;
+        let (punctuation, punct_touch) = match get_or_create_punctuation(
+            &self.punct_engines,
+            self.punctuation_model.as_deref(),
+        )? {
+            Some((model, touch)) => (Some(model), Some(touch)),
+            None => (None, None),
+        };
         let is_funasr_nano = recognizer.model_type() == "funasr-nano";
         let effective_punctuation = if is_funasr_nano { None } else { punctuation };
+        // Declare after `effective_punctuation` so `last_used_at` refreshes before the Arc drops.
+        let _punct_touch = punct_touch;
         let initial_start_offset_s = self
             .stream_input_options
             .as_ref()

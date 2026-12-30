@@ -69,6 +69,7 @@ describe('voiceTypingConfig', () => {
       vadModelChanged: true,
       microphoneChanged: true,
       keepMicrophoneActiveChanged: true,
+      keepLiveAsrResidentChanged: false,
       asrChanged: true,
       languageChanged: true,
       enableItnChanged: true,
@@ -87,15 +88,35 @@ describe('voiceTypingConfig', () => {
     expect(snapshot.keepMicrophoneActive).toBe(false);
   });
 
-  it('defaults the global microphone persistence preference to false when omitted', () => {
+  it('defaults microphone persistence to false and live residency to true when omitted', () => {
     const config = buildTestConfig({
       keepMicrophoneActive: true,
+      keepLiveAsrResident: false,
     }) as AppConfig;
     delete (config as Partial<AppConfig>).keepMicrophoneActive;
+    delete (config as Partial<AppConfig>).keepLiveAsrResident;
 
     const snapshot = resolveVoiceTypingConfigSnapshot(config);
 
     expect(snapshot.keepMicrophoneActive).toBe(false);
+    expect(snapshot.keepLiveAsrResident).toBe(true);
+  });
+
+  it('triggers configChanged only when keepLiveAsrResident flips from false to true', () => {
+    const resident = resolveVoiceTypingConfigSnapshot(
+      buildTestConfig({ keepLiveAsrResident: true })
+    );
+    const onDemand = resolveVoiceTypingConfigSnapshot(
+      buildTestConfig({ keepLiveAsrResident: false })
+    );
+
+    const turnedOff = resolveVoiceTypingRuntimeChange(resident, onDemand);
+    expect(turnedOff.keepLiveAsrResidentChanged).toBe(true);
+    expect(turnedOff.configChanged).toBe(false);
+
+    const turnedOn = resolveVoiceTypingRuntimeChange(onDemand, resident);
+    expect(turnedOn.keepLiveAsrResidentChanged).toBe(true);
+    expect(turnedOn.configChanged).toBe(true);
   });
 
   it('parses shortcut modifiers in injection order', () => {

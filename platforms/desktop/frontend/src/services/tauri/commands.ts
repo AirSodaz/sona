@@ -165,6 +165,7 @@ export const TauriCommand = {
     getLiveMetrics: 'get_live_transcription_metrics',
     processBatchFile: 'process_batch_file',
     cancelBatchTask: 'cancel_batch_task',
+    setBatchQueueActive: 'set_batch_queue_active',
     testOnlineAsrProvider: 'test_online_asr_provider',
     toggleLiveTranslation: 'toggle_live_translation',
   },

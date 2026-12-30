@@ -117,6 +117,10 @@ impl SpeechSpan {
 /// [`VadEngineSet`]. ASR adapters resolve an engine from the set and hand it
 /// to Core segmentation helpers, so speech segmentation never depends on a
 /// specific ASR engine.
+/// Opaque RAII handle keeping a cached VAD model session alive (and refreshing its
+/// idle timer on drop) without allocating a full streaming state machine or buffer.
+pub type VadSessionLease = Box<dyn std::any::Any + Send + Sync>;
+
 pub trait VadEnginePort: Send + Sync {
     fn engine_kind(&self) -> VadEngineKind;
 
@@ -145,8 +149,21 @@ pub trait VadEnginePort: Send + Sync {
         ))
     }
 
+    /// Acquires a lightweight lease keeping the cached model session alive without
+    /// allocating a full streaming detector state machine or sample buffer.
+    fn acquire_session_lease(&self, model_path: &Path) -> Result<VadSessionLease, AsrPortError> {
+        let mut opts = VadDetectionOptions::streaming_defaults(model_path);
+        opts.sample_rate = 16_000;
+        self.create_stream_detector(&opts)
+            .map(|detector| Box::new(std::sync::Mutex::new(detector)) as VadSessionLease)
+    }
+
     /// Prunes idle cached resources from this engine.
     fn prune_idle(&self, _active_path: Option<&Path>) {}
+
+    /// Prunes a specific cached model path if it has no active leases, leaving
+    /// unrelated idle cached models untouched.
+    fn prune_idle_path(&self, _path: &Path) {}
 
     /// Clears all cached resources unconditionally.
     fn clear_cache(&self) {}
@@ -249,10 +266,34 @@ impl VadEngineSet {
         engine.create_stream_detector(options)
     }
 
+    /// Acquires a lightweight session lease from the first engine capable of handling `model_path`.
+    pub fn acquire_session_lease(
+        &self,
+        model_path: &Path,
+    ) -> Result<VadSessionLease, AsrPortError> {
+        let engine = self.resolve(Some(model_path)).ok_or_else(|| {
+            AsrPortError::new(
+                crate::ports::asr::AsrPortErrorKind::Model,
+                format!(
+                    "No registered VAD engine can handle model path: {}",
+                    model_path.display()
+                ),
+            )
+        })?;
+        engine.acquire_session_lease(model_path)
+    }
+
     /// Prunes idle model sessions across all registered VAD engines.
     pub fn prune_idle(&self, active_path: Option<&Path>) {
         for engine in &self.engines {
             engine.prune_idle(active_path);
+        }
+    }
+
+    /// Prunes a specific cached VAD model path if it has no active leases.
+    pub fn prune_idle_path(&self, path: &Path) {
+        for engine in &self.engines {
+            engine.prune_idle_path(path);
         }
     }
 

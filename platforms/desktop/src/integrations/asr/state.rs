@@ -6,11 +6,13 @@ use super::metrics::{
     set_model_load_metric, snapshot_metrics,
 };
 use sona_application::live_transcription::LiveTranscriptionCoordinator;
-use sona_application::local_asr::LocalAsrRegistry;
+use sona_application::local_asr::{IdleResourcePruner, LocalAsrRegistry};
+use sona_core::runtime::model_memory::EvictedModelSummary;
 use sona_sherpa_onnx::runtime::RecognizerPool;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::sync::{Mutex, watch};
 
 #[derive(Default)]
@@ -129,6 +131,7 @@ pub struct AsrState {
     pub(crate) metrics: AsrMetricsStore,
     pub(crate) live_coordinator: Arc<LiveTranscriptionCoordinator>,
     pub(crate) batch_cancel: Arc<BatchCancelRegistry>,
+    live_asr_resident: Arc<AtomicBool>,
     external_sources: Arc<Mutex<HashMap<String, ExternalSourceState>>>,
     next_external_generation: Arc<AtomicU64>,
 }
@@ -166,6 +169,7 @@ impl AsrState {
             metrics: new_metrics_store(),
             live_coordinator: Arc::new(factory.coordinator()),
             batch_cancel: Arc::new(BatchCancelRegistry::default()),
+            live_asr_resident: Arc::new(AtomicBool::new(true)),
             external_sources: Arc::new(Mutex::new(HashMap::new())),
             next_external_generation: Arc::new(AtomicU64::new(1)),
         }
@@ -276,16 +280,60 @@ impl AsrState {
         false
     }
 
+    pub fn set_live_asr_resident(&self, keep_resident: bool) -> bool {
+        let previous = self.live_asr_resident.swap(keep_resident, Ordering::AcqRel);
+        self.registry.set_live_residency(keep_resident);
+        previous
+    }
+
+    pub fn is_live_asr_resident(&self) -> bool {
+        self.live_asr_resident.load(Ordering::Acquire)
+    }
+
+    pub async fn clear_prepared_live_leases(&self) {
+        self.registry.clear_prepared_live_leases().await;
+    }
+
     pub async fn prune_idle_model_caches(&self) {
-        self.recognizer_pool.prune_all_idle().await;
-        sona_llama_cpp::prune_idle_llama_models();
+        self.registry.prune_idle_resources().await;
         sona_llama_cpp::prune_idle_llm_models();
     }
 
+    /// Prunes unleased idle ASR and auxiliary caches (Sherpa live pool entries,
+    /// Sherpa offline/punct/aligner/speaker, llama.cpp ASR, VAD) according to `max_idle`.
+    /// Models held by active tasks or live-prepared leases keep `Arc::strong_count > 1`
+    /// and are retained automatically.
+    pub async fn prune_idle_batch_models_with_policy(
+        &self,
+        max_idle: Option<Duration>,
+    ) -> Vec<EvictedModelSummary> {
+        // First evict unleased (`strong_count <= 1`) entries from `recognizer_pool` that satisfy
+        // `max_idle` (live-prepared models hold `strong_count >= 2` and stay intact) so any
+        // released `SharedOfflineRecognizer` drops its Arc before we prune `OFFLINE_RECOGNIZER_CACHE`.
+        let mut evicted = self
+            .recognizer_pool
+            .prune_unleased_entries_with_summaries(max_idle)
+            .await;
+        let batch_evicted = tokio::task::spawn_blocking(move || {
+            let mut batch_evicted = sona_sherpa_onnx::prune_idle_batch_caches_with_policy(max_idle);
+            batch_evicted.extend(sona_llama_cpp::prune_idle_llama_models_with_policy(
+                max_idle,
+            ));
+            batch_evicted.extend(sona_vad::prune_idle_sessions_with_policy(max_idle));
+            batch_evicted
+        })
+        .await
+        .unwrap_or_default();
+        evicted.extend(batch_evicted);
+        evicted
+    }
+
     pub async fn clear_model_caches(&self) {
+        self.registry.clear_prepared_live_leases().await;
         self.recognizer_pool.clear().await;
         sona_llama_cpp::clear_all_llama_models();
         sona_llama_cpp::clear_all_llm_models();
+        sona_vad::clear_session_cache();
     }
 
     pub async fn has_active_cuda_models(&self) -> bool {

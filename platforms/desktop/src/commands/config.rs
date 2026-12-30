@@ -60,21 +60,35 @@ pub async fn save_app_config(
         .map_err(|error| format!("Invalid app config: {error}"))?;
     save_app_config_atomic(&services, &config)?;
     crate::platform::network::sync_global_network_proxy_from_config(Some(&config));
-    if let Some(mode_str) = config.get("localModelReleaseMode").and_then(|v| v.as_str()) {
+    let root = sona_core::config::unwrap_app_config_payload(&config);
+    if let Some(mode_str) = root.get("localModelReleaseMode").and_then(|v| v.as_str()) {
         services.local_model_pool.set_release_mode(mode_str.into());
     }
-    let game_enabled = config
+    let game_enabled = root
         .get("gameModeEnabled")
         .and_then(|v| v.as_bool())
         .unwrap_or_else(|| services.local_model_pool.is_game_mode_enabled());
-    let game_procs = config
+    let game_procs = root
         .get("gameModeProcessList")
         .and_then(|v| v.as_str())
         .unwrap_or("");
     services
         .local_model_pool
         .set_game_mode(game_enabled, game_procs);
-    let gpu_mode = config
+    let keep_resident = root
+        .get("keepLiveAsrResident")
+        .and_then(|v| v.as_bool())
+        .or_else(|| {
+            services
+                .config
+                .get_setting("keepLiveAsrResident")
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_bool())
+        })
+        .unwrap_or(true);
+    apply_live_asr_residency_effect(&services, keep_resident).await;
+    let gpu_mode = root
         .get("gpuAcceleration")
         .and_then(|v| v.as_str())
         .map(str::to_string);
@@ -216,6 +230,10 @@ pub async fn set_app_setting(
         && let Some(mode_str) = value.as_str()
     {
         services.local_model_pool.set_release_mode(mode_str.into());
+    } else if key == "keepLiveAsrResident"
+        && let Some(keep_resident) = value.as_bool()
+    {
+        apply_live_asr_residency_effect(&services, keep_resident).await;
     } else if key == "gameModeEnabled"
         && let Some(enabled) = value.as_bool()
     {
@@ -277,6 +295,7 @@ async fn apply_device_config_runtime_effects(
         device.desktop.game_mode_enabled,
         &device.desktop.game_mode_process_list,
     );
+    apply_live_asr_residency_effect(services, device.desktop.keep_live_asr_resident).await;
     let gpu_mode = serde_json::to_value(device.desktop.gpu_acceleration)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string));
@@ -285,6 +304,65 @@ async fn apply_device_config_runtime_effects(
     {
         controller.replace_gpu_acceleration(gpu_mode).await;
     }
+}
+
+pub(crate) async fn apply_live_asr_residency_effect(
+    services: &DesktopServices,
+    keep_resident: bool,
+) {
+    let was_resident = services.asr.set_live_asr_resident(keep_resident);
+    if was_resident && !keep_resident {
+        services.asr.clear_prepared_live_leases().await;
+        if services.local_model_pool.should_purge_on_task_end() {
+            services.local_model_pool.purge_idle_on_task_end().await;
+        }
+    }
+}
+
+/// Synchronizes `live_asr_resident` and clears resident `prepared_live` leases when disabled,
+/// without running `purge_idle_on_task_end()` so in-flight `start_*`/`resume_*` calls do not
+/// self-evict freshly prepared models before `acquire`.
+pub(crate) async fn sync_live_asr_residency_without_purge(
+    services: &DesktopServices,
+    keep_resident: bool,
+) {
+    let was_resident = services.asr.set_live_asr_resident(keep_resident);
+    if was_resident && !keep_resident {
+        services.asr.clear_prepared_live_leases().await;
+    }
+}
+
+pub(crate) async fn sync_runtime_model_memory_config(services: &DesktopServices) {
+    if let Ok(Some(mode_val)) = services.config.get_setting("localModelReleaseMode")
+        && let Some(mode_str) = mode_val.as_str()
+    {
+        services.local_model_pool.set_release_mode(mode_str.into());
+    }
+    let game_enabled = services
+        .config
+        .get_setting("gameModeEnabled")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let game_procs = services
+        .config
+        .get_setting("gameModeProcessList")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
+    services
+        .local_model_pool
+        .set_game_mode(game_enabled, &game_procs);
+    let keep_resident = services
+        .config
+        .get_setting("keepLiveAsrResident")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    apply_live_asr_residency_effect(services, keep_resident).await;
 }
 
 #[tauri::command]

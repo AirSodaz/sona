@@ -930,4 +930,111 @@ describe('TranscriptionService voice typing diagnostics', () => {
       }),
     ]);
   });
+
+  it('pauses native live stream before preparing the new config on restartStream', async () => {
+    const order: string[] = [];
+    mocks.config = {
+      ...mocks.config,
+      streamingModelPath: '/models/streaming',
+      asr: {
+        ...mocks.config.asr,
+        selections: {
+          ...mocks.config.asr?.selections,
+          live: {
+            engine: 'local',
+            mode: 'streaming',
+            modelId: 'sensevoice',
+            modelPath: '/models/streaming',
+          },
+          voiceTyping: {
+            engine: 'local',
+            mode: 'streaming',
+            modelId: 'sensevoice',
+            modelPath: '/models/streaming',
+          },
+        },
+      },
+    };
+    mocks.invoke.mockImplementation((async (command: string) => {
+      order.push(command);
+      if (command === 'resume_native_live_transcription') {
+        return {
+          subscription: { sourceId: 'src-1', sourceGeneration: 1 },
+          sourceKind: 'microphone',
+        };
+      }
+      return undefined;
+    }) as any);
+
+    const TranscriptionService = await loadTranscriptionService();
+    await syncTranscriptConfig();
+    const service = new TranscriptionService('voice-typing');
+    const internal = service as unknown as {
+      transport: string;
+      nativeSourceKind: string;
+    };
+    internal.transport = 'native';
+    internal.nativeSourceKind = 'microphone';
+
+    await service.restartStream();
+
+    const pauseIndex = order.indexOf('pause_native_live_transcription');
+    const prepareIndex = order.indexOf('prepare_live_transcription');
+    const resumeIndex = order.indexOf('resume_native_live_transcription');
+    expect(pauseIndex).toBeGreaterThanOrEqual(0);
+    expect(prepareIndex).toBeGreaterThan(pauseIndex);
+    expect(resumeIndex).toBeGreaterThan(prepareIndex);
+  });
+
+  it('releases paused native capture when prepareLiveTranscription fails during restartStream', async () => {
+    mocks.config = {
+      ...mocks.config,
+      streamingModelPath: '/models/streaming',
+      asr: {
+        ...mocks.config.asr,
+        selections: {
+          ...mocks.config.asr?.selections,
+          live: {
+            engine: 'local',
+            mode: 'streaming',
+            modelId: 'sensevoice',
+            modelPath: '/models/streaming',
+          },
+          voiceTyping: {
+            engine: 'local',
+            mode: 'streaming',
+            modelId: 'sensevoice',
+            modelPath: '/models/streaming',
+          },
+        },
+      },
+    };
+    mocks.invoke.mockImplementation((async (command: string) => {
+      if (command === 'prepare_live_transcription') {
+        throw new Error('model load failed');
+      }
+      return undefined;
+    }) as any);
+
+    const TranscriptionService = await loadTranscriptionService();
+    await syncTranscriptConfig();
+    const service = new TranscriptionService('voice-typing');
+    const internal = service as unknown as {
+      transport: string;
+      nativeSourceKind: string | null;
+    };
+    internal.transport = 'native';
+    internal.nativeSourceKind = 'microphone';
+
+    await expect(service.restartStream()).rejects.toThrow('model load failed');
+    expect(mocks.invoke).toHaveBeenCalledWith(
+      'stop_native_live_transcription',
+      expect.objectContaining({
+        consumerId: 'voice-typing',
+        sourceKind: 'microphone',
+      })
+    );
+    expect(internal.transport).toBe('idle');
+    expect(internal.nativeSourceKind).toBeNull();
+  });
 });

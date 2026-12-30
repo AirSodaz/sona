@@ -118,6 +118,7 @@ vi.mock('../../services/tauri/recognizer', async (importOriginal) => {
   return {
     ...actual,
     cancelBatchTask: vi.fn().mockResolvedValue(undefined),
+    setBatchQueueActive: vi.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -1522,6 +1523,145 @@ describe('batchQueueStore', () => {
 
       mockProjectState.activeProjectId = null;
       mockProjectState.projects = [];
+    });
+
+    it('syncs batch queue active state to backend across queue start, pause, and drain', async () => {
+      const { setBatchQueueActive } = await import('../../services/tauri/recognizer');
+      const setActiveMock = vi.mocked(setBatchQueueActive);
+      setActiveMock.mockClear();
+
+      // Seed two distinct items while paused so uuid mock collisions cannot merge their IDs.
+      useBatchQueueStore.setState({
+        isQueuePaused: true,
+        isQueueProcessing: false,
+        queueItems: [
+          {
+            id: 'batch-sync-1',
+            filePath: '/audio/one.wav',
+            filename: 'one.wav',
+            status: 'pending',
+            progress: 0,
+            segments: [],
+            audioUrl: null,
+            projectId: null,
+          },
+          {
+            id: 'batch-sync-2',
+            filePath: '/audio/two.wav',
+            filename: 'two.wav',
+            status: 'pending',
+            progress: 0,
+            segments: [],
+            audioUrl: null,
+            projectId: null,
+          },
+        ],
+      });
+      // Paused queue does not mark backend queue active yet.
+      expect(setActiveMock).not.toHaveBeenCalledWith(true);
+
+      // Unpausing marks backend queue active (true) while items are pending/processing.
+      useBatchQueueStore.setState({ isQueuePaused: false });
+      expect(setActiveMock).toHaveBeenCalledWith(true);
+      setActiveMock.mockClear();
+
+      // Completing the first item while the second is still pending keeps queue active.
+      useBatchQueueStore.getState().updateItemStatus('batch-sync-1', 'complete', 100);
+      expect(setActiveMock).not.toHaveBeenCalledWith(false);
+
+      // Completing the final item transitions backend queue active back to false.
+      useBatchQueueStore.getState().updateItemStatus('batch-sync-2', 'complete', 100);
+      await vi.waitFor(() => {
+        expect(setActiveMock).toHaveBeenCalledWith(false);
+      });
+    });
+
+    it('serializes rapid batch queue active transitions in order', async () => {
+      const { setBatchQueueActive } = await import('../../services/tauri/recognizer');
+      const setActiveMock = vi.mocked(setBatchQueueActive);
+      setActiveMock.mockClear();
+
+      let resolveFirst!: () => void;
+      const firstPromise = new Promise<void>((resolve) => {
+        resolveFirst = resolve;
+      });
+      setActiveMock.mockImplementationOnce(() => firstPromise).mockResolvedValue(undefined);
+
+      useBatchQueueStore.setState({
+        isQueuePaused: false,
+        isQueueProcessing: false,
+        queueItems: [
+          {
+            id: 'batch-order-1',
+            filePath: '/audio/order.wav',
+            filename: 'order.wav',
+            status: 'pending',
+            progress: 0,
+            segments: [],
+            audioUrl: null,
+            projectId: null,
+          },
+        ],
+      });
+      expect(setActiveMock).toHaveBeenCalledTimes(1);
+      expect(setActiveMock).toHaveBeenNthCalledWith(1, true);
+
+      // Transition to false while the first invoke is still in flight; it must queue behind it.
+      useBatchQueueStore.setState({ isQueuePaused: true });
+      expect(setActiveMock).toHaveBeenCalledTimes(1);
+
+      resolveFirst();
+      await vi.waitFor(() => {
+        expect(setActiveMock).toHaveBeenCalledTimes(2);
+      });
+      expect(setActiveMock).toHaveBeenNthCalledWith(2, false);
+    });
+
+    it('retries transient failures when transitioning batch queue active to false', async () => {
+      vi.useFakeTimers();
+      try {
+        const { setBatchQueueActive } = await import('../../services/tauri/recognizer');
+        const setActiveMock = vi.mocked(setBatchQueueActive);
+        setActiveMock.mockClear();
+        setActiveMock
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error('ipc transient'))
+          .mockResolvedValueOnce(undefined);
+
+        useBatchQueueStore.setState({
+          isQueuePaused: false,
+          isQueueProcessing: false,
+          queueItems: [
+            {
+              id: 'batch-retry-1',
+              filePath: '/audio/retry.wav',
+              filename: 'retry.wav',
+              status: 'pending',
+              progress: 0,
+              segments: [],
+              audioUrl: null,
+              projectId: null,
+            },
+          ],
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // Drain the queue: first `false` IPC fails, retry fires after 250ms and succeeds.
+        useBatchQueueStore.getState().updateItemStatus('batch-retry-1', 'complete', 100);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(setActiveMock).toHaveBeenCalledTimes(2);
+        expect(setActiveMock).toHaveBeenNthCalledWith(2, false);
+
+        await vi.advanceTimersByTimeAsync(250);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(setActiveMock).toHaveBeenCalledTimes(3);
+        expect(setActiveMock).toHaveBeenNthCalledWith(3, false);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

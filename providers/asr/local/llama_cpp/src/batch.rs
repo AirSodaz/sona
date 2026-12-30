@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use llama_cpp_2::context::params::LlamaContextParams;
@@ -29,9 +29,9 @@ use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
 use sona_core::runtime::gpu::EngineGpuBackends;
 use sona_core::runtime::logging::diagnostic_label;
 use sona_core::runtime::model_memory::{
-    LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
-    RegisteredModelSpec, llama_execution_provider_for_backend, llama_gpu_offload_ratio,
-    path_size_mb,
+    EvictedModelSummary, LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint,
+    ModelMemoryRegistry, RegisteredModelSpec, llama_execution_provider_for_backend,
+    llama_gpu_offload_ratio, path_size_mb,
 };
 use sona_core::transcription::runtime::BatchTranscribePlan;
 use sona_core::transcription::segmentation::{
@@ -50,8 +50,20 @@ pub(crate) const MAX_GENERATED_TOKENS: usize = 4096;
 /// stays negligible against audio and generation tokens.
 pub(crate) const QWEN3_ASR_HOTWORDS_MAX_CHARS: usize = 2048;
 
+#[derive(Clone)]
+pub(crate) struct TouchOnDrop(Arc<Mutex<Instant>>);
+
+impl Drop for TouchOnDrop {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+}
+
 struct GuardedLlamaModel {
+    // Field order matters: drop `model` before `_memory_guard` unregisters.
     model: Arc<LlamaModel>,
+    model_entry_id: String,
+    last_used_at: Arc<Mutex<Instant>>,
     _memory_guard: LoadedModelGuard,
 }
 
@@ -306,13 +318,14 @@ impl LlamaBatchTranscriptionJob {
         }
         let gpu_backend = resolve_asr_gpu_offload(self.gpu_offload);
         let backend = backend()?;
-        let (mut model, mut mtmd, mut used_gpu) = init_inference_with_fallback(
+        let (mut model, mut mtmd, mut used_gpu, initial_touch) = init_inference_with_fallback(
             backend,
             &self.model_path,
             &self.mmproj_path,
             self.num_threads,
             gpu_backend,
         )?;
+        let mut touch_on_drop = Some(initial_touch);
         if !mtmd.support_audio() {
             return Err(AsrPortError::new(
                 AsrPortErrorKind::Model,
@@ -455,10 +468,11 @@ impl LlamaBatchTranscriptionJob {
                     log::warn!(
                         "llama.cpp GPU inference failed on segment {segment_index}; reloading on CPU: {error}"
                     );
+                    drop(touch_on_drop.take());
                     drop(mtmd);
                     drop(model);
-                    prune_idle_llama_models();
-                    let (cpu_model, cpu_mtmd) = init_inference(
+                    let _ = prune_idle_llama_models_with_policy(None);
+                    let (cpu_model, cpu_mtmd, cpu_touch) = init_inference(
                         backend,
                         &self.model_path,
                         &self.mmproj_path,
@@ -467,6 +481,7 @@ impl LlamaBatchTranscriptionJob {
                     )?;
                     model = cpu_model;
                     mtmd = cpu_mtmd;
+                    touch_on_drop = Some(cpu_touch);
                     used_gpu = false;
                     prompt = qwen3_asr_prompt(&model, &self.hotwords, self.language_prefill)?;
                     transcribe_segment(
@@ -1781,10 +1796,10 @@ pub(crate) fn init_inference(
     mmproj_path: &Path,
     num_threads: i32,
     gpu_backend: LlamaGpuBackend,
-) -> Result<(Arc<LlamaModel>, MtmdContext), AsrPortError> {
-    let (model, mtmd, _) =
+) -> Result<(Arc<LlamaModel>, MtmdContext, TouchOnDrop), AsrPortError> {
+    let (model, mtmd, _, touch) =
         init_inference_with_backend(backend, model_path, mmproj_path, num_threads, gpu_backend)?;
-    Ok((model, mtmd))
+    Ok((model, mtmd, touch))
 }
 
 fn init_inference_with_backend(
@@ -1793,7 +1808,7 @@ fn init_inference_with_backend(
     mmproj_path: &Path,
     num_threads: i32,
     gpu_backend: LlamaGpuBackend,
-) -> Result<(Arc<LlamaModel>, MtmdContext, LlamaGpuBackend), AsrPortError> {
+) -> Result<(Arc<LlamaModel>, MtmdContext, LlamaGpuBackend, TouchOnDrop), AsrPortError> {
     crate::ensure_windows_runtime_dlls();
     let requested_layers = if gpu_backend.is_gpu() {
         GPU_OFFLOAD_ALL_LAYERS
@@ -1801,7 +1816,7 @@ fn init_inference_with_backend(
         0
     };
     let _cuda_load_guard = (gpu_backend == LlamaGpuBackend::Cuda).then(begin_cuda_model_load);
-    let (model, effective_backend) =
+    let (model, effective_backend, touch) =
         load_model(backend, model_path, gpu_backend, requested_layers)?;
     let use_gpu = effective_backend.is_gpu();
     let mtmd_params = MtmdContextParams {
@@ -1820,7 +1835,7 @@ fn init_inference_with_backend(
             ),
         )
     })?;
-    Ok((model, mtmd, effective_backend))
+    Ok((model, mtmd, effective_backend, touch))
 }
 
 pub(crate) fn init_inference_with_fallback(
@@ -1829,23 +1844,25 @@ pub(crate) fn init_inference_with_fallback(
     mmproj_path: &Path,
     num_threads: i32,
     gpu_backend: LlamaGpuBackend,
-) -> Result<(Arc<LlamaModel>, MtmdContext, bool), AsrPortError> {
+) -> Result<(Arc<LlamaModel>, MtmdContext, bool, TouchOnDrop), AsrPortError> {
     let enable_gpu = gpu_backend.is_gpu();
     match init_inference_with_backend(backend, model_path, mmproj_path, num_threads, gpu_backend) {
-        Ok((model, mtmd, effective_backend)) => Ok((model, mtmd, effective_backend.is_gpu())),
+        Ok((model, mtmd, effective_backend, touch)) => {
+            Ok((model, mtmd, effective_backend.is_gpu(), touch))
+        }
         Err(error) if enable_gpu => {
             log::warn!(
                 "llama.cpp {} GPU offload failed; retrying on CPU: {error}",
                 gpu_backend.as_str()
             );
-            let (model, mtmd, effective_backend) = init_inference_with_backend(
+            let (model, mtmd, effective_backend, touch) = init_inference_with_backend(
                 backend,
                 model_path,
                 mmproj_path,
                 num_threads,
                 LlamaGpuBackend::Cpu,
             )?;
-            Ok((model, mtmd, effective_backend.is_gpu()))
+            Ok((model, mtmd, effective_backend.is_gpu(), touch))
         }
         Err(error) => Err(error),
     }
@@ -1856,7 +1873,7 @@ fn load_model(
     model_path: &Path,
     gpu_backend: LlamaGpuBackend,
     n_gpu_layers: u32,
-) -> Result<(Arc<LlamaModel>, LlamaGpuBackend), AsrPortError> {
+) -> Result<(Arc<LlamaModel>, LlamaGpuBackend, TouchOnDrop), AsrPortError> {
     let canonical_path = model_path.canonicalize().map_err(|error| {
         AsrPortError::new(
             AsrPortErrorKind::FileSystem,
@@ -1881,17 +1898,18 @@ fn load_model(
         )
     })?;
     if let Some(entry) = cache.get(&cache_key) {
+        *entry.last_used_at.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         ModelMemoryRegistry::global().touch_model(&model_entry_id);
-        return Ok((Arc::clone(&entry.model), gpu_backend));
+        return Ok((
+            Arc::clone(&entry.model),
+            gpu_backend,
+            TouchOnDrop(Arc::clone(&entry.last_used_at)),
+        ));
     }
 
-    // Evict idle models that do not match the requested cache_key before loading a new one.
-    cache.retain(|k, entry| {
-        if k == &cache_key {
-            return true;
-        }
-        Arc::strong_count(&entry.model) > 1
-    });
+    // Intentionally evict unleased idle models before loading a different model to avoid
+    // peak-VRAM OOM across large GGUF weights, independent of the idle TTL policy.
+    cache.retain(|k, entry| k == &cache_key || Arc::strong_count(&entry.model) > 1);
 
     let registry = ModelMemoryRegistry::global();
     let window = registry.begin_load_window();
@@ -1918,7 +1936,7 @@ fn load_model(
         },
     );
     let guard = registry.register_model(RegisteredModelSpec {
-        id: model_entry_id,
+        id: model_entry_id.clone(),
         family: ModelFamily::AsrBatch,
         display_name: cache_key
             .0
@@ -1939,32 +1957,135 @@ fn load_model(
         lease_counter: Some(LeaseCounter::from_arc_refs(&model)),
         default_leases: 0,
     });
+    let last_used_at = Arc::new(Mutex::new(Instant::now()));
     cache.insert(
         cache_key,
         GuardedLlamaModel {
             model: Arc::clone(&model),
+            model_entry_id,
+            last_used_at: Arc::clone(&last_used_at),
             _memory_guard: guard,
         },
     );
-    Ok((model, gpu_backend))
+    Ok((model, gpu_backend, TouchOnDrop(last_used_at)))
 }
 
-/// Prunes all idle models from the batch model cache whose strong reference count is 1.
-pub fn prune_idle_llama_models() {
-    if let Some(cache) = MODEL_CACHE.get()
-        && let Ok(mut cache) = cache.lock()
-    {
-        cache.retain(|_, entry| Arc::strong_count(&entry.model) > 1);
+fn should_retain_llama_model(
+    strong_count: usize,
+    idle_elapsed: Duration,
+    max_idle: Option<Duration>,
+) -> bool {
+    if strong_count > 1 {
+        return true;
     }
+    if let Some(ttl) = max_idle
+        && idle_elapsed < ttl
+    {
+        return true;
+    }
+    false
+}
+
+/// Prunes unleased idle llama.cpp ASR models according to `max_idle`.
+///
+/// Drops evicted models outside the cache mutex and returns their memory summaries.
+pub fn prune_idle_llama_models_with_policy(max_idle: Option<Duration>) -> Vec<EvictedModelSummary> {
+    let evicted = {
+        let Some(cache) = MODEL_CACHE.get() else {
+            return Vec::new();
+        };
+        let Ok(mut cache) = cache.lock() else {
+            return Vec::new();
+        };
+        let keys_to_remove: Vec<ModelCacheKey> = cache
+            .iter()
+            .filter_map(|(key, entry)| {
+                let idle_elapsed = entry
+                    .last_used_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .elapsed();
+                let retain = should_retain_llama_model(
+                    Arc::strong_count(&entry.model),
+                    idle_elapsed,
+                    max_idle,
+                );
+                (!retain).then(|| key.clone())
+            })
+            .collect();
+        let mut dropped = Vec::with_capacity(keys_to_remove.len());
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
+        }
+        dropped
+    };
+
+    let registry = ModelMemoryRegistry::global();
+    let summaries: Vec<EvictedModelSummary> = evicted
+        .iter()
+        .map(|entry| {
+            registry
+                .entry_summary_for_id(&entry.model_entry_id)
+                .unwrap_or(EvictedModelSummary {
+                    id: entry.model_entry_id.clone(),
+                    family: ModelFamily::AsrBatch,
+                    display_name: entry.model_entry_id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                })
+        })
+        .collect();
+    drop(evicted);
+    summaries
+}
+
+/// Prunes a specific llama.cpp ASR model from the cache only if it currently has no
+/// active or live-prepared leases (`strong_count <= 1`), leaving unrelated idle batch models intact.
+pub(crate) fn prune_idle_llama_model_if_unleased(target: &std::sync::Weak<LlamaModel>) {
+    let evicted = {
+        let Some(cache) = MODEL_CACHE.get() else {
+            return;
+        };
+        let Ok(mut cache) = cache.lock() else {
+            return;
+        };
+        let target_ptr = target.as_ptr();
+        let keys_to_remove: Vec<ModelCacheKey> = cache
+            .iter()
+            .filter(|(_, entry)| {
+                std::ptr::eq(Arc::as_ptr(&entry.model), target_ptr)
+                    && Arc::strong_count(&entry.model) <= 1
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut dropped = Vec::with_capacity(keys_to_remove.len());
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
+        }
+        dropped
+    };
+    drop(evicted);
+}
+
+/// Prunes all unleased idle models from the ASR model cache whose strong reference count is 1.
+pub fn prune_idle_llama_models() {
+    let _ = prune_idle_llama_models_with_policy(None);
 }
 
 /// Clears all models from the batch model cache.
 pub fn clear_all_llama_models() {
-    if let Some(cache) = MODEL_CACHE.get()
+    let evicted: Vec<GuardedLlamaModel> = if let Some(cache) = MODEL_CACHE.get()
         && let Ok(mut cache) = cache.lock()
     {
-        cache.clear();
-    }
+        cache.drain().map(|(_, v)| v).collect()
+    } else {
+        Vec::new()
+    };
+    drop(evicted);
 }
 /// Qwen3-ASR consumes hotwords as background knowledge inside the ChatML
 /// system message — the channel the model was trained on for context
@@ -3120,5 +3241,37 @@ mod tests {
             super::select_preferred_gpu_device_indices(&igpu_only, super::LlamaGpuBackend::Vulkan),
             vec![0]
         );
+    }
+
+    #[test]
+    fn llama_model_retention_policy_respects_leases_and_ttl() {
+        use std::time::Duration;
+        let ttl = Duration::from_secs(300);
+
+        assert!(super::should_retain_llama_model(
+            2,
+            Duration::from_secs(600),
+            None
+        ));
+        assert!(super::should_retain_llama_model(
+            2,
+            Duration::from_secs(600),
+            Some(ttl)
+        ));
+        assert!(super::should_retain_llama_model(
+            1,
+            Duration::from_secs(120),
+            Some(ttl)
+        ));
+        assert!(!super::should_retain_llama_model(
+            1,
+            Duration::from_secs(300),
+            Some(ttl)
+        ));
+        assert!(!super::should_retain_llama_model(
+            1,
+            Duration::from_secs(0),
+            None
+        ));
     }
 }

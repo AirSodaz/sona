@@ -537,6 +537,7 @@ fn current_config_needs_persist(existing: &Value, normalized: &Value) -> bool {
         || existing.get("realtimeTranslationModelId")
             != normalized.get("realtimeTranslationModelId")
         || existing.get("localModelReleaseMode") != normalized.get("localModelReleaseMode")
+        || existing.get("keepLiveAsrResident") != normalized.get("keepLiveAsrResident")
         || existing.get("gameModeEnabled") != normalized.get("gameModeEnabled")
         || existing.get("gameModeProcessList") != normalized.get("gameModeProcessList")
         || existing.get("voiceTypingRealtimePreview")
@@ -1406,6 +1407,9 @@ fn sanitize_typed_config_fields(config: &mut Value) {
         value
             .as_str()
             .is_some_and(|mode| matches!(mode, "immediate" | "standard" | "never"))
+    });
+    repair_field_type(config, &defaults, "keepLiveAsrResident", |value| {
+        value.is_boolean()
     });
     repair_field_type(config, &defaults, "gameModeEnabled", |value| {
         value.is_boolean()

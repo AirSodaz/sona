@@ -23,7 +23,7 @@ import {
   patchTaskLedgerRecord,
   upsertTaskLedgerRecord,
 } from '../services/taskLedgerBuilders';
-import { cancelBatchTask } from '../services/tauri/recognizer';
+import { cancelBatchTask, setBatchQueueActive } from '../services/tauri/recognizer';
 import type { AutomationExportConfig, AutomationStageConfig } from '../types/automation';
 import type {
   BatchQueueItem,
@@ -36,6 +36,7 @@ import type { AppConfig } from '../types/config';
 import type { MediaServerType } from '../types/mediaServer';
 import type { RecoveredQueueItem } from '../types/recovery';
 import type { TranscriptSegment } from '../types/transcript';
+import { logger } from '../utils/logger';
 import { useConfigStore } from './configStore';
 import { getEffectiveConfigSnapshot } from './effectiveConfigStore';
 import { useProjectStore } from './projectStore';
@@ -1149,6 +1150,101 @@ export const useIsQueueProcessing = () => useBatchQueueStore((state) => state.is
 export const useIsQueuePaused = () => useBatchQueueStore((state) => state.isQueuePaused);
 
 registerBatchActiveItemIdResolver(() => useBatchQueueStore.getState().activeItemId);
+
+let lastSyncedBatchQueueActive: boolean | null = false;
+let pendingBatchQueueActive: boolean | null = null;
+let isSyncingBatchQueueActive = false;
+let batchQueueActiveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let batchQueueActiveFalseRetries = 0;
+const MAX_BATCH_QUEUE_INACTIVE_RETRIES = 3;
+
+function clearBatchQueueActiveRetryTimer(): void {
+  if (batchQueueActiveRetryTimer !== null) {
+    clearTimeout(batchQueueActiveRetryTimer);
+    batchQueueActiveRetryTimer = null;
+  }
+}
+
+function isBatchQueueActiveState(state: {
+  isQueuePaused: boolean;
+  queueItems: BatchQueueItem[];
+}): boolean {
+  return (
+    !state.isQueuePaused &&
+    state.queueItems.some((item) => item.status === 'pending' || item.status === 'processing')
+  );
+}
+
+function flushBatchQueueActiveSync(): void {
+  if (isSyncingBatchQueueActive || pendingBatchQueueActive === null) {
+    return;
+  }
+  clearBatchQueueActiveRetryTimer();
+  const nextActive = pendingBatchQueueActive;
+  pendingBatchQueueActive = null;
+  if (nextActive === lastSyncedBatchQueueActive) {
+    return;
+  }
+  if (typeof setBatchQueueActive !== 'function') {
+    lastSyncedBatchQueueActive = nextActive;
+    batchQueueActiveFalseRetries = 0;
+    return;
+  }
+  isSyncingBatchQueueActive = true;
+  void Promise.resolve(setBatchQueueActive(nextActive))
+    .then(() => {
+      lastSyncedBatchQueueActive = nextActive;
+      batchQueueActiveFalseRetries = 0;
+    })
+    .catch((error) => {
+      // Mark unknown so the next transition retries cleanly.
+      lastSyncedBatchQueueActive = null;
+      logger.debug('[BatchQueue] Failed to sync batch queue active state:', error);
+      // Bounded retry for `false` transitions so a transient IPC error cannot pin
+      // backend `batch_queue_active = true` indefinitely after the queue drains.
+      if (
+        !nextActive &&
+        pendingBatchQueueActive === null &&
+        !isBatchQueueActiveState(useBatchQueueStore.getState()) &&
+        batchQueueActiveFalseRetries < MAX_BATCH_QUEUE_INACTIVE_RETRIES
+      ) {
+        const delayMs = 250 * 2 ** batchQueueActiveFalseRetries;
+        batchQueueActiveFalseRetries += 1;
+        batchQueueActiveRetryTimer = setTimeout(() => {
+          batchQueueActiveRetryTimer = null;
+          if (!isBatchQueueActiveState(useBatchQueueStore.getState())) {
+            pendingBatchQueueActive = false;
+            flushBatchQueueActiveSync();
+          }
+        }, delayMs);
+      }
+    })
+    .finally(() => {
+      isSyncingBatchQueueActive = false;
+      if (pendingBatchQueueActive !== null) {
+        flushBatchQueueActiveSync();
+      }
+    });
+}
+
+function syncBatchQueueActiveToBackend(state: {
+  isQueuePaused: boolean;
+  queueItems: BatchQueueItem[];
+}): void {
+  const nextActive = isBatchQueueActiveState(state);
+  if (!isSyncingBatchQueueActive && nextActive === lastSyncedBatchQueueActive) {
+    return;
+  }
+  clearBatchQueueActiveRetryTimer();
+  batchQueueActiveFalseRetries = 0;
+  pendingBatchQueueActive = nextActive;
+  flushBatchQueueActiveSync();
+}
+
+useBatchQueueStore.subscribe((state) => {
+  syncBatchQueueActiveToBackend(state);
+});
+
 registerBatchQueueReader({
   getItems: () => useBatchQueueStore.getState().queueItems,
   subscribe: (listener) => useBatchQueueStore.subscribe(listener),

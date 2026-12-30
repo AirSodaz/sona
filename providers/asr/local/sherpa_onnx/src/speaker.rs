@@ -6,20 +6,32 @@ use sherpa_onnx::{
 };
 use sona_core::ports::asr::{AsrPortError, AsrPortErrorKind};
 use sona_core::runtime::model_memory::{
-    LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint, ModelMemoryRegistry,
-    RegisteredModelSpec, path_size_mb,
+    EvictedModelSummary, LeaseCounter, LoadedModelGuard, ModelFamily, ModelMemoryEstimationHint,
+    ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct SafeSpeakerEmbeddingExtractor(pub(crate) SpeakerEmbeddingExtractor);
 unsafe impl Send for SafeSpeakerEmbeddingExtractor {}
 unsafe impl Sync for SafeSpeakerEmbeddingExtractor {}
 
+#[derive(Clone)]
+pub(crate) struct TouchOnDrop(Arc<Mutex<Instant>>);
+
+impl Drop for TouchOnDrop {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+}
+
 struct GuardedExtractor {
+    // Field order matters: drop `extractor` before `_memory_guard` unregisters.
     extractor: Arc<SafeSpeakerEmbeddingExtractor>,
+    model_entry_id: String,
+    last_used_at: Arc<Mutex<Instant>>,
     _memory_guard: LoadedModelGuard,
 }
 
@@ -40,12 +52,23 @@ static SAMPLE_EMBEDDING_CACHE: LazyLock<Mutex<HashMap<SampleCacheKey, Vec<f32>>>
 pub fn preload_speaker_embedding_extractor(
     embedding_model: &Path,
 ) -> Result<Arc<SafeSpeakerEmbeddingExtractor>, AsrPortError> {
+    acquire_speaker_embedding_extractor(embedding_model).map(|(extractor, _)| extractor)
+}
+
+pub(crate) fn acquire_speaker_embedding_extractor(
+    embedding_model: &Path,
+) -> Result<(Arc<SafeSpeakerEmbeddingExtractor>, TouchOnDrop), AsrPortError> {
     crate::ensure_windows_runtime_dlls();
     let key = embedding_model.to_path_buf();
+    let model_entry_id = format!("speaker:{}", key.display());
     let mut cache = EXTRACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = cache.get(&key) {
-        ModelMemoryRegistry::global().touch_model(&format!("speaker:{}", key.display()));
-        return Ok(Arc::clone(&entry.extractor));
+        *entry.last_used_at.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        ModelMemoryRegistry::global().touch_model(&model_entry_id);
+        return Ok((
+            Arc::clone(&entry.extractor),
+            TouchOnDrop(Arc::clone(&entry.last_used_at)),
+        ));
     }
 
     let registry = ModelMemoryRegistry::global();
@@ -76,7 +99,7 @@ pub fn preload_speaker_embedding_extractor(
         },
     );
     let guard = registry.register_model(RegisteredModelSpec {
-        id: format!("speaker:{}", key.display()),
+        id: model_entry_id.clone(),
         family: ModelFamily::Speaker,
         display_name: embedding_model
             .file_name()
@@ -96,23 +119,121 @@ pub fn preload_speaker_embedding_extractor(
         lease_counter: Some(LeaseCounter::from_arc_refs(&safe_extractor)),
         default_leases: 0,
     });
+    let last_used_at = Arc::new(Mutex::new(Instant::now()));
     cache.insert(
         key,
         GuardedExtractor {
             extractor: Arc::clone(&safe_extractor),
+            model_entry_id,
+            last_used_at: Arc::clone(&last_used_at),
             _memory_guard: guard,
         },
     );
-    Ok(safe_extractor)
+    Ok((safe_extractor, TouchOnDrop(last_used_at)))
+}
+
+pub fn prune_idle_speaker_caches_with_policy(
+    max_idle: Option<Duration>,
+) -> Vec<EvictedModelSummary> {
+    let (evicted, cache_empty) = {
+        let mut cache = EXTRACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let keys_to_remove: Vec<PathBuf> = cache
+            .iter()
+            .filter_map(|(path, entry)| {
+                if Arc::strong_count(&entry.extractor) > 1 {
+                    return None;
+                }
+                let idle_elapsed = entry
+                    .last_used_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .elapsed();
+                if let Some(ttl) = max_idle
+                    && idle_elapsed < ttl
+                {
+                    return None;
+                }
+                Some(path.clone())
+            })
+            .collect();
+        let mut dropped = Vec::with_capacity(keys_to_remove.len());
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
+        }
+        (dropped, cache.is_empty())
+    };
+
+    if cache_empty && !evicted.is_empty() {
+        let mut sample_cache = SAMPLE_EMBEDDING_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sample_cache.clear();
+    }
+
+    let registry = ModelMemoryRegistry::global();
+    let summaries: Vec<EvictedModelSummary> = evicted
+        .iter()
+        .map(|entry| {
+            registry
+                .entry_summary_for_id(&entry.model_entry_id)
+                .unwrap_or(EvictedModelSummary {
+                    id: entry.model_entry_id.clone(),
+                    family: ModelFamily::Speaker,
+                    display_name: entry.model_entry_id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                })
+        })
+        .collect();
+    drop(evicted);
+    summaries
+}
+
+/// Evicts only the specific cached speaker extractor matching `target` when it has
+/// zero active leases (`strong_count <= 1`), leaving unrelated idle batch extractors intact.
+pub(crate) fn prune_idle_speaker_if_unleased(
+    target: &std::sync::Weak<SafeSpeakerEmbeddingExtractor>,
+) {
+    let (evicted, cache_empty) = {
+        let mut cache = EXTRACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let target_ptr = target.as_ptr();
+        let keys_to_remove: Vec<PathBuf> = cache
+            .iter()
+            .filter(|(_, entry)| {
+                std::ptr::eq(Arc::as_ptr(&entry.extractor), target_ptr)
+                    && Arc::strong_count(&entry.extractor) <= 1
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        let mut dropped = Vec::with_capacity(keys_to_remove.len());
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
+        }
+        (dropped, cache.is_empty())
+    };
+    if cache_empty && !evicted.is_empty() {
+        let mut sample_cache = SAMPLE_EMBEDDING_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sample_cache.clear();
+    }
+    drop(evicted);
 }
 
 pub fn clear_speaker_caches() {
-    let mut cache = EXTRACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.clear();
+    let evicted: Vec<GuardedExtractor> = {
+        let mut cache = EXTRACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.drain().map(|(_, v)| v).collect()
+    };
     let mut cache = SAMPLE_EMBEDDING_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     cache.clear();
+    drop(evicted);
 }
 const SAMPLE_RATE: i32 = 16_000;
 
@@ -414,13 +535,15 @@ impl SpeakerModelThresholds {
 
 pub struct SpeakerEmbeddingIndex {
     pub(crate) model_path: PathBuf,
+    // Field order matters: refresh `last_used_at` before releasing the `extractor` Arc.
+    _touch_on_drop: Option<TouchOnDrop>,
     extractor: Option<Arc<SafeSpeakerEmbeddingExtractor>>,
     manager: SafeSpeakerEmbeddingManager,
 }
 
 impl SpeakerEmbeddingIndex {
     pub fn new(embedding_model: &Path) -> Result<Self, AsrPortError> {
-        let extractor = preload_speaker_embedding_extractor(embedding_model)?;
+        let (extractor, touch) = acquire_speaker_embedding_extractor(embedding_model)?;
         let manager = SafeSpeakerEmbeddingManager::create(extractor.0.dim()).ok_or_else(|| {
             AsrPortError::new(
                 AsrPortErrorKind::Model,
@@ -431,6 +554,7 @@ impl SpeakerEmbeddingIndex {
         Ok(Self {
             model_path: embedding_model.to_path_buf(),
             extractor: Some(extractor),
+            _touch_on_drop: Some(touch),
             manager,
         })
     }
@@ -682,6 +806,7 @@ mod tests {
         let index = SpeakerEmbeddingIndex {
             model_path: PathBuf::new(),
             extractor: None,
+            _touch_on_drop: None,
             manager,
         };
         assert_eq!(index.dim(), 4);

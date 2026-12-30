@@ -28,6 +28,8 @@ let committedGeneration = 0;
 let activeFlushPromise: Promise<void> | null = null;
 let persistedBaseline: AppConfig | null = null;
 let baselineVersion = 0;
+let immediateHandledConfig: AppConfig | null = null;
+let immediatePersistQueue: Promise<void> = Promise.resolve();
 
 interface CredentialEntry {
   entityId: string;
@@ -121,6 +123,7 @@ const DESKTOP_DEVICE_KEYS = [
   'ffmpegPath',
   'gpuAcceleration',
   'localModelReleaseMode',
+  'keepLiveAsrResident',
   'gameModeEnabled',
   'gameModeProcessList',
   'liveSentenceOnly',
@@ -863,6 +866,7 @@ export function cancelPendingConfigPersistence(): void {
   clearTimeout(pendingTimer);
   pendingTimer = undefined;
   pendingConfig = null;
+  immediateHandledConfig = null;
   pendingGeneration += 1;
   committedGeneration = pendingGeneration;
   baselineVersion += 1;
@@ -978,6 +982,14 @@ export function hasPendingConfigPersistence(): boolean {
 }
 
 export function scheduleConfigPersistence(config: AppConfig): void {
+  // Skip the React effect echo triggered by `persistConfigImmediately`'s synchronous
+  // `setConfig(next)` or failure rollback so we do not arm a redundant 500ms flush or
+  // emit a duplicate `asr-config-updated` event.
+  if (config === immediateHandledConfig) {
+    immediateHandledConfig = null;
+    return;
+  }
+  immediateHandledConfig = null;
   pendingConfig = config;
   pendingGeneration += 1;
   clearTimeout(pendingTimer);
@@ -988,11 +1000,115 @@ export function scheduleConfigPersistence(config: AppConfig): void {
   }, 500);
 }
 
+function hasSurvivingConfigDirtyChanges(
+  baseline: AppConfig | null,
+  candidate: AppConfig,
+  hadPriorPending: boolean
+): boolean {
+  if (baseline === null) {
+    return hadPriorPending;
+  }
+  const plan = diffConfigsForPersistence(baseline, candidate);
+  return (
+    plan.fallbackToFullSave ||
+    plan.credentialSets.length > 0 ||
+    plan.credentialDeletes.length > 0 ||
+    plan.devicePatch !== null ||
+    plan.portablePatch !== null
+  );
+}
+
 export async function persistConfigImmediately(patch: Partial<AppConfig>): Promise<void> {
-  const { config, setConfig } = useConfigStore.getState();
-  const next = { ...config, ...patch };
-  setConfig(next);
-  pendingConfig = next;
-  pendingGeneration += 1;
-  await flushConfigPersistence();
+  const run = async (): Promise<void> => {
+    // Wait for any in-flight flush before capturing the baseline and applying this patch
+    // so a failing earlier immediate write cannot be silently replayed by a queued write.
+    while (activeFlushPromise) {
+      await activeFlushPromise.catch(() => undefined);
+    }
+
+    const { config, setConfig } = useConfigStore.getState();
+    const hadPriorPending = pendingConfig !== null;
+    const rollbackSource = persistedBaseline ?? config;
+    const previousEntries = new Map<keyof AppConfig, unknown>();
+    for (const key of Object.keys(patch) as (keyof AppConfig)[]) {
+      previousEntries.set(key, rollbackSource[key]);
+    }
+
+    const next = { ...config, ...patch };
+    // Arm and start flushing BEFORE notifying store subscribers so background pre-warm
+    // effects can await the in-flight `patchDeviceConfig` IPC before calling `prepare()`.
+    immediateHandledConfig = next;
+    pendingConfig = next;
+    const targetGeneration = ++pendingGeneration;
+    const flushPromise = flushConfigPersistence();
+    setConfig(next);
+
+    try {
+      await flushPromise;
+    } catch (error) {
+      const latest = useConfigStore.getState().config;
+      const rollbackPatch: Partial<AppConfig> = {};
+      let shouldRollback = false;
+      for (const [key, attemptedValue] of Object.entries(patch) as [keyof AppConfig, unknown][]) {
+        const previousValue = previousEntries.get(key);
+        if (deepEqual(latest[key], attemptedValue) && !deepEqual(previousValue, attemptedValue)) {
+          (rollbackPatch as Record<string, unknown>)[key] = previousValue;
+          shouldRollback = true;
+        }
+      }
+      const rolledBack = shouldRollback ? { ...latest, ...rollbackPatch } : latest;
+      if (shouldRollback) {
+        immediateHandledConfig = rolledBack;
+        setConfig(rolledBack);
+      }
+
+      if (pendingGeneration === targetGeneration) {
+        if (hasSurvivingConfigDirtyChanges(persistedBaseline, rolledBack, hadPriorPending)) {
+          pendingConfig = rolledBack;
+          clearTimeout(pendingTimer);
+          pendingTimer = setTimeout(() => {
+            void flushConfigPersistence().catch((e) => {
+              logger.error('Failed to persist config changes:', e);
+            });
+          }, 500);
+        } else {
+          pendingConfig = null;
+          committedGeneration = targetGeneration;
+        }
+      } else if (pendingConfig !== null) {
+        // Revert failed patch fields from a newer pending debounced snapshot so its
+        // timer does not silently replay a value that was rolled back in the UI.
+        const sanitizedPending = { ...pendingConfig };
+        let modifiedPending = false;
+        for (const [key, attemptedValue] of Object.entries(patch) as [keyof AppConfig, unknown][]) {
+          const previousValue = previousEntries.get(key);
+          if (
+            deepEqual(sanitizedPending[key], attemptedValue) &&
+            !deepEqual(previousValue, attemptedValue)
+          ) {
+            (sanitizedPending as Record<string, unknown>)[key] = previousValue;
+            modifiedPending = true;
+          }
+        }
+        if (modifiedPending) {
+          if (hasSurvivingConfigDirtyChanges(persistedBaseline, sanitizedPending, true)) {
+            pendingConfig = sanitizedPending;
+          } else {
+            clearTimeout(pendingTimer);
+            pendingTimer = undefined;
+            pendingConfig = null;
+            committedGeneration = pendingGeneration;
+          }
+        }
+      }
+      throw error;
+    }
+  };
+
+  const chained = immediatePersistQueue.then(run, run);
+  immediatePersistQueue = chained.then(
+    () => undefined,
+    () => undefined
+  );
+  return chained;
 }

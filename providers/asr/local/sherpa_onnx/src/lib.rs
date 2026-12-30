@@ -14,6 +14,15 @@ pub mod streaming;
 
 pub use adapter::SherpaOnnxAdapter;
 
+/// Prunes unleased idle batch ASR, punctuation, aligner, and speaker caches.
+pub fn prune_idle_batch_caches_with_policy(
+    max_idle: Option<std::time::Duration>,
+) -> Vec<sona_core::runtime::model_memory::EvictedModelSummary> {
+    let mut evicted = batch::prune_idle_offline_batch_caches_with_policy(max_idle);
+    evicted.extend(speaker::prune_idle_speaker_caches_with_policy(max_idle));
+    evicted
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) fn ensure_windows_runtime_dlls() {
     static INIT: std::sync::Once = std::sync::Once::new();

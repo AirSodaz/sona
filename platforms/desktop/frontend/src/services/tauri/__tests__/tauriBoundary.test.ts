@@ -87,7 +87,7 @@ import {
 } from '../llm';
 import { llmUsageEnsureStorage, llmUsageReadRaw, llmUsageReplaceRaw } from '../llmUsage';
 import { projectList } from '../project';
-import { normalizeAsrRequest, processBatchFile } from '../recognizer';
+import { normalizeAsrRequest, processBatchFile, setBatchQueueActive } from '../recognizer';
 import {
   recoveryLoadSnapshot,
   recoveryPersistQueueSnapshot,
@@ -2147,6 +2147,11 @@ describe('tauri boundary wrappers', () => {
         mode: 'batch',
         speakerProcessing: null,
       }),
+    });
+
+    await setBatchQueueActive(true);
+    expect(invoke).toHaveBeenCalledWith(TauriCommand.recognizer.setBatchQueueActive, {
+      active: true,
     });
   });
 

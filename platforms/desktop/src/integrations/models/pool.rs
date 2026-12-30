@@ -1,6 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -111,10 +113,70 @@ impl<T: Send + Sync + 'static> Drop for ModelLease<T> {
 }
 
 pub type PoolGpuAccelerationProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+pub type ExternalIdleModelPruner = Arc<
+    dyn Fn(Option<Duration>) -> Pin<Box<dyn Future<Output = Vec<EvictedModelSummary>> + Send>>
+        + Send
+        + Sync,
+>;
+pub type AsrBusyChecker = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 type LlamaCacheKey = (PathBuf, LlamaGpuBackend, u32);
 type OnnxCacheKey = (String, String, OnnxCacheMode);
 type OnnxLoadingNotifier = (Mutex<HashSet<OnnxCacheKey>>, Condvar);
+
+#[derive(Default)]
+struct LivePrepareHandoffState {
+    in_flight: usize,
+    grace_by_key: HashMap<String, VecDeque<Instant>>,
+}
+
+impl LivePrepareHandoffState {
+    fn prune_expired(&mut self, now: Instant) {
+        self.grace_by_key.retain(|_, deadlines| {
+            deadlines.retain(|until| now < *until);
+            !deadlines.is_empty()
+        });
+    }
+}
+
+/// RAII guard protecting a `prepare_live_transcription` -> `start_*_live_transcription`
+/// transition from `Immediate` / Game-Mode eviction when live residency is disabled.
+///
+/// While held, `in_flight > 0` suppresses immediate external ASR eviction for the full
+/// duration of model loading. Call [`Self::finish_ok`] to arm a short post-prepare grace
+/// window scoped to this guard's request key (supporting concurrent prepares for the same
+/// key); dropping without calling `finish_ok` (error or cancellation) decrements `in_flight`
+/// without clobbering any overlapping prepare's grace window.
+pub struct LivePrepareHandoffGuard {
+    state: Arc<Mutex<LivePrepareHandoffState>>,
+    key: String,
+    finished: bool,
+}
+
+impl LivePrepareHandoffGuard {
+    pub fn finish_ok(mut self, grace: Duration) {
+        self.finished = true;
+        let now = Instant::now();
+        let mut state = self.state.lock();
+        state.in_flight = state.in_flight.saturating_sub(1);
+        state.prune_expired(now);
+        let deadline = now + grace;
+        state
+            .grace_by_key
+            .entry(self.key.clone())
+            .or_default()
+            .push_back(deadline);
+    }
+}
+
+impl Drop for LivePrepareHandoffGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut state = self.state.lock();
+            state.in_flight = state.in_flight.saturating_sub(1);
+        }
+    }
+}
 
 pub struct LocalModelPool {
     llama_models: Mutex<HashMap<LlamaCacheKey, Arc<ModelEntry<LlamaModel>>>>,
@@ -125,6 +187,10 @@ pub struct LocalModelPool {
     reaper_notify: Arc<Notify>,
     release_mode: Arc<RwLock<ModelReleaseMode>>,
     gpu_acceleration_provider: RwLock<Option<PoolGpuAccelerationProvider>>,
+    external_idle_pruner: RwLock<Option<ExternalIdleModelPruner>>,
+    asr_busy_checker: RwLock<Option<AsrBusyChecker>>,
+    batch_queue_active: AtomicBool,
+    live_prepare_handoff: Arc<Mutex<LivePrepareHandoffState>>,
     game_mode_enabled: Arc<AtomicBool>,
     game_mode_processes: Arc<RwLock<HashSet<String>>>,
     idle_ttl: RwLock<Duration>,
@@ -144,6 +210,10 @@ impl Default for LocalModelPool {
             reaper_notify: Arc::new(Notify::new()),
             release_mode: Arc::new(RwLock::new(ModelReleaseMode::Standard)),
             gpu_acceleration_provider: RwLock::new(None),
+            external_idle_pruner: RwLock::new(None),
+            asr_busy_checker: RwLock::new(None),
+            batch_queue_active: AtomicBool::new(false),
+            live_prepare_handoff: Arc::new(Mutex::new(LivePrepareHandoffState::default())),
             game_mode_enabled: Arc::new(AtomicBool::new(false)),
             game_mode_processes: Arc::new(RwLock::new(HashSet::new())),
             idle_ttl: RwLock::new(Duration::from_secs(DEFAULT_IDLE_TTL_SECS)),
@@ -157,6 +227,83 @@ impl Default for LocalModelPool {
 impl LocalModelPool {
     pub fn set_gpu_acceleration_provider(&self, provider: Option<PoolGpuAccelerationProvider>) {
         *self.gpu_acceleration_provider.write() = provider;
+    }
+
+    pub fn set_external_idle_pruner(&self, pruner: Option<ExternalIdleModelPruner>) {
+        *self.external_idle_pruner.write() = pruner;
+    }
+
+    pub fn set_asr_busy_checker(&self, checker: Option<AsrBusyChecker>) {
+        *self.asr_busy_checker.write() = checker;
+    }
+
+    pub fn set_batch_queue_active(&self, active: bool) {
+        let was_active = self.batch_queue_active.swap(active, Ordering::SeqCst);
+        if was_active && !active {
+            self.reaper_notify.notify_one();
+        }
+    }
+
+    pub fn is_batch_queue_active(&self) -> bool {
+        self.batch_queue_active.load(Ordering::SeqCst)
+    }
+
+    /// Begins an in-flight live prepare handoff guard, suppressing `Immediate`/Game-Mode
+    /// eviction for the entire duration of model loading and (after [`LivePrepareHandoffGuard::finish_ok`])
+    /// for a short handoff grace window until `start_*_live_transcription` acquires the session.
+    pub fn begin_live_prepare_handoff(&self) -> LivePrepareHandoffGuard {
+        self.begin_live_prepare_handoff_for(String::new())
+    }
+
+    pub fn begin_live_prepare_handoff_for(&self, key: String) -> LivePrepareHandoffGuard {
+        let mut state = self.live_prepare_handoff.lock();
+        state.prune_expired(Instant::now());
+        state.in_flight = state.in_flight.saturating_add(1);
+        LivePrepareHandoffGuard {
+            state: Arc::clone(&self.live_prepare_handoff),
+            key,
+            finished: false,
+        }
+    }
+
+    pub fn clear_live_prepare_handoff(&self) {
+        self.live_prepare_handoff.lock().grace_by_key.clear();
+    }
+
+    pub fn clear_live_prepare_handoff_for(&self, key: &str) {
+        let mut state = self.live_prepare_handoff.lock();
+        state.prune_expired(Instant::now());
+        if let Some(deadlines) = state.grace_by_key.get_mut(key) {
+            deadlines.pop_front();
+            if deadlines.is_empty() {
+                state.grace_by_key.remove(key);
+            }
+        }
+    }
+
+    fn has_active_live_prepare_handoff(&self) -> bool {
+        let mut state = self.live_prepare_handoff.lock();
+        state.prune_expired(Instant::now());
+        if state.in_flight > 0 {
+            return true;
+        }
+        !state.grace_by_key.is_empty()
+    }
+
+    async fn check_asr_busy(&self) -> bool {
+        let checker = self.asr_busy_checker.read().clone();
+        match checker {
+            Some(checker) => checker().await,
+            None => false,
+        }
+    }
+
+    async fn prune_external_idle(&self, max_idle: Option<Duration>) -> Vec<EvictedModelSummary> {
+        let pruner = self.external_idle_pruner.read().clone();
+        match pruner {
+            Some(pruner) => pruner(max_idle).await,
+            None => Vec::new(),
+        }
     }
 
     pub fn has_active_cuda_llama_models(&self) -> bool {
@@ -768,6 +915,9 @@ impl LocalModelPool {
             .ok();
         }
 
+        let external_evicted = self.prune_external_idle(None).await;
+        evicted_models.extend(external_evicted);
+
         let ram_vals: Vec<f64> = evicted_models
             .iter()
             .filter_map(|m| m.estimated_ram_mb)
@@ -787,6 +937,145 @@ impl LocalModelPool {
             before,
             after,
             snapshot,
+        }
+    }
+
+    /// Purges unleased idle models at the end of a task (Immediate mode / Game Mode).
+    ///
+    /// Always evicts unleased local LLM and ONNX NMT models, and evicts unleased external
+    /// batch ASR caches only when no batch queue or ASR task is active (keeping multi-file
+    /// batch queues warm between consecutive files).
+    pub async fn purge_idle_on_task_end(&self) {
+        let (llm_dropped, onnx_dropped) = {
+            let mut llm_cache = self.llama_models.lock();
+            let mut onnx_cache = self.onnx_models.lock();
+
+            let mut llm_dropped = Vec::new();
+            let mut onnx_dropped = Vec::new();
+
+            llm_cache.retain(|_, entry| {
+                if entry.active_leases.load(Ordering::Relaxed) == 0 {
+                    llm_dropped.push(Arc::clone(entry));
+                    false
+                } else {
+                    true
+                }
+            });
+
+            onnx_cache.retain(|_, entry| {
+                if entry.active_leases.load(Ordering::Relaxed) == 0 {
+                    onnx_dropped.push(Arc::clone(entry));
+                    false
+                } else {
+                    true
+                }
+            });
+
+            (llm_dropped, onnx_dropped)
+        };
+
+        if !llm_dropped.is_empty() || !onnx_dropped.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                drop(llm_dropped);
+                drop(onnx_dropped);
+            })
+            .await
+            .ok();
+        }
+
+        if !self.is_batch_queue_active()
+            && !self.has_active_live_prepare_handoff()
+            && !self.check_asr_busy().await
+            && !self.is_batch_queue_active()
+            && !self.has_active_live_prepare_handoff()
+        {
+            let _ = self.prune_external_idle(None).await;
+        }
+    }
+
+    pub(crate) async fn reap_once(&self) {
+        let mode = *self.release_mode.read();
+        let ttl = *self.idle_ttl.read();
+        let is_game_fg = self.check_game_mode_foreground();
+        let suppress_immediate = if mode == ModelReleaseMode::Immediate || is_game_fg {
+            self.is_batch_queue_active()
+                || self.has_active_live_prepare_handoff()
+                || self.check_asr_busy().await
+        } else {
+            false
+        };
+        let is_game_fg_effective = is_game_fg && !suppress_immediate;
+
+        let (llm_dropped, onnx_dropped) = {
+            let mut llm_cache = self.llama_models.lock();
+            let mut onnx_cache = self.onnx_models.lock();
+
+            let mut llm_dropped = Vec::new();
+            let mut onnx_dropped = Vec::new();
+
+            llm_cache.retain(|_, entry| {
+                if entry.active_leases.load(Ordering::Relaxed) == 0 {
+                    let is_switched = entry.is_switched_out.load(Ordering::Relaxed);
+                    let elapsed = entry.last_used_at.lock().elapsed();
+
+                    if is_switched
+                        || mode == ModelReleaseMode::Immediate
+                        || is_game_fg_effective
+                        || (mode == ModelReleaseMode::Standard && elapsed >= ttl)
+                    {
+                        llm_dropped.push(Arc::clone(entry));
+                        return false;
+                    }
+                }
+                true
+            });
+
+            onnx_cache.retain(|_, entry| {
+                if entry.active_leases.load(Ordering::Relaxed) == 0 {
+                    let is_switched = entry.is_switched_out.load(Ordering::Relaxed);
+                    let elapsed = entry.last_used_at.lock().elapsed();
+
+                    if is_switched
+                        || mode == ModelReleaseMode::Immediate
+                        || is_game_fg_effective
+                        || (mode == ModelReleaseMode::Standard && elapsed >= ttl)
+                    {
+                        onnx_dropped.push(Arc::clone(entry));
+                        return false;
+                    }
+                }
+                true
+            });
+
+            (llm_dropped, onnx_dropped)
+        };
+
+        if !llm_dropped.is_empty() || !onnx_dropped.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                drop(llm_dropped);
+                drop(onnx_dropped);
+            })
+            .await
+            .ok();
+        }
+
+        let external_policy =
+            if (mode == ModelReleaseMode::Immediate || is_game_fg) && !suppress_immediate {
+                // Re-check right before pruning so a batch queue start or live prepare
+                // that began during `check_asr_busy().await` or model drops is respected.
+                if self.is_batch_queue_active() || self.has_active_live_prepare_handoff() {
+                    None
+                } else {
+                    Some(None)
+                }
+            } else if mode == ModelReleaseMode::Standard {
+                Some(Some(ttl))
+            } else {
+                None
+            };
+
+        if let Some(max_idle) = external_policy {
+            let _ = self.prune_external_idle(max_idle).await;
         }
     }
 
@@ -811,62 +1100,7 @@ impl LocalModelPool {
                 break;
             }
 
-            let mode = *pool.release_mode.read();
-            let ttl = *pool.idle_ttl.read();
-            let is_game_fg = pool.check_game_mode_foreground();
-
-            let (llm_dropped, onnx_dropped) = {
-                let mut llm_cache = pool.llama_models.lock();
-                let mut onnx_cache = pool.onnx_models.lock();
-
-                let mut llm_dropped = Vec::new();
-                let mut onnx_dropped = Vec::new();
-
-                llm_cache.retain(|_, entry| {
-                    if entry.active_leases.load(Ordering::Relaxed) == 0 {
-                        let is_switched = entry.is_switched_out.load(Ordering::Relaxed);
-                        let elapsed = entry.last_used_at.lock().elapsed();
-
-                        if is_switched
-                            || mode == ModelReleaseMode::Immediate
-                            || is_game_fg
-                            || (mode == ModelReleaseMode::Standard && elapsed >= ttl)
-                        {
-                            llm_dropped.push(Arc::clone(entry));
-                            return false;
-                        }
-                    }
-                    true
-                });
-
-                onnx_cache.retain(|_, entry| {
-                    if entry.active_leases.load(Ordering::Relaxed) == 0 {
-                        let is_switched = entry.is_switched_out.load(Ordering::Relaxed);
-                        let elapsed = entry.last_used_at.lock().elapsed();
-
-                        if is_switched
-                            || mode == ModelReleaseMode::Immediate
-                            || is_game_fg
-                            || (mode == ModelReleaseMode::Standard && elapsed >= ttl)
-                        {
-                            onnx_dropped.push(Arc::clone(entry));
-                            return false;
-                        }
-                    }
-                    true
-                });
-
-                (llm_dropped, onnx_dropped)
-            };
-
-            if !llm_dropped.is_empty() || !onnx_dropped.is_empty() {
-                tokio::task::spawn_blocking(move || {
-                    drop(llm_dropped);
-                    drop(onnx_dropped);
-                })
-                .await
-                .ok();
-            }
+            pool.reap_once().await;
         }
     }
 }
@@ -1009,5 +1243,202 @@ mod tests {
         // Even though the cache key requested CUDA preference, the bound EP is CPU.
         assert!(!pool.has_active_cuda_onnx_models());
         pool.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_purge_all_idle_merges_external_batch_asr_evictions() {
+        let pool = LocalModelPool::new();
+        pool.set_external_idle_pruner(Some(Arc::new(|max_idle| {
+            assert_eq!(max_idle, None);
+            Box::pin(async {
+                vec![EvictedModelSummary {
+                    id: "asr_offline:demo".to_string(),
+                    family: ModelFamily::AsrBatch,
+                    display_name: "SenseVoice".to_string(),
+                    estimated_ram_mb: Some(512.0),
+                    estimated_vram_mb: Some(1024.0),
+                }]
+            })
+        })));
+
+        let result = pool.purge_all_idle().await;
+        assert_eq!(result.evicted_model_count, 1);
+        assert_eq!(result.evicted_models[0].family, ModelFamily::AsrBatch);
+        assert_eq!(result.estimated_freed_ram_mb, Some(512.0));
+        assert_eq!(result.estimated_freed_vram_mb, Some(1024.0));
+        pool.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_reap_once_respects_release_mode_and_batch_queue_active() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+
+        // Standard mode passes the configured idle TTL.
+        pool.set_idle_ttl(Duration::from_secs(120));
+        pool.set_release_mode(ModelReleaseMode::Standard);
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![Some(Duration::from_secs(120))]);
+        recorded_calls.lock().clear();
+
+        // Immediate mode suppresses external ASR eviction while batch queue is active.
+        pool.set_release_mode(ModelReleaseMode::Immediate);
+        pool.set_batch_queue_active(true);
+        pool.reap_once().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Once batch queue goes idle, immediate mode triggers immediate external eviction (None).
+        pool.set_batch_queue_active(false);
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+        recorded_calls.lock().clear();
+
+        // Never mode does not auto-prune external ASR models.
+        pool.set_release_mode(ModelReleaseMode::Never);
+        pool.reap_once().await;
+        assert!(recorded_calls.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_purge_idle_on_task_end_respects_batch_queue_and_asr_busy() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+        let busy_flag = Arc::new(AtomicBool::new(false));
+        let busy_ref = Arc::clone(&busy_flag);
+        pool.set_asr_busy_checker(Some(Arc::new(move || {
+            let is_busy = busy_ref.load(Ordering::SeqCst);
+            Box::pin(async move { is_busy })
+        })));
+
+        // While batch queue is active, task-end purge does not evict external batch ASR caches.
+        pool.set_batch_queue_active(true);
+        pool.purge_idle_on_task_end().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // While an ASR task is busy, task-end purge does not evict external batch ASR caches.
+        pool.set_batch_queue_active(false);
+        busy_flag.store(true, Ordering::SeqCst);
+        pool.purge_idle_on_task_end().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Once both queue and ASR are idle, task-end purge immediately evicts external ASR caches.
+        busy_flag.store(false, Ordering::SeqCst);
+        pool.purge_idle_on_task_end().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn test_live_prepare_handoff_suppresses_immediate_reaper_until_cleared() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+        pool.set_release_mode(ModelReleaseMode::Immediate);
+
+        // In-flight guard suppresses both background reap_once and purge_idle_on_task_end.
+        let guard_a = pool.begin_live_prepare_handoff();
+        let guard_b = pool.begin_live_prepare_handoff();
+        pool.reap_once().await;
+        pool.purge_idle_on_task_end().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Guard A finishing arms the post-prepare grace window; Guard B failing/dropping
+        // does not clobber Guard A's grace window.
+        guard_a.finish_ok(Duration::from_secs(5));
+        drop(guard_b);
+        pool.reap_once().await;
+        pool.purge_idle_on_task_end().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Manual purge_all_idle ignores handoff grace and evicts immediately.
+        let _ = pool.purge_all_idle().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+        recorded_calls.lock().clear();
+
+        // Clearing handoff resumes immediate eviction on reap_once and purge_idle_on_task_end.
+        pool.clear_live_prepare_handoff();
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn test_keyed_live_prepare_handoff_does_not_clobber_other_keys() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+        pool.set_release_mode(ModelReleaseMode::Immediate);
+
+        let guard_live = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:a".to_string());
+        let guard_caption = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:b".to_string());
+        guard_live.finish_ok(Duration::from_secs(5));
+        guard_caption.finish_ok(Duration::from_secs(5));
+
+        // Clearing key A must leave key B's grace window intact.
+        pool.clear_live_prepare_handoff_for("local:sherpa-onnx:a");
+        pool.reap_once().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Clearing key B removes the last grace window and resumes immediate eviction.
+        pool.clear_live_prepare_handoff_for("local:sherpa-onnx:b");
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn test_same_key_concurrent_prepare_handoffs_consume_one_per_clear() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+        pool.set_release_mode(ModelReleaseMode::Immediate);
+
+        let guard_1 = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:shared".to_string());
+        let guard_2 = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:shared".to_string());
+        guard_1.finish_ok(Duration::from_secs(5));
+        guard_2.finish_ok(Duration::from_secs(5));
+
+        // First consumer finishing only consumes one slot; second consumer remains protected.
+        pool.clear_live_prepare_handoff_for("local:sherpa-onnx:shared");
+        pool.reap_once().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Second consumer finishing clears the final slot and resumes immediate eviction.
+        pool.clear_live_prepare_handoff_for("local:sherpa-onnx:shared");
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+
+        // Expired entries are pruned even when `begin_live_prepare_handoff_for` runs in Standard mode.
+        pool.set_release_mode(ModelReleaseMode::Standard);
+        let short_guard = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:old".to_string());
+        short_guard.finish_ok(Duration::from_millis(1));
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let _next_guard = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:new".to_string());
+        assert!(
+            !pool
+                .live_prepare_handoff
+                .lock()
+                .grace_by_key
+                .contains_key("local:sherpa-onnx:old")
+        );
     }
 }

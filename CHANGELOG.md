@@ -6,6 +6,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Features
 
+- **desktop:** unify batch ASR, auxiliary, LLM, and translation models under shared VRAM release policies with a Local Model & Memory Management modal and live ASR residency toggle (#643)
 - **desktop:** redesign Statistics (formerly Dashboard) as a compact Projects modal with project/Inbox scoping, time-range filters, extended token metrics, and per-project LLM usage tracking (#642)
 - **desktop:** refine micro-animations for modals, popovers, menus, collapsibles, and controls with `prefers-reduced-motion` support, and polish dropdown menus with checkmarks, fixed search, group search, localization, and Export mode select (#640, #641)
 - **desktop:** localize and expand the macOS menu bar across all five languages with `File` (New Recording / Import), `Edit`, `View` (mode switches / Live Caption), `Window`, and `Help` entries, bundle localization metadata, and aligned Japanese tray update/quit labels (#639)

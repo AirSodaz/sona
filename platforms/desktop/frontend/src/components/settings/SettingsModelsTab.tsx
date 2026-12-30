@@ -50,6 +50,7 @@ import { Button } from '../ui/Button';
 import { Tooltip } from '../ui/Tooltip';
 import { CloudAsrProviderGrid } from './CloudAsrProviderGrid';
 import { LocalModelManagementSection } from './LocalModelManagementSection';
+import { formatLocalModelPoolSummary, LocalModelMemoryModal } from './LocalModelMemoryModal';
 import {
   ScenarioCardTabs,
   SegmentedSubTabs,
@@ -158,6 +159,16 @@ export function SettingsModelsTab({
   const [cudaProgress, setCudaProgress] = useState(0);
   const cudaInstallInFlightRef = useRef(false);
   const [runtimeGpuCaps, setRuntimeGpuCaps] = useState<RuntimeGpuCapabilities | null>(null);
+  const [isMemoryModalOpen, setIsMemoryModalOpen] = useState(false);
+  const localModelReleaseMode = useConfigStore((state) => state.config.localModelReleaseMode);
+  const keepLiveAsrResident = useConfigStore((state) => state.config.keepLiveAsrResident);
+  const gameModeEnabled = useConfigStore((state) => state.config.gameModeEnabled);
+  const localModelPoolSummary = formatLocalModelPoolSummary(
+    t,
+    localModelReleaseMode,
+    gameModeEnabled,
+    keepLiveAsrResident
+  );
   const cudaMirrorPrefs = useMemo(
     () =>
       resolveMirrorPreferencesFromConfig({
@@ -1661,7 +1672,28 @@ export function SettingsModelsTab({
             );
           })()}
         </SettingsItem>
+
+        <SettingsItem
+          id="settings-models-local-pool-management"
+          title={t('settings.llm.local_model_pool_title', {
+            defaultValue: 'Local Model & Memory Management',
+          })}
+          hint={localModelPoolSummary}
+        >
+          <Button tier="secondary" onClick={() => setIsMemoryModalOpen(true)}>
+            {t('settings.llm.manage_local_model_memory', {
+              defaultValue: 'Manage VRAM & Models',
+            })}
+          </Button>
+        </SettingsItem>
       </SettingsSection>
+
+      {isMemoryModalOpen && (
+        <LocalModelMemoryModal
+          isOpen={isMemoryModalOpen}
+          onClose={() => setIsMemoryModalOpen(false)}
+        />
+      )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-start', marginTop: '8px' }}>
         <Button

@@ -84,6 +84,7 @@ pub fn default_config() -> Value {
         ("realtimeTranslationEngine", json!("onnx")),
         ("realtimeTranslationModelId", Value::Null),
         ("localModelReleaseMode", json!("standard")),
+        ("keepLiveAsrResident", json!(true)),
         ("gameModeEnabled", json!(false)),
         ("gameModeProcessList", json!("")),
         ("language", json!("auto")),

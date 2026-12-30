@@ -184,7 +184,7 @@ impl ApiServerPlatform for TauriApiServerPlatform {
 
         let services = app_handle.state::<crate::services::DesktopServices>();
         let asr_request = sona_api_server::online_batch_request_to_core_request(&request);
-        crate::integrations::asr::process_batch_file(
+        let result = crate::integrations::asr::process_batch_file(
             services.emitter.clone(),
             &services.asr,
             request.file_path,
@@ -194,7 +194,11 @@ impl ApiServerPlatform for TauriApiServerPlatform {
             None,
         )
         .await
-        .map_err(|error| ApiServerPlatformError::transcription(error.to_string()))
+        .map_err(|error| ApiServerPlatformError::transcription(error.to_string()));
+        if services.local_model_pool.should_purge_on_task_end() {
+            services.local_model_pool.purge_idle_on_task_end().await;
+        }
+        result
     }
 
     async fn polish_segments(

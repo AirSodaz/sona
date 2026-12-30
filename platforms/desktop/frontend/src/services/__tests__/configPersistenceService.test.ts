@@ -675,4 +675,142 @@ describe('configPersistenceService', () => {
     });
     expect(useConfigStore.getState().config.httpServerApiKey).toBe('');
   });
+
+  it('serializes concurrent persistConfigImmediately calls, rolls back failures to baseline, and skips echo scheduling', async () => {
+    vi.useFakeTimers();
+    try {
+      const base: AppConfig = {
+        ...DEFAULT_CONFIG,
+        keepLiveAsrResident: true,
+        gameModeEnabled: false,
+      };
+      useConfigStore.getState().setConfig(base);
+      setPersistedConfigBaseline(base);
+      vi.mocked(patchDeviceConfig).mockClear();
+
+      // T1 fails (`keepLiveAsrResident: false`), T2 succeeds (`gameModeEnabled: true`).
+      // T2 must NOT replay T1's failed field, and T1 must roll back cleanly to `true`.
+      vi.mocked(patchDeviceConfig)
+        .mockRejectedValueOnce(new Error('t1 write failed'))
+        .mockResolvedValueOnce({} as never);
+
+      const t1 = persistConfigImmediately({ keepLiveAsrResident: false });
+      const t2 = persistConfigImmediately({ gameModeEnabled: true });
+
+      await expect(t1).rejects.toThrow('t1 write failed');
+      await expect(t2).resolves.toBeUndefined();
+
+      expect(patchDeviceConfig).toHaveBeenCalledTimes(2);
+      expect(patchDeviceConfig).toHaveBeenNthCalledWith(1, {
+        desktop: { keepLiveAsrResident: false },
+      });
+      expect(patchDeviceConfig).toHaveBeenNthCalledWith(2, {
+        desktop: { gameModeEnabled: true },
+      });
+      expect(useConfigStore.getState().config.keepLiveAsrResident).toBe(true);
+      expect(useConfigStore.getState().config.gameModeEnabled).toBe(true);
+
+      // Echo from React effect with the same config reference must not arm a 500ms flush.
+      scheduleConfigPersistence(useConfigStore.getState().config);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(patchDeviceConfig).toHaveBeenCalledTimes(2);
+    } finally {
+      cancelPendingConfigPersistence();
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves unrelated pending debounced edits when persistConfigImmediately fails', async () => {
+    vi.useFakeTimers();
+    try {
+      const base: AppConfig = {
+        ...DEFAULT_CONFIG,
+        keepLiveAsrResident: true,
+        gameModeProcessList: '',
+      };
+      useConfigStore.getState().setConfig(base);
+      setPersistedConfigBaseline(base);
+      vi.mocked(patchDeviceConfig).mockClear();
+
+      // User edits gameModeProcessList via debounced path (timer not fired yet).
+      const edited: AppConfig = { ...base, gameModeProcessList: 'cs2.exe' };
+      useConfigStore.getState().setConfig(edited);
+      scheduleConfigPersistence(edited);
+
+      // Immediate toggle merges the debounced edit, then fails.
+      vi.mocked(patchDeviceConfig)
+        .mockRejectedValueOnce(new Error('immediate failed'))
+        .mockResolvedValueOnce({} as never);
+
+      await expect(persistConfigImmediately({ keepLiveAsrResident: false })).rejects.toThrow(
+        'immediate failed'
+      );
+
+      // Failed immediate field rolls back, while the unrelated debounced edit stays in store.
+      expect(useConfigStore.getState().config.keepLiveAsrResident).toBe(true);
+      expect(useConfigStore.getState().config.gameModeProcessList).toBe('cs2.exe');
+
+      // Re-armed debounced flush must persist ONLY the surviving dirty field.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(patchDeviceConfig).toHaveBeenCalledTimes(2);
+      expect(patchDeviceConfig).toHaveBeenNthCalledWith(2, {
+        desktop: { gameModeProcessList: 'cs2.exe' },
+      });
+    } finally {
+      cancelPendingConfigPersistence();
+      vi.useRealTimers();
+    }
+  });
+
+  it('sanitizes failed fields from a concurrent debounced snapshot scheduled mid-flush', async () => {
+    vi.useFakeTimers();
+    try {
+      const base: AppConfig = {
+        ...DEFAULT_CONFIG,
+        keepLiveAsrResident: true,
+        gameModeProcessList: '',
+      };
+      useConfigStore.getState().setConfig(base);
+      setPersistedConfigBaseline(base);
+      vi.mocked(patchDeviceConfig).mockClear();
+
+      let rejectFirst!: (reason?: unknown) => void;
+      vi.mocked(patchDeviceConfig)
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectFirst = reject;
+            })
+        )
+        .mockResolvedValueOnce({} as never);
+
+      const t1 = persistConfigImmediately({ keepLiveAsrResident: false });
+      await Promise.resolve();
+
+      // While t1 is in flight, a debounced edit captures `keepLiveAsrResident: false`.
+      const duringFlush: AppConfig = {
+        ...useConfigStore.getState().config,
+        gameModeProcessList: 'eldenring.exe',
+      };
+      useConfigStore.getState().setConfig(duringFlush);
+      scheduleConfigPersistence(duringFlush);
+
+      rejectFirst(new Error('t1 failed'));
+      await expect(t1).rejects.toThrow('t1 failed');
+
+      // UI rolls back `keepLiveAsrResident` to true, and React effect echo is skipped.
+      expect(useConfigStore.getState().config.keepLiveAsrResident).toBe(true);
+      scheduleConfigPersistence(useConfigStore.getState().config);
+
+      // When the concurrent debounced timer fires, it must NOT replay `keepLiveAsrResident: false`.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(patchDeviceConfig).toHaveBeenCalledTimes(2);
+      expect(patchDeviceConfig).toHaveBeenNthCalledWith(2, {
+        desktop: { gameModeProcessList: 'eldenring.exe' },
+      });
+    } finally {
+      cancelPendingConfigPersistence();
+      vi.useRealTimers();
+    }
+  });
 });
