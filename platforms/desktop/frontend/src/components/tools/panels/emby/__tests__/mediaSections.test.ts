@@ -41,7 +41,7 @@ describe('media sections', () => {
     }
   });
 
-  it('keeps remakes, specials and unidentified episodes separate', () => {
+  it('keeps remakes, specials and unidentified episodes separate in server order', () => {
     const items = [
       episode('old', { seriesId: 'old' }),
       episode('new', { seriesId: 'new' }),
@@ -49,10 +49,53 @@ describe('media sections', () => {
       episode('unknown1', { seriesName: undefined }),
       episode('unknown2', { seriesName: undefined }),
     ];
-    expect(buildMediaSections(items, 'added-desc', 'en')).toHaveLength(5);
+    const sections = buildMediaSections(items, 'added-desc', 'en');
+    expect(sections).toHaveLength(5);
+    expect(sections.map((section) => section.items[0].id)).toEqual([
+      'old',
+      'new',
+      'special',
+      'unknown1',
+      'unknown2',
+    ]);
   });
 
-  it('uses season numbers with inconsistent names and natural titles for unnumbered episodes', () => {
+  it('preserves server order for movies and seasons instead of re-sorting client-side', () => {
+    const items: EmbyMediaItem[] = [
+      {
+        id: 'm-z',
+        name: 'Zebra',
+        itemType: 'Movie',
+        hasChineseSubtitles: false,
+        hasEmbeddedChinese: false,
+        mediaStreams: [],
+      },
+      episode('s2-e1', { seriesName: 'Alpha Show', seasonIndex: 2, episodeIndex: 1 }),
+      {
+        id: 'm-a',
+        name: 'Alpha Film',
+        itemType: 'Movie',
+        hasChineseSubtitles: false,
+        hasEmbeddedChinese: false,
+        mediaStreams: [],
+      },
+      episode('s1-e2', { seriesName: 'Beta Show', seasonIndex: 1, episodeIndex: 2 }),
+      episode('s1-e1', { seriesName: 'Beta Show', seasonIndex: 1, episodeIndex: 1 }),
+      {
+        id: 'm-b',
+        name: 'Beta Film',
+        itemType: 'Movie',
+        hasChineseSubtitles: false,
+        hasEmbeddedChinese: false,
+        mediaStreams: [],
+      },
+    ];
+    expect(
+      buildMediaSections(items, 'title-asc', 'en').map((s) => s.items.map((i) => i.id))
+    ).toEqual([['m-z'], ['s2-e1'], ['m-a'], ['s1-e1', 's1-e2'], ['m-b']]);
+  });
+
+  it('preserves server order for unnumbered episodes within the same season', () => {
     const items = [
       episode('Episode 10', { seasonName: 'Season 1', seasonIndex: undefined }),
       episode('Episode 3', { seasonName: 'S01', seasonIndex: undefined }),
@@ -62,6 +105,6 @@ describe('media sections', () => {
     ];
     expect(
       buildMediaSections(items, 'title-desc', 'en').map((s) => s.items.map((i) => i.id))
-    ).toEqual([['Episode 2', 'Episode 3', 'Episode 4', 'Episode 10'], ['Episode 1']]);
+    ).toEqual([['Episode 10', 'Episode 3', 'Episode 4', 'Episode 2'], ['Episode 1']]);
   });
 });

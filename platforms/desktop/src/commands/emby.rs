@@ -2,7 +2,7 @@ use tauri::State;
 
 use crate::integrations::emby::{
     EmbyClient, EmbyConnectionConfig, EmbyError, EmbyItemListResult, EmbyLibrary, EmbyLoginPayload,
-    EmbyServerInfo, EmbyState, EmbyStreamInfo, SubtitleUploadPayload,
+    EmbyMediaItem, EmbyServerInfo, EmbyState, EmbyStreamInfo, SubtitleUploadPayload,
 };
 use crate::integrations::media_server::{
     MediaServerProfile, MediaServerRegistry, MediaServerType, MediaSortOrder,
@@ -722,6 +722,22 @@ pub async fn emby_get_items(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn emby_get_additional_parts(
+    emby_state: State<'_, EmbyState>,
+    item_id: String,
+) -> Result<Vec<EmbyMediaItem>, String> {
+    let client = emby_state
+        .get_client()
+        .await
+        .map_err(|e| sanitize_emby_error(e, None))?;
+    let api_key = client.config().api_key.clone();
+    client
+        .get_additional_parts(&item_id)
+        .await
+        .map_err(|e| sanitize_emby_error(e, Some(&api_key)))
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn emby_download_audio(
     emby_state: State<'_, EmbyState>,
     item_id: String,
@@ -897,13 +913,18 @@ pub async fn emby_upload_subtitle(
         Err(e) => return Err(sanitize_emby_error(e, Some(&api_key))),
     }
 
-    if let Err(e) = client.refresh_item_metadata(&payload.item_id).await {
-        log::warn!(
-            "Failed to refresh metadata after upload for {}: {}",
-            payload.item_id,
-            sanitize_emby_error(&e, Some(&api_key))
-        );
-    }
+    let refresh_client = client.clone();
+    let refresh_item_id = payload.item_id.clone();
+    let refresh_api_key = api_key.clone();
+    tokio::spawn(async move {
+        if let Err(e) = refresh_client.refresh_item_metadata(&refresh_item_id).await {
+            log::warn!(
+                "Failed to refresh metadata after upload for {}: {}",
+                refresh_item_id,
+                sanitize_emby_error(&e, Some(&refresh_api_key))
+            );
+        }
+    });
     Ok(())
 }
 

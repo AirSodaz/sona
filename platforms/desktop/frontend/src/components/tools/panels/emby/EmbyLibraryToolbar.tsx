@@ -1,6 +1,6 @@
 import { Film, Tv } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Dropdown, type DropdownOption } from '../../../../components/Dropdown';
 import { SearchInput } from '../../../../components/ui/SearchInput';
@@ -51,6 +51,8 @@ export function EmbyLibraryToolbar({
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [tabsScrollState, setTabsScrollState] = useState({ left: false, right: false });
   const subtitleOptions = [
     { value: 'all', label: t('emby.filter_all', { defaultValue: 'All' }) },
     {
@@ -71,6 +73,36 @@ export function EmbyLibraryToolbar({
       subtitleOptions.find((option) => option.value === subtitleFilter)?.label,
     sortOrder !== 'added-desc' && sortOptions.find((option) => option.value === sortOrder)?.label,
   ].filter(Boolean);
+
+  const updateTabsScrollState = useCallback(() => {
+    const el = tabsRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setTabsScrollState({
+      left: el.scrollLeft > 2,
+      right: maxScroll > 2 && el.scrollLeft < maxScroll - 2,
+    });
+  }, []);
+
+  const libraryCount = libraries.length;
+  useEffect(() => {
+    if (libraryCount === 0) return;
+    updateTabsScrollState();
+    const el = tabsRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateTabsScrollState);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [libraryCount, updateTabsScrollState]);
+
+  const handleTabsWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+    const el = tabsRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+      el.scrollLeft += event.deltaY;
+      event.preventDefault();
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -101,24 +133,34 @@ export function EmbyLibraryToolbar({
     <div className="emby-library-toolbar">
       {/* 1. Horizontal Library Tabs */}
       {libraries.length > 0 && (
-        <div className="emby-library-tabs" role="tablist">
-          {libraries.map((lib) => {
-            const isSelected = lib.id === selectedLibraryId;
-            const isMovie = lib.collectionType === 'movies';
-            return (
-              <button
-                key={lib.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                className={`emby-library-tab ${isSelected ? 'active' : ''}`}
-                onClick={() => onSelectLibrary(lib.id)}
-              >
-                {isMovie ? <Film size={14} /> : <Tv size={14} />}
-                <span>{lib.name}</span>
-              </button>
-            );
-          })}
+        <div
+          className={`emby-library-tabs-wrap ${tabsScrollState.left ? 'can-scroll-left' : ''} ${tabsScrollState.right ? 'can-scroll-right' : ''}`}
+        >
+          <div
+            ref={tabsRef}
+            className="emby-library-tabs"
+            role="tablist"
+            onScroll={updateTabsScrollState}
+            onWheel={handleTabsWheel}
+          >
+            {libraries.map((lib) => {
+              const isSelected = lib.id === selectedLibraryId;
+              const isMovie = lib.collectionType === 'movies';
+              return (
+                <button
+                  key={lib.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className={`emby-library-tab ${isSelected ? 'active' : ''}`}
+                  onClick={() => onSelectLibrary(lib.id)}
+                >
+                  {isMovie ? <Film size={14} /> : <Tv size={14} />}
+                  <span>{lib.name}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 

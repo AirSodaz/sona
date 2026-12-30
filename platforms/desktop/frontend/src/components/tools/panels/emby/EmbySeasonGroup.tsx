@@ -1,6 +1,5 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type React from 'react';
-import { useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EmbyMediaItem } from '../../../../types/emby';
 import { Button } from '../../../ui/Button';
@@ -22,7 +21,7 @@ export interface EmbySeasonGroupProps {
   onSelectAllMissingInSeason: (items: EmbyMediaItem[]) => void;
 }
 
-export function EmbySeasonGroup({
+export const EmbySeasonGroup = React.memo(function EmbySeasonGroup({
   seasonKey,
   seasonLabel,
   seasonItems,
@@ -121,4 +120,4 @@ export function EmbySeasonGroup({
       )}
     </div>
   );
-}
+});

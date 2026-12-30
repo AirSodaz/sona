@@ -3,22 +3,25 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::common::{
-    check_plugin_response_body_helper, download_audio_stream_common, fetch_item_streams_common,
-    normalize_server_url, parse_admin_user_id, parse_login_response, parse_media_items,
-    validate_item_id,
+    check_plugin_response_body_helper, download_audio_stream_common, fetch_additional_parts_common,
+    fetch_item_streams_common, fetch_items_common, fetch_libraries_common, normalize_server_url,
+    parse_admin_user_id, parse_login_response, validate_item_id,
 };
 use super::traits::MediaServerClient;
 use super::types::{
     MediaServerError, MediaServerInfo, MediaServerItemListResult, MediaServerLibrary,
-    MediaServerLoginResult, MediaServerProfile, MediaServerStreamInfo,
+    MediaServerLoginResult, MediaServerMediaItem, MediaServerProfile, MediaServerStreamInfo,
     MediaServerSubtitleUploadPayload, MediaServerType, MediaSortOrder,
 };
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 #[derive(Clone, Debug)]
 pub struct EmbyClient {
     http: crate::platform::network::ProxyAwareHttpClient,
     profile: MediaServerProfile,
     base_url: String,
+    cached_admin_user_id: Arc<RwLock<Option<String>>>,
 }
 
 impl EmbyClient {
@@ -44,6 +47,7 @@ impl EmbyClient {
             http,
             profile,
             base_url,
+            cached_admin_user_id: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -184,7 +188,14 @@ impl EmbyClient {
                 return Some(trimmed.to_string());
             }
         }
-        self.discover_admin_user_id().await
+        if let Some(cached) = self.cached_admin_user_id.read().await.clone() {
+            return Some(cached);
+        }
+        let discovered = self.discover_admin_user_id().await;
+        if let Some(ref id) = discovered {
+            *self.cached_admin_user_id.write().await = Some(id.clone());
+        }
+        discovered
     }
 }
 
@@ -239,13 +250,21 @@ impl MediaServerClient for EmbyClient {
     async fn test_connection(&self) -> Result<MediaServerInfo, MediaServerError> {
         let client = self.http_client()?;
         let system_info_url = self.url("/System/Info");
-        let req = self.apply_auth(
+        let plugins_url = self.url("/Plugins");
+        let sys_req = self.apply_auth(
             client
                 .get(&system_info_url)
                 .query(&[("api_key", &self.profile.api_key)]),
         );
+        let plugins_req = self.apply_auth(
+            client
+                .get(&plugins_url)
+                .query(&[("api_key", &self.profile.api_key)]),
+        );
 
-        let resp = req.send().await.map_err(|e| {
+        let (sys_res, plugins_res) = tokio::join!(sys_req.send(), plugins_req.send());
+
+        let resp = sys_res.map_err(|e| {
             MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
                 &e.without_url().to_string(),
             ))
@@ -285,14 +304,7 @@ impl MediaServerClient for EmbyClient {
             .unwrap_or("unknown")
             .to_string();
 
-        let plugins_url = self.url("/Plugins");
-        let plugins_req = self.apply_auth(
-            client
-                .get(&plugins_url)
-                .query(&[("api_key", &self.profile.api_key)]),
-        );
-
-        let has_subtitle_manager_plugin = match plugins_req.send().await {
+        let has_subtitle_manager_plugin = match plugins_res {
             Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
                 Ok(json) => has_subtitle_manager_plugin_in_list(&json),
                 Err(_) => false,
@@ -314,60 +326,15 @@ impl MediaServerClient for EmbyClient {
 
     async fn get_libraries(&self) -> Result<Vec<MediaServerLibrary>, MediaServerError> {
         let client = self.http_client()?;
-        let url = self.url("/Library/MediaFolders");
-        let req = self.apply_auth(
-            client
-                .get(&url)
-                .query(&[("api_key", &self.profile.api_key)]),
-        );
-
-        let resp = req.send().await.map_err(|e| {
-            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
-                &e.without_url().to_string(),
-            ))
-        })?;
-
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED
-            || resp.status() == reqwest::StatusCode::FORBIDDEN
-        {
-            return Err(MediaServerError::Unauthorized);
-        }
-
-        if !resp.status().is_success() {
-            return Err(MediaServerError::ServerError(format!(
-                "Failed to fetch libraries: HTTP {}",
-                resp.status()
-            )));
-        }
-
-        let json: Value = resp.json().await.map_err(|e| {
-            MediaServerError::ServerError(format!("Invalid libraries response: {e}"))
-        })?;
-
-        let mut libraries = Vec::new();
-        if let Some(items) = json.get("Items").and_then(|v| v.as_array()) {
-            for item in items {
-                let id = item.get("Id").and_then(|v| v.as_str()).unwrap_or_default();
-                let name = item
-                    .get("Name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
-                let collection_type = item
-                    .get("CollectionType")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-
-                if !id.is_empty() && !name.is_empty() {
-                    libraries.push(MediaServerLibrary {
-                        id: id.to_string(),
-                        name: name.to_string(),
-                        collection_type,
-                    });
-                }
-            }
-        }
-
-        Ok(libraries)
+        let user_id = self.resolve_admin_user_id().await;
+        fetch_libraries_common(
+            &client,
+            &self.base_url,
+            &self.profile.api_key,
+            user_id.as_deref(),
+            None,
+        )
+        .await
     }
 
     async fn get_items(
@@ -378,71 +345,38 @@ impl MediaServerClient for EmbyClient {
         start_index: u32,
         sort_order: MediaSortOrder,
     ) -> Result<MediaServerItemListResult, MediaServerError> {
-        let url = self.url("/Items");
-        let start_str = start_index.to_string();
-        let limit_str = limit.to_string();
-
-        let mut query: Vec<(&str, &str)> = vec![
-            ("IncludeItemTypes", "Movie,Episode"),
-            (
-                "Fields",
-                "MediaStreams,RunTimeTicks,DateCreated,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container",
-            ),
-            ("StartIndex", &start_str),
-            ("Limit", &limit_str),
-            ("Recursive", "true"),
-            ("api_key", &self.profile.api_key),
-        ];
-
-        query.extend(sort_order.query());
-        if let Some(pid) = parent_id.filter(|s| !s.is_empty()) {
-            query.push(("ParentId", pid));
-        }
-        if let Some(st) = search_term.filter(|s| !s.is_empty()) {
-            query.push(("SearchTerm", st));
-        }
-
         let client = self.http_client()?;
-        let req = self.apply_auth(client.get(&url).query(&query));
-        let resp = req.send().await.map_err(|e| {
-            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
-                &e.without_url().to_string(),
-            ))
-        })?;
+        let user_id = self.resolve_admin_user_id().await;
+        fetch_items_common(
+            &client,
+            &self.base_url,
+            &self.profile.api_key,
+            user_id.as_deref(),
+            None,
+            parent_id,
+            search_term,
+            limit,
+            start_index,
+            sort_order,
+        )
+        .await
+    }
 
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED
-            || resp.status() == reqwest::StatusCode::FORBIDDEN
-        {
-            return Err(MediaServerError::Unauthorized);
-        }
-
-        if !resp.status().is_success() {
-            return Err(MediaServerError::ServerError(format!(
-                "Failed to fetch items: HTTP {}",
-                resp.status()
-            )));
-        }
-
-        let json: Value = resp
-            .json()
-            .await
-            .map_err(|e| MediaServerError::ServerError(format!("Invalid items response: {e}")))?;
-
-        let total_record_count = json
-            .get("TotalRecordCount")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32;
-
-        let items = if let Some(raw_items) = json.get("Items").and_then(|v| v.as_array()) {
-            parse_media_items(raw_items)
-        } else {
-            Vec::new()
-        };
-
-        Ok(MediaServerItemListResult {
-            items,
-            total_record_count,
-        })
+    async fn get_additional_parts(
+        &self,
+        item_id: &str,
+    ) -> Result<Vec<MediaServerMediaItem>, MediaServerError> {
+        let client = self.http_client()?;
+        let user_id = self.resolve_admin_user_id().await;
+        fetch_additional_parts_common(
+            &client,
+            &self.base_url,
+            &self.profile.api_key,
+            user_id.as_deref(),
+            None,
+            item_id,
+        )
+        .await
     }
 
     async fn get_item_streams(
@@ -730,5 +664,58 @@ mod tests {
         assert!(!is_subtitle_manager_plugin(
             &serde_json::json!({ "Name": "Fanart" })
         ));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_admin_user_id_caches_successful_lookup() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                let body = r#"[{"Id":"cached-admin","Policy":{"IsAdministrator":true}}]"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let profile = MediaServerProfile {
+            id: "emby-cache".to_string(),
+            name: "Test Emby".to_string(),
+            server_type: MediaServerType::Emby,
+            server_url: format!("http://127.0.0.1:{}", addr.port()),
+            api_key: "test_key".to_string(),
+            username: None,
+            admin_user_id: None,
+            allow_invalid_certs: false,
+            stream_mode: Default::default(),
+            created_at: 1000,
+            updated_at: 1000,
+        };
+        let client = EmbyClient::new(profile).unwrap();
+        assert_eq!(
+            client.resolve_admin_user_id().await.as_deref(),
+            Some("cached-admin")
+        );
+        assert_eq!(
+            client.resolve_admin_user_id().await.as_deref(),
+            Some("cached-admin")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 }

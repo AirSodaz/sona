@@ -1047,6 +1047,10 @@ type ManualTauriCommandContractMap = {
     };
     result: EmbyItemListResult;
   };
+  [TauriCommand.emby.getAdditionalParts]: {
+    args: { itemId: string };
+    result: EmbyItemListResult['items'];
+  };
   [TauriCommand.emby.downloadAudio]: {
     args: { itemId: string; streamIndex?: number };
     result: string;
@@ -1097,6 +1101,10 @@ type ManualTauriCommandContractMap = {
       startIndex?: number;
     };
     result: MediaServerItemListResult;
+  };
+  [TauriCommand.mediaServer.getAdditionalParts]: {
+    args: { serverId?: string; itemId: string };
+    result: MediaServerItemListResult['items'];
   };
   [TauriCommand.mediaServer.downloadAudio]: {
     args: { serverId?: string; itemId: string; streamIndex?: number; filename?: string };

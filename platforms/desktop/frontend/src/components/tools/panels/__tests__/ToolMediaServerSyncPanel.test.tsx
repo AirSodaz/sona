@@ -42,6 +42,7 @@ vi.mock('../../../../services/mediaServer/mediaServerService', async (importOrig
     testMediaServerConnection: vi.fn(),
     getMediaServerLibraries: vi.fn(),
     getMediaServerItems: vi.fn(),
+    getMediaServerAdditionalParts: vi.fn(),
     downloadMediaServerAudio: vi.fn(),
     uploadMediaServerSubtitle: vi.fn(),
   };
@@ -57,6 +58,7 @@ vi.mock('../../../../services/emby/embyService', async (importOriginal) => {
     loginEmby: vi.fn(),
     getEmbyLibraries: vi.fn(),
     getEmbyItems: vi.fn(),
+    getEmbyAdditionalParts: vi.fn(),
     getEmbyProcessingSettings: vi.fn(),
   };
 });
@@ -122,54 +124,80 @@ describe('ToolMediaServerSyncPanel', () => {
     useMediaServerSubtitleStore.setState({ uploads: [] });
   });
 
-  it('keeps the newest season ahead of older movies and merges later pages in episode order', async () => {
+  it('paginates items while preserving server order and cross-page selections', async () => {
     vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([mockJellyfinProfile]);
     vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue(mockJellyfinInfo);
     vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue(mockJellyfinLibraries);
     const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
-    const show = { ...base, seriesName: 'Show', seriesId: 'show', seasonIndex: 1, seasonId: 's1' };
     vi.mocked(mediaServerService.getMediaServerItems)
       .mockResolvedValueOnce({
-        totalRecordCount: 3,
+        totalRecordCount: 60,
         items: [
-          {
-            ...show,
-            id: 'e2',
-            name: 'Finale',
-            episodeIndex: 2,
-            seasonName: 'Season 1',
-            dateCreated: '2026-02-01',
-          },
-          { ...base, id: 'm', name: 'Film', dateCreated: '2026-01-15' },
+          { ...base, id: 'm-z', name: 'Zebra', itemType: 'Movie' },
+          { ...base, id: 'm-a', name: 'Alpha', itemType: 'Movie' },
         ],
       })
-      .mockRejectedValueOnce(new Error('Temporary failure'))
       .mockResolvedValueOnce({
-        totalRecordCount: 3,
-        items: [
-          {
-            ...show,
-            id: 'e1',
-            name: 'Pilot',
-            episodeIndex: 1,
-            seasonName: '第一季',
-            dateCreated: '2026-01-01',
-          },
-        ],
+        totalRecordCount: 60,
+        items: [{ ...base, id: 'm-p2', name: 'Page Two Movie', itemType: 'Movie' }],
       });
     const { container } = render(<ToolMediaServerSyncPanel />);
     const names = () =>
       Array.from(container.querySelectorAll('.emby-item-name'), (node) => node.textContent);
-    const more = await screen.findByRole('button', { name: 'Load more (2/3)' });
-    expect(names()).toEqual(['Finale', 'Film']);
-    fireEvent.click(more);
-    expect(await screen.findByText('Temporary failure')).toBeDefined();
-    expect(names()).toEqual(['Finale', 'Film']);
-    fireEvent.click(more);
-    await screen.findByText('Pilot');
-    expect(names()).toEqual(['Pilot', 'Finale', 'Film']);
-    expect(container.querySelectorAll('.emby-season-group')).toHaveLength(1);
+    await screen.findByText('Zebra');
+    expect(names()).toEqual(['Zebra', 'Alpha']);
+    expect(screen.getByText('1-50 / 60')).toBeDefined();
     expect(screen.queryByRole('button', { name: /Load more/ })).toBeNull();
+
+    // Select item on page 1, navigate to page 2, verify selection count persists
+    fireEvent.click(screen.getByRole('checkbox', { name: /Select Zebra/i }));
+    expect(screen.getByText('1 selected')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await screen.findByText('Page Two Movie');
+    expect(names()).toEqual(['Page Two Movie']);
+    expect(screen.getByText('1 selected')).toBeDefined();
+    expect(mediaServerService.getMediaServerItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        startIndex: 50,
+        limit: 50,
+        sortOrder: 'added-desc',
+      })
+    );
+  });
+
+  it('lazily loads additional movie parts (.part2/.part3) on click and retries on error', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([mockEmbyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue(mockEmbyInfo);
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue(mockEmbyLibraries);
+    const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: 1,
+      items: [{ ...base, id: 'm1', name: 'Epic Film', itemType: 'Movie', partCount: 2 }],
+    });
+    vi.mocked(mediaServerService.getMediaServerAdditionalParts)
+      .mockRejectedValueOnce(new Error('Parts unavailable'))
+      .mockResolvedValueOnce([
+        { ...base, id: 'm1-part2', name: 'Epic Film Part 2', itemType: 'Movie' },
+      ]);
+
+    render(<ToolMediaServerSyncPanel />);
+    await screen.findByText('Epic Film');
+    expect(mediaServerService.getMediaServerAdditionalParts).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand 2 parts' }));
+    expect(await screen.findByText(/Parts unavailable/)).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Epic Film Part 2');
+    expect(screen.getByText('P2')).toBeDefined();
+
+    // Selecting Part 2 submits with Part 2's own itemId
+    fireEvent.click(screen.getByRole('checkbox', { name: /Select P2 - Epic Film Part 2/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Transcribe' }));
+    const queue = useBatchQueueStore.getState().queueItems;
+    expect(queue).toHaveLength(1);
+    expect(queue[0].mediaServerContext?.itemId).toBe('m1-part2');
   });
 
   it('shows only confirmed uploads for the selected server and language after the queue clears', async () => {

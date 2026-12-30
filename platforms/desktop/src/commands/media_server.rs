@@ -4,9 +4,9 @@ use tauri::State;
 
 use crate::integrations::media_server::{
     EmbyClient, JellyfinClient, MediaServerError, MediaServerInfo, MediaServerItemListResult,
-    MediaServerLibrary, MediaServerLoginPayload, MediaServerLoginResult, MediaServerProfile,
-    MediaServerRegistry, MediaServerSubtitleUploadPayload, MediaServerType, MediaSortOrder,
-    normalize_server_url,
+    MediaServerLibrary, MediaServerLoginPayload, MediaServerLoginResult, MediaServerMediaItem,
+    MediaServerProfile, MediaServerRegistry, MediaServerSubtitleUploadPayload, MediaServerType,
+    MediaSortOrder, normalize_server_url,
 };
 use crate::services::DesktopServices;
 
@@ -709,6 +709,23 @@ pub async fn media_server_get_items(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn media_server_get_additional_parts(
+    registry: State<'_, MediaServerRegistry>,
+    server_id: Option<String>,
+    item_id: String,
+) -> Result<Vec<MediaServerMediaItem>, String> {
+    let client = registry
+        .get(server_id.as_deref())
+        .map_err(|e| e.to_string())?;
+    let api_key = client.profile().api_key.clone();
+
+    client
+        .get_additional_parts(&item_id)
+        .await
+        .map_err(|e| sanitize_media_server_error(e, Some(&api_key)))
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn media_server_download_audio(
     registry: State<'_, MediaServerRegistry>,
     server_id: Option<String>,
@@ -1306,7 +1323,18 @@ pub async fn media_server_upload_subtitle(
     )
     .await?;
 
-    let _ = client.refresh_item_metadata(&payload.item_id).await;
+    let refresh_client = Arc::clone(&client);
+    let refresh_item_id = payload.item_id.clone();
+    let refresh_api_key = api_key.clone();
+    tokio::spawn(async move {
+        if let Err(e) = refresh_client.refresh_item_metadata(&refresh_item_id).await {
+            log::warn!(
+                "Failed to refresh metadata after upload for {}: {}",
+                refresh_item_id,
+                sanitize_media_server_error(&e, Some(&refresh_api_key))
+            );
+        }
+    });
     Ok(())
 }
 
@@ -1641,6 +1669,12 @@ mod tests {
             _: crate::integrations::media_server::MediaSortOrder,
         ) -> Result<MediaServerItemListResult, MediaServerError> {
             unreachable!()
+        }
+        async fn get_additional_parts(
+            &self,
+            _: &str,
+        ) -> Result<Vec<MediaServerMediaItem>, MediaServerError> {
+            Ok(Vec::new())
         }
         async fn get_item_streams(
             &self,
@@ -1993,6 +2027,12 @@ mod tests {
             _: crate::integrations::media_server::MediaSortOrder,
         ) -> Result<MediaServerItemListResult, MediaServerError> {
             unreachable!()
+        }
+        async fn get_additional_parts(
+            &self,
+            _: &str,
+        ) -> Result<Vec<MediaServerMediaItem>, MediaServerError> {
+            Ok(Vec::new())
         }
         async fn get_item_streams(
             &self,
@@ -2409,6 +2449,12 @@ mod tests {
                 _: crate::integrations::media_server::MediaSortOrder,
             ) -> Result<MediaServerItemListResult, MediaServerError> {
                 unreachable!()
+            }
+            async fn get_additional_parts(
+                &self,
+                _: &str,
+            ) -> Result<Vec<MediaServerMediaItem>, MediaServerError> {
+                Ok(Vec::new())
             }
             async fn get_item_streams(
                 &self,

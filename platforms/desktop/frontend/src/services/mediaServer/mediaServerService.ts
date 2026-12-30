@@ -6,6 +6,7 @@ import type {
   MediaServerLibrary,
   MediaServerLoginPayload,
   MediaServerLoginResult,
+  MediaServerMediaItem,
   MediaServerProfile,
   MediaServerSubtitleUploadPayload,
   MediaServerToolOverrides,
@@ -144,6 +145,16 @@ export async function getMediaServerItems(params: {
     sortOrder: params.sortOrder,
     startIndex: params.startIndex,
     limit: params.limit,
+  });
+}
+
+export async function getMediaServerAdditionalParts(
+  itemId: string,
+  serverId?: string
+): Promise<MediaServerMediaItem[]> {
+  return invokeTauri(TauriCommand.mediaServer.getAdditionalParts, {
+    itemId,
+    serverId,
   });
 }
 

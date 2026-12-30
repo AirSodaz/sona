@@ -5,6 +5,7 @@ import type {
   EmbyItemListResult,
   EmbyLibrary,
   EmbyLoginPayload,
+  EmbyMediaItem,
   EmbyServerInfo,
   EmbyToolOverrides,
   SubtitleUploadPayload,
@@ -72,6 +73,10 @@ export async function getEmbyItems(params: {
     startIndex: params.startIndex,
     limit: params.limit,
   });
+}
+
+export async function getEmbyAdditionalParts(itemId: string): Promise<EmbyMediaItem[]> {
+  return invokeTauri(TauriCommand.emby.getAdditionalParts, { itemId });
 }
 
 export async function downloadEmbyAudio(itemId: string, streamIndex?: number): Promise<string> {

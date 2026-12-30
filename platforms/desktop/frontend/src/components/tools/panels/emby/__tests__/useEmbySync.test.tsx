@@ -34,6 +34,7 @@ vi.mock('../../../../../services/mediaServer/mediaServerService', async (importO
     testMediaServerConnection: vi.fn(),
     getMediaServerLibraries: vi.fn(),
     getMediaServerItems: vi.fn(),
+    getMediaServerAdditionalParts: vi.fn(),
   };
 });
 
@@ -47,6 +48,7 @@ vi.mock('../../../../../services/emby/embyService', async (importOriginal) => {
     loginEmby: vi.fn(),
     getEmbyLibraries: vi.fn(),
     getEmbyItems: vi.fn(),
+    getEmbyAdditionalParts: vi.fn(),
     getEmbyProcessingSettings: vi.fn(),
   };
 });
@@ -520,7 +522,7 @@ describe('useEmbySync', () => {
     expect(mediaServerService.saveMediaServerProfile).not.toHaveBeenCalled();
   });
 
-  it('restarts partial server queries on sort and discards late pages without losing selection', async () => {
+  it('uses default added-desc pagination, replaces pages cleanly on sort, and retains cross-page selections', async () => {
     vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([jellyfinProfile]);
     vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
       id: 'srv-jf-guid',
@@ -533,60 +535,137 @@ describe('useEmbySync', () => {
       { id: 'lib', name: 'Library' },
     ]);
     const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
-    const recent = { ...base, id: 'new', name: 'New', dateCreated: '2026-02-01' };
-    const old = { ...base, id: 'old', name: 'Old', dateCreated: '2025-02-01' };
-    const middle = { ...base, id: 'middle', name: 'Middle', dateCreated: '2025-08-01' };
+    const item1 = { ...base, id: 'p1', name: 'Page 1 Item', itemType: 'Movie' };
+    const item2 = { ...base, id: 'p2', name: 'Page 2 Item', itemType: 'Movie' };
+    const sorted = { ...base, id: 'sorted-1', name: 'Sorted Item', itemType: 'Movie' };
     const request = vi.mocked(mediaServerService.getMediaServerItems);
     let resolveLate: () => void = () => {};
     request
-      .mockResolvedValueOnce({ totalRecordCount: 3, items: [recent] })
+      .mockResolvedValueOnce({ totalRecordCount: 120, items: [item1] })
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
             resolveLate = () =>
-              resolve({ totalRecordCount: 3, items: [{ ...middle, name: 'Stale' }] });
+              resolve({ totalRecordCount: 120, items: [{ ...item2, name: 'Stale' }] });
           })
       )
-      .mockResolvedValueOnce({ totalRecordCount: 3, items: [old] })
-      .mockResolvedValueOnce({ totalRecordCount: 3, items: [middle, recent] });
+      .mockResolvedValueOnce({ totalRecordCount: 120, items: [sorted] })
+      .mockResolvedValueOnce({ totalRecordCount: 120, items: [item2] });
+
     const { result } = renderHook(() => useEmbySync());
     await waitFor(() => expect(result.current.items).toHaveLength(1));
+    expect(result.current.sortOrder).toBe('added-desc');
+    expect(result.current.pageSize).toBe(50);
+    expect(result.current.currentPage).toBe(1);
+    expect(result.current.totalPages).toBe(3);
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({
         parentId: 'lib',
         sortOrder: 'added-desc',
         startIndex: 0,
-        limit: 300,
+        limit: 50,
       })
     );
+
     act(() => {
-      result.current.toggleItemSelection('new');
-      void result.current.loadMore();
+      result.current.toggleItemSelection('p1');
+      result.current.goToPage(2);
     });
     expect(request).toHaveBeenLastCalledWith(
-      expect.objectContaining({ startIndex: 1, sortOrder: 'added-desc' })
+      expect.objectContaining({ startIndex: 50, limit: 50, sortOrder: 'added-desc' })
     );
+
+    // Changing sort resets to page 1, discards stale page 2 response, and keeps selection snapshot
     act(() => result.current.setSortOrder('added-asc'));
-    await waitFor(() => expect(result.current.items).toHaveLength(2));
+    await waitFor(() => expect(result.current.items.map((i) => i.id)).toEqual(['sorted-1']));
+    expect(result.current.currentPage).toBe(1);
     expect(request).toHaveBeenLastCalledWith(
-      expect.objectContaining({ startIndex: 0, sortOrder: 'added-asc' })
+      expect.objectContaining({ startIndex: 0, limit: 50, sortOrder: 'added-asc' })
     );
     await act(async () => resolveLate());
-    expect(result.current.items).toHaveLength(2);
-    await act(async () => result.current.loadMore());
-    expect(request).toHaveBeenLastCalledWith(
-      expect.objectContaining({ startIndex: 1, sortOrder: 'added-asc' })
-    );
-    expect(result.current.nextPage).toBeNull();
-    expect(result.current.sections[0].items.map((item) => item.id)).toEqual([
-      'old',
-      'middle',
-      'new',
-    ]);
-    expect(result.current.selectedItemIds).toEqual(new Set(['new']));
+    expect(result.current.items.map((i) => i.id)).toEqual(['sorted-1']);
+    expect(result.current.selectedItemIds).toEqual(new Set(['p1']));
+
+    // Navigating to page 2 and selecting item2 submits BOTH p1 (from page 1) and p2
+    act(() => result.current.goToPage(2));
+    await waitFor(() => expect(result.current.items.map((i) => i.id)).toEqual(['p2']));
+    act(() => result.current.toggleItemSelection('p2'));
+    act(() => result.current.handleSubmitBatch());
+    expect(
+      useBatchQueueStore.getState().queueItems.map((q) => q.mediaServerContext?.itemId)
+    ).toEqual(['p1', 'p2']);
   });
 
-  it('sorts movies and seasons locally without changing the selection or server order', async () => {
+  it('caches lazy-loaded additional movie parts per server and clears cache on manual refresh', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Movies' },
+    ]);
+    const mainMovie = {
+      id: 'movie-multi',
+      name: 'Multi Part Film',
+      itemType: 'Movie',
+      partCount: 2,
+      hasChineseSubtitles: false,
+      hasEmbeddedChinese: false,
+      mediaStreams: [],
+    };
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: 1,
+      items: [mainMovie],
+    });
+    vi.mocked(mediaServerService.getMediaServerAdditionalParts).mockResolvedValue([
+      {
+        id: 'movie-multi-p2',
+        name: 'Multi Part Film - Part 2',
+        itemType: 'Movie',
+        hasChineseSubtitles: false,
+        hasEmbeddedChinese: false,
+        mediaStreams: [],
+      },
+    ]);
+
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => expect(result.current.items).toHaveLength(1));
+    expect(mediaServerService.getMediaServerAdditionalParts).not.toHaveBeenCalled();
+
+    // First expand fetches
+    await act(async () => {
+      await result.current.toggleMovieParts(mainMovie);
+    });
+    expect(mediaServerService.getMediaServerAdditionalParts).toHaveBeenCalledTimes(1);
+    expect(result.current.expandedPartsIds.has('movie-multi')).toBe(true);
+    expect(result.current.additionalPartsMap['movie-multi']?.[0].id).toBe('movie-multi-p2');
+
+    // Collapse & re-expand uses cache (no extra API call)
+    await act(async () => {
+      await result.current.toggleMovieParts(mainMovie);
+    });
+    expect(result.current.expandedPartsIds.has('movie-multi')).toBe(false);
+    await act(async () => {
+      await result.current.toggleMovieParts(mainMovie);
+    });
+    expect(mediaServerService.getMediaServerAdditionalParts).toHaveBeenCalledTimes(1);
+
+    // Manual refresh invalidates cache
+    await act(async () => {
+      await result.current.fetchItems();
+    });
+    expect(result.current.expandedPartsIds.has('movie-multi')).toBe(false);
+    await act(async () => {
+      await result.current.toggleMovieParts(mainMovie);
+    });
+    expect(mediaServerService.getMediaServerAdditionalParts).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves server order in sections without client-side re-sorting', async () => {
     vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
     vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
       id: 'srv-emby-guid',
@@ -601,33 +680,11 @@ describe('useEmbySync', () => {
     const base = { hasChineseSubtitles: false, hasEmbeddedChinese: false, mediaStreams: [] };
     const items = [
       { ...base, id: 'x', name: 'Unknown' },
-      { ...base, id: '10', name: 'Film 10', dateCreated: '2026-01-02T00:00:00.1234567Z' },
-      { ...base, id: '2', name: 'Film 2', dateCreated: '2026-01-02T03:00:00+08:00' },
-      { ...base, id: 'b', seriesName: 'B', name: 'Pilot', dateCreated: '2025-12-31T00:00:00Z' },
-      {
-        ...base,
-        id: 'a2',
-        seriesName: 'A',
-        episodeIndex: 2,
-        name: 'Alpha',
-        dateCreated: '2026-01-04T00:00:00Z',
-      },
-      {
-        ...base,
-        id: 'a1',
-        seriesName: 'A',
-        episodeIndex: 1,
-        name: 'Beta',
-        dateCreated: '2026-01-01T00:00:00Z',
-      },
-      {
-        ...base,
-        id: 'a3',
-        seriesName: 'A',
-        episodeIndex: 3,
-        name: 'Charlie',
-        dateCreated: 'invalid',
-      },
+      { ...base, id: '10', name: 'Film 10' },
+      { ...base, id: '2', name: 'Film 2' },
+      { ...base, id: 'b', seriesName: 'B', name: 'Pilot' },
+      { ...base, id: 'a2', seriesName: 'A', episodeIndex: 2, name: 'Alpha' },
+      { ...base, id: 'a1', seriesName: 'A', episodeIndex: 1, name: 'Beta' },
     ];
     vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
       totalRecordCount: items.length,
@@ -636,32 +693,11 @@ describe('useEmbySync', () => {
     const { result } = renderHook(() => useEmbySync());
     await waitFor(() => expect(result.current.items).toHaveLength(items.length));
     expect(result.current.sortOrder).toBe('added-desc');
-    const sections = () =>
-      result.current.sections.map((section) => section.items.map((item) => item.id));
-    const seasonA = ['a1', 'a2', 'a3'];
-    expect(sections()).toEqual([seasonA, ['10', '2'], ['b'], ['x']]);
-    act(() => {
-      result.current.toggleItemSelection('10');
-      result.current.setSortOrder('title-asc');
-    });
-    expect(sections()).toEqual([seasonA, ['b'], ['2', '10', 'x']]);
-    act(() => result.current.setSortOrder('title-desc'));
-    expect(sections()).toEqual([['x', '10', '2'], ['b'], seasonA]);
-    act(() => result.current.setSortOrder('added-desc'));
-    expect(sections()).toEqual([seasonA, ['10', '2'], ['b'], ['x']]);
-    act(() => result.current.setSortOrder('added-asc'));
-    expect(sections()).toEqual([['b'], seasonA, ['2', '10', 'x']]);
-    expect(result.current.items.map((item) => item.id)).toEqual([
-      'x',
-      '10',
-      '2',
-      'b',
-      'a2',
-      'a1',
-      'a3',
+    expect(result.current.sections.map((section) => section.items.map((item) => item.id))).toEqual([
+      ['x', '10', '2'],
+      ['b'],
+      ['a1', 'a2'],
     ]);
-    expect(result.current.selectedItemIds).toEqual(new Set(['10']));
-    expect(mediaServerService.getMediaServerItems).toHaveBeenCalledTimes(1);
   });
 
   it('stores overwriteExistingExternal=false on mediaServerContext when overwrite is disabled', async () => {

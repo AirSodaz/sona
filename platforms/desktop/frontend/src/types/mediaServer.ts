@@ -88,6 +88,7 @@ export interface MediaServerMediaItem {
   itemType?: string;
   mediaSourceId?: string;
   container?: string;
+  partCount?: number;
 }
 
 export interface MediaServerItemListResult {
