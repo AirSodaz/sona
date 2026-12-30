@@ -154,9 +154,9 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
   const viewMode = globalConfig.projectsViewMode || 'list';
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [isDashboardOpen, setIsDashboardOpen] = useState(false);
-  const [dashboardInitialTab, setDashboardInitialTab] = useState<DashboardSectionTab>('overview');
-  const [dashboardInitialScope, setDashboardInitialScope] = useState<string>('all');
+  const [isStatsOpen, setIsStatsOpen] = useState(false);
+  const [statsInitialTab, setStatsInitialTab] = useState<DashboardSectionTab>('overview');
+  const [statsInitialScope, setStatsInitialScope] = useState<string>('all');
   const [newProjectName, setNewProjectName] = useState('');
   const [newProjectDescription, setNewProjectDescription] = useState('');
   const [newProjectColor, setNewProjectColor] = useState<string>(DEFAULT_PROJECT_COLOR);
@@ -207,16 +207,16 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
   }, [loadHistoryItems]);
 
   useEffect(() => {
-    const handleOpenDashboard = (event: Event) => {
+    const handleOpenStats = (event: Event) => {
       const detail = (event as CustomEvent<{ tab?: DashboardSectionTab; scope?: string }>).detail;
       const nextTab = detail?.tab === 'speakers' || detail?.tab === 'llm' ? detail.tab : 'overview';
       const nextScope = detail?.scope && detail.scope !== 'trash' ? detail.scope : 'all';
-      setDashboardInitialTab(nextTab);
-      setDashboardInitialScope(nextScope);
-      setIsDashboardOpen(true);
+      setStatsInitialTab(nextTab);
+      setStatsInitialScope(nextScope);
+      setIsStatsOpen(true);
     };
-    window.addEventListener('sona:open-dashboard', handleOpenDashboard);
-    return () => window.removeEventListener('sona:open-dashboard', handleOpenDashboard);
+    window.addEventListener('sona:open-dashboard', handleOpenStats);
+    return () => window.removeEventListener('sona:open-dashboard', handleOpenStats);
   }, []);
 
   const clearOpenedItem = useCallback(() => {
@@ -1135,13 +1135,13 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
             isScrolled={browseState.isScrolled}
             isTrashScope={browseState.isTrashScope}
             onEmptyTrash={() => void handleEmptyTrash()}
-            onOpenDashboard={
+            onOpenStats={
               browseState.isTrashScope
                 ? undefined
                 : () => {
-                    setDashboardInitialTab('overview');
-                    setDashboardInitialScope(browseState.browseScope);
-                    setIsDashboardOpen(true);
+                    setStatsInitialTab('overview');
+                    setStatsInitialScope(browseState.browseScope);
+                    setIsStatsOpen(true);
                   }
             }
             trashItemCount={browseState.itemCounts.get('trash') || 0}
@@ -1437,20 +1437,20 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
           selectionState.clearSelection();
         }}
       />
-      {isDashboardOpen && (
+      {isStatsOpen && (
         <Suspense fallback={null}>
           <DashboardModal
-            isOpen={isDashboardOpen}
-            initialTab={dashboardInitialTab}
-            initialScope={dashboardInitialScope}
+            isOpen={isStatsOpen}
+            initialTab={statsInitialTab}
+            initialScope={statsInitialScope}
             projects={projects}
-            onClose={() => setIsDashboardOpen(false)}
+            onClose={() => setIsStatsOpen(false)}
             onNavigateToScope={(scope) => {
-              setIsDashboardOpen(false);
+              setIsStatsOpen(false);
               void handleSwitchBrowseScope(scope);
             }}
             onOpenLlmSettings={() => {
-              setIsDashboardOpen(false);
+              setIsStatsOpen(false);
               window.dispatchEvent(
                 new CustomEvent('sona:open-settings-tab', { detail: { tab: 'llm_service' } })
               );

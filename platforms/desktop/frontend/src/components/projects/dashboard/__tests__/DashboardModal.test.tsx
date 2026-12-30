@@ -317,7 +317,7 @@ describe('DashboardModal', () => {
     );
 
     const badge = document.querySelector('.panel-modal-badge');
-    expect(badge?.textContent).toContain('Dashboard');
+    expect(badge?.textContent).toContain('Statistics');
     expect(document.getElementById('dashboard-modal-title')?.textContent).toBe('All Projects');
 
     await waitFor(() => {

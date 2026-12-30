@@ -19,7 +19,7 @@ export function buildBackupImportDetails(t: TranslateFn, manifest: BackupManifes
   const details = [
     t('settings.backup.import_details_scope', {
       defaultValue:
-        'This archive will replace config, workspace, light history, automation state, and dashboard LLM usage on this device.',
+        'This archive will replace config, workspace, light history, automation state, and LLM usage statistics on this device.',
     }),
     t('settings.backup.import_details_audio_warning', {
       defaultValue:

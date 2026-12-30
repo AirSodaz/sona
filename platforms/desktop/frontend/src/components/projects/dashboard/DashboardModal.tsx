@@ -1,7 +1,7 @@
 import {
   AlertCircle,
-  BarChart3,
   Bot,
+  ChartPie,
   FileText,
   Inbox,
   Layers,
@@ -289,7 +289,7 @@ export function DashboardModal({
     ? t('settings.dashboard.scope_all', { defaultValue: 'All Projects' })
     : scopeKey === UNTAGGED_SCOPE
       ? t('projects.inbox', { defaultValue: 'Inbox' })
-      : (activeProject?.name ?? t('settings.dashboard.title', { defaultValue: 'Dashboard' }));
+      : (activeProject?.name ?? t('settings.dashboard.title', { defaultValue: 'Statistics' }));
 
   const insights = snapshot?.insights;
   const updatedTime = snapshot ? formatDashboardUpdatedTime(snapshot.generatedAt, locale) : '';
@@ -367,8 +367,8 @@ export function DashboardModal({
       contentClassName="dashboard-modal-content"
       badge={
         <>
-          <BarChart3 size={16} />
-          <span>{t('settings.dashboard.title', { defaultValue: 'Dashboard' })}</span>
+          <ChartPie size={16} />
+          <span>{t('settings.dashboard.title', { defaultValue: 'Statistics' })}</span>
         </>
       }
       title={<h2 id="dashboard-modal-title">{scopeTitle}</h2>}
@@ -378,19 +378,19 @@ export function DashboardModal({
         <div className="dashboard-state-box" data-testid="dashboard-loading">
           <LoaderCircle size={20} className="dashboard-spin" />
           <div className="dashboard-state-desc">
-            {t('settings.dashboard.loading', { defaultValue: 'Loading dashboard...' })}
+            {t('settings.dashboard.loading', { defaultValue: 'Loading statistics...' })}
           </div>
         </div>
       ) : !snapshot ? (
         <div className="dashboard-state-box" data-testid="dashboard-error">
           <AlertCircle size={20} style={{ color: 'var(--color-error)' }} />
           <div className="dashboard-state-title">
-            {t('settings.dashboard.error_title', { defaultValue: 'Dashboard unavailable' })}
+            {t('settings.dashboard.error_title', { defaultValue: 'Statistics unavailable' })}
           </div>
           <div className="dashboard-state-desc">
             {fastError ||
               t('settings.dashboard.error_body', {
-                defaultValue: 'Try reloading dashboard data.',
+                defaultValue: 'Try reloading statistics data.',
               })}
           </div>
           <Button
@@ -403,9 +403,9 @@ export function DashboardModal({
         </div>
       ) : isGlobalEmpty ? (
         <div className="dashboard-state-box" data-testid="dashboard-empty">
-          <BarChart3 size={26} style={{ color: 'var(--color-text-muted)' }} />
+          <ChartPie size={26} style={{ color: 'var(--color-text-muted)' }} />
           <div className="dashboard-state-title">
-            {t('settings.dashboard.empty_title', { defaultValue: 'No dashboard data yet' })}
+            {t('settings.dashboard.empty_title', { defaultValue: 'No statistics data yet' })}
           </div>
           <div className="dashboard-state-desc">
             {t('settings.dashboard.empty_body', {
@@ -582,7 +582,7 @@ export function DashboardModal({
                 <SegmentedSubTabs<DashboardSectionTab>
                   idPrefix="dashboard-tab"
                   ariaLabel={t('settings.dashboard.sections_aria', {
-                    defaultValue: 'Dashboard sections',
+                    defaultValue: 'Statistics sections',
                   })}
                   activeTab={activeTab}
                   onChange={setActiveTab}

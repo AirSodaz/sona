@@ -1448,7 +1448,7 @@ describe('ProjectsView', () => {
     expect(screen.getByTestId('projects-summary-total-items').textContent).toBe('2');
     expect(screen.queryByTestId('projects-summary-type-split')).toBeNull();
     expect(screen.queryByTestId('projects-results-count')).toBeNull();
-    screen.getByTestId('projects-open-dashboard-btn');
+    screen.getByTestId('projects-open-stats-btn');
   });
 
   it('opens an item from All Items, restores project context, and keeps All Items active', async () => {
@@ -1485,7 +1485,7 @@ describe('ProjectsView', () => {
 
     expect(useProjectStore.getState().activeProjectId).toBeNull();
     expect(allItemsButton.className).toContain('active');
-    expect(screen.queryByTestId('projects-open-dashboard-btn')).toBeNull();
+    expect(screen.queryByTestId('projects-open-stats-btn')).toBeNull();
   });
 
   it('opens a project item in the detail pane and closes it when switching out of scope', async () => {
@@ -1675,7 +1675,7 @@ describe('ProjectsView', () => {
     await clickAsync(getButtonByContent('Trash'));
 
     await screen.findByTestId('history-item-hist-trash-a');
-    expect(screen.queryByTestId('projects-open-dashboard-btn')).toBeNull();
+    expect(screen.queryByTestId('projects-open-stats-btn')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Empty Trash' }));
 
     await waitFor(() => {

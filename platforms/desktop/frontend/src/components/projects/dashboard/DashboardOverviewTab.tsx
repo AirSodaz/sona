@@ -150,7 +150,7 @@ export function DashboardOverviewTab({
               </div>
               <div className="dashboard-card-subtitle">
                 {t('settings.dashboard.project_distribution_hint', {
-                  defaultValue: 'Click any row to filter the dashboard by project.',
+                  defaultValue: 'Click any row to filter statistics by project.',
                 })}
               </div>
             </div>

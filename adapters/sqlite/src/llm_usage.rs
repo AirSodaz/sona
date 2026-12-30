@@ -713,8 +713,8 @@ pub fn read_dashboard_stats_for_range_and_scope(
     local_utc_offset_seconds: i32,
 ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DatabaseError> {
     use sona_core::dashboard::models::{
-        DashboardExtendedTokenMetrics, DashboardProjectScope, DashboardRangeUsageResult,
-        DashboardUsageBucket, UsageBreakdown, UsageTrendPoint, dashboard_bucket_key,
+        DashboardExtendedTokenMetrics, DashboardRangeUsageResult, DashboardUsageBucket,
+        UsageBreakdown, UsageTrendPoint, dashboard_bucket_key,
     };
 
     let rows: Vec<RawLlmUsageRow> = db.with_connection(|conn| {
@@ -735,7 +735,10 @@ pub fn read_dashboard_stats_for_range_and_scope(
             let cached_input_tokens = row.get::<_, i64>(6)?.max(0) as u64;
             let cache_creation_input_tokens = row.get::<_, i64>(7)?.max(0) as u64;
             let reasoning_tokens = row.get::<_, i64>(8)?.max(0) as u64;
-            let project_id: Option<String> = row.get(9)?;
+            let project_id: Option<String> = row
+                .get::<_, Option<String>>(9)?
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
             Ok(RawLlmUsageRow {
                 local_date: local_date_for_occurred_at(
                     &occurred_at,
@@ -761,17 +764,10 @@ pub fn read_dashboard_stats_for_range_and_scope(
         Ok(out)
     })?;
 
-    let matches_scope = |row: &RawLlmUsageRow| match scope {
-        DashboardProjectScope::All => true,
-        DashboardProjectScope::Inbox => {
-            row.project_id.is_none() && row.category != "connection_test"
-        }
-        DashboardProjectScope::Project { project_id } => {
-            row.project_id.as_deref() == Some(project_id.as_str())
-        }
-    };
-
-    let scoped_rows: Vec<&RawLlmUsageRow> = rows.iter().filter(|row| matches_scope(row)).collect();
+    let scoped_rows: Vec<&RawLlmUsageRow> = rows
+        .iter()
+        .filter(|row| scope.matches_project_id(row.project_id.as_deref()))
+        .collect();
     let total_llm_call_count = scoped_rows.len() as u64;
     let started_at = scoped_rows.first().map(|r| r.occurred_at.clone());
     let last_updated_at = scoped_rows.last().map(|r| r.occurred_at.clone());

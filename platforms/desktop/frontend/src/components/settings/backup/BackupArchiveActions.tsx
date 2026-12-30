@@ -104,7 +104,7 @@ export function BackupArchiveActions({
               })
             : t('settings.backup.export_hint', {
                 defaultValue:
-                  'Create one .tar.bz2 archive containing config, workspace, light history transcripts, summaries, automation state, and dashboard LLM usage. Audio files, onboarding, current project, and secrets are excluded.',
+                  'Create one .tar.bz2 archive containing config, workspace, light history transcripts, summaries, automation state, and LLM usage statistics. Audio files, onboarding, current project, and secrets are excluded.',
               })
         }
       >
@@ -125,7 +125,7 @@ export function BackupArchiveActions({
         title={t('settings.backup.import_title', { defaultValue: 'Import Backup' })}
         hint={t('settings.backup.import_hint', {
           defaultValue:
-            'Replace the current config, workspace, light history, automation state, and dashboard LLM usage from a backup archive. Password-encrypted archives prompt for your password.',
+            'Replace the current config, workspace, light history, automation state, and LLM usage statistics from a backup archive. Password-encrypted archives prompt for your password.',
         })}
       >
         <Button

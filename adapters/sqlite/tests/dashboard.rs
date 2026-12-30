@@ -412,7 +412,7 @@ fn range_dashboard_usage_reads_extended_tokens_and_filters_window() {
     assert!((month.extended_tokens.avg_tokens_per_call - 100.0).abs() < 1e-6);
     assert_eq!(month.llm_usage.recent_daily.len(), 30);
 
-    // Add a connection_test row (project_id: None) and confirm Inbox excludes it while All includes it
+    // Add a connection_test row (project_id: None) and confirm Inbox includes it so All == Projects + Inbox
     record_usage(
         &writer,
         &UsageRecord {
@@ -474,8 +474,8 @@ fn range_dashboard_usage_reads_extended_tokens_and_filters_window() {
         0,
     )
     .unwrap();
-    assert_eq!(inbox_scoped.llm_usage.totals.call_count, 1);
-    assert_eq!(inbox_scoped.llm_usage.totals.total_tokens, 60);
+    assert_eq!(inbox_scoped.llm_usage.totals.call_count, 2);
+    assert_eq!(inbox_scoped.llm_usage.totals.total_tokens, 70);
     assert_eq!(inbox_scoped.extended_tokens.reasoning_tokens, 5);
     assert_eq!(
         inbox_scoped.llm_usage.started_at.as_deref(),
@@ -483,6 +483,348 @@ fn range_dashboard_usage_reads_extended_tokens_and_filters_window() {
     );
     assert_eq!(
         inbox_scoped.llm_usage.last_updated_at.as_deref(),
-        Some("2026-06-25T10:00:00Z")
+        Some("2026-07-12T12:00:00Z")
     );
+    assert_eq!(
+        all_scoped.llm_usage.totals.call_count,
+        proj_scoped.llm_usage.totals.call_count + inbox_scoped.llm_usage.totals.call_count
+    );
+    assert_eq!(
+        all_scoped.llm_usage.totals.total_tokens,
+        proj_scoped.llm_usage.totals.total_tokens + inbox_scoped.llm_usage.totals.total_tokens
+    );
+    assert_eq!(
+        all_scoped.total_llm_call_count,
+        proj_scoped.total_llm_call_count + inbox_scoped.total_llm_call_count
+    );
+    assert_eq!(
+        all_scoped.extended_tokens.cached_input_tokens,
+        proj_scoped.extended_tokens.cached_input_tokens
+            + inbox_scoped.extended_tokens.cached_input_tokens
+    );
+    assert_eq!(
+        all_scoped.extended_tokens.cache_creation_input_tokens,
+        proj_scoped.extended_tokens.cache_creation_input_tokens
+            + inbox_scoped.extended_tokens.cache_creation_input_tokens
+    );
+    assert_eq!(
+        all_scoped.extended_tokens.reasoning_tokens,
+        proj_scoped.extended_tokens.reasoning_tokens
+            + inbox_scoped.extended_tokens.reasoning_tokens
+    );
+    assert!(
+        inbox_scoped
+            .llm_usage
+            .by_category
+            .iter()
+            .any(|item| item.key == "connection_test")
+    );
+}
+
+#[test]
+fn scoped_dashboard_usage_normalizes_blank_project_ids_into_inbox_and_partitions_all() {
+    use sona_core::dashboard::models::{DashboardProjectScope, DashboardTimeRange};
+    use sona_sqlite::llm_usage::read_dashboard_stats_for_range_and_scope;
+
+    let dir = tempfile::tempdir().unwrap();
+    let writer = Database::open(dir.path()).unwrap();
+
+    let insert_raw_row = |occurred_at: &str,
+                          provider: &str,
+                          category: &str,
+                          prompt: i64,
+                          completion: i64,
+                          total: i64,
+                          cached_input: i64,
+                          cache_creation: i64,
+                          reasoning: i64,
+                          project_id: Option<&str>| {
+        writer
+            .with_write_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO analytics.llm_usage (
+                        occurred_at, provider, category, prompt_tokens, completion_tokens,
+                        total_tokens, cached_input_tokens, cache_creation_input_tokens,
+                        reasoning_tokens, project_id
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    rusqlite::params![
+                        occurred_at,
+                        provider,
+                        category,
+                        prompt,
+                        completion,
+                        total,
+                        cached_input,
+                        cache_creation,
+                        reasoning,
+                        project_id,
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    };
+
+    // Named projects (including padded project_id stored directly in SQLite).
+    insert_raw_row(
+        "2026-07-10T10:00:00Z",
+        "open_ai",
+        "summary",
+        20,
+        10,
+        30,
+        4,
+        2,
+        3,
+        Some("proj-a"),
+    );
+    insert_raw_row(
+        "2026-07-11T08:00:00Z",
+        "open_ai",
+        "polish",
+        10,
+        5,
+        15,
+        2,
+        1,
+        1,
+        Some("  proj-a  "),
+    );
+    insert_raw_row(
+        "2026-07-12T10:00:00Z",
+        "anthropic",
+        "translation",
+        12,
+        8,
+        20,
+        1,
+        0,
+        1,
+        Some("proj-b"),
+    );
+
+    // Pre-upgrade / unassigned rows: NULL, empty string, whitespace-only (in-window & out-of-window).
+    insert_raw_row(
+        "2026-05-01T00:00:00Z",
+        "open_ai",
+        "generic",
+        7,
+        3,
+        10,
+        0,
+        0,
+        0,
+        Some(""),
+    );
+    insert_raw_row(
+        "2026-06-20T09:00:00Z",
+        "open_ai",
+        "connection_test",
+        5,
+        5,
+        10,
+        0,
+        0,
+        0,
+        None,
+    );
+    insert_raw_row(
+        "2026-07-10T12:00:00Z",
+        "open_ai",
+        "generic",
+        6,
+        4,
+        10,
+        5,
+        1,
+        2,
+        Some(""),
+    );
+    insert_raw_row(
+        "2026-07-13T01:00:00Z",
+        "anthropic",
+        "title_generation",
+        0,
+        0,
+        0,
+        0,
+        0,
+        2,
+        Some("   "),
+    );
+
+    let today = NaiveDate::from_ymd_opt(2026, 7, 13).unwrap();
+    let all = read_dashboard_stats_for_range_and_scope(
+        &writer,
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::All,
+        today,
+        0,
+    )
+    .unwrap();
+    let inbox = read_dashboard_stats_for_range_and_scope(
+        &writer,
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Inbox,
+        today,
+        0,
+    )
+    .unwrap();
+    let proj_a = read_dashboard_stats_for_range_and_scope(
+        &writer,
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Project {
+            project_id: "proj-a".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+    let proj_b = read_dashboard_stats_for_range_and_scope(
+        &writer,
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Project {
+            project_id: "proj-b".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+
+    // Padded "  proj-a  " merges into proj-a; NULL, "", and "   " all belong to Inbox.
+    assert_eq!(proj_a.total_llm_call_count, 2);
+    assert_eq!(proj_a.llm_usage.totals.total_tokens, 45);
+    assert_eq!(proj_b.total_llm_call_count, 1);
+    assert_eq!(proj_b.llm_usage.totals.total_tokens, 20);
+    assert_eq!(inbox.total_llm_call_count, 4);
+    assert_eq!(inbox.llm_usage.totals.call_count, 3);
+    assert_eq!(inbox.llm_usage.totals.calls_with_usage, 2);
+    assert_eq!(inbox.llm_usage.totals.calls_without_usage, 1);
+    assert_eq!(inbox.llm_usage.totals.total_tokens, 20);
+
+    // Exact partition: All == Inbox + proj-a + proj-b across counts, tokens, extended tokens, timestamps, daily buckets.
+    assert_eq!(
+        all.total_llm_call_count,
+        inbox.total_llm_call_count + proj_a.total_llm_call_count + proj_b.total_llm_call_count
+    );
+    assert_eq!(
+        all.llm_usage.totals.call_count,
+        inbox.llm_usage.totals.call_count
+            + proj_a.llm_usage.totals.call_count
+            + proj_b.llm_usage.totals.call_count
+    );
+    assert_eq!(
+        all.llm_usage.totals.calls_with_usage,
+        inbox.llm_usage.totals.calls_with_usage
+            + proj_a.llm_usage.totals.calls_with_usage
+            + proj_b.llm_usage.totals.calls_with_usage
+    );
+    assert_eq!(
+        all.llm_usage.totals.calls_without_usage,
+        inbox.llm_usage.totals.calls_without_usage
+            + proj_a.llm_usage.totals.calls_without_usage
+            + proj_b.llm_usage.totals.calls_without_usage
+    );
+    assert_eq!(
+        all.llm_usage.totals.prompt_tokens,
+        inbox.llm_usage.totals.prompt_tokens
+            + proj_a.llm_usage.totals.prompt_tokens
+            + proj_b.llm_usage.totals.prompt_tokens
+    );
+    assert_eq!(
+        all.llm_usage.totals.completion_tokens,
+        inbox.llm_usage.totals.completion_tokens
+            + proj_a.llm_usage.totals.completion_tokens
+            + proj_b.llm_usage.totals.completion_tokens
+    );
+    assert_eq!(
+        all.llm_usage.totals.total_tokens,
+        inbox.llm_usage.totals.total_tokens
+            + proj_a.llm_usage.totals.total_tokens
+            + proj_b.llm_usage.totals.total_tokens
+    );
+    assert_eq!(
+        all.extended_tokens.cached_input_tokens,
+        inbox.extended_tokens.cached_input_tokens
+            + proj_a.extended_tokens.cached_input_tokens
+            + proj_b.extended_tokens.cached_input_tokens
+    );
+    assert_eq!(
+        all.extended_tokens.cache_creation_input_tokens,
+        inbox.extended_tokens.cache_creation_input_tokens
+            + proj_a.extended_tokens.cache_creation_input_tokens
+            + proj_b.extended_tokens.cache_creation_input_tokens
+    );
+    assert_eq!(
+        all.extended_tokens.reasoning_tokens,
+        inbox.extended_tokens.reasoning_tokens
+            + proj_a.extended_tokens.reasoning_tokens
+            + proj_b.extended_tokens.reasoning_tokens
+    );
+
+    assert_eq!(
+        all.llm_usage.started_at.as_deref(),
+        Some("2026-05-01T00:00:00Z")
+    );
+    assert_eq!(all.llm_usage.started_at, inbox.llm_usage.started_at);
+    assert_eq!(
+        all.llm_usage.last_updated_at.as_deref(),
+        Some("2026-07-13T01:00:00Z")
+    );
+    assert_eq!(
+        all.llm_usage.last_updated_at,
+        inbox.llm_usage.last_updated_at
+    );
+
+    assert_eq!(all.llm_usage.recent_daily.len(), 30);
+    assert_eq!(
+        all.llm_usage.recent_daily.len(),
+        inbox.llm_usage.recent_daily.len()
+    );
+    assert_eq!(
+        all.llm_usage.recent_daily.len(),
+        proj_a.llm_usage.recent_daily.len()
+    );
+    assert_eq!(
+        all.llm_usage.recent_daily.len(),
+        proj_b.llm_usage.recent_daily.len()
+    );
+    for (((a, i), pa), pb) in all
+        .llm_usage
+        .recent_daily
+        .iter()
+        .zip(&inbox.llm_usage.recent_daily)
+        .zip(&proj_a.llm_usage.recent_daily)
+        .zip(&proj_b.llm_usage.recent_daily)
+    {
+        assert_eq!(a.date, i.date);
+        assert_eq!(a.date, pa.date);
+        assert_eq!(a.date, pb.date);
+        assert_eq!(
+            a.stats.call_count,
+            i.stats.call_count + pa.stats.call_count + pb.stats.call_count
+        );
+        assert_eq!(
+            a.stats.calls_with_usage,
+            i.stats.calls_with_usage + pa.stats.calls_with_usage + pb.stats.calls_with_usage
+        );
+        assert_eq!(
+            a.stats.calls_without_usage,
+            i.stats.calls_without_usage
+                + pa.stats.calls_without_usage
+                + pb.stats.calls_without_usage
+        );
+        assert_eq!(
+            a.stats.prompt_tokens,
+            i.stats.prompt_tokens + pa.stats.prompt_tokens + pb.stats.prompt_tokens
+        );
+        assert_eq!(
+            a.stats.completion_tokens,
+            i.stats.completion_tokens + pa.stats.completion_tokens + pb.stats.completion_tokens
+        );
+        assert_eq!(
+            a.stats.total_tokens,
+            i.stats.total_tokens + pa.stats.total_tokens + pb.stats.total_tokens
+        );
+    }
 }

@@ -136,11 +136,11 @@ export function DashboardLlmTab({
             {scopeMode === 'inbox'
               ? t('settings.dashboard.llm_inbox_legacy_hint', {
                   defaultValue:
-                    'Includes unattributed calls saved before project tracking (connection tests excluded).',
+                    'Includes calls saved before project tracking, connection tests, and other unassigned calls.',
                 })
               : t('settings.dashboard.llm_project_legacy_hint', {
                   defaultValue:
-                    'Shows calls recorded for this project. Calls saved before this update remain under All Projects.',
+                    'Shows calls recorded for this project. Calls saved before this update are grouped under Inbox.',
                 })}
           </span>
         </div>

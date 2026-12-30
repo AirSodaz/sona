@@ -35,7 +35,7 @@ export function DashboardSpeakersTab({
               <span>
                 {t('settings.dashboard.partial_error', {
                   message: deepError,
-                  defaultValue: 'Some dashboard details could not be refreshed: {{message}}',
+                  defaultValue: 'Some statistics details could not be refreshed: {{message}}',
                 })}
               </span>
             </div>

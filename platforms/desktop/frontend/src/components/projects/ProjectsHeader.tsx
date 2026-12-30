@@ -1,6 +1,6 @@
-import { BarChart3, Trash2 } from 'lucide-react';
+import { ChartPie, Trash2 } from 'lucide-react';
 import React from 'react';
-import { Button, IconButton } from '../ui/Button';
+import { IconButton } from '../ui/Button';
 import type { ProjectSummaryChip, TranslationFn } from './types';
 
 interface ProjectsHeaderProps {
@@ -10,7 +10,7 @@ interface ProjectsHeaderProps {
   isScrolled: boolean;
   isTrashScope?: boolean;
   onEmptyTrash?: () => void;
-  onOpenDashboard?: () => void;
+  onOpenStats?: () => void;
   trashItemCount?: number;
   summaryChips: ProjectSummaryChip[];
   t: TranslationFn;
@@ -23,7 +23,7 @@ export function ProjectsHeader({
   isScrolled,
   isTrashScope = false,
   onEmptyTrash,
-  onOpenDashboard,
+  onOpenStats,
   trashItemCount = 0,
   summaryChips,
   t,
@@ -40,18 +40,18 @@ export function ProjectsHeader({
           </div>
           <p>{headerDescription}</p>
         </div>
-        {(onOpenDashboard || (isTrashScope && onEmptyTrash)) && (
+        {(onOpenStats || (isTrashScope && onEmptyTrash)) && (
           <div className="projects-main-entry-actions" data-testid="projects-main-entry-actions">
-            {onOpenDashboard && (
-              <Button
-                tier="secondary"
-                size="sm"
-                leftIcon={<BarChart3 size={15} />}
-                onClick={onOpenDashboard}
-                data-testid="projects-open-dashboard-btn"
-              >
-                {t('settings.dashboard.title', { defaultValue: 'Dashboard' })}
-              </Button>
+            {onOpenStats && (
+              <IconButton
+                tier="ghost"
+                size="md"
+                icon={<ChartPie size={16} />}
+                onClick={onOpenStats}
+                aria-label={t('settings.dashboard.title', { defaultValue: 'Statistics' })}
+                tooltipPos="bottom-left"
+                data-testid="projects-open-stats-btn"
+              />
             )}
             {isTrashScope && onEmptyTrash && (
               <IconButton

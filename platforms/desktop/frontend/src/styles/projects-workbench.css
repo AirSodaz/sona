@@ -1223,8 +1223,14 @@
     display: none;
   }
 
-  .projects-main-entry-actions .btn {
+  .projects-main-entry-actions .btn:not(.btn-icon) {
     width: 100%;
+  }
+
+  .projects-main-entry-actions .btn-icon {
+    width: 36px;
+    height: 36px;
+    align-self: flex-start;
   }
 
   .projects-settings-grid {
