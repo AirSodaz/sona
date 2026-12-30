@@ -325,6 +325,18 @@ impl DesktopServicesBuilder {
         local_model_pool.set_gpu_acceleration_provider(Some(
             crate::integrations::llm::gpu_acceleration_provider(Arc::clone(&config)),
         ));
+        {
+            let asr_for_pruner = Arc::clone(&asr);
+            local_model_pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+                let asr = Arc::clone(&asr_for_pruner);
+                Box::pin(async move { asr.prune_idle_batch_models_with_policy(max_idle).await })
+            })));
+            let asr_for_busy = Arc::clone(&asr);
+            local_model_pool.set_asr_busy_checker(Some(Arc::new(move || {
+                let asr = Arc::clone(&asr_for_busy);
+                Box::pin(async move { asr.is_busy().await })
+            })));
+        }
         let translation_pool = self.translation_pool.unwrap_or_else(|| {
             let pool = crate::integrations::translation::TranslationModelPool::new();
             pool.set_gpu_acceleration_provider(Some(

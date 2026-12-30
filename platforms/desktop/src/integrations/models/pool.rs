@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -111,6 +113,12 @@ impl<T: Send + Sync + 'static> Drop for ModelLease<T> {
 }
 
 pub type PoolGpuAccelerationProvider = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+pub type ExternalIdleModelPruner = Arc<
+    dyn Fn(Option<Duration>) -> Pin<Box<dyn Future<Output = Vec<EvictedModelSummary>> + Send>>
+        + Send
+        + Sync,
+>;
+pub type AsrBusyChecker = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 type LlamaCacheKey = (PathBuf, LlamaGpuBackend, u32);
 type OnnxCacheKey = (String, String, OnnxCacheMode);
@@ -125,6 +133,9 @@ pub struct LocalModelPool {
     reaper_notify: Arc<Notify>,
     release_mode: Arc<RwLock<ModelReleaseMode>>,
     gpu_acceleration_provider: RwLock<Option<PoolGpuAccelerationProvider>>,
+    external_idle_pruner: RwLock<Option<ExternalIdleModelPruner>>,
+    asr_busy_checker: RwLock<Option<AsrBusyChecker>>,
+    batch_queue_active: AtomicBool,
     game_mode_enabled: Arc<AtomicBool>,
     game_mode_processes: Arc<RwLock<HashSet<String>>>,
     idle_ttl: RwLock<Duration>,
@@ -144,6 +155,9 @@ impl Default for LocalModelPool {
             reaper_notify: Arc::new(Notify::new()),
             release_mode: Arc::new(RwLock::new(ModelReleaseMode::Standard)),
             gpu_acceleration_provider: RwLock::new(None),
+            external_idle_pruner: RwLock::new(None),
+            asr_busy_checker: RwLock::new(None),
+            batch_queue_active: AtomicBool::new(false),
             game_mode_enabled: Arc::new(AtomicBool::new(false)),
             game_mode_processes: Arc::new(RwLock::new(HashSet::new())),
             idle_ttl: RwLock::new(Duration::from_secs(DEFAULT_IDLE_TTL_SECS)),
@@ -157,6 +171,41 @@ impl Default for LocalModelPool {
 impl LocalModelPool {
     pub fn set_gpu_acceleration_provider(&self, provider: Option<PoolGpuAccelerationProvider>) {
         *self.gpu_acceleration_provider.write() = provider;
+    }
+
+    pub fn set_external_idle_pruner(&self, pruner: Option<ExternalIdleModelPruner>) {
+        *self.external_idle_pruner.write() = pruner;
+    }
+
+    pub fn set_asr_busy_checker(&self, checker: Option<AsrBusyChecker>) {
+        *self.asr_busy_checker.write() = checker;
+    }
+
+    pub fn set_batch_queue_active(&self, active: bool) {
+        let was_active = self.batch_queue_active.swap(active, Ordering::SeqCst);
+        if was_active && !active {
+            self.reaper_notify.notify_one();
+        }
+    }
+
+    pub fn is_batch_queue_active(&self) -> bool {
+        self.batch_queue_active.load(Ordering::SeqCst)
+    }
+
+    async fn check_asr_busy(&self) -> bool {
+        let checker = self.asr_busy_checker.read().clone();
+        match checker {
+            Some(checker) => checker().await,
+            None => false,
+        }
+    }
+
+    async fn prune_external_idle(&self, max_idle: Option<Duration>) -> Vec<EvictedModelSummary> {
+        let pruner = self.external_idle_pruner.read().clone();
+        match pruner {
+            Some(pruner) => pruner(max_idle).await,
+            None => Vec::new(),
+        }
     }
 
     pub fn has_active_cuda_llama_models(&self) -> bool {
@@ -768,6 +817,9 @@ impl LocalModelPool {
             .ok();
         }
 
+        let external_evicted = self.prune_external_idle(None).await;
+        evicted_models.extend(external_evicted);
+
         let ram_vals: Vec<f64> = evicted_models
             .iter()
             .filter_map(|m| m.estimated_ram_mb)
@@ -787,6 +839,80 @@ impl LocalModelPool {
             before,
             after,
             snapshot,
+        }
+    }
+
+    pub(crate) async fn reap_once(&self) {
+        let mode = *self.release_mode.read();
+        let ttl = *self.idle_ttl.read();
+        let is_game_fg = self.check_game_mode_foreground();
+        let suppress_immediate = self.is_batch_queue_active() || self.check_asr_busy().await;
+        let is_game_fg_effective = is_game_fg && !suppress_immediate;
+
+        let (llm_dropped, onnx_dropped) = {
+            let mut llm_cache = self.llama_models.lock();
+            let mut onnx_cache = self.onnx_models.lock();
+
+            let mut llm_dropped = Vec::new();
+            let mut onnx_dropped = Vec::new();
+
+            llm_cache.retain(|_, entry| {
+                if entry.active_leases.load(Ordering::Relaxed) == 0 {
+                    let is_switched = entry.is_switched_out.load(Ordering::Relaxed);
+                    let elapsed = entry.last_used_at.lock().elapsed();
+
+                    if is_switched
+                        || mode == ModelReleaseMode::Immediate
+                        || is_game_fg_effective
+                        || (mode == ModelReleaseMode::Standard && elapsed >= ttl)
+                    {
+                        llm_dropped.push(Arc::clone(entry));
+                        return false;
+                    }
+                }
+                true
+            });
+
+            onnx_cache.retain(|_, entry| {
+                if entry.active_leases.load(Ordering::Relaxed) == 0 {
+                    let is_switched = entry.is_switched_out.load(Ordering::Relaxed);
+                    let elapsed = entry.last_used_at.lock().elapsed();
+
+                    if is_switched
+                        || mode == ModelReleaseMode::Immediate
+                        || is_game_fg_effective
+                        || (mode == ModelReleaseMode::Standard && elapsed >= ttl)
+                    {
+                        onnx_dropped.push(Arc::clone(entry));
+                        return false;
+                    }
+                }
+                true
+            });
+
+            (llm_dropped, onnx_dropped)
+        };
+
+        if !llm_dropped.is_empty() || !onnx_dropped.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                drop(llm_dropped);
+                drop(onnx_dropped);
+            })
+            .await
+            .ok();
+        }
+
+        let external_policy =
+            if (mode == ModelReleaseMode::Immediate || is_game_fg) && !suppress_immediate {
+                Some(None)
+            } else if mode == ModelReleaseMode::Standard {
+                Some(Some(ttl))
+            } else {
+                None
+            };
+
+        if let Some(max_idle) = external_policy {
+            let _ = self.prune_external_idle(max_idle).await;
         }
     }
 
@@ -811,62 +937,7 @@ impl LocalModelPool {
                 break;
             }
 
-            let mode = *pool.release_mode.read();
-            let ttl = *pool.idle_ttl.read();
-            let is_game_fg = pool.check_game_mode_foreground();
-
-            let (llm_dropped, onnx_dropped) = {
-                let mut llm_cache = pool.llama_models.lock();
-                let mut onnx_cache = pool.onnx_models.lock();
-
-                let mut llm_dropped = Vec::new();
-                let mut onnx_dropped = Vec::new();
-
-                llm_cache.retain(|_, entry| {
-                    if entry.active_leases.load(Ordering::Relaxed) == 0 {
-                        let is_switched = entry.is_switched_out.load(Ordering::Relaxed);
-                        let elapsed = entry.last_used_at.lock().elapsed();
-
-                        if is_switched
-                            || mode == ModelReleaseMode::Immediate
-                            || is_game_fg
-                            || (mode == ModelReleaseMode::Standard && elapsed >= ttl)
-                        {
-                            llm_dropped.push(Arc::clone(entry));
-                            return false;
-                        }
-                    }
-                    true
-                });
-
-                onnx_cache.retain(|_, entry| {
-                    if entry.active_leases.load(Ordering::Relaxed) == 0 {
-                        let is_switched = entry.is_switched_out.load(Ordering::Relaxed);
-                        let elapsed = entry.last_used_at.lock().elapsed();
-
-                        if is_switched
-                            || mode == ModelReleaseMode::Immediate
-                            || is_game_fg
-                            || (mode == ModelReleaseMode::Standard && elapsed >= ttl)
-                        {
-                            onnx_dropped.push(Arc::clone(entry));
-                            return false;
-                        }
-                    }
-                    true
-                });
-
-                (llm_dropped, onnx_dropped)
-            };
-
-            if !llm_dropped.is_empty() || !onnx_dropped.is_empty() {
-                tokio::task::spawn_blocking(move || {
-                    drop(llm_dropped);
-                    drop(onnx_dropped);
-                })
-                .await
-                .ok();
-            }
+            pool.reap_once().await;
         }
     }
 }
@@ -1009,5 +1080,64 @@ mod tests {
         // Even though the cache key requested CUDA preference, the bound EP is CPU.
         assert!(!pool.has_active_cuda_onnx_models());
         pool.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_purge_all_idle_merges_external_batch_asr_evictions() {
+        let pool = LocalModelPool::new();
+        pool.set_external_idle_pruner(Some(Arc::new(|max_idle| {
+            assert_eq!(max_idle, None);
+            Box::pin(async {
+                vec![EvictedModelSummary {
+                    id: "asr_offline:demo".to_string(),
+                    family: ModelFamily::AsrBatch,
+                    display_name: "SenseVoice".to_string(),
+                    estimated_ram_mb: Some(512.0),
+                    estimated_vram_mb: Some(1024.0),
+                }]
+            })
+        })));
+
+        let result = pool.purge_all_idle().await;
+        assert_eq!(result.evicted_model_count, 1);
+        assert_eq!(result.evicted_models[0].family, ModelFamily::AsrBatch);
+        assert_eq!(result.estimated_freed_ram_mb, Some(512.0));
+        assert_eq!(result.estimated_freed_vram_mb, Some(1024.0));
+        pool.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_reap_once_respects_release_mode_and_batch_queue_active() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+
+        // Standard mode passes the configured idle TTL.
+        pool.set_idle_ttl(Duration::from_secs(120));
+        pool.set_release_mode(ModelReleaseMode::Standard);
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![Some(Duration::from_secs(120))]);
+        recorded_calls.lock().clear();
+
+        // Immediate mode suppresses external ASR eviction while batch queue is active.
+        pool.set_release_mode(ModelReleaseMode::Immediate);
+        pool.set_batch_queue_active(true);
+        pool.reap_once().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Once batch queue goes idle, immediate mode triggers immediate external eviction (None).
+        pool.set_batch_queue_active(false);
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+        recorded_calls.lock().clear();
+
+        // Never mode does not auto-prune external ASR models.
+        pool.set_release_mode(ModelReleaseMode::Never);
+        pool.reap_once().await;
+        assert!(recorded_calls.lock().is_empty());
     }
 }

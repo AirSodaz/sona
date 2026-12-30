@@ -22,6 +22,26 @@ pub async fn cancel_batch_task(
     Ok(())
 }
 
+/// Synchronizes whether the desktop frontend batch queue currently has active/pending items.
+///
+/// While `active` is `true`, `immediate` release mode keeps batch ASR models warm across
+/// consecutive queued files; once `active` transitions to `false`, idle non-live-pinned
+/// models are purged immediately if configured.
+#[tauri::command]
+pub async fn set_batch_queue_active(
+    services: State<'_, DesktopServices>,
+    active: bool,
+) -> Result<(), String> {
+    services.local_model_pool.set_batch_queue_active(active);
+    if !active
+        && !services.asr.is_busy().await
+        && services.local_model_pool.should_purge_on_task_end()
+    {
+        services.local_model_pool.purge_all_idle().await;
+    }
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub async fn prepare_live_transcription(
     services: State<'_, DesktopServices>,
@@ -606,7 +626,7 @@ pub async fn process_batch_file(
     asr_request: AsrTranscriptionRequest,
     instance_id: Option<String>,
 ) -> Result<Vec<TranscriptSegment>, AsrPortError> {
-    crate::integrations::asr::process_batch_file(
+    let result = crate::integrations::asr::process_batch_file(
         services.emitter.clone(),
         &services.asr,
         file_path.into(),
@@ -615,7 +635,14 @@ pub async fn process_batch_file(
         speaker_processing,
         instance_id,
     )
-    .await
+    .await;
+    if !services.local_model_pool.is_batch_queue_active()
+        && !services.asr.is_busy().await
+        && services.local_model_pool.should_purge_on_task_end()
+    {
+        services.local_model_pool.purge_all_idle().await;
+    }
+    result
 }
 
 #[tauri::command]

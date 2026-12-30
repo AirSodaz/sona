@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use sona_core::ports::asr::{
     BatchTranscriberPort, EngineCapabilities, LocalAsrAdapter, LocalAsrEngine,
@@ -8,13 +8,14 @@ use sona_core::ports::punctuation::PunctuationEngineSet;
 use sona_core::ports::vad::VadEngineSet;
 
 use crate::batch::{LlamaBatchAsrAdapter, gpu_backend_available};
-use crate::streaming::LlamaCppStreamingFactory;
+use crate::streaming::{LlamaCppStreamingFactory, PreparedLlamaLiveLeases};
 
 /// Provider facade for the llama.cpp local ASR engine (Qwen3-ASR batch and pseudo-streaming inference).
 #[derive(Clone, Default)]
 pub struct LlamaCppAdapter {
     vad_engines: VadEngineSet,
     punct_engines: PunctuationEngineSet,
+    prepared_live: Arc<Mutex<PreparedLlamaLiveLeases>>,
 }
 
 impl LlamaCppAdapter {
@@ -22,6 +23,7 @@ impl LlamaCppAdapter {
         Self {
             vad_engines,
             punct_engines,
+            prepared_live: Arc::new(Mutex::new(PreparedLlamaLiveLeases::default())),
         }
     }
 }
@@ -51,17 +53,26 @@ impl LocalAsrAdapter for LlamaCppAdapter {
     }
 
     fn streaming_factory(&self) -> Option<Arc<dyn StreamingAsrFactoryPort>> {
-        Some(Arc::new(LlamaCppStreamingFactory::new(
+        Some(Arc::new(LlamaCppStreamingFactory::with_prepared_live(
             self.vad_engines.clone(),
             self.punct_engines.clone(),
+            Arc::clone(&self.prepared_live),
         )))
     }
 
     fn prune_idle_resources<'a>(
         &'a self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        let prepared_live = Arc::clone(&self.prepared_live);
+        let vad_engines = self.vad_engines.clone();
         Box::pin(async move {
+            let old = {
+                let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut *guard)
+            };
+            drop(old);
             crate::batch::prune_idle_llama_models();
+            vad_engines.prune_idle(None);
         })
     }
 }

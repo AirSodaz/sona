@@ -110,19 +110,22 @@ impl StreamingAsrFactoryPort for SherpaOnnxStreamingFactory {
         self.recognizer_pool
             .set_vad_engines(self.vad_engines.clone())
             .await;
-        if let Some(vad_path) = request
+        let prepared_vad = request
             .vad_model
             .as_deref()
             .filter(|p| !p.trim().is_empty())
-        {
-            let _ = self.vad_engines.create_stream_detector(
-                &sona_core::ports::vad::VadDetectionOptions::streaming_defaults(vad_path),
-            );
-        }
+            .and_then(|vad_path| {
+                self.vad_engines
+                    .create_stream_detector(
+                        &sona_core::ports::vad::VadDetectionOptions::streaming_defaults(vad_path),
+                    )
+                    .ok()
+            });
         prepare_streaming_resources(
             self.recognizer_pool.clone(),
             self.punct_engines.clone(),
             &request,
+            prepared_vad,
         )
         .await
     }

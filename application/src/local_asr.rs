@@ -138,7 +138,7 @@ impl LocalStreamingAsrFactory {
     fn local_streaming_factory(
         &self,
         spec: &StreamingInferenceSpec,
-    ) -> Result<Arc<dyn StreamingAsrFactoryPort>, AsrPortError> {
+    ) -> Result<(LocalAsrEngine, Arc<dyn StreamingAsrFactoryPort>), AsrPortError> {
         let request = spec.engine_request();
         let engine = request.engine_config.local_engine().ok_or_else(|| {
             AsrPortError::invalid_request("Local streaming requires a local engine selection")
@@ -152,7 +152,7 @@ impl LocalStreamingAsrFactory {
                 ),
             )
         })?;
-        adapter.streaming_factory().ok_or_else(|| {
+        let factory = adapter.streaming_factory().ok_or_else(|| {
             AsrPortError::new(
                 AsrPortErrorKind::Unsupported,
                 format!(
@@ -160,15 +160,26 @@ impl LocalStreamingAsrFactory {
                     engine.as_str()
                 ),
             )
-        })
+        })?;
+        Ok((engine, factory))
+    }
+
+    async fn prune_other_local_engines(&self, active_engine: LocalAsrEngine) {
+        for adapter in &self.registry.adapters {
+            if adapter.engine() != active_engine {
+                adapter.prune_idle_resources().await;
+            }
+        }
     }
 }
 
 #[async_trait]
 impl StreamingAsrFactoryPort for LocalStreamingAsrFactory {
     async fn prepare(&self, spec: &StreamingInferenceSpec) -> Result<(), AsrPortError> {
-        let factory = self.local_streaming_factory(spec)?;
-        factory.prepare(spec).await
+        let (engine, factory) = self.local_streaming_factory(spec)?;
+        factory.prepare(spec).await?;
+        self.prune_other_local_engines(engine).await;
+        Ok(())
     }
 
     async fn create(
@@ -177,8 +188,10 @@ impl StreamingAsrFactoryPort for LocalStreamingAsrFactory {
         spec: &StreamingInferenceSpec,
         observer: Arc<dyn AsrRuntimeObserver>,
     ) -> Result<Arc<dyn AsrStreamingSession>, AsrPortError> {
-        let factory = self.local_streaming_factory(spec)?;
-        factory.create(pipeline_id, spec, observer).await
+        let (engine, factory) = self.local_streaming_factory(spec)?;
+        let session = factory.create(pipeline_id, spec, observer).await?;
+        self.prune_other_local_engines(engine).await;
+        Ok(session)
     }
 }
 

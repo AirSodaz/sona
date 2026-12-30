@@ -1,4 +1,5 @@
 use crate::recognizer::{Recognizer, SafeStream};
+use crate::speaker::SafeSpeakerEmbeddingExtractor;
 use sona_core::ports::asr::TranscriptNormalizationOptions;
 use sona_core::ports::punctuation::PunctuationModel;
 use sona_core::ports::vad::{StreamingVadPort, VadEngineSet};
@@ -16,6 +17,16 @@ pub type PunctuationCell = Arc<OnceCell<Arc<dyn PunctuationModel>>>;
 type FallbackKey = (ModelConfigKey, Option<String>);
 type FallbackProviderMap = HashMap<FallbackKey, (u64, Option<String>)>;
 
+/// Holds the active live-prepared model leases so prepared streaming/voice-typing models
+/// remain resident under the unified lease-based eviction rule without special pin flags.
+#[derive(Default)]
+pub(crate) struct PreparedLiveLeases {
+    pub _recognizer: Option<Arc<Recognizer>>,
+    pub _punctuation: Option<Arc<dyn PunctuationModel>>,
+    pub _vad: Option<Box<dyn StreamingVadPort>>,
+    pub _speaker: Option<Arc<SafeSpeakerEmbeddingExtractor>>,
+}
+
 #[derive(Clone)]
 pub struct RecognizerPool {
     recognizers: Arc<Mutex<HashMap<ModelConfigKey, RecognizerCell>>>,
@@ -28,6 +39,7 @@ pub struct RecognizerPool {
     /// Tracks live CUDA recognizers that were removed from `recognizers` by `clear()` while
     /// an active streaming session still held an `Arc<Recognizer>`.
     evicted_cuda_recognizers: Arc<std::sync::Mutex<Vec<std::sync::Weak<Recognizer>>>>,
+    prepared_live: Arc<std::sync::Mutex<PreparedLiveLeases>>,
     pub(crate) vad_engines: Arc<Mutex<Option<VadEngineSet>>>,
 }
 
@@ -46,6 +58,7 @@ impl RecognizerPool {
             punctuation_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
             fallback_providers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             evicted_cuda_recognizers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            prepared_live: Arc::new(std::sync::Mutex::new(PreparedLiveLeases::default())),
             vad_engines: Arc::new(Mutex::new(None)),
         }
     }
@@ -58,7 +71,42 @@ impl RecognizerPool {
             punctuation_guards: Arc::new(std::sync::Mutex::new(HashMap::new())),
             fallback_providers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             evicted_cuda_recognizers: Arc::new(std::sync::Mutex::new(Vec::new())),
+            prepared_live: Arc::new(std::sync::Mutex::new(PreparedLiveLeases::default())),
             vad_engines: Arc::new(Mutex::new(Some(vad_engines))),
+        }
+    }
+
+    pub(crate) fn set_prepared_live(&self, leases: PreparedLiveLeases) {
+        let old = {
+            let mut guard = self.prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *guard, leases)
+        };
+        drop(old);
+    }
+
+    pub fn clear_prepared_live(&self) {
+        self.set_prepared_live(PreparedLiveLeases::default());
+    }
+
+    /// Prunes unleased live recognizer/punctuation/VAD entries after replacing prepared live leases.
+    pub(crate) async fn prune_unleased_live_entries(&self) {
+        let mut recognizers = self.recognizers.lock().await;
+        Self::prune_idle_recognizers_locked(&mut recognizers, None, None);
+        if let Ok(mut guards) = self.recognizer_guards.lock() {
+            guards.retain(|k, _| recognizers.contains_key(k));
+        }
+        drop(recognizers);
+
+        let mut punctuations = self.punctuations.lock().await;
+        Self::prune_idle_punctuations_locked(&mut punctuations, None);
+        if let Ok(mut guards) = self.punctuation_guards.lock() {
+            guards.retain(|k, _| punctuations.contains_key(k));
+        }
+        drop(punctuations);
+
+        let vads = self.vad_engines.lock().await;
+        if let Some(ref engines) = *vads {
+            engines.prune_idle(None);
         }
     }
 
@@ -111,31 +159,15 @@ impl RecognizerPool {
     }
 
     pub async fn prune_all_idle(&self) {
-        let mut recognizers = self.recognizers.lock().await;
-        Self::prune_idle_recognizers_locked(&mut recognizers, None, None);
-        if let Ok(mut guards) = self.recognizer_guards.lock() {
-            guards.retain(|k, _| recognizers.contains_key(k));
-        }
-        drop(recognizers);
+        self.clear_prepared_live();
+        self.prune_unleased_live_entries().await;
 
-        let mut punctuations = self.punctuations.lock().await;
-        Self::prune_idle_punctuations_locked(&mut punctuations, None);
-        if let Ok(mut guards) = self.punctuation_guards.lock() {
-            guards.retain(|k, _| punctuations.contains_key(k));
-        }
-        drop(punctuations);
-
-        let vads = self.vad_engines.lock().await;
-        if let Some(ref engines) = *vads {
-            engines.prune_idle(None);
-        }
-        drop(vads);
-
-        crate::speaker::clear_speaker_caches();
+        let _ = crate::speaker::prune_idle_speaker_caches_with_policy(None);
         crate::batch::prune_idle_offline_batch_caches();
     }
 
     pub async fn clear(&self) {
+        self.clear_prepared_live();
         {
             let mut recognizers = self.recognizers.lock().await;
             if let Ok(mut evicted) = self.evicted_cuda_recognizers.lock() {

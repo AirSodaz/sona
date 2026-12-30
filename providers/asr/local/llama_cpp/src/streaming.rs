@@ -16,7 +16,7 @@ use sona_core::ports::asr::{
     local_asr_engine_mismatch, validate_local_asr_mode,
 };
 use sona_core::ports::punctuation::{PunctuationEngineSet, load_configured_punctuation};
-use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
+use sona_core::ports::vad::{StreamingVadPort, VadDetectionOptions, VadEngineSet};
 use sona_core::transcription::pseudo_streaming::{
     DecodeStage, PseudoStreamDecodeResult, PseudoStreamDecoder, PseudoStreamingSession,
     PseudoStreamingSessionConfig,
@@ -26,8 +26,8 @@ use crate::batch::{
     GpuOffload, LlamaGpuBackend, MAX_GENERATED_TOKENS, MODEL_TYPE_CONFUCIUS4_R2T2,
     MODEL_TYPE_QWEN3_ASR, N_BATCH, QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, init_inference,
     init_inference_with_fallback, normalize_hotwords, parse_qwen3_asr_output,
-    parse_qwen3_asr_partial_output, qwen3_asr_language, qwen3_asr_prompt, resolve_asr_gpu_offload,
-    resolve_gpu_offload, resolve_required_model_file,
+    parse_qwen3_asr_partial_output, prune_idle_llama_models, qwen3_asr_language, qwen3_asr_prompt,
+    resolve_asr_gpu_offload, resolve_gpu_offload, resolve_required_model_file,
 };
 
 const MAX_PARTIAL_GENERATED_TOKENS: usize = 256;
@@ -402,7 +402,7 @@ impl PseudoStreamDecoder for Qwen3PseudoStreamDecoder {
                 let model_file = self.model_file.as_ref().expect("checked");
                 let mmproj_file = self.mmproj_file.as_ref().expect("checked");
                 log::warn!("llama.cpp streaming GPU inference failed; reloading on CPU: {error}");
-                let (cpu_model, cpu_mtmd) = init_inference(
+                let (cpu_model, cpu_mtmd, _cpu_touch) = init_inference(
                     self.backend,
                     model_file,
                     mmproj_file,
@@ -429,11 +429,20 @@ impl PseudoStreamDecoder for Qwen3PseudoStreamDecoder {
     }
 }
 
+/// Holds live-prepared llama.cpp ASR + VAD leases so prepared live models remain
+/// resident under the unified lease-based eviction rule without special pin flags.
+#[derive(Default)]
+pub(crate) struct PreparedLlamaLiveLeases {
+    pub _model: Option<Arc<LlamaModel>>,
+    pub _vad: Option<Box<dyn StreamingVadPort>>,
+}
+
 /// Factory producing streaming ASR sessions backed by llama.cpp and [`PseudoStreamingSession`].
 #[derive(Clone)]
 pub struct LlamaCppStreamingFactory {
     vad_engines: VadEngineSet,
     punct_engines: PunctuationEngineSet,
+    prepared_live: Arc<Mutex<PreparedLlamaLiveLeases>>,
 }
 
 impl LlamaCppStreamingFactory {
@@ -441,6 +450,19 @@ impl LlamaCppStreamingFactory {
         Self {
             vad_engines,
             punct_engines,
+            prepared_live: Arc::new(Mutex::new(PreparedLlamaLiveLeases::default())),
+        }
+    }
+
+    pub(crate) fn with_prepared_live(
+        vad_engines: VadEngineSet,
+        punct_engines: PunctuationEngineSet,
+        prepared_live: Arc<Mutex<PreparedLlamaLiveLeases>>,
+    ) -> Self {
+        Self {
+            vad_engines,
+            punct_engines,
+            prepared_live,
         }
     }
 }
@@ -450,17 +472,43 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
     async fn prepare(&self, spec: &StreamingInferenceSpec) -> Result<(), AsrPortError> {
         let request = spec.engine_request();
         let validated = validate_streaming_request(&request)?;
+        let vad_engines = self.vad_engines.clone();
+        let prepared_live = Arc::clone(&self.prepared_live);
 
         tokio::task::spawn_blocking(move || {
             let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
             let backend = backend()?;
-            let _ = init_inference_with_fallback(
+            let (model, _mtmd, _used_gpu, _touch) = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
                 validated.num_threads,
                 gpu_backend,
             )?;
+            let prepared_vad = validated
+                .vad_model
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .and_then(|vad_path| {
+                    let mut opts = VadDetectionOptions::streaming_defaults(vad_path);
+                    if validated.vad_buffer > 0.0 {
+                        opts.buffer_seconds = validated.vad_buffer;
+                    }
+                    vad_engines.create_stream_detector(&opts).ok()
+                });
+            let old = {
+                let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::replace(
+                    &mut *guard,
+                    PreparedLlamaLiveLeases {
+                        _model: Some(model),
+                        _vad: prepared_vad,
+                    },
+                )
+            };
+            drop(old);
+            prune_idle_llama_models();
+            vad_engines.prune_idle(None);
             Ok(())
         })
         .await
@@ -481,12 +529,13 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
         let validated = validate_streaming_request(&request)?;
         let vad_engines = self.vad_engines.clone();
         let punct_engines = self.punct_engines.clone();
+        let prepared_live = Arc::clone(&self.prepared_live);
         let pipeline_id = pipeline_id.to_string();
 
         tokio::task::spawn_blocking(move || {
             let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
             let backend = backend()?;
-            let (model, mtmd, using_gpu) = init_inference_with_fallback(
+            let (model, mtmd, using_gpu, _touch) = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
@@ -514,6 +563,20 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                 vad_options.buffer_seconds = validated.vad_buffer;
             }
             let vad = vad_engines.create_stream_detector(&vad_options)?;
+            let prepared_vad = vad_engines.create_stream_detector(&vad_options).ok();
+            let old = {
+                let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::replace(
+                    &mut *guard,
+                    PreparedLlamaLiveLeases {
+                        _model: Some(Arc::clone(&model)),
+                        _vad: prepared_vad,
+                    },
+                )
+            };
+            drop(old);
+            prune_idle_llama_models();
+            vad_engines.prune_idle(None);
 
             let punctuation = load_configured_punctuation(
                 &punct_engines,

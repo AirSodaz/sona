@@ -235,6 +235,7 @@ pub fn get_handlers() -> impl Fn(tauri::ipc::Invoke) -> bool {
         crate::commands::asr::get_live_transcription_metrics,
         crate::commands::asr::process_batch_file,
         crate::commands::asr::cancel_batch_task,
+        crate::commands::asr::set_batch_queue_active,
         crate::commands::asr::get_asr_runtime_metrics,
         crate::commands::asr::test_online_asr_provider,
         crate::commands::asr::toggle_live_translation,

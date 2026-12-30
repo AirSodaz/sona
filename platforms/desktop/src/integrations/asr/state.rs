@@ -6,11 +6,13 @@ use super::metrics::{
     set_model_load_metric, snapshot_metrics,
 };
 use sona_application::live_transcription::LiveTranscriptionCoordinator;
-use sona_application::local_asr::LocalAsrRegistry;
+use sona_application::local_asr::{IdleResourcePruner, LocalAsrRegistry};
+use sona_core::runtime::model_memory::EvictedModelSummary;
 use sona_sherpa_onnx::runtime::RecognizerPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::sync::{Mutex, watch};
 
 #[derive(Default)]
@@ -277,15 +279,35 @@ impl AsrState {
     }
 
     pub async fn prune_idle_model_caches(&self) {
-        self.recognizer_pool.prune_all_idle().await;
-        sona_llama_cpp::prune_idle_llama_models();
+        self.registry.prune_idle_resources().await;
         sona_llama_cpp::prune_idle_llm_models();
     }
 
+    /// Prunes unleased idle batch ASR and auxiliary caches (Sherpa offline/punct/aligner/speaker,
+    /// llama.cpp ASR, VAD) according to `max_idle`. Models held by active tasks or live-prepared
+    /// leases keep `Arc::strong_count > 1` and are retained automatically.
+    pub async fn prune_idle_batch_models_with_policy(
+        &self,
+        max_idle: Option<Duration>,
+    ) -> Vec<EvictedModelSummary> {
+        tokio::task::spawn_blocking(move || {
+            let mut evicted = sona_sherpa_onnx::prune_idle_batch_caches_with_policy(max_idle);
+            evicted.extend(sona_llama_cpp::prune_idle_llama_models_with_policy(
+                max_idle,
+            ));
+            evicted.extend(sona_vad::prune_idle_sessions_with_policy(max_idle));
+            evicted
+        })
+        .await
+        .unwrap_or_default()
+    }
+
     pub async fn clear_model_caches(&self) {
+        self.registry.prune_idle_resources().await;
         self.recognizer_pool.clear().await;
         sona_llama_cpp::clear_all_llama_models();
         sona_llama_cpp::clear_all_llm_models();
+        sona_vad::clear_session_cache();
     }
 
     pub async fn has_active_cuda_models(&self) -> bool {

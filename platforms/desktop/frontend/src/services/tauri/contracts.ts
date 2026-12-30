@@ -667,6 +667,10 @@ type ManualTauriCommandContractMap = {
     args: { instanceId: string };
     result: undefined;
   };
+  [TauriCommand.recognizer.setBatchQueueActive]: {
+    args: { active: boolean };
+    result: undefined;
+  };
   [TauriCommand.recognizer.testOnlineAsrProvider]: {
     args: { providerId: string; config: Record<string, unknown> };
     result: number;

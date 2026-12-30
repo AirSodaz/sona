@@ -20,7 +20,7 @@ use sona_core::ports::punctuation::{
 use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet};
 use sona_core::runtime::logging::diagnostic_label;
 use sona_core::runtime::model_memory::{
-    CompletedLoadMeasurement, LeaseCounter, LoadedModelGuard, ModelFamily,
+    CompletedLoadMeasurement, EvictedModelSummary, LeaseCounter, LoadedModelGuard, ModelFamily,
     ModelMemoryEstimationHint, ModelMemoryRegistry, RegisteredModelSpec, path_size_mb,
 };
 use sona_core::transcription::runtime::BatchTranscribePlan;
@@ -32,6 +32,15 @@ use sona_core::transcription::transcript::{
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+pub(crate) struct TouchOnDrop(pub(crate) Arc<Mutex<Instant>>);
+
+impl Drop for TouchOnDrop {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfflineRecognizerCacheKey {
@@ -85,6 +94,8 @@ struct OfflineFallbackEntry {
 struct GuardedBatchModel<T: ?Sized> {
     // Field order matters: drop `model` first so memory is released before `_memory_guard` unregisters.
     model: Arc<T>,
+    model_entry_id: String,
+    last_used_at: Arc<Mutex<Instant>>,
     _memory_guard: LoadedModelGuard,
 }
 
@@ -116,6 +127,7 @@ pub(crate) struct AcquiredOfflineRecognizer {
     pub model_entry_id: String,
     pub load_measurement: Option<CompletedLoadMeasurement>,
     pub shared_recognizer_refs: Arc<AtomicUsize>,
+    pub _touch_on_drop: TouchOnDrop,
 }
 
 type OfflineRecognizerCache = Vec<CachedOfflineRecognizer>;
@@ -213,6 +225,11 @@ pub(crate) fn get_or_create_offline_recognizer(
             .find(|cached| cached.key == key)
             .expect("cache entry checked above");
         let cached_model_entry_id = cached.model_entry_id.clone();
+        *cached
+            .entry
+            .last_used_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let registry = ModelMemoryRegistry::global();
         registry.touch_model(&cached_model_entry_id);
         registry.set_model_family(
@@ -230,6 +247,7 @@ pub(crate) fn get_or_create_offline_recognizer(
             model_entry_id: cached_model_entry_id,
             load_measurement: None,
             shared_recognizer_refs: Arc::clone(&cached.shared_recognizer_refs),
+            _touch_on_drop: TouchOnDrop(Arc::clone(&cached.entry.last_used_at)),
         });
     }
 
@@ -303,10 +321,13 @@ pub(crate) fn get_or_create_offline_recognizer(
         unpin_live_offline_recognizers(&mut cache);
     }
     cache.retain(|cached| keep_offline_cache_entry(Arc::strong_count(&cached.entry.model)));
+    let last_used_at = Arc::new(Mutex::new(Instant::now()));
     cache.push(CachedOfflineRecognizer {
         key: key.clone(),
         entry: GuardedBatchModel {
             model: Arc::clone(&recognizer),
+            model_entry_id: model_entry_id.clone(),
+            last_used_at: Arc::clone(&last_used_at),
             _memory_guard: guard,
         },
         model_entry_id: model_entry_id.clone(),
@@ -322,13 +343,17 @@ pub(crate) fn get_or_create_offline_recognizer(
         model_entry_id,
         load_measurement: Some(measured),
         shared_recognizer_refs,
+        _touch_on_drop: TouchOnDrop(last_used_at),
     })
 }
+
+pub(crate) type AcquiredPunctuation = (Arc<dyn PunctuationModel>, TouchOnDrop);
+pub(crate) type AcquiredAligner = (Arc<dyn SegmentAlignerPort>, TouchOnDrop);
 
 pub(crate) fn get_or_create_punctuation(
     engines: &PunctuationEngineSet,
     path: Option<&Path>,
-) -> Result<Option<Arc<dyn PunctuationModel>>, AsrPortError> {
+) -> Result<Option<AcquiredPunctuation>, AsrPortError> {
     let Some(path) = path else {
         return Ok(None);
     };
@@ -342,8 +367,12 @@ pub(crate) fn get_or_create_punctuation(
         .as_ref()
         .filter(|(cached_path, _)| cached_path == &canonical)
     {
+        *entry.last_used_at.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         ModelMemoryRegistry::global().touch_model(&model_id);
-        return Ok(Some(Arc::clone(&entry.model)));
+        return Ok(Some((
+            Arc::clone(&entry.model),
+            TouchOnDrop(Arc::clone(&entry.last_used_at)),
+        )));
     }
     *cache = None;
     let registry = ModelMemoryRegistry::global();
@@ -361,7 +390,7 @@ pub(crate) fn get_or_create_punctuation(
             },
         );
         let guard = registry.register_model(RegisteredModelSpec {
-            id: model_id,
+            id: model_id.clone(),
             family: ModelFamily::Punctuation,
             display_name: canonical
                 .file_name()
@@ -381,14 +410,17 @@ pub(crate) fn get_or_create_punctuation(
             lease_counter: Some(LeaseCounter::from_arc_refs(&loaded)),
             default_leases: 0,
         });
+        let last_used_at = Arc::new(Mutex::new(Instant::now()));
         *cache = Some((
             canonical,
             GuardedBatchModel {
                 model: Arc::clone(&loaded),
+                model_entry_id: model_id,
+                last_used_at: Arc::clone(&last_used_at),
                 _memory_guard: guard,
             },
         ));
-        Ok(Some(loaded))
+        Ok(Some((loaded, TouchOnDrop(last_used_at))))
     } else {
         drop(window);
         *cache = None;
@@ -399,7 +431,7 @@ pub(crate) fn get_or_create_punctuation(
 pub(crate) fn get_or_create_aligner(
     engines: &AlignerEngineSet,
     path: Option<&Path>,
-) -> Result<Option<Arc<dyn SegmentAlignerPort>>, AsrPortError> {
+) -> Result<Option<AcquiredAligner>, AsrPortError> {
     let Some(path) = path else {
         return Ok(None);
     };
@@ -413,8 +445,12 @@ pub(crate) fn get_or_create_aligner(
         .as_ref()
         .filter(|(cached_path, _)| cached_path == &canonical)
     {
+        *entry.last_used_at.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         ModelMemoryRegistry::global().touch_model(&model_id);
-        return Ok(Some(Arc::clone(&entry.model)));
+        return Ok(Some((
+            Arc::clone(&entry.model),
+            TouchOnDrop(Arc::clone(&entry.last_used_at)),
+        )));
     }
     *cache = None;
     let registry = ModelMemoryRegistry::global();
@@ -434,7 +470,7 @@ pub(crate) fn get_or_create_aligner(
             },
         );
         let guard = registry.register_model(RegisteredModelSpec {
-            id: model_id,
+            id: model_id.clone(),
             family: ModelFamily::Aligner,
             display_name: canonical
                 .file_name()
@@ -454,14 +490,17 @@ pub(crate) fn get_or_create_aligner(
             lease_counter: Some(LeaseCounter::from_arc_refs(&loaded)),
             default_leases: 0,
         });
+        let last_used_at = Arc::new(Mutex::new(Instant::now()));
         *cache = Some((
             canonical,
             GuardedBatchModel {
                 model: Arc::clone(&loaded),
+                model_entry_id: model_id,
+                last_used_at: Arc::clone(&last_used_at),
                 _memory_guard: guard,
             },
         ));
-        Ok(Some(loaded))
+        Ok(Some((loaded, TouchOnDrop(last_used_at))))
     } else {
         drop(window);
         *cache = None;
@@ -469,27 +508,141 @@ pub(crate) fn get_or_create_aligner(
     }
 }
 
+fn should_retain_batch_cache_entry(
+    strong_count: usize,
+    idle_elapsed: Duration,
+    max_idle: Option<Duration>,
+) -> bool {
+    if keep_offline_cache_entry(strong_count) {
+        return true;
+    }
+    if let Some(ttl) = max_idle
+        && idle_elapsed < ttl
+    {
+        return true;
+    }
+    false
+}
+
+pub fn prune_idle_offline_batch_caches_with_policy(
+    max_idle: Option<Duration>,
+) -> Vec<EvictedModelSummary> {
+    let evicted_recognizers = {
+        let mut cache = OFFLINE_RECOGNIZER_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut retained = Vec::with_capacity(cache.len());
+        let mut dropped = Vec::new();
+        for cached in cache.drain(..) {
+            let idle_elapsed = cached
+                .entry
+                .last_used_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .elapsed();
+            if should_retain_batch_cache_entry(
+                Arc::strong_count(&cached.entry.model),
+                idle_elapsed,
+                max_idle,
+            ) {
+                retained.push(cached);
+            } else {
+                dropped.push(cached);
+            }
+        }
+        *cache = retained;
+        prune_offline_fallback_entries(&cache);
+        dropped
+    };
+
+    let evicted_punct = {
+        let mut punct = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let should_evict = punct.as_ref().is_some_and(|(_, entry)| {
+            let idle_elapsed = entry
+                .last_used_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .elapsed();
+            !should_retain_batch_cache_entry(
+                Arc::strong_count(&entry.model),
+                idle_elapsed,
+                max_idle,
+            )
+        });
+        if should_evict { punct.take() } else { None }
+    };
+
+    let evicted_aligner = {
+        let mut aligner = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let should_evict = aligner.as_ref().is_some_and(|(_, entry)| {
+            let idle_elapsed = entry
+                .last_used_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .elapsed();
+            !should_retain_batch_cache_entry(
+                Arc::strong_count(&entry.model),
+                idle_elapsed,
+                max_idle,
+            )
+        });
+        if should_evict { aligner.take() } else { None }
+    };
+
+    let registry = ModelMemoryRegistry::global();
+    let mut summaries = Vec::new();
+    for cached in &evicted_recognizers {
+        summaries.push(
+            registry
+                .entry_summary_for_id(&cached.model_entry_id)
+                .unwrap_or(EvictedModelSummary {
+                    id: cached.model_entry_id.clone(),
+                    family: if cached.pinned_for_live {
+                        ModelFamily::AsrStreaming
+                    } else {
+                        ModelFamily::AsrBatch
+                    },
+                    display_name: cached.model_entry_id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                }),
+        );
+    }
+    if let Some((_, entry)) = &evicted_punct {
+        summaries.push(
+            registry
+                .entry_summary_for_id(&entry.model_entry_id)
+                .unwrap_or(EvictedModelSummary {
+                    id: entry.model_entry_id.clone(),
+                    family: ModelFamily::Punctuation,
+                    display_name: entry.model_entry_id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                }),
+        );
+    }
+    if let Some((_, entry)) = &evicted_aligner {
+        summaries.push(
+            registry
+                .entry_summary_for_id(&entry.model_entry_id)
+                .unwrap_or(EvictedModelSummary {
+                    id: entry.model_entry_id.clone(),
+                    family: ModelFamily::Aligner,
+                    display_name: entry.model_entry_id.clone(),
+                    estimated_ram_mb: None,
+                    estimated_vram_mb: None,
+                }),
+        );
+    }
+
+    drop(evicted_recognizers);
+    drop(evicted_punct);
+    drop(evicted_aligner);
+    summaries
+}
+
 pub fn prune_idle_offline_batch_caches() {
-    let mut cache = OFFLINE_RECOGNIZER_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    cache.retain(|cached| keep_offline_cache_entry(Arc::strong_count(&cached.entry.model)));
-    prune_offline_fallback_entries(&cache);
-    drop(cache);
-    let mut punct = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if punct
-        .as_ref()
-        .is_some_and(|(_, entry)| Arc::strong_count(&entry.model) <= 1)
-    {
-        *punct = None;
-    }
-    let mut aligner = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if aligner
-        .as_ref()
-        .is_some_and(|(_, entry)| Arc::strong_count(&entry.model) <= 1)
-    {
-        *aligner = None;
-    }
+    let _ = prune_idle_offline_batch_caches_with_policy(None);
 }
 
 fn keep_offline_cache_entry(strong_count: usize) -> bool {
@@ -980,6 +1133,15 @@ impl BatchTranscriptionJob {
             ))
         })??;
 
+        let (aligner, _aligner_touch) = match aligner {
+            Some((model, touch)) => (Some(model), Some(touch)),
+            None => (None, None),
+        };
+        let (punctuation, _punct_touch) = match punctuation {
+            Some((model, touch)) => (Some(model), Some(touch)),
+            None => (None, None),
+        };
+
         if observer.is_cancelled() {
             return Err(AsrPortError::runtime("Task cancelled.").with_code("TASK_CANCELLED"));
         }
@@ -1005,7 +1167,7 @@ impl BatchTranscriptionJob {
         .await?;
 
         self.transcribe_with_recognizer(
-            recognizer.recognizer,
+            Arc::clone(&recognizer.recognizer),
             aligner,
             punctuation,
             observer,
@@ -1859,5 +2021,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn batch_cache_retention_policy_respects_leases_and_ttl() {
+        let ttl = Duration::from_secs(300);
+
+        // Any active or live-prepared lease (strong_count > 1) is always retained.
+        assert!(should_retain_batch_cache_entry(
+            2,
+            Duration::from_secs(600),
+            None
+        ));
+        assert!(should_retain_batch_cache_entry(
+            2,
+            Duration::from_secs(600),
+            Some(ttl)
+        ));
+
+        // Unleased model respects TTL window.
+        assert!(should_retain_batch_cache_entry(
+            1,
+            Duration::from_secs(120),
+            Some(ttl)
+        ));
+        assert!(!should_retain_batch_cache_entry(
+            1,
+            Duration::from_secs(300),
+            Some(ttl)
+        ));
+
+        // Immediate purge (max_idle = None) evicts unleased model immediately.
+        assert!(!should_retain_batch_cache_entry(
+            1,
+            Duration::from_secs(0),
+            None
+        ));
     }
 }

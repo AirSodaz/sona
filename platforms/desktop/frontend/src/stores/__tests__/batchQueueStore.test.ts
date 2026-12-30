@@ -118,6 +118,7 @@ vi.mock('../../services/tauri/recognizer', async (importOriginal) => {
   return {
     ...actual,
     cancelBatchTask: vi.fn().mockResolvedValue(undefined),
+    setBatchQueueActive: vi.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -1522,6 +1523,55 @@ describe('batchQueueStore', () => {
 
       mockProjectState.activeProjectId = null;
       mockProjectState.projects = [];
+    });
+
+    it('syncs batch queue active state to backend across queue start, pause, and drain', async () => {
+      const { setBatchQueueActive } = await import('../../services/tauri/recognizer');
+      const setActiveMock = vi.mocked(setBatchQueueActive);
+      setActiveMock.mockClear();
+
+      // Seed two distinct items while paused so uuid mock collisions cannot merge their IDs.
+      useBatchQueueStore.setState({
+        isQueuePaused: true,
+        isQueueProcessing: false,
+        queueItems: [
+          {
+            id: 'batch-sync-1',
+            filePath: '/audio/one.wav',
+            filename: 'one.wav',
+            status: 'pending',
+            progress: 0,
+            segments: [],
+            audioUrl: null,
+            projectId: null,
+          },
+          {
+            id: 'batch-sync-2',
+            filePath: '/audio/two.wav',
+            filename: 'two.wav',
+            status: 'pending',
+            progress: 0,
+            segments: [],
+            audioUrl: null,
+            projectId: null,
+          },
+        ],
+      });
+      // Paused queue does not mark backend queue active yet.
+      expect(setActiveMock).not.toHaveBeenCalledWith(true);
+
+      // Unpausing marks backend queue active (true) while items are pending/processing.
+      useBatchQueueStore.setState({ isQueuePaused: false });
+      expect(setActiveMock).toHaveBeenCalledWith(true);
+      setActiveMock.mockClear();
+
+      // Completing the first item while the second is still pending keeps queue active.
+      useBatchQueueStore.getState().updateItemStatus('batch-sync-1', 'complete', 100);
+      expect(setActiveMock).not.toHaveBeenCalledWith(false);
+
+      // Completing the final item transitions backend queue active back to false.
+      useBatchQueueStore.getState().updateItemStatus('batch-sync-2', 'complete', 100);
+      expect(setActiveMock).toHaveBeenCalledWith(false);
     });
   });
 });

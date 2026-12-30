@@ -626,24 +626,33 @@ async fn load_streaming_resources(
 }
 
 /// Loads reusable local ASR resources without constructing or starting a
-/// streaming inference session.
+/// streaming inference session, storing their live leases in `recognizer_pool`.
 pub async fn prepare_streaming_resources(
     recognizer_pool: RecognizerPool,
     punct_engines: PunctuationEngineSet,
     request: &LocalSherpaStreamingRequest,
+    prepared_vad: Option<Box<dyn sona_core::ports::vad::StreamingVadPort>>,
 ) -> Result<(), AsrPortError> {
-    let _resources =
+    let resources =
         load_streaming_resources(&recognizer_pool, &punct_engines, request, None).await?;
 
-    if let Some(model_path) = request
+    let prepared_speaker = request
         .speaker_processing
         .as_ref()
         .and_then(|sp| sp.speaker_embedding_model_path.as_deref())
         .filter(|p| !p.trim().is_empty())
         .and_then(|spk_path| crate::speaker_processing::resolve_model_path(Some(spk_path)).ok())
-    {
-        let _ = crate::speaker::preload_speaker_embedding_extractor(&model_path);
-    }
+        .and_then(|model_path| {
+            crate::speaker::preload_speaker_embedding_extractor(&model_path).ok()
+        });
+
+    recognizer_pool.set_prepared_live(crate::runtime::PreparedLiveLeases {
+        _recognizer: Some(resources.recognizer),
+        _punctuation: resources.punctuation,
+        _vad: prepared_vad,
+        _speaker: prepared_speaker,
+    });
+    recognizer_pool.prune_unleased_live_entries().await;
 
     Ok(())
 }
@@ -663,6 +672,31 @@ pub async fn create_streaming_session(
         Some(observer.as_ref()),
     )
     .await?;
+    let prepared_vad = request
+        .vad_model
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .and_then(|vad_path| {
+            vad_engines
+                .create_stream_detector(&VadDetectionOptions::streaming_defaults(vad_path))
+                .ok()
+        });
+    let prepared_speaker = request
+        .speaker_processing
+        .as_ref()
+        .and_then(|sp| sp.speaker_embedding_model_path.as_deref())
+        .filter(|p| !p.trim().is_empty())
+        .and_then(|spk_path| crate::speaker_processing::resolve_model_path(Some(spk_path)).ok())
+        .and_then(|model_path| {
+            crate::speaker::preload_speaker_embedding_extractor(&model_path).ok()
+        });
+    recognizer_pool.set_prepared_live(crate::runtime::PreparedLiveLeases {
+        _recognizer: Some(Arc::clone(&resources.recognizer)),
+        _punctuation: resources.punctuation.clone(),
+        _vad: prepared_vad,
+        _speaker: prepared_speaker,
+    });
+    recognizer_pool.prune_unleased_live_entries().await;
     let LocalSherpaStreamingRequest {
         instance_id,
         vad_model,

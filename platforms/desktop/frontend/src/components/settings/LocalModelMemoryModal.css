@@ -1,0 +1,255 @@
+/* =========================================================================
+   Local Model & Memory Management Modal
+   Matches shared-modal-shell + SettingsShared warm minimalism design tokens.
+   ========================================================================= */
+
+.local-model-memory-modal.shared-modal-shell {
+  width: min(640px, 92vw);
+  max-height: min(760px, 85vh);
+}
+
+.local-model-memory-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-sm, 8px);
+}
+
+.local-model-memory-title-icon {
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.local-model-memory-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md, 16px);
+}
+
+.local-model-memory-description {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+
+.local-model-memory-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--color-border);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 12px);
+  overflow: visible;
+}
+
+.local-model-memory-group > :first-child {
+  border-top-left-radius: calc(var(--radius-lg, 12px) - 1px);
+  border-top-right-radius: calc(var(--radius-lg, 12px) - 1px);
+}
+
+.local-model-memory-group > :last-child {
+  border-bottom-left-radius: calc(var(--radius-lg, 12px) - 1px);
+  border-bottom-right-radius: calc(var(--radius-lg, 12px) - 1px);
+}
+
+.local-model-memory-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-lg, 24px);
+  padding: 14px 16px;
+  background: var(--color-bg-primary);
+}
+
+.local-model-memory-row.is-vertical {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--spacing-sm, 10px);
+}
+
+.local-model-memory-row.is-nested {
+  background: var(
+    --color-bg-secondary-soft,
+    color-mix(in srgb, var(--color-bg-primary) 96%, black)
+  );
+  border-left: 2px solid var(--color-border);
+}
+
+.local-model-memory-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.local-model-memory-row-title {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.local-model-memory-row-hint {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--color-text-muted);
+}
+
+.local-model-memory-row-action {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.local-model-memory-dropdown {
+  width: 240px;
+  max-width: 100%;
+}
+
+.local-model-memory-textarea {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  font-family: var(--font-mono, monospace);
+}
+
+.local-model-memory-metrics-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm, 8px);
+  flex-wrap: wrap;
+}
+
+.local-model-memory-metrics {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.local-model-memory-metrics strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.local-model-memory-purge-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--color-border-subtle, var(--color-border));
+  background: var(--color-bg-subtle);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+.local-model-memory-purge-banner-title {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.local-model-memory-purge-banner-note {
+  margin-top: 2px;
+  color: var(--color-text-muted);
+}
+
+.local-model-memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.local-model-memory-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm, 10px);
+  padding: 9px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--color-border-subtle, var(--color-border));
+  background: var(--color-bg-subtle);
+  font-size: 0.8rem;
+}
+
+.local-model-memory-entry-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.local-model-memory-entry-name {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-model-memory-entry-meta {
+  margin-top: 2px;
+  color: var(--color-text-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.local-model-memory-lease-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.local-model-memory-lease-badge.is-active {
+  color: var(--color-primary);
+  border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-bg-primary));
+}
+
+.local-model-memory-entry-usage {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.local-model-memory-entry-vram {
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+}
+
+.local-model-memory-empty {
+  padding: 14px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px dashed var(--color-border);
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+@media (max-width: 600px) {
+  .local-model-memory-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-sm, 10px);
+  }
+
+  .local-model-memory-dropdown {
+    width: 100%;
+  }
+}

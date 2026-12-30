@@ -23,7 +23,7 @@ import {
   patchTaskLedgerRecord,
   upsertTaskLedgerRecord,
 } from '../services/taskLedgerBuilders';
-import { cancelBatchTask } from '../services/tauri/recognizer';
+import { cancelBatchTask, setBatchQueueActive } from '../services/tauri/recognizer';
 import type { AutomationExportConfig, AutomationStageConfig } from '../types/automation';
 import type {
   BatchQueueItem,
@@ -36,6 +36,7 @@ import type { AppConfig } from '../types/config';
 import type { MediaServerType } from '../types/mediaServer';
 import type { RecoveredQueueItem } from '../types/recovery';
 import type { TranscriptSegment } from '../types/transcript';
+import { logger } from '../utils/logger';
 import { useConfigStore } from './configStore';
 import { getEffectiveConfigSnapshot } from './effectiveConfigStore';
 import { useProjectStore } from './projectStore';
@@ -1149,6 +1150,39 @@ export const useIsQueueProcessing = () => useBatchQueueStore((state) => state.is
 export const useIsQueuePaused = () => useBatchQueueStore((state) => state.isQueuePaused);
 
 registerBatchActiveItemIdResolver(() => useBatchQueueStore.getState().activeItemId);
+
+let lastSyncedBatchQueueActive = false;
+
+function isBatchQueueActiveState(state: {
+  isQueuePaused: boolean;
+  queueItems: BatchQueueItem[];
+}): boolean {
+  return (
+    !state.isQueuePaused &&
+    state.queueItems.some((item) => item.status === 'pending' || item.status === 'processing')
+  );
+}
+
+function syncBatchQueueActiveToBackend(state: {
+  isQueuePaused: boolean;
+  queueItems: BatchQueueItem[];
+}): void {
+  const nextActive = isBatchQueueActiveState(state);
+  if (nextActive === lastSyncedBatchQueueActive) {
+    return;
+  }
+  lastSyncedBatchQueueActive = nextActive;
+  if (typeof setBatchQueueActive === 'function') {
+    void Promise.resolve(setBatchQueueActive(nextActive)).catch((error) => {
+      logger.debug('[BatchQueue] Failed to sync batch queue active state:', error);
+    });
+  }
+}
+
+useBatchQueueStore.subscribe((state) => {
+  syncBatchQueueActiveToBackend(state);
+});
+
 registerBatchQueueReader({
   getItems: () => useBatchQueueStore.getState().queueItems,
   subscribe: (listener) => useBatchQueueStore.subscribe(listener),
