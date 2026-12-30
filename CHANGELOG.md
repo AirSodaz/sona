@@ -6,6 +6,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Features
 
+- **desktop:** unify `46px` opaque floating islands and checkboxes, add "Select Missing Subtitles" in Media Server Assistant, and polish Projects views with a sticky table header (#644)
 - **desktop:** unify batch ASR, auxiliary, LLM, and translation models under shared VRAM release policies with a Local Model & Memory Management modal and live ASR residency toggle (#643)
 - **desktop:** redesign Statistics (formerly Dashboard) as a compact Projects modal with project/Inbox scoping, time-range filters, extended token metrics, and per-project LLM usage tracking (#642)
 - **desktop:** refine micro-animations for modals, popovers, menus, collapsibles, and controls with `prefers-reduced-motion` support, and polish dropdown menus with checkmarks, fixed search, group search, localization, and Export mode select (#640, #641)
@@ -17,6 +18,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Fixes
 
+- **desktop:** fix Media Server Assistant bar offset, checkbox dark-mode and uncheck flicker, button visual weight and `SplitButton` seams, and Projects table header scrollbar alignment (#644)
 - **desktop:** stretch sync pairing credentials to full width and prevent double modal backdrop darkening on nested close (#640)
 - **desktop:** dismiss open popovers and dropdowns when clicking the title bar on macOS and Linux, and keep Settings open when pressing Escape during shortcut recording or manual shortcut editing (#638)
 - **sync:** fix stale Android syncing state, unify single-queue scheduling across Android and desktop, and harden retry backoff and timeouts (#637)
