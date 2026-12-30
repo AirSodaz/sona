@@ -336,8 +336,20 @@ export class SummaryService {
           }
 
           const sentJobHistoryId = ctx.resolveHistoryId();
+          const jobProjectId =
+            resolveTaskProjectContext({
+              sessionId: sessionId ?? ctx.target.sessionId,
+              historyId: sentJobHistoryId,
+            }).projectId ?? projectId;
           const result = await this.ports.runTranscriptLlmJob(
-            this.buildRequest(taskId, sentJobHistoryId, resolvedTemplate, segments, config),
+            this.buildRequest(
+              taskId,
+              sentJobHistoryId,
+              resolvedTemplate,
+              segments,
+              config,
+              jobProjectId
+            ),
             {
               priority: priority ?? 'normal',
               taskId,
@@ -431,7 +443,8 @@ export class SummaryService {
     jobHistoryId: string | null,
     template: ResolvedSummaryTemplate,
     segments: TranscriptSegment[],
-    config: AppConfig
+    config: AppConfig,
+    projectId?: string | null
   ): SummaryTranscriptLlmJobRequest {
     const summaryLlmConfig = getFeatureLlmConfig(config, 'summary');
     if (!summaryLlmConfig) {
@@ -441,6 +454,7 @@ export class SummaryService {
       taskId,
       taskType: 'summary',
       jobHistoryId,
+      ...(projectId?.trim() ? { projectId: projectId.trim() } : {}),
       config: summaryLlmConfig,
       template,
       segments,

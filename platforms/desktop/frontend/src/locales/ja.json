@@ -2884,6 +2884,8 @@
       "tab_llm": "LLM 使用量",
       "hero_items_sub": "録音 {{recordings}} · 取込 {{batch}}",
       "hero_projects_sub": "{{formattedCount}} 件のアクティブプロジェクト",
+      "hero_projects_sub_one": "{{formattedCount}} 件のアクティブプロジェクト",
+      "hero_projects_sub_other": "{{formattedCount}} 件のアクティブプロジェクト",
       "hero_speakers_sub": "識別済み話者 {{count}} 人",
       "hero_calls_sub": "{{count}} 回の呼び出し",
       "deep_scan_done": "スキャン済",
@@ -2947,7 +2949,9 @@
       "llm_project_legacy_hint": "このプロジェクトに記録された呼び出しを表示します。更新前の履歴は「受信トレイ」に分類されます。",
       "llm_inbox_legacy_hint": "プロジェクト記録導入前の履歴、接続テスト、その他の未分類呼び出しを含みます。",
       "show_all": "すべて表示 ({{count}})",
-      "scope_empty_body": "この範囲にはまだ記録がありません。「すべてのプロジェクト」に戻って他の項目を確認できます。"
+      "scope_empty_body": "この範囲にはまだ記録がありません。「すべてのプロジェクト」に戻って他の項目を確認できます。",
+      "speakers_empty_title": "この範囲には話者データがありません",
+      "speakers_empty_body": "この範囲に文字起こしを保存すると、話者の統計が表示されます。"
     },
     "storage": {
       "title": "データとストレージ",

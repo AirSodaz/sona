@@ -1,4 +1,4 @@
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, Users } from 'lucide-react';
 import type React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DashboardOverviewStats, DashboardSpeakerStats } from '../../../types/dashboard';
@@ -26,9 +26,9 @@ export function DashboardSpeakersTab({
   const locale = i18n.language || undefined;
 
   if (!speakers) {
-    return (
-      <div className="dashboard-tab-body" data-testid="dashboard-panel-speakers">
-        {!isDeepLoading && deepError ? (
+    if (!isDeepLoading && deepError) {
+      return (
+        <div className="dashboard-tab-body" data-testid="dashboard-panel-speakers">
           <div className="dashboard-warning-bar" data-testid="dashboard-speaker-error">
             <div className="dashboard-warning-bar-main">
               <AlertCircle size={15} />
@@ -40,8 +40,43 @@ export function DashboardSpeakersTab({
               </span>
             </div>
           </div>
-        ) : null}
+          <div className="dashboard-state-box" data-testid="dashboard-speakers-unavailable">
+            <AlertCircle size={24} style={{ color: 'var(--color-text-muted)' }} />
+            <div className="dashboard-state-title">
+              {t('settings.dashboard.scan_unavailable', { defaultValue: 'Unavailable' })}
+            </div>
+            <div className="dashboard-state-desc">
+              {t('settings.dashboard.error_body', {
+                defaultValue: 'Try reloading statistics data.',
+              })}
+            </div>
+          </div>
+        </div>
+      );
+    }
 
+    if (!isDeepLoading) {
+      return (
+        <div className="dashboard-tab-body" data-testid="dashboard-panel-speakers">
+          <div className="dashboard-state-box" data-testid="dashboard-speakers-empty">
+            <Users size={26} style={{ color: 'var(--color-text-muted)' }} />
+            <div className="dashboard-state-title">
+              {t('settings.dashboard.speakers_empty_title', {
+                defaultValue: 'No speaker data in this range',
+              })}
+            </div>
+            <div className="dashboard-state-desc">
+              {t('settings.dashboard.speakers_empty_body', {
+                defaultValue: 'Saved transcripts in this scope will show speaker insights here.',
+              })}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="dashboard-tab-body" data-testid="dashboard-panel-speakers">
         <div className="dashboard-speaker-kpis" aria-hidden="true">
           {[0, 1, 2].map((index) => (
             <div key={index} className="dashboard-surface-card is-compact">

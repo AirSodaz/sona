@@ -118,6 +118,22 @@ export function DashboardLlmTab({
   const totalUsageBasis = llmUsage.totals.totalTokens > 0 ? 'tokens' : 'calls';
   const totalDenominator =
     totalUsageBasis === 'tokens' ? llmUsage.totals.totalTokens : llmUsage.totals.callCount;
+  const maxProviderBasisValue = Math.max(
+    1,
+    llmUsage.byProvider.reduce(
+      (max, item) =>
+        Math.max(max, totalUsageBasis === 'tokens' ? item.stats.totalTokens : item.stats.callCount),
+      0
+    )
+  );
+  const maxCategoryBasisValue = Math.max(
+    1,
+    llmUsage.byCategory.reduce(
+      (max, item) =>
+        Math.max(max, totalUsageBasis === 'tokens' ? item.stats.totalTokens : item.stats.callCount),
+      0
+    )
+  );
 
   return (
     <div className="dashboard-tab-body" data-testid="dashboard-panel-llm">
@@ -364,7 +380,6 @@ export function DashboardLlmTab({
               const label = resolveProviderDisplayLabel(item.key, t);
               const primaryNum =
                 totalUsageBasis === 'tokens' ? item.stats.totalTokens : item.stats.callCount;
-              const maxVal = Math.max(1, llmUsage.byProviderMaxValue);
               return (
                 <RankedBarRow
                   key={item.key}
@@ -385,7 +400,7 @@ export function DashboardLlmTab({
                       ? formatDashboardPercent(primaryNum / totalDenominator, 0)
                       : undefined
                   }
-                  ratio={item.value / maxVal}
+                  ratio={primaryNum / maxProviderBasisValue}
                   barColor="var(--color-chart-secondary)"
                 />
               );
@@ -418,7 +433,6 @@ export function DashboardLlmTab({
               const label = resolveCategoryDisplayLabel(item.key, t);
               const primaryNum =
                 totalUsageBasis === 'tokens' ? item.stats.totalTokens : item.stats.callCount;
-              const maxVal = Math.max(1, llmUsage.byCategoryMaxValue);
               return (
                 <RankedBarRow
                   key={item.key}
@@ -438,7 +452,7 @@ export function DashboardLlmTab({
                       ? formatDashboardPercent(primaryNum / totalDenominator, 0)
                       : undefined
                   }
-                  ratio={item.value / maxVal}
+                  ratio={primaryNum / maxCategoryBasisValue}
                   barColor="var(--color-chart-primary)"
                 />
               );

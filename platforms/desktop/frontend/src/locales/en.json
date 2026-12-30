@@ -2856,7 +2856,9 @@
       "hero_projects_sub_one": "{{formattedCount}} active project",
       "hero_projects_sub_other": "{{formattedCount}} active projects",
       "show_all": "Show all {{count}}",
-      "scope_empty_body": "No records in this scope yet. Switch back to All Projects to view other items."
+      "scope_empty_body": "No records in this scope yet. Switch back to All Projects to view other items.",
+      "speakers_empty_title": "No speaker data in this range",
+      "speakers_empty_body": "Saved transcripts in this scope will show speaker insights here."
     },
     "storage": {
       "title": "Data & Storage",

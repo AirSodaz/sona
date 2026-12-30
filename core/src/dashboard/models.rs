@@ -45,7 +45,10 @@ impl DashboardProjectScope {
             DashboardProjectScope::Inbox => project_id.is_none(),
             DashboardProjectScope::Project {
                 project_id: target_id,
-            } => project_id == Some(target_id.as_str()),
+            } => {
+                let target = target_id.trim();
+                !target.is_empty() && project_id == Some(target)
+            }
         }
     }
 }

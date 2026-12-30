@@ -119,7 +119,7 @@ pub fn to_dashboard_stats_at(
     }
 }
 
-fn to_sorted_breakdown(collection: &BTreeMap<String, UsageBucket>) -> Vec<UsageBreakdown> {
+pub fn to_sorted_breakdown(collection: &BTreeMap<String, UsageBucket>) -> Vec<UsageBreakdown> {
     let mut breakdowns = collection
         .iter()
         .map(|(key, stats)| UsageBreakdown {
@@ -162,7 +162,7 @@ fn build_recent_daily_trend(
         .collect()
 }
 
-fn to_dashboard_bucket(bucket: &UsageBucket) -> DashboardUsageBucket {
+pub fn to_dashboard_bucket(bucket: &UsageBucket) -> DashboardUsageBucket {
     DashboardUsageBucket {
         call_count: bucket.call_count,
         call_count_display: format_number(bucket.call_count),

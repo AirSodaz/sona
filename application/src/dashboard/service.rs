@@ -99,6 +99,9 @@ where
         let all_history_items = self.history_repo.list_items().await?;
         let projects_meta = self.project_repo.list_projects_meta().await?;
         let project_count = self.project_repo.count_projects().await?;
+        let has_project_catalog = project_count == 0 || !projects_meta.is_empty();
+        let known_project_ids: HashSet<&str> =
+            projects_meta.iter().map(|meta| meta.id.as_str()).collect();
 
         // Return true global total across all scopes so callers can distinguish
         // an empty project/range from a globally empty workspace.
@@ -113,6 +116,19 @@ where
                     Some(start) => item_date >= start && item_date <= time.today,
                     None => true,
                 }
+            })
+            .map(|mut item| {
+                // Keep blank and orphaned project IDs aligned with analytics Inbox grouping
+                // whenever the repository provides an authoritative project catalog.
+                let normalized = item
+                    .project_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .filter(|id| !has_project_catalog || known_project_ids.contains(*id))
+                    .map(str::to_string);
+                item.project_id = normalized;
+                item
             })
             .collect();
 
@@ -170,9 +186,7 @@ where
             deep,
             time.today,
             time.local_utc_offset_seconds,
-            bucket_plan.granularity,
-            bucket_plan.bucket_start,
-            bucket_plan.bucket_specs,
+            &bucket_plan,
         );
 
         let speakers = if deep {
@@ -509,9 +523,7 @@ fn create_overview_with_buckets(
     is_deep_loaded: bool,
     today: NaiveDate,
     local_utc_offset_seconds: i32,
-    granularity: DashboardTrendGranularity,
-    bucket_start: NaiveDate,
-    bucket_specs: Vec<(String, String)>,
+    bucket_plan: &DashboardTrendBucketPlan,
 ) -> OverviewStats {
     let recording_count = history_items
         .iter()
@@ -534,10 +546,10 @@ fn create_overview_with_buckets(
     for item in history_items {
         let duration = item.duration.max(0.0);
         let date = local_date_from_timestamp(item.timestamp as f64, local_utc_offset_seconds);
-        if item.timestamp <= 0 || date > today {
+        if item.timestamp == 0 || date > today {
             continue;
         }
-        let key = dashboard_bucket_key(date, granularity, bucket_start);
+        let key = dashboard_bucket_key(date, bucket_plan.granularity, bucket_plan.bucket_start);
         aggregates
             .entry(key.clone())
             .and_modify(|existing| {
@@ -556,10 +568,11 @@ fn create_overview_with_buckets(
             });
     }
 
-    let recent_daily_items = bucket_specs
-        .into_iter()
+    let recent_daily_items = bucket_plan
+        .bucket_specs
+        .iter()
         .map(|(key, label)| {
-            let mut point = aggregates.remove(&key).unwrap_or(ContentTrendPoint {
+            let mut point = aggregates.remove(key).unwrap_or(ContentTrendPoint {
                 date: key.clone(),
                 date_label: label.clone(),
                 item_count: 0,
@@ -567,8 +580,8 @@ fn create_overview_with_buckets(
                 duration_seconds: 0.0,
                 duration_display: format_duration(0.0),
             });
-            point.date = key;
-            point.date_label = label;
+            point.date = key.clone();
+            point.date_label = label.clone();
             point
         })
         .collect();

@@ -10,7 +10,7 @@ import type {
 import type { ProjectRecord } from '../../../../types/project';
 import { getStackedSegmentRadii, renderStackedSegmentShape } from '../DashboardCharts';
 import { DashboardModal } from '../DashboardModal';
-import { formatDashboardDuration } from '../formatters';
+import { formatDashboardDuration, formatDashboardPercent } from '../formatters';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -907,5 +907,172 @@ describe('DashboardModal', () => {
       rerender(<svg>{renderStackedSegmentShape('prompt', { ...badProps, payload })}</svg>);
       expect(container.querySelector('path')).toBeNull();
     }
+  });
+
+  it('shows empty and unavailable states on Speakers tab instead of infinite shimmer', async () => {
+    vi.mocked(dashboardService.getFastSnapshot).mockResolvedValue(
+      makeSnapshot({ deep: false, itemCount: 0, callCount: 2 })
+    );
+
+    const { unmount } = render(
+      <DashboardModal
+        isOpen
+        initialTab="speakers"
+        projects={MOCK_PROJECTS}
+        onClose={vi.fn()}
+        onNavigateToScope={vi.fn()}
+        onOpenLlmSettings={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      screen.getByTestId('dashboard-speakers-empty');
+    });
+    expect(document.querySelector('.dashboard-shimmer-stack')).toBeNull();
+    expect(dashboardService.getDeepSnapshot).not.toHaveBeenCalled();
+    unmount();
+
+    vi.clearAllMocks();
+    vi.mocked(dashboardService.getFastSnapshot).mockResolvedValue(
+      makeSnapshot({ deep: false, itemCount: 2, callCount: 1 })
+    );
+    vi.mocked(dashboardService.getDeepSnapshot).mockRejectedValue(new Error('deep boom'));
+
+    render(
+      <DashboardModal
+        isOpen
+        initialTab="speakers"
+        projects={MOCK_PROJECTS}
+        onClose={vi.fn()}
+        onNavigateToScope={vi.fn()}
+        onOpenLlmSettings={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      screen.getByTestId('dashboard-speaker-error');
+      screen.getByTestId('dashboard-speakers-unavailable');
+    });
+    expect(document.querySelector('.dashboard-shimmer-stack')).toBeNull();
+  });
+
+  it('scales LLM breakdown bars by the active token basis instead of max(tokens, calls)', async () => {
+    const snap = makeSnapshot({ deep: true, itemCount: 1, callCount: 501 });
+    snap.llmUsage.totals = makeBucket(501, 1, 80, 20);
+    const providers = [
+      {
+        key: 'open_ai',
+        label: 'open_ai',
+        stats: makeBucket(1, 1, 80, 20),
+        value: 100,
+        valueDisplay: '100',
+      },
+      {
+        key: 'google_translate_free',
+        label: 'google_translate_free',
+        stats: makeBucket(500, 0, 0, 0),
+        value: 500,
+        valueDisplay: '500',
+      },
+    ];
+    snap.llmUsage.byProvider = providers;
+    snap.llmUsage.byProviderTopRows = providers;
+    snap.llmUsage.byProviderMaxValue = 500;
+    snap.llmUsage.byCategory = [
+      {
+        key: 'summary',
+        label: 'summary',
+        stats: makeBucket(1, 1, 80, 20),
+        value: 100,
+        valueDisplay: '100',
+      },
+      {
+        key: 'translation',
+        label: 'translation',
+        stats: makeBucket(500, 0, 0, 0),
+        value: 500,
+        valueDisplay: '500',
+      },
+    ];
+    snap.llmUsage.byCategoryTopRows = snap.llmUsage.byCategory;
+    snap.llmUsage.byCategoryMaxValue = 500;
+
+    vi.mocked(dashboardService.getFastSnapshot).mockResolvedValue(snap);
+    vi.mocked(dashboardService.getDeepSnapshot).mockResolvedValue(snap);
+
+    render(
+      <DashboardModal
+        isOpen
+        initialTab="llm"
+        projects={MOCK_PROJECTS}
+        onClose={vi.fn()}
+        onNavigateToScope={vi.fn()}
+        onOpenLlmSettings={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      screen.getByTestId('dashboard-provider-breakdown');
+    });
+
+    const providerFills = Array.from(
+      screen
+        .getByTestId('dashboard-provider-breakdown')
+        .querySelectorAll('.dashboard-progress-fill')
+    ).map((el) => (el as HTMLElement).style.width);
+    expect(providerFills).toEqual(['100%', '0%']);
+
+    const categoryFills = Array.from(
+      screen
+        .getByTestId('dashboard-category-breakdown')
+        .querySelectorAll('.dashboard-progress-fill')
+    ).map((el) => (el as HTMLElement).style.width);
+    expect(categoryFills).toEqual(['100%', '0%']);
+  });
+
+  it('clears stale snapshot and shows loading state during uncached range switches', async () => {
+    let resolveSevenDayFast!: (value: DashboardSnapshot) => void;
+    vi.mocked(dashboardService.getFastSnapshot)
+      .mockResolvedValueOnce(makeSnapshot({ range: '30d', deep: false, itemCount: 4 }))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSevenDayFast = resolve;
+        })
+      );
+    vi.mocked(dashboardService.getDeepSnapshot)
+      .mockResolvedValueOnce(makeSnapshot({ range: '30d', deep: true, itemCount: 4 }))
+      .mockResolvedValueOnce(makeSnapshot({ range: '7d', deep: true, itemCount: 9 }));
+
+    render(
+      <DashboardModal
+        isOpen
+        projects={MOCK_PROJECTS}
+        onClose={vi.fn()}
+        onNavigateToScope={vi.fn()}
+        onOpenLlmSettings={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(dashboardService.getDeepSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: '7d' }));
+    await waitFor(() => {
+      screen.getByTestId('dashboard-loading');
+    });
+    expect(screen.queryByTestId('dashboard-hero-strip')).toBeNull();
+
+    resolveSevenDayFast(makeSnapshot({ range: '7d', deep: false, itemCount: 9 }));
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-hero-strip').textContent).toContain('9');
+    });
+  });
+
+  it('formats sub-1% non-zero ratios as <1% even when digits is 0', () => {
+    expect(formatDashboardPercent(0, 0)).toBe('0%');
+    expect(formatDashboardPercent(0.004, 0)).toBe('<1%');
+    expect(formatDashboardPercent(0.014, 0)).toBe('1%');
+    expect(formatDashboardPercent(0.004, 1)).toBe('<1%');
   });
 });

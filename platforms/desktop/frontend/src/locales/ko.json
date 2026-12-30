@@ -2884,6 +2884,8 @@
       "tab_llm": "LLM 사용량",
       "hero_items_sub": "녹음 {{recordings}} · 가져오기 {{batch}}",
       "hero_projects_sub": "활성 프로젝트 {{formattedCount}}개",
+      "hero_projects_sub_one": "활성 프로젝트 {{formattedCount}}개",
+      "hero_projects_sub_other": "활성 프로젝트 {{formattedCount}}개",
       "hero_speakers_sub": "식별된 화자 {{count}}명",
       "hero_calls_sub": "호출 {{count}}회",
       "deep_scan_done": "스캔됨",
@@ -2947,7 +2949,9 @@
       "llm_project_legacy_hint": "이 프로젝트에 기록된 호출만 표시됩니다. 업데이트 이전 기록은 받은편지함으로 분류됩니다.",
       "llm_inbox_legacy_hint": "프로젝트 추적 도입 전의 기록, 연결 테스트 및 기타 미분류 호출이 포함됩니다.",
       "show_all": "전체 {{count}}개 보기",
-      "scope_empty_body": "이 범위에는 아직 기록이 없습니다. 모든 프로젝트로 돌아가 다른 항목을 확인할 수 있습니다."
+      "scope_empty_body": "이 범위에는 아직 기록이 없습니다. 모든 프로젝트로 돌아가 다른 항목을 확인할 수 있습니다.",
+      "speakers_empty_title": "이 범위에는 화자 데이터가 없습니다",
+      "speakers_empty_body": "이 범위에 전사 내용을 저장하면 화자 통계가 여기에 표시됩니다."
     },
     "storage": {
       "title": "데이터 및 저장소",

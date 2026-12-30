@@ -758,6 +758,23 @@ pub fn read_earliest_usage_date(
     )
 }
 
+macro_rules! inbox_scope_where_sql {
+    () => {
+        "NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') IS NULL
+            OR NOT EXISTS (
+                SELECT 1 FROM projects p
+                WHERE p.id = NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '')
+            )"
+    };
+}
+
+macro_rules! project_scope_where_sql {
+    () => {
+        "NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') = ?1
+            AND EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1)"
+    };
+}
+
 pub fn read_earliest_usage_date_for_scope(
     db: &Database,
     scope: &sona_core::dashboard::models::DashboardProjectScope,
@@ -792,15 +809,10 @@ pub fn read_earliest_usage_date_for_scope(
                 }
             }
             DashboardProjectScope::Inbox => {
-                let mut stmt = conn.prepare_cached(
-                    "SELECT u.occurred_at
-                     FROM analytics.llm_usage u
-                     WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') IS NULL
-                        OR NOT EXISTS (
-                            SELECT 1 FROM projects p
-                            WHERE p.id = NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '')
-                        )",
-                )?;
+                let mut stmt = conn.prepare_cached(concat!(
+                    "SELECT u.occurred_at FROM analytics.llm_usage u WHERE ",
+                    inbox_scope_where_sql!()
+                ))?;
                 let mut rows = stmt.query([])?;
                 while let Some(row) = rows.next()? {
                     update_earliest(row.get(0)?);
@@ -809,12 +821,10 @@ pub fn read_earliest_usage_date_for_scope(
             DashboardProjectScope::Project { project_id } => {
                 let target = project_id.trim();
                 if !target.is_empty() {
-                    let mut stmt = conn.prepare_cached(
-                        "SELECT u.occurred_at
-                         FROM analytics.llm_usage u
-                         WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') = ?1
-                           AND EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1)",
-                    )?;
+                    let mut stmt = conn.prepare_cached(concat!(
+                        "SELECT u.occurred_at FROM analytics.llm_usage u WHERE ",
+                        project_scope_where_sql!()
+                    ))?;
                     let mut rows = stmt.query([target])?;
                     while let Some(row) = rows.next()? {
                         update_earliest(row.get(0)?);
@@ -862,8 +872,9 @@ pub fn read_dashboard_stats_with_buckets(
 ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DatabaseError> {
     use sona_core::dashboard::models::{
         DashboardExtendedTokenMetrics, DashboardProjectScope, DashboardRangeUsageResult,
-        DashboardUsageBucket, UsageBreakdown, UsageTrendPoint, dashboard_bucket_key,
+        UsageTrendPoint, dashboard_bucket_key,
     };
+    use sona_core::llm::usage::{to_dashboard_bucket, to_sorted_breakdown};
 
     let offset = chrono::FixedOffset::east_opt(local_utc_offset_seconds)
         .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("valid UTC offset"));
@@ -918,17 +929,14 @@ pub fn read_dashboard_stats_with_buckets(
                     }
                 }
                 DashboardProjectScope::Inbox => {
-                    let mut stmt = conn.prepare_cached(
+                    let mut stmt = conn.prepare_cached(concat!(
                         "SELECT u.occurred_at, u.provider, u.category, u.prompt_tokens, u.completion_tokens, u.total_tokens,
                                 COALESCE(u.cached_input_tokens, 0), COALESCE(u.cache_creation_input_tokens, 0),
                                 COALESCE(u.reasoning_tokens, 0)
                          FROM analytics.llm_usage u
-                         WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') IS NULL
-                            OR NOT EXISTS (
-                                SELECT 1 FROM projects p
-                                WHERE p.id = NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '')
-                            )",
-                    )?;
+                         WHERE ",
+                        inbox_scope_where_sql!()
+                    ))?;
                     for item in stmt.query_map([], map_row)? {
                         out.push(item?);
                     }
@@ -936,14 +944,14 @@ pub fn read_dashboard_stats_with_buckets(
                 DashboardProjectScope::Project { project_id } => {
                     let target = project_id.trim();
                     if !target.is_empty() {
-                        let mut stmt = conn.prepare_cached(
+                        let mut stmt = conn.prepare_cached(concat!(
                             "SELECT u.occurred_at, u.provider, u.category, u.prompt_tokens, u.completion_tokens, u.total_tokens,
                                     COALESCE(u.cached_input_tokens, 0), COALESCE(u.cache_creation_input_tokens, 0),
                                     COALESCE(u.reasoning_tokens, 0)
                              FROM analytics.llm_usage u
-                             WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') = ?1
-                               AND EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1)",
-                        )?;
+                             WHERE ",
+                            project_scope_where_sql!()
+                        ))?;
                         for item in stmt.query_map([target], map_row)? {
                             out.push(item?);
                         }
@@ -1048,56 +1056,6 @@ pub fn read_dashboard_stats_with_buckets(
         reasoning_tokens = reasoning_tokens.saturating_add(row.reasoning_tokens);
     }
 
-    let format_u64 = |value: u64| {
-        let raw = value.to_string();
-        let mut formatted = String::new();
-        for (index, ch) in raw.chars().rev().enumerate() {
-            if index > 0 && index % 3 == 0 {
-                formatted.push(',');
-            }
-            formatted.push(ch);
-        }
-        formatted.chars().rev().collect::<String>()
-    };
-    let to_bucket = |b: &UsageBucket| DashboardUsageBucket {
-        call_count: b.call_count,
-        call_count_display: format_u64(b.call_count),
-        calls_with_usage: b.calls_with_usage,
-        calls_with_usage_display: format_u64(b.calls_with_usage),
-        calls_without_usage: b.calls_without_usage,
-        calls_without_usage_display: format_u64(b.calls_without_usage),
-        prompt_tokens: b.prompt_tokens,
-        prompt_tokens_display: format_u64(b.prompt_tokens),
-        completion_tokens: b.completion_tokens,
-        completion_tokens_display: format_u64(b.completion_tokens),
-        total_tokens: b.total_tokens,
-        total_tokens_display: format_u64(b.total_tokens),
-    };
-    let to_breakdown = |map: &BTreeMap<String, UsageBucket>| {
-        let mut items: Vec<UsageBreakdown> = map
-            .iter()
-            .filter(|(_, stats)| stats.call_count > 0)
-            .map(|(key, stats)| {
-                let value = stats.total_tokens.max(stats.call_count);
-                UsageBreakdown {
-                    key: key.clone(),
-                    label: key.clone(),
-                    stats: to_bucket(stats),
-                    value,
-                    value_display: format_u64(value),
-                }
-            })
-            .collect();
-        items.sort_by(|left, right| {
-            right
-                .stats
-                .total_tokens
-                .cmp(&left.stats.total_tokens)
-                .then_with(|| right.stats.call_count.cmp(&left.stats.call_count))
-                .then_with(|| left.key.cmp(&right.key))
-        });
-        items
-    };
     let format_dt = |value: &str| {
         parse_occurred_at_utc(value)
             .map(|date| {
@@ -1109,8 +1067,8 @@ pub fn read_dashboard_stats_with_buckets(
             .unwrap_or_default()
     };
 
-    let by_provider_vec = to_breakdown(&by_provider);
-    let by_category_vec = to_breakdown(&by_category);
+    let by_provider_vec = to_sorted_breakdown(&by_provider);
+    let by_category_vec = to_sorted_breakdown(&by_category);
     let by_provider_max_value = by_provider_vec.iter().map(|i| i.value).max().unwrap_or(0);
     let by_category_max_value = by_category_vec.iter().map(|i| i.value).max().unwrap_or(0);
 
@@ -1118,7 +1076,7 @@ pub fn read_dashboard_stats_with_buckets(
         .bucket_specs
         .iter()
         .map(|(date, date_label)| UsageTrendPoint {
-            stats: to_bucket(&bucket_map.remove(date).unwrap_or_default()),
+            stats: to_dashboard_bucket(&bucket_map.remove(date).unwrap_or_default()),
             date: date.clone(),
             date_label: date_label.clone(),
         })
@@ -1136,7 +1094,7 @@ pub fn read_dashboard_stats_with_buckets(
             last_updated_display: last_updated_at.as_deref().map(format_dt),
             started_at,
             last_updated_at,
-            totals: to_bucket(&totals),
+            totals: to_dashboard_bucket(&totals),
             by_provider_top_rows: by_provider_vec.iter().take(6).cloned().collect(),
             by_provider: by_provider_vec,
             by_provider_max_value,

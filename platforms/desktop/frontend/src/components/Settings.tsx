@@ -351,7 +351,7 @@ export function Settings({
   const [showCompactTitle, setShowCompactTitle] = useState(false);
   const isPrewarming = prewarm && !isOpen;
   const shouldRender = isOpen || isPrewarming;
-  const effectiveInitialTab = isPrewarming ? 'general' : initialTab;
+  const effectiveInitialTab = isPrewarming || initialTab === 'dashboard' ? 'general' : initialTab;
 
   const { activeTab, setActiveTab } = useSettingsLogic(isOpen, onClose, effectiveInitialTab);
   useModalBackdropOwner(overlayRef, isOpen);
@@ -387,6 +387,9 @@ export function Settings({
   const highlightTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const highlightedElementRef = useRef<HTMLElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const dashboardRedirectedRef = useRef(false);
 
   const clearHighlight = useCallback(() => {
     if (highlightTimeoutRef.current) {
@@ -463,6 +466,7 @@ export function Settings({
   }, [clearHighlight]);
   useEffect(() => {
     if (!isOpen) {
+      dashboardRedirectedRef.current = false;
       setPendingSubTab(null);
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
@@ -471,6 +475,21 @@ export function Settings({
       clearHighlight();
       return;
     }
+    if (initialTab === 'dashboard') {
+      if (dashboardRedirectedRef.current) {
+        return;
+      }
+      dashboardRedirectedRef.current = true;
+      onCloseRef.current();
+      useTranscriptRuntimeStore.getState().setMode('projects');
+      queueMicrotask(() => {
+        window.dispatchEvent(
+          new CustomEvent('sona:open-dashboard', { detail: { tab: 'overview' } })
+        );
+      });
+      return;
+    }
+    dashboardRedirectedRef.current = false;
     if (initialTab === 'models' && initialModelScenario && initialSubTabRequestId !== undefined) {
       const navKey = `${initialModelScenario}:${initialSubTabRequestId}`;
       if (lastHandledModelNavKeyRef.current !== navKey) {

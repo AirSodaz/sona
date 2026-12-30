@@ -676,4 +676,22 @@ describe('Settings', () => {
       window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it('redirects direct initialTab="dashboard" mounts to the Projects statistics modal', async () => {
+    const closeSpy = vi.fn();
+    const openDashboardSpy = vi.fn();
+    window.addEventListener('sona:open-dashboard', openDashboardSpy);
+    try {
+      render(<Settings isOpen={true} onClose={closeSpy} initialTab="dashboard" />);
+
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+        expect(openDashboardSpy).toHaveBeenCalledTimes(1);
+      });
+      const event = openDashboardSpy.mock.calls[0]?.[0] as CustomEvent<{ tab: string }>;
+      expect(event.detail).toEqual({ tab: 'overview' });
+    } finally {
+      window.removeEventListener('sona:open-dashboard', openDashboardSpy);
+    }
+  });
 });

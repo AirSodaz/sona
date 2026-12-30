@@ -543,3 +543,101 @@ async fn dashboard_service_shares_unified_all_range_bucket_plan_and_clamps_negat
     );
     assert_eq!(scoped.content.overview.recent_daily_items.len(), 1);
 }
+
+#[tokio::test]
+async fn dashboard_service_groups_blank_and_orphaned_project_ids_into_inbox() {
+    use sona_core::dashboard::models::{DashboardProjectScope, DashboardTimeRange};
+
+    let mut valid_item = history_item("valid", HistoryItemKind::Recording, Some("proj-a"));
+    valid_item.duration = 120.0;
+    let mut orphan_item = history_item("orphan", HistoryItemKind::Recording, Some("proj-deleted"));
+    orphan_item.duration = 60.0;
+    let mut blank_item = history_item("blank", HistoryItemKind::Batch, Some("   "));
+    blank_item.duration = 30.0;
+
+    let service = DashboardService::new(
+        Arc::new(TestHistoryRepository {
+            items: vec![valid_item, orphan_item, blank_item],
+            transcripts: vec![],
+        }),
+        Arc::new(TestRichProjectRepository),
+        Arc::new(TestAnalyticsRepository),
+    );
+
+    let all = service
+        .build_snapshot_with_options_at(
+            false,
+            DashboardTimeRange::Days30,
+            DashboardProjectScope::All,
+            snapshot_time(),
+        )
+        .await
+        .unwrap();
+    let insights = all.insights.unwrap();
+    assert_eq!(insights.active_project_count, 2);
+    assert_eq!(all.content.overview.assigned_count, 1);
+    assert_eq!(all.content.overview.unassigned_count, 2);
+    let inbox_row = insights
+        .project_breakdown
+        .iter()
+        .find(|row| row.is_inbox)
+        .expect("orphan and blank items must be grouped into Inbox");
+    assert_eq!(inbox_row.item_count, 2);
+    assert_eq!(inbox_row.duration_seconds, 90.0);
+
+    let inbox_scope = service
+        .build_snapshot_with_options_at(
+            false,
+            DashboardTimeRange::Days30,
+            DashboardProjectScope::Inbox,
+            snapshot_time(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inbox_scope.content.overview.item_count, 2);
+    assert_eq!(inbox_scope.content.overview.total_duration_seconds, 90.0);
+
+    let orphan_scope = service
+        .build_snapshot_with_options_at(
+            false,
+            DashboardTimeRange::Days30,
+            DashboardProjectScope::Project {
+                project_id: "proj-deleted".to_string(),
+            },
+            snapshot_time(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(orphan_scope.content.overview.item_count, 0);
+
+    // Padded project scope must match trimmed history items consistently with SQLite LLM queries.
+    let padded_valid_scope = service
+        .build_snapshot_with_options_at(
+            false,
+            DashboardTimeRange::Days30,
+            DashboardProjectScope::Project {
+                project_id: "  proj-a  ".to_string(),
+            },
+            snapshot_time(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(padded_valid_scope.content.overview.item_count, 1);
+    assert_eq!(
+        padded_valid_scope.content.overview.total_duration_seconds,
+        120.0
+    );
+
+    let blank_scope = service
+        .build_snapshot_with_options_at(
+            false,
+            DashboardTimeRange::Days30,
+            DashboardProjectScope::Project {
+                project_id: "   ".to_string(),
+            },
+            snapshot_time(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blank_scope.content.overview.item_count, 0);
+}

@@ -127,6 +127,9 @@ export function DashboardModal({
       const backendScope = toBackendScope(targetScopeKey);
       const requestId = ++requestIdRef.current;
       const keepVisibleSnapshot = force && snapshotRef.current !== null;
+      if (!keepVisibleSnapshot) {
+        commitSnapshot(null);
+      }
       setFastError(null);
       setDeepError(null);
       setIsRefreshing(keepVisibleSnapshot);

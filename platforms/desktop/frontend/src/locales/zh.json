@@ -2791,6 +2791,8 @@
       "tab_llm": "LLM 用量",
       "hero_items_sub": "{{recordings}} 录音 · {{batch}} 导入",
       "hero_projects_sub": "{{formattedCount}} 个活跃项目",
+      "hero_projects_sub_one": "{{formattedCount}} 个活跃项目",
+      "hero_projects_sub_other": "{{formattedCount}} 个活跃项目",
       "hero_speakers_sub": "{{count}} 位已识别说话人",
       "hero_calls_sub": "{{count}} 次调用",
       "deep_scan_done": "已扫描",
@@ -2854,7 +2856,9 @@
       "llm_project_legacy_hint": "仅展示归属此项目的调用记录；升级前的历史调用已归入「收件箱」。",
       "llm_inbox_legacy_hint": "包含升级前的历史调用、连接测试及其他未关联项目的调用。",
       "show_all": "展开全部 {{count}} 项",
-      "scope_empty_body": "当前范围内暂无记录，可切回「全部项目」查看其他内容。"
+      "scope_empty_body": "当前范围内暂无记录，可切回「全部项目」查看其他内容。",
+      "speakers_empty_title": "当前范围内暂无说话人数据",
+      "speakers_empty_body": "该范围内保存转录内容后，将在此展示说话人统计。"
     },
     "storage": {
       "title": "数据与存储",

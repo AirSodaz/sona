@@ -2884,6 +2884,8 @@
       "tab_llm": "LLM 用量",
       "hero_items_sub": "{{recordings}} 錄音 · {{batch}} 匯入",
       "hero_projects_sub": "{{formattedCount}} 個活躍專案",
+      "hero_projects_sub_one": "{{formattedCount}} 個活躍專案",
+      "hero_projects_sub_other": "{{formattedCount}} 個活躍專案",
       "hero_speakers_sub": "{{count}} 位已識別說話人",
       "hero_calls_sub": "{{count}} 次呼叫",
       "deep_scan_done": "已掃描",
@@ -2947,7 +2949,9 @@
       "llm_project_legacy_hint": "僅顯示歸屬此專案的呼叫紀錄；升級前的歷史呼叫已歸入「收件匣」。",
       "llm_inbox_legacy_hint": "包含升級前的歷史呼叫、連線測試及其他未關聯專案的呼叫。",
       "show_all": "展開全部 {{count}} 項",
-      "scope_empty_body": "目前範圍內暫無紀錄，可切回「全部專案」檢視其他內容。"
+      "scope_empty_body": "目前範圍內暫無紀錄，可切回「全部專案」檢視其他內容。",
+      "speakers_empty_title": "目前範圍內暫無說話人資料",
+      "speakers_empty_body": "此範圍內儲存轉錄內容後，將在此顯示說話人統計。"
     },
     "storage": {
       "title": "資料與儲存",

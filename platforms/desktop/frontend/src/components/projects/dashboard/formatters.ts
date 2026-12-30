@@ -73,8 +73,8 @@ export function formatDashboardDuration(
 export function formatDashboardPercent(ratio: number, digits = 0): string {
   const clamped = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0;
   const pct = clamped * 100;
-  if (digits > 0 && pct > 0 && pct < 1) {
-    return `<1%`;
+  if (pct > 0 && pct < 1) {
+    return '<1%';
   }
   return `${pct.toFixed(digits)}%`;
 }
