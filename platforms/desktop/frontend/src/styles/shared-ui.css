@@ -2,6 +2,15 @@
    Sona Shared UI Foundational Component Styles
    ========================================================================== */
 
+/* --- Floating Island Shared Tokens --- */
+:root {
+  --floating-island-bg: var(--color-bg-elevated);
+  --floating-island-border: 1px solid var(--color-border);
+  --floating-island-radius: var(--radius-lg);
+  --floating-island-shadow: 0 0 0 1px var(--color-border), var(--shadow-xl);
+  --floating-island-bottom: var(--spacing-lg);
+}
+
 /* --- Modal Styles --- */
 .shared-modal-overlay {
   position: fixed;
@@ -324,19 +333,17 @@
 /* --- SearchUI Styles --- */
 .search-ui-container {
   position: absolute;
-  bottom: 24px;
+  bottom: var(--floating-island-bottom);
   left: 50%;
   z-index: 100;
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 6px;
-  background: var(--color-bg-elevated);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-xl);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: var(--floating-island-bg);
+  border: var(--floating-island-border);
+  border-radius: var(--floating-island-radius);
+  box-shadow: var(--floating-island-shadow);
   animation: search-slide-up 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 

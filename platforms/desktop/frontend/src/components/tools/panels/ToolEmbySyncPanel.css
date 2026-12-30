@@ -2,95 +2,13 @@
    ToolMediaServerSyncPanel - Sona Warm Minimalism Workbench
    ========================================================================== */
 
-:root {
-  --emby-icon-check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.25' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>");
-  --emby-icon-dash: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.75' stroke-linecap='round'><line x1='5' y1='12' x2='19' y2='12'/></svg>");
-}
-
 .emby-sync-panel {
+  flex: 1;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
   background: var(--color-bg-primary);
   position: relative;
-}
-
-/* --- Custom Accessible Checkbox (Warm Minimalism) --- */
-.emby-checkbox {
-  --checkbox-size: 16px;
-  --checkbox-icon-size: 11px;
-
-  appearance: none;
-  -webkit-appearance: none;
-  display: inline-grid;
-  place-content: center;
-  inline-size: var(--checkbox-size);
-  block-size: var(--checkbox-size);
-  flex-shrink: 0;
-  margin: 0;
-  border-radius: 4.5px;
-  border: 1.5px solid var(--color-border-hover, var(--color-border));
-  background: var(--color-bg-primary);
-  color: var(--color-bg-primary);
-  cursor: pointer;
-  transition:
-    background-color var(--transition-fast, 0.15s) ease,
-    border-color var(--transition-fast, 0.15s) ease,
-    box-shadow var(--transition-fast, 0.15s) ease;
-}
-
-.emby-checkbox:hover:not(:disabled) {
-  border-color: var(--color-text-secondary);
-}
-
-.emby-checkbox::before {
-  content: "";
-  inline-size: var(--checkbox-icon-size);
-  block-size: var(--checkbox-icon-size);
-  background-color: currentColor;
-  mask: var(--checkbox-icon) no-repeat center / contain;
-  -webkit-mask: var(--checkbox-icon) no-repeat center / contain;
-  transform: scale(0);
-  transition: transform 140ms ease;
-}
-
-.emby-checkbox:checked {
-  --checkbox-icon: var(--emby-icon-check);
-  background: var(--color-brand);
-  border-color: var(--color-brand);
-}
-
-.emby-checkbox:checked::after {
-  content: none;
-}
-
-.emby-checkbox:indeterminate {
-  --checkbox-icon: var(--emby-icon-dash);
-  background: var(--color-brand);
-  border-color: var(--color-brand);
-}
-
-.emby-checkbox:is(:checked, :indeterminate)::before {
-  transform: scale(1);
-}
-
-.emby-checkbox:focus-visible {
-  outline: none;
-  box-shadow: var(
-    --apple-control-focus-ring,
-    0 0 0 2px color-mix(in srgb, var(--color-accent-primary) 35%, transparent)
-  );
-}
-
-.emby-checkbox:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-@media (forced-colors: active) {
-  .emby-checkbox::before {
-    background-color: CanvasText;
-  }
 }
 
 /* --- Header Action Controls --- */
@@ -672,12 +590,17 @@
 /* --- Bottom Floating Sticky Action Bar --- */
 .emby-submit-bar-wrapper {
   position: sticky;
-  bottom: 0;
+  /* Keep bottom and margin-bottom aligned with --floating-island-bottom while
+     .tools-detail-pane--emby uses padding-bottom: 0 so the bar floats 24px above
+     the bottom edge both mid-scroll and at scroll end across all engines. */
+  bottom: var(--floating-island-bottom);
+  margin-bottom: var(--floating-island-bottom);
   z-index: 10;
   margin-top: auto;
   padding-top: 8px;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 6px;
 }
 
@@ -702,77 +625,23 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
-  background: color-mix(in srgb, var(--color-bg-elevated) 92%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg, 14px);
-  box-shadow: 0 8px 24px -14px rgba(0, 0, 0, 0.18);
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.emby-select-all {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.8rem;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  user-select: none;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  min-height: 46px;
+  padding: 6px 8px 6px 14px;
+  background: var(--floating-island-bg);
+  border: var(--floating-island-border);
+  border-radius: var(--floating-island-radius);
+  box-shadow: var(--floating-island-shadow);
+  gap: 10px;
   white-space: nowrap;
-  flex-shrink: 0;
-  transition: color var(--transition-fast);
-}
-
-.emby-select-all:hover {
-  color: var(--color-text-primary);
-}
-
-.emby-selection-zone {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.emby-selection-counter {
-  font-size: 0.75rem;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-muted);
-  background: var(--color-bg-secondary);
-  border: 1px solid var(--color-border);
-  padding: 2px 9px;
-  border-radius: var(--radius-full, 9999px);
-  white-space: nowrap;
-  transition:
-    background-color var(--transition-fast),
-    color var(--transition-fast),
-    border-color var(--transition-fast);
-}
-
-.emby-selection-counter.has-selection {
-  color: var(--color-text-primary);
-  background: color-mix(in srgb, var(--color-accent-primary) 10%, var(--color-bg-secondary));
-  border-color: color-mix(in srgb, var(--color-accent-primary) 24%, var(--color-border));
-}
-
-.emby-submit-action {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 .emby-submit-btn {
-  display: inline-flex;
-  align-items: center;
   font-weight: 600;
-  height: 34px;
-  font-size: 0.8125rem;
-  padding: 4px 16px;
-  white-space: nowrap;
+  gap: 5px;
+  padding: 0 12px;
 }
 
 /* --- Sub-Modals (Config & Plugin Guide — Unified with MediaServerManageModal) --- */
@@ -962,23 +831,18 @@
 
 @media (max-width: 640px) {
   .emby-submit-bar {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-  }
-
-  .emby-selection-zone {
+    width: 100%;
+    max-width: 100%;
+    padding: 6px 8px 6px 14px;
     justify-content: space-between;
     gap: 8px;
   }
 
-  .emby-submit-action {
-    width: 100%;
-  }
-
-  .emby-submit-btn {
-    width: 100%;
-    justify-content: center;
+  .emby-submit-bar .projects-selection-copy {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
@@ -986,9 +850,5 @@
   .spin,
   .emby-submitted-notice {
     animation: none;
-  }
-
-  .emby-checkbox::before {
-    transition: none;
   }
 }

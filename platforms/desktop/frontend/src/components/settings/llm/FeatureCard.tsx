@@ -930,6 +930,8 @@ export function FeatureCard({
                     <input
                       id={`feature-reasoning-toggle-${featureId}`}
                       type="checkbox"
+                      role="switch"
+                      aria-checked={reasoningEnabled}
                       checked={reasoningEnabled}
                       onChange={(e) => handleReasoningEnabledChange(e.target.checked)}
                     />

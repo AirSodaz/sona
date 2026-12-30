@@ -10,6 +10,7 @@ import {
 } from 'react-virtuoso';
 import type { HistoryItem as HistoryItemType } from '../../types/history';
 import type { WorkspaceItemSearchMatch } from '../../utils/workspaceSearch';
+import { Checkbox } from '../Checkbox';
 import type { ContextMenuOpenRequest } from '../context-menu/trigger';
 import { HistoryItem } from '../history/HistoryItem';
 import { PlusCircleIcon } from '../Icons';
@@ -36,6 +37,7 @@ interface ProjectsResultsProps {
   activeContextId: string | null;
   onRetryInitialLoad: () => void;
   onScroll?: React.UIEventHandler<HTMLDivElement>;
+  onToggleSelectAll?: () => void;
   onToggleSelection: (id: string) => void;
   resetBrowseState: () => void;
   filteredItemCount: number;
@@ -103,14 +105,14 @@ function ProjectsVirtualFooter({
 }: {
   context?: ProjectsVirtualContext;
 }): React.JSX.Element {
+  const isSelectionMode = Boolean(context?.isSelectionMode);
+  const bottomSpacerClass = isSelectionMode
+    ? 'projects-virtual-spacer projects-virtual-spacer--bottom projects-virtual-spacer--selection-bottom'
+    : 'projects-virtual-spacer projects-virtual-spacer--bottom';
+
   return (
     <>
-      {context?.viewMode !== 'table' && (
-        <div
-          className="projects-virtual-spacer projects-virtual-spacer--bottom"
-          aria-hidden="true"
-        />
-      )}
+      <div className={bottomSpacerClass} aria-hidden="true" />
       {context?.isLoadingMore && (
         <div
           className="projects-pagination-footer"
@@ -138,18 +140,25 @@ function ProjectsVirtualFooter({
   );
 }
 
+interface ProjectsTableHeaderProps {
+  isAllSelected: boolean;
+  isPartiallySelected: boolean;
+  isSelectionMode: boolean;
+  onToggleSelectAll?: () => void;
+  showProjectBadge: boolean;
+  t: TranslationFn;
+  totalCount: number;
+}
+
 function ProjectsTableHeader({
-  context,
-}: {
-  context?: ProjectsVirtualContext;
-}): React.JSX.Element | null {
-  if (context?.viewMode !== 'table') {
-    return null;
-  }
-
-  const { isSelectionMode, t } = context;
-  const showProjectBadge = context.showProjectBadge;
-
+  isAllSelected,
+  isPartiallySelected,
+  isSelectionMode,
+  onToggleSelectAll,
+  showProjectBadge,
+  t,
+  totalCount,
+}: ProjectsTableHeaderProps): React.JSX.Element {
   return (
     <div className="projects-table-header" role="row">
       {isSelectionMode && (
@@ -157,7 +166,15 @@ function ProjectsTableHeader({
           className="projects-table-header-selection"
           role="columnheader"
           aria-label={t('projects.table_header_select', { defaultValue: 'Select' })}
-        />
+        >
+          <Checkbox
+            checked={isAllSelected}
+            indeterminate={isPartiallySelected}
+            disabled={totalCount === 0}
+            onChange={() => onToggleSelectAll?.()}
+            aria-label={t('common.select_all', { defaultValue: 'Select All' })}
+          />
+        </div>
       )}
       <div className="projects-table-header-content">
         <div className="projects-table-header-cell projects-table-header-title" role="columnheader">
@@ -197,22 +214,9 @@ function ProjectsTableHeader({
   );
 }
 
-function ProjectsVirtualHeader({
-  context,
-}: {
-  context?: ProjectsVirtualContext;
-}): React.JSX.Element {
-  return (
-    <>
-      <ProjectsVirtualTopSpacer context={context} />
-      <ProjectsTableHeader context={context} />
-    </>
-  );
-}
-
 const PROJECTS_LIST_COMPONENTS: Components<HistoryItemType, ProjectsVirtualContext> = {
   Footer: ProjectsVirtualFooter,
-  Header: ProjectsVirtualHeader,
+  Header: ProjectsVirtualTopSpacer,
   List: ProjectsVirtualList,
 };
 
@@ -241,6 +245,7 @@ export function ProjectsResults({
   activeContextId,
   onRetryInitialLoad,
   onScroll,
+  onToggleSelectAll,
   onToggleSelection,
   resetBrowseState,
   filteredItemCount,
@@ -254,7 +259,47 @@ export function ProjectsResults({
 }: ProjectsResultsProps): React.JSX.Element {
   const virtuosoRef = React.useRef<VirtuosoHandle | null>(null);
   const virtuosoGridRef = React.useRef<VirtuosoGridHandle | null>(null);
+  const tableShellRef = React.useRef<HTMLDivElement | null>(null);
+  const tableScrollerRef = React.useRef<HTMLElement | null>(null);
+  const tableObserverRef = React.useRef<ResizeObserver | null>(null);
+  const syncTableScrollbarWidth = React.useCallback(() => {
+    const shell = tableShellRef.current;
+    const scroller = tableScrollerRef.current;
+    if (!shell || !scroller) {
+      return;
+    }
+    const width = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+    shell.style.setProperty('--projects-table-scrollbar-width', `${width}px`);
+  }, []);
+  const handleTableScrollerRef = React.useCallback(
+    (node: HTMLElement | Window | null) => {
+      tableObserverRef.current?.disconnect();
+      tableObserverRef.current = null;
+      const scroller = node instanceof HTMLElement ? node : null;
+      tableScrollerRef.current = scroller;
+      syncTableScrollbarWidth();
+      if (scroller && typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(syncTableScrollbarWidth);
+        observer.observe(scroller);
+        tableObserverRef.current = observer;
+      }
+    },
+    [syncTableScrollbarWidth]
+  );
+  React.useEffect(() => {
+    return () => {
+      tableObserverRef.current?.disconnect();
+      tableObserverRef.current = null;
+    };
+  }, []);
   const selectedIdsSet = new Set(selectedIds);
+  const totalVisibleCount = filteredAndSortedItems.length;
+  const selectedVisibleCount = filteredAndSortedItems.reduce(
+    (count, item) => (selectedIdsSet.has(item.id) ? count + 1 : count),
+    0
+  );
+  const isAllSelected = totalVisibleCount > 0 && selectedVisibleCount === totalVisibleCount;
+  const isPartiallySelected = selectedVisibleCount > 0 && !isAllSelected;
   const showProjectBadge = isAllItemsScope;
   const scrollClassName = getVirtualScrollClassName(viewMode);
   const listContext: ProjectsVirtualContext = {
@@ -439,7 +484,7 @@ export function ProjectsResults({
         />
       )}
 
-      {!isLoading && filteredAndSortedItems.length > 0 && viewMode !== 'grid' && (
+      {!isLoading && filteredAndSortedItems.length > 0 && viewMode === 'list' && (
         <Virtuoso
           key={viewMode}
           className={scrollClassName}
@@ -447,13 +492,42 @@ export function ProjectsResults({
           computeItemKey={(_index, item) => item.id}
           context={listContext}
           data={filteredAndSortedItems}
-          defaultItemHeight={viewMode === 'table' ? 64 : 96}
+          defaultItemHeight={96}
           increaseViewportBy={VIRTUAL_VIEWPORT_INCREASE}
           itemContent={renderVirtualItem}
           endReached={() => void onLoadMore()}
           onScroll={onScroll}
           ref={virtuosoRef}
         />
+      )}
+
+      {!isLoading && filteredAndSortedItems.length > 0 && viewMode === 'table' && (
+        <div className="projects-table-shell" ref={tableShellRef}>
+          <ProjectsTableHeader
+            isAllSelected={isAllSelected}
+            isPartiallySelected={isPartiallySelected}
+            isSelectionMode={isSelectionMode}
+            onToggleSelectAll={onToggleSelectAll}
+            showProjectBadge={showProjectBadge}
+            t={t}
+            totalCount={totalVisibleCount}
+          />
+          <Virtuoso
+            key={viewMode}
+            className={scrollClassName}
+            components={PROJECTS_LIST_COMPONENTS}
+            computeItemKey={(_index, item) => item.id}
+            context={listContext}
+            data={filteredAndSortedItems}
+            defaultItemHeight={64}
+            increaseViewportBy={VIRTUAL_VIEWPORT_INCREASE}
+            itemContent={renderVirtualItem}
+            endReached={() => void onLoadMore()}
+            onScroll={onScroll}
+            ref={virtuosoRef}
+            scrollerRef={handleTableScrollerRef}
+          />
+        </div>
       )}
     </>
   );

@@ -13,6 +13,7 @@ import { EmbyProcessingSettingsModal } from './emby/EmbyProcessingSettingsModal'
 import { EmbySeasonGroup } from './emby/EmbySeasonGroup';
 import { EmbyServerConfigModal } from './emby/EmbyServerConfigModal';
 import { EmbySubmitBar } from './emby/EmbySubmitBar';
+import { itemHasTargetSubtitle } from './emby/embyLanguageUtils';
 import { useEmbySync } from './emby/useEmbySync';
 import { MediaServerManageModal } from './mediaServer/MediaServerManageModal';
 import './ToolEmbySyncPanel.css';
@@ -68,8 +69,9 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     queuedItemIds,
     toggleItemSelection,
     selectAllMissingInSeason,
+    toggleSelectMissing,
     selectAllFiltered,
-    clearSelection,
+    deselectFiltered,
     audioTrackMap,
     handleAudioTrackChange,
     setSubtitleMode,
@@ -90,13 +92,29 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     return selectableFilteredItems.filter((item) => selectedItemIds.has(item.id)).length;
   }, [selectableFilteredItems, selectedItemIds]);
 
+  const missingSelectableItems = useMemo(() => {
+    return selectableFilteredItems.filter((item) => !itemHasTargetSubtitle(item, targetLanguage));
+  }, [selectableFilteredItems, targetLanguage]);
+
+  const missingSelectableCount = missingSelectableItems.length;
+  const isAllMissingSelected = useMemo(() => {
+    return (
+      missingSelectableCount > 0 &&
+      missingSelectableItems.every((item) => selectedItemIds.has(item.id))
+    );
+  }, [missingSelectableCount, missingSelectableItems, selectedItemIds]);
+
   const handleToggleSelectAll = useCallback(
     (checked: boolean) => {
       if (checked) selectAllFiltered(selectableFilteredItems);
-      else clearSelection();
+      else deselectFiltered(selectableFilteredItems);
     },
-    [clearSelection, selectAllFiltered, selectableFilteredItems]
+    [deselectFiltered, selectAllFiltered, selectableFilteredItems]
   );
+
+  const handleToggleSelectMissing = useCallback(() => {
+    toggleSelectMissing(selectableFilteredItems);
+  }, [selectableFilteredItems, toggleSelectMissing]);
 
   const isJellyfin =
     serverInfo?.serverType === 'jellyfin' || activeProfile?.serverType === 'jellyfin';
@@ -368,7 +386,10 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
               <EmbySubmitBar
                 selectedCount={selectedInFilteredCount}
                 totalSelectableCount={totalSelectableCount}
+                missingSelectableCount={missingSelectableCount}
+                isAllMissingSelected={isAllMissingSelected}
                 onToggleSelectAll={handleToggleSelectAll}
+                onToggleSelectMissing={handleToggleSelectMissing}
                 disabled={isLoadingItems}
                 onSubmitBatch={handleSubmitBatch}
                 submittedNotice={submittedNotice}

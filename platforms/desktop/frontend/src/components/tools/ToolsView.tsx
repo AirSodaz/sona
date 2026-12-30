@@ -50,7 +50,13 @@ export function ToolsView({ isActive = true }: ToolsViewProps): React.JSX.Elemen
       aria-label={t('tools.title', { defaultValue: 'Tools' })}
     >
       <ToolsSidebar />
-      <div ref={detailPaneRef} className="tools-detail-pane panel-right" tabIndex={-1}>
+      <div
+        ref={detailPaneRef}
+        className={`tools-detail-pane panel-right${
+          resolvedTool === 'emby_sync' ? ' tools-detail-pane--emby' : ''
+        }`}
+        tabIndex={-1}
+      >
         <div style={{ display: resolvedTool === 'subtitles' ? 'block' : 'none' }}>
           <ToolSubtitlesPanel />
         </div>
@@ -69,7 +75,13 @@ export function ToolsView({ isActive = true }: ToolsViewProps): React.JSX.Elemen
         <div style={{ display: resolvedTool === 'cli' ? 'block' : 'none' }}>
           <ToolCliPanel />
         </div>
-        <div style={{ display: resolvedTool === 'emby_sync' ? 'block' : 'none' }}>
+        <div
+          style={{
+            display: resolvedTool === 'emby_sync' ? 'flex' : 'none',
+            flexDirection: 'column',
+            minHeight: '100%',
+          }}
+        >
           <ToolEmbySyncPanel />
         </div>
       </div>

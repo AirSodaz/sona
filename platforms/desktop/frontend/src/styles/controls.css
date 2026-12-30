@@ -210,24 +210,18 @@
 .btn-primary {
   background: var(--button-primary-bg);
   color: var(--button-primary-text);
-  border-color: transparent;
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  border-color: var(--button-primary-border);
+  box-shadow: var(--button-primary-shadow);
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--button-primary-bg-hover);
-  box-shadow:
-    0 2px 6px rgba(0, 0, 0, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  box-shadow: var(--button-primary-hover-shadow);
 }
 
 .btn-primary:active:not(:disabled) {
   background: var(--button-primary-bg-pressed);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.12),
-    inset 0 1px 1px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.12);
 }
 
 /* Primary + Danger (Final destructive confirmation) */
@@ -235,26 +229,20 @@
 .btn-danger:not(.btn-secondary):not(.btn-ghost) {
   background: var(--button-danger-bg);
   color: var(--button-danger-text);
-  border-color: transparent;
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  border-color: var(--button-danger-border);
+  box-shadow: var(--button-danger-shadow);
 }
 
 .btn-primary.btn-danger:hover:not(:disabled),
 .btn-danger:not(.btn-secondary):not(.btn-ghost):hover:not(:disabled) {
   background: var(--button-danger-bg-hover);
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  box-shadow: var(--button-danger-hover-shadow);
 }
 
 .btn-primary.btn-danger:active:not(:disabled),
 .btn-danger:not(.btn-secondary):not(.btn-ghost):active:not(:disabled) {
   background: var(--button-danger-bg-pressed);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.12),
-    inset 0 1px 1px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.12);
 }
 
 /* --- Tier 2: Secondary (Elevated Surface + Border) --- */
@@ -376,7 +364,6 @@
   .switch-container,
   .switch-track,
   .switch-thumb,
-  input[type="checkbox"],
   input[type="radio"],
   .record-button,
   .record-button::before {
@@ -390,7 +377,6 @@
   .btn-spinner-svg,
   .btn-feedback-success .btn-content-icon,
   .btn-feedback-error .btn-content-icon,
-  input[type="checkbox"]:checked::after,
   input[type="radio"]:checked::after,
   .record-button.recording {
     animation: none;
@@ -562,47 +548,116 @@ input[type="number"]:disabled::-webkit-inner-spin-button {
   cursor: default;
 }
 
-/* Checkboxes */
-input[type="checkbox"] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--color-border-hover);
-  border-radius: 4px;
-  background: var(--color-bg-elevated);
-  cursor: pointer;
-  position: relative;
-  transition: all var(--transition-fast);
-  vertical-align: middle;
-  margin-right: var(--spacing-sm);
+/* Checkboxes (Unified Warm Minimalism) */
+:root {
+  --sona-checkbox-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");
+  --sona-checkbox-dash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.75' stroke-linecap='round'%3E%3Cline x1='5' y1='12' x2='19' y2='12'/%3E%3C/svg%3E");
 }
 
-input[type="checkbox"]:checked {
+input[type="checkbox"]:not([role="switch"]),
+.sona-checkbox-box {
+  --sona-checkbox-icon: var(--sona-checkbox-check);
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  inline-size: 16px;
+  block-size: 16px;
+  flex-shrink: 0;
+  margin: 0;
+  border: 1.5px solid var(--color-border-hover);
+  border-radius: 5px;
+  background: var(--color-bg-primary);
+  color: var(--button-primary-text);
+  cursor: pointer;
+  position: relative;
+  vertical-align: middle;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+input[type="checkbox"]:not([role="switch"]):hover:not(:disabled),
+.sona-checkbox-container:hover:not([aria-disabled="true"]) .sona-checkbox-box {
+  border-color: var(--color-text-secondary);
+}
+
+input[type="checkbox"]:not([role="switch"])::before,
+.sona-checkbox-box::before {
+  content: "";
+  inline-size: 11px;
+  block-size: 11px;
+  background-color: currentColor;
+  mask: var(--sona-checkbox-icon) no-repeat center / contain;
+  -webkit-mask: var(--sona-checkbox-icon) no-repeat center / contain;
+  opacity: 0;
+  transform: scale(0);
+  transition:
+    transform var(--transition-duration-fast) var(--transition-ease-out),
+    opacity var(--transition-duration-instant) var(--transition-ease-exit);
+}
+
+input[type="checkbox"]:not([role="switch"]):checked,
+.sona-checkbox-box.is-checked {
+  --sona-checkbox-icon: var(--sona-checkbox-check);
   background: var(--color-text-primary);
   border-color: var(--color-text-primary);
 }
 
-input[type="checkbox"]:checked::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 10px;
-  height: 10px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'%3E%3C/polyline%3E%3C/svg%3E");
-  background-size: contain;
-  background-repeat: no-repeat;
-  background-position: center;
-  transform: translate(-50%, -50%);
-  animation: sona-check-pop var(--transition-duration-fast) var(--transition-ease-out);
+input[type="checkbox"]:not([role="switch"]):indeterminate,
+.sona-checkbox-box.is-indeterminate {
+  --sona-checkbox-icon: var(--sona-checkbox-dash);
+  background: var(--color-text-primary);
+  border-color: var(--color-text-primary);
 }
 
-input[type="checkbox"]:focus {
-  border-color: var(--color-text-primary);
-  box-shadow:
-    0 0 0 2px var(--color-bg-primary),
-    0 0 0 4px var(--color-border-hover);
+input[type="checkbox"]:not([role="switch"]):is(:checked, :indeterminate)::before,
+.sona-checkbox-box:is(.is-checked, .is-indeterminate)::before {
+  opacity: 1;
+  transform: scale(1);
+}
+
+input[type="checkbox"]:not([role="switch"]):focus-visible,
+.sona-checkbox-container:focus-visible .sona-checkbox-box {
+  outline: none;
+  box-shadow: var(--apple-control-focus-ring);
+}
+
+input[type="checkbox"]:not([role="switch"]):disabled,
+.sona-checkbox-container[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.sona-checkbox-container {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+}
+
+.sona-checkbox-label {
+  font-size: 0.875rem;
+  color: var(--color-text-primary);
+}
+
+@media (forced-colors: active) {
+  input[type="checkbox"]:not([role="switch"])::before,
+  .sona-checkbox-box::before {
+    background-color: CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  input[type="checkbox"]:not([role="switch"]),
+  .sona-checkbox-box,
+  input[type="checkbox"]:not([role="switch"])::before,
+  .sona-checkbox-box::before {
+    transition: none;
+  }
 }
 
 /* Radio Buttons */
