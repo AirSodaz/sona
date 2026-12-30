@@ -41,16 +41,13 @@ export function DashboardLlmTab({
   const { t, i18n } = useTranslation();
   const locale = i18n.language || undefined;
   const [metric, setMetric] = useState<LlmTrendMetric>('tokens');
+  const [showAllProviders, setShowAllProviders] = useState(false);
+  const [showAllCategories, setShowAllCategories] = useState(false);
 
   const granularity = insights?.granularity ?? 'day';
   const tokenTrendData: StackedTokenDatum[] = useMemo(() => {
     return llmUsage.recentDaily.map((point) => {
-      const pointGranularity = /^\d{4}-\d{2}$/.test(point.date)
-        ? 'month'
-        : granularity === 'month'
-          ? 'day'
-          : granularity;
-      const dateLabel = formatDashboardDate(point.date, pointGranularity, locale);
+      const dateLabel = formatDashboardDate(point.date, granularity, locale);
       return {
         key: point.date,
         axisLabel: dateLabel,
@@ -66,12 +63,7 @@ export function DashboardLlmTab({
 
   const callTrendData: TrendBarDatum[] = useMemo(() => {
     return llmUsage.recentDaily.map((point) => {
-      const pointGranularity = /^\d{4}-\d{2}$/.test(point.date)
-        ? 'month'
-        : granularity === 'month'
-          ? 'day'
-          : granularity;
-      const dateLabel = formatDashboardDate(point.date, pointGranularity, locale);
+      const dateLabel = formatDashboardDate(point.date, granularity, locale);
       return {
         key: point.date,
         axisLabel: dateLabel,
@@ -121,8 +113,8 @@ export function DashboardLlmTab({
   const cacheHitRatio =
     llmUsage.totals.promptTokens > 0 ? cachedInputTokens / llmUsage.totals.promptTokens : 0;
 
-  const providerRows = llmUsage.byProviderTopRows;
-  const categoryRows = llmUsage.byCategoryTopRows;
+  const providerRows = showAllProviders ? llmUsage.byProvider : llmUsage.byProviderTopRows;
+  const categoryRows = showAllCategories ? llmUsage.byCategory : llmUsage.byCategoryTopRows;
   const totalUsageBasis = llmUsage.totals.totalTokens > 0 ? 'tokens' : 'calls';
   const totalDenominator =
     totalUsageBasis === 'tokens' ? llmUsage.totals.totalTokens : llmUsage.totals.callCount;
@@ -398,6 +390,22 @@ export function DashboardLlmTab({
                 />
               );
             })}
+            {llmUsage.byProvider.length > 6 && (
+              <Button
+                tier="ghost"
+                size="sm"
+                className="dashboard-expand-btn"
+                data-testid="dashboard-expand-providers"
+                onClick={() => setShowAllProviders((prev) => !prev)}
+              >
+                {showAllProviders
+                  ? t('settings.dashboard.show_less', { defaultValue: 'Show less' })
+                  : t('settings.dashboard.show_all', {
+                      count: llmUsage.byProvider.length,
+                      defaultValue: 'Show all {{count}}',
+                    })}
+              </Button>
+            )}
           </div>
         </div>
 
@@ -435,6 +443,22 @@ export function DashboardLlmTab({
                 />
               );
             })}
+            {llmUsage.byCategory.length > 6 && (
+              <Button
+                tier="ghost"
+                size="sm"
+                className="dashboard-expand-btn"
+                data-testid="dashboard-expand-categories"
+                onClick={() => setShowAllCategories((prev) => !prev)}
+              >
+                {showAllCategories
+                  ? t('settings.dashboard.show_less', { defaultValue: 'Show less' })
+                  : t('settings.dashboard.show_all', {
+                      count: llmUsage.byCategory.length,
+                      defaultValue: 'Show all {{count}}',
+                    })}
+              </Button>
+            )}
           </div>
         </div>
       </div>

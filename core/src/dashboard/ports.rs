@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use super::error::DashboardError;
 use super::models::{
     DashboardExtendedTokenMetrics, DashboardProjectMeta, DashboardRangeUsageResult,
-    DashboardTimeRange,
+    DashboardTimeRange, DashboardTrendBucketPlan,
 };
 use crate::history::HistoryItemRecord;
 use crate::transcription::transcript::TranscriptSegment;
@@ -71,6 +71,41 @@ pub trait AnalyticsRepository: Send + Sync {
         local_utc_offset_seconds: i32,
     ) -> Result<DashboardRangeUsageResult, DashboardError> {
         self.read_dashboard_usage_for_range(range, today, local_utc_offset_seconds)
+            .await
+    }
+
+    /// Reads the earliest recorded LLM usage date in the supplied local timezone.
+    async fn read_earliest_usage_date(
+        &self,
+        _local_utc_offset_seconds: i32,
+    ) -> Result<Option<NaiveDate>, DashboardError> {
+        Ok(None)
+    }
+
+    /// Reads the earliest recorded LLM usage date matching `scope`, capped at `today`.
+    async fn read_earliest_usage_date_for_scope(
+        &self,
+        _scope: &super::models::DashboardProjectScope,
+        today: NaiveDate,
+        local_utc_offset_seconds: i32,
+    ) -> Result<Option<NaiveDate>, DashboardError> {
+        Ok(self
+            .read_earliest_usage_date(local_utc_offset_seconds)
+            .await?
+            .filter(|&date| date <= today))
+    }
+
+    /// Reads LLM usage stats filtered to `range` and `scope`, aligning trend buckets
+    /// to `bucket_plan` when supplied.
+    async fn read_dashboard_usage_with_buckets(
+        &self,
+        range: DashboardTimeRange,
+        scope: &super::models::DashboardProjectScope,
+        today: NaiveDate,
+        local_utc_offset_seconds: i32,
+        _bucket_plan: Option<&DashboardTrendBucketPlan>,
+    ) -> Result<DashboardRangeUsageResult, DashboardError> {
+        self.read_dashboard_usage_for_range_and_scope(range, scope, today, local_utc_offset_seconds)
             .await
     }
 }

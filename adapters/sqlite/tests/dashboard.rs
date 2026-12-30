@@ -323,6 +323,15 @@ fn range_dashboard_usage_reads_extended_tokens_and_filters_window() {
 
     let dir = tempfile::tempdir().unwrap();
     let writer = Database::open(dir.path()).unwrap();
+    writer
+        .with_write_connection(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('proj-alpha', 'Alpha', 0, 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
 
     // Recent call (within 7d of 2026-07-13) with cached/reasoning tokens
     record_usage(
@@ -493,10 +502,9 @@ fn range_dashboard_usage_reads_extended_tokens_and_filters_window() {
         all_scoped.llm_usage.totals.total_tokens,
         proj_scoped.llm_usage.totals.total_tokens + inbox_scoped.llm_usage.totals.total_tokens
     );
-    assert_eq!(
-        all_scoped.total_llm_call_count,
-        proj_scoped.total_llm_call_count + inbox_scoped.total_llm_call_count
-    );
+    assert_eq!(all_scoped.total_llm_call_count, 3);
+    assert_eq!(proj_scoped.total_llm_call_count, 3);
+    assert_eq!(inbox_scoped.total_llm_call_count, 3);
     assert_eq!(
         all_scoped.extended_tokens.cached_input_tokens,
         proj_scoped.extended_tokens.cached_input_tokens
@@ -528,6 +536,15 @@ fn scoped_dashboard_usage_normalizes_blank_project_ids_into_inbox_and_partitions
 
     let dir = tempfile::tempdir().unwrap();
     let writer = Database::open(dir.path()).unwrap();
+    writer
+        .with_write_connection(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('proj-a', 'Project A', 0, 0), ('proj-b', 'Project B', 0, 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
 
     let insert_raw_row = |occurred_at: &str,
                           provider: &str,
@@ -640,6 +657,8 @@ fn scoped_dashboard_usage_normalizes_blank_project_ids_into_inbox_and_partitions
         2,
         Some(""),
     );
+    // Extended-only row (reasoning_tokens = 2, core prompt/completion/total = 0) intentionally
+    // remains in calls_without_usage so avg_tokens_per_call is not diluted by total_tokens = 0.
     insert_raw_row(
         "2026-07-13T01:00:00Z",
         "anthropic",
@@ -692,21 +711,19 @@ fn scoped_dashboard_usage_normalizes_blank_project_ids_into_inbox_and_partitions
     .unwrap();
 
     // Padded "  proj-a  " merges into proj-a; NULL, "", and "   " all belong to Inbox.
-    assert_eq!(proj_a.total_llm_call_count, 2);
+    // total_llm_call_count is global across all scopes.
+    assert_eq!(all.total_llm_call_count, 7);
+    assert_eq!(proj_a.total_llm_call_count, 7);
     assert_eq!(proj_a.llm_usage.totals.total_tokens, 45);
-    assert_eq!(proj_b.total_llm_call_count, 1);
+    assert_eq!(proj_b.total_llm_call_count, 7);
     assert_eq!(proj_b.llm_usage.totals.total_tokens, 20);
-    assert_eq!(inbox.total_llm_call_count, 4);
+    assert_eq!(inbox.total_llm_call_count, 7);
     assert_eq!(inbox.llm_usage.totals.call_count, 3);
     assert_eq!(inbox.llm_usage.totals.calls_with_usage, 2);
     assert_eq!(inbox.llm_usage.totals.calls_without_usage, 1);
     assert_eq!(inbox.llm_usage.totals.total_tokens, 20);
 
-    // Exact partition: All == Inbox + proj-a + proj-b across counts, tokens, extended tokens, timestamps, daily buckets.
-    assert_eq!(
-        all.total_llm_call_count,
-        inbox.total_llm_call_count + proj_a.total_llm_call_count + proj_b.total_llm_call_count
-    );
+    // Exact partition: All == Inbox + proj-a + proj-b across scoped counts, tokens, extended tokens, timestamps, daily buckets.
     assert_eq!(
         all.llm_usage.totals.call_count,
         inbox.llm_usage.totals.call_count
@@ -827,4 +844,311 @@ fn scoped_dashboard_usage_normalizes_blank_project_ids_into_inbox_and_partitions
             i.stats.total_tokens + pa.stats.total_tokens + pb.stats.total_tokens
         );
     }
+}
+
+#[test]
+fn orphaned_usage_project_id_groups_into_inbox_and_delete_clears_usage() {
+    use sona_core::dashboard::models::{DashboardProjectScope, DashboardTimeRange};
+    use sona_sqlite::llm_usage::read_dashboard_stats_for_range_and_scope;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(dir.path()).unwrap());
+    db.with_write_connection(|conn| {
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('proj-live', 'Live', 0, 0), ('proj-del', 'To Delete', 0, 0)",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    for (occurred_at, project_id, tokens) in [
+        ("2026-07-10T10:00:00Z", Some("proj-live"), 30_u64),
+        ("2026-07-11T10:00:00Z", Some("proj-del"), 20_u64),
+        // Orphaned project_id (not present in `projects`, simulating a backup/sync mismatch)
+        ("2026-07-12T10:00:00Z", Some("proj-orphan"), 15_u64),
+    ] {
+        record_usage(
+            db.as_ref(),
+            &UsageRecord {
+                occurred_at: occurred_at.to_string(),
+                provider: "open_ai".to_string(),
+                category: LlmUsageCategory::Summary,
+                usage: Some(TokenUsage {
+                    prompt_tokens: tokens,
+                    completion_tokens: 0,
+                    total_tokens: tokens,
+                    ..TokenUsage::default()
+                }),
+                project_id: project_id.map(str::to_string),
+            },
+        )
+        .unwrap();
+    }
+
+    let today = NaiveDate::from_ymd_opt(2026, 7, 13).unwrap();
+
+    let all = read_dashboard_stats_for_range_and_scope(
+        db.as_ref(),
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::All,
+        today,
+        0,
+    )
+    .unwrap();
+    let inbox = read_dashboard_stats_for_range_and_scope(
+        db.as_ref(),
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Inbox,
+        today,
+        0,
+    )
+    .unwrap();
+    let live = read_dashboard_stats_for_range_and_scope(
+        db.as_ref(),
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Project {
+            project_id: "proj-live".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+    let del = read_dashboard_stats_for_range_and_scope(
+        db.as_ref(),
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Project {
+            project_id: "proj-del".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+    let orphan = read_dashboard_stats_for_range_and_scope(
+        db.as_ref(),
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Project {
+            project_id: "proj-orphan".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+
+    assert_eq!(all.llm_usage.totals.total_tokens, 65);
+    assert_eq!(live.llm_usage.totals.total_tokens, 30);
+    assert_eq!(del.llm_usage.totals.total_tokens, 20);
+    assert_eq!(inbox.llm_usage.totals.total_tokens, 15);
+    assert_eq!(orphan.llm_usage.totals.total_tokens, 0);
+
+    let projects =
+        SqliteProjectAdapter::new(Arc::clone(&db), Arc::new(ProjectId), Arc::new(HistoryClock));
+    ProjectRepository::delete_project_with_cascade(
+        &projects,
+        "proj-del",
+        sona_core::project::ProjectCascadeAction::MoveToInbox,
+    )
+    .unwrap();
+
+    let del_pid_count: i64 = db
+        .with_read_connection(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM analytics.llm_usage WHERE project_id = 'proj-del'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(del_pid_count, 0);
+
+    let inbox_after = read_dashboard_stats_for_range_and_scope(
+        db.as_ref(),
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Inbox,
+        today,
+        0,
+    )
+    .unwrap();
+    assert_eq!(inbox_after.llm_usage.totals.total_tokens, 35);
+    assert_eq!(
+        all.llm_usage.totals.total_tokens,
+        live.llm_usage.totals.total_tokens + inbox_after.llm_usage.totals.total_tokens
+    );
+
+    // DeleteItems cascade must also clear analytics.llm_usage.project_id.
+    ProjectRepository::delete_project_with_cascade(
+        &projects,
+        "proj-live",
+        sona_core::project::ProjectCascadeAction::DeleteItems,
+    )
+    .unwrap();
+    let live_pid_count: i64 = db
+        .with_read_connection(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM analytics.llm_usage WHERE project_id = 'proj-live'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(live_pid_count, 0);
+}
+
+#[test]
+fn dashboard_usage_sorts_mixed_offsets_skips_invalid_dates_and_uses_project_index() {
+    use sona_core::dashboard::models::{DashboardProjectScope, DashboardTimeRange};
+    use sona_sqlite::llm_usage::{
+        read_dashboard_stats_for_range_and_scope, read_earliest_usage_date,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    db.with_write_connection(|conn| {
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('proj-idx', 'Indexed', 0, 0)",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO analytics.llm_usage (
+                occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens, project_id
+             ) VALUES
+                ('2026-06-30T16:00:00Z', 'open_ai', 'summary', 10, 0, 10, 'proj-idx'),
+                ('2026-07-01T00:00:00+09:00', 'open_ai', 'summary', 20, 0, 20, char(9) || 'proj-idx' || char(10)),
+                ('not-a-timestamp', 'open_ai', 'generic', 5, 0, 5, 'proj-idx')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let today = NaiveDate::from_ymd_opt(2026, 7, 13).unwrap();
+    let all = read_dashboard_stats_for_range_and_scope(
+        &db,
+        DashboardTimeRange::Days30,
+        &DashboardProjectScope::Project {
+            project_id: "proj-idx".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        all.llm_usage.started_at.as_deref(),
+        Some("2026-07-01T00:00:00+09:00")
+    );
+    assert_eq!(
+        all.llm_usage.last_updated_at.as_deref(),
+        Some("2026-06-30T16:00:00Z")
+    );
+    assert_eq!(all.llm_usage.totals.call_count, 2);
+    assert_eq!(all.llm_usage.totals.total_tokens, 30);
+    assert_eq!(
+        all.llm_usage
+            .recent_daily
+            .iter()
+            .find(|p| p.date == "2026-07-13")
+            .unwrap()
+            .stats
+            .call_count,
+        0
+    );
+
+    let unbounded = read_dashboard_stats_for_range_and_scope(
+        &db,
+        DashboardTimeRange::All,
+        &DashboardProjectScope::Project {
+            project_id: "proj-idx".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+    assert_eq!(unbounded.llm_usage.totals.call_count, 3);
+    assert_eq!(unbounded.llm_usage.totals.total_tokens, 35);
+    assert_eq!(
+        read_earliest_usage_date(&db, 0).unwrap(),
+        Some(NaiveDate::from_ymd_opt(2026, 6, 30).unwrap())
+    );
+
+    let plan_details: Vec<String> = db
+        .with_read_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT u.occurred_at FROM analytics.llm_usage u
+                 WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') = 'proj-idx'
+                   AND EXISTS (SELECT 1 FROM projects p WHERE p.id = 'proj-idx')",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(3))?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
+        .unwrap();
+    assert!(
+        plan_details
+            .iter()
+            .any(|line| line.contains("idx_llm_usage_project_id")),
+        "expected query plan to use idx_llm_usage_project_id, got: {plan_details:?}"
+    );
+}
+
+#[test]
+fn all_range_weekly_buckets_do_not_fold_future_dates_into_last_bucket() {
+    use sona_core::dashboard::models::{DashboardProjectScope, DashboardTimeRange};
+    use sona_sqlite::llm_usage::{
+        read_dashboard_stats_for_range_and_scope, read_earliest_usage_date_for_scope,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    db.with_write_connection(|conn| {
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('proj-wk', 'Weekly', 0, 0)",
+            [],
+        )?;
+        // 2026-05-15 to 2026-07-13 is 60 days -> Week granularity in `All`.
+        // 2026-07-15 is 2 days after `today` (2026-07-13) and must NOT be folded into the last bucket.
+        conn.execute(
+            "INSERT INTO analytics.llm_usage (
+                occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens, project_id
+             ) VALUES
+                ('2026-05-15T10:00:00Z', 'open_ai', 'summary', 10, 0, 10, 'proj-wk'),
+                ('2026-07-15T10:00:00Z', 'open_ai', 'summary', 99, 0, 99, 'proj-wk')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let today = NaiveDate::from_ymd_opt(2026, 7, 13).unwrap();
+    let res = read_dashboard_stats_for_range_and_scope(
+        &db,
+        DashboardTimeRange::All,
+        &DashboardProjectScope::Project {
+            project_id: "proj-wk".to_string(),
+        },
+        today,
+        0,
+    )
+    .unwrap();
+    let bucket_tokens: u64 = res
+        .llm_usage
+        .recent_daily
+        .iter()
+        .map(|p| p.stats.total_tokens)
+        .sum();
+    assert_eq!(bucket_tokens, 10);
+    assert_eq!(res.llm_usage.totals.total_tokens, 109);
+    assert_eq!(
+        read_earliest_usage_date_for_scope(
+            &db,
+            &DashboardProjectScope::Project {
+                project_id: "proj-wk".to_string()
+            },
+            Some(today),
+            0
+        )
+        .unwrap(),
+        Some(NaiveDate::from_ymd_opt(2026, 5, 15).unwrap())
+    );
 }

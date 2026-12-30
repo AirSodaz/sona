@@ -199,6 +199,87 @@ export function TrendBarChart({
   );
 }
 
+export function getStackedSegmentRadii(
+  series: 'prompt' | 'completion',
+  promptTokens: number,
+  completionTokens: number
+): [number, number, number, number] {
+  const hasPrompt = nonNegativeFinite(promptTokens) > 0;
+  const hasCompletion = nonNegativeFinite(completionTokens) > 0;
+  if (series === 'prompt') {
+    return hasCompletion ? [0, 0, 2, 2] : [6, 6, 2, 2];
+  }
+  return hasPrompt ? [6, 6, 0, 0] : [6, 6, 2, 2];
+}
+
+function roundedRectPath(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radii: [number, number, number, number]
+): string {
+  const maxR = Math.min(width / 2, height / 2);
+  const [tl, tr, br, bl] = radii.map((r) => Math.max(0, Math.min(r, maxR)));
+  return [
+    `M${x + tl},${y}`,
+    `H${x + width - tr}`,
+    tr > 0 ? `Q${x + width},${y} ${x + width},${y + tr}` : `L${x + width},${y}`,
+    `V${y + height - br}`,
+    br > 0
+      ? `Q${x + width},${y + height} ${x + width - br},${y + height}`
+      : `L${x + width},${y + height}`,
+    `H${x + bl}`,
+    bl > 0 ? `Q${x},${y + height} ${x},${y + height - bl}` : `L${x},${y + height}`,
+    `V${y + tl}`,
+    tl > 0 ? `Q${x},${y} ${x + tl},${y}` : `L${x},${y}`,
+    'Z',
+  ].join('');
+}
+
+export interface StackedBarShapeProps {
+  x?: number | null;
+  y?: number | null;
+  width?: number | null;
+  height?: number | null;
+  fill?: string;
+  payload?: StackedTokenDatum;
+}
+
+export function renderStackedSegmentShape(
+  series: 'prompt' | 'completion',
+  props: StackedBarShapeProps
+): React.JSX.Element {
+  const { x, y, width, height, fill, payload } = props;
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return <g />;
+  }
+  const radii = getStackedSegmentRadii(
+    series,
+    payload?.promptTokens ?? 0,
+    payload?.completionTokens ?? 0
+  );
+  return (
+    <path
+      d={roundedRectPath(x, y, width, height, radii)}
+      fill={fill}
+      data-series={series}
+      data-radii={radii.join(',')}
+    />
+  );
+}
+
 export function StackedTokenBarChart({
   data,
   promptLabel,
@@ -280,7 +361,7 @@ export function StackedTokenBarChart({
             name={promptLabel}
             stackId="tokens"
             fill="var(--color-chart-tertiary)"
-            radius={[0, 0, 2, 2]}
+            shape={(props: StackedBarShapeProps) => renderStackedSegmentShape('prompt', props)}
             maxBarSize={36}
             isAnimationActive={false}
           />
@@ -289,7 +370,7 @@ export function StackedTokenBarChart({
             name={completionLabel}
             stackId="tokens"
             fill="var(--color-chart-quaternary)"
-            radius={[6, 6, 0, 0]}
+            shape={(props: StackedBarShapeProps) => renderStackedSegmentShape('completion', props)}
             maxBarSize={36}
             isAnimationActive={false}
           />

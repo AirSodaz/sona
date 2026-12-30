@@ -99,20 +99,10 @@ where
         let all_history_items = self.history_repo.list_items().await?;
         let projects_meta = self.project_repo.list_projects_meta().await?;
         let project_count = self.project_repo.count_projects().await?;
-        let usage_result = self
-            .analytics_repo
-            .read_dashboard_usage_for_range_and_scope(
-                range,
-                &scope,
-                time.today,
-                time.local_utc_offset_seconds,
-            )
-            .await?;
 
-        let total_history_item_count = all_history_items
-            .iter()
-            .filter(|item| scope.matches_project_id(item.project_id.as_deref()))
-            .count() as u64;
+        // Return true global total across all scopes so callers can distinguish
+        // an empty project/range from a globally empty workspace.
+        let total_history_item_count = all_history_items.len() as u64;
         let range_start_filter = range.start_date(time.today);
         let range_items: Vec<HistoryItemRecord> = all_history_items
             .into_iter()
@@ -132,17 +122,42 @@ where
         let (active_project_count, project_breakdown) =
             build_project_breakdown(&range_items, &projects_meta);
 
-        let earliest_history_date = range_items
-            .iter()
-            .map(|item| {
-                local_date_from_timestamp(item.timestamp as f64, time.local_utc_offset_seconds)
-            })
-            .min();
-        let (granularity, range_start, bucket_specs) =
-            range.trend_buckets(earliest_history_date, time.today);
-        let bucket_start = range_start
-            .unwrap_or(time.today - Duration::days(29))
-            .min(time.today);
+        let earliest_date = if range == DashboardTimeRange::All {
+            let earliest_history_date = range_items
+                .iter()
+                .filter(|item| scope.matches_project_id(item.project_id.as_deref()))
+                .filter(|item| item.timestamp > 0)
+                .map(|item| {
+                    local_date_from_timestamp(item.timestamp as f64, time.local_utc_offset_seconds)
+                })
+                .filter(|&date| date <= time.today)
+                .min();
+            let earliest_usage_date = self
+                .analytics_repo
+                .read_earliest_usage_date_for_scope(
+                    &scope,
+                    time.today,
+                    time.local_utc_offset_seconds,
+                )
+                .await?;
+            earliest_history_date
+                .into_iter()
+                .chain(earliest_usage_date)
+                .min()
+        } else {
+            None
+        };
+        let bucket_plan = range.bucket_plan(earliest_date, time.today);
+        let usage_result = self
+            .analytics_repo
+            .read_dashboard_usage_with_buckets(
+                range,
+                &scope,
+                time.today,
+                time.local_utc_offset_seconds,
+                Some(&bucket_plan),
+            )
+            .await?;
 
         let scoped_items: Vec<HistoryItemRecord> = range_items
             .into_iter()
@@ -153,10 +168,11 @@ where
             &scoped_items,
             project_count,
             deep,
+            time.today,
             time.local_utc_offset_seconds,
-            granularity,
-            bucket_start,
-            bucket_specs,
+            bucket_plan.granularity,
+            bucket_plan.bucket_start,
+            bucket_plan.bucket_specs,
         );
 
         let speakers = if deep {
@@ -174,8 +190,10 @@ where
         let insights = DashboardInsights {
             time_range: range,
             project_scope: scope,
-            granularity,
-            range_start_date: range_start.map(|date| date.format("%Y-%m-%d").to_string()),
+            granularity: bucket_plan.granularity,
+            range_start_date: bucket_plan
+                .range_start
+                .map(|date| date.format("%Y-%m-%d").to_string()),
             range_end_date: time.today.format("%Y-%m-%d").to_string(),
             active_project_count,
             range_total_item_count,
@@ -489,6 +507,7 @@ fn create_overview_with_buckets(
     history_items: &[HistoryItemRecord],
     project_count: u64,
     is_deep_loaded: bool,
+    today: NaiveDate,
     local_utc_offset_seconds: i32,
     granularity: DashboardTrendGranularity,
     bucket_start: NaiveDate,
@@ -504,19 +523,26 @@ fn create_overview_with_buckets(
         .filter(|item| item.deleted_at.is_none() && item.project_id.is_none())
         .count() as u64;
 
-    let total_duration_seconds = history_items.iter().map(|item| item.duration).sum();
+    let total_duration_seconds = history_items
+        .iter()
+        .map(|item| item.duration.max(0.0))
+        .sum();
     let batch_count = item_count.saturating_sub(recording_count);
     let assigned_count = item_count.saturating_sub(unassigned_count);
 
     let mut aggregates: HashMap<String, ContentTrendPoint> = HashMap::new();
     for item in history_items {
+        let duration = item.duration.max(0.0);
         let date = local_date_from_timestamp(item.timestamp as f64, local_utc_offset_seconds);
+        if item.timestamp <= 0 || date > today {
+            continue;
+        }
         let key = dashboard_bucket_key(date, granularity, bucket_start);
         aggregates
             .entry(key.clone())
             .and_modify(|existing| {
                 existing.item_count += 1;
-                existing.duration_seconds += item.duration;
+                existing.duration_seconds += duration;
                 existing.item_count_display = format_number(existing.item_count);
                 existing.duration_display = format_duration(existing.duration_seconds);
             })
@@ -525,8 +551,8 @@ fn create_overview_with_buckets(
                 date_label: String::new(),
                 item_count: 1,
                 item_count_display: format_number(1),
-                duration_seconds: item.duration,
-                duration_display: format_duration(item.duration),
+                duration_seconds: duration,
+                duration_display: format_duration(duration),
             });
     }
 

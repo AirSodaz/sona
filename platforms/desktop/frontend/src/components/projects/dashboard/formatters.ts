@@ -44,9 +44,16 @@ export function formatDashboardDuration(
       });
     }
     if (hours > 0) {
-      return `${hours}h`;
+      return t('settings.dashboard.duration_hours', {
+        hours,
+        minutes,
+        defaultValue: `${hours}h ${minutes}m`,
+      });
     }
-    return `${totalMinutes}m`;
+    return t('settings.dashboard.duration_minutes', {
+      minutes: totalMinutes,
+      defaultValue: `${totalMinutes}m`,
+    });
   }
 
   if (hours > 0) {

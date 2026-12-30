@@ -371,7 +371,8 @@ async fn dashboard_service_filters_range_buckets_and_builds_project_breakdown() 
     assert_eq!(scoped.content.overview.total_duration_seconds, 180.0);
     assert_eq!(scoped_insights.range_total_item_count, 2);
     assert_eq!(scoped_insights.range_total_duration_seconds, 240.0);
-    assert_eq!(scoped_insights.total_history_item_count, 1);
+    // total_history_item_count is global across all scopes.
+    assert_eq!(scoped_insights.total_history_item_count, 3);
     // project_breakdown remains populated for the whole range so modal can switch projects
     assert_eq!(scoped_insights.project_breakdown.len(), 2);
 
@@ -387,4 +388,158 @@ async fn dashboard_service_filters_range_buckets_and_builds_project_breakdown() 
     assert_eq!(inbox.content.overview.item_count, 1);
     assert_eq!(inbox.content.overview.batch_count, 1);
     assert_eq!(inbox.content.overview.unassigned_count, 1);
+}
+
+struct RecordingTimelineAnalyticsRepository {
+    earliest_all: Option<NaiveDate>,
+    seen_granularity:
+        std::sync::Mutex<Option<sona_core::dashboard::models::DashboardTrendGranularity>>,
+}
+
+#[async_trait]
+impl AnalyticsRepository for RecordingTimelineAnalyticsRepository {
+    async fn read_dashboard_stats(&self) -> Result<LlmUsageDashboardStats, DashboardError> {
+        TestAnalyticsRepository.read_dashboard_stats().await
+    }
+
+    async fn read_earliest_usage_date_for_scope(
+        &self,
+        scope: &sona_core::dashboard::models::DashboardProjectScope,
+        today: NaiveDate,
+        _local_utc_offset_seconds: i32,
+    ) -> Result<Option<NaiveDate>, DashboardError> {
+        match scope {
+            sona_core::dashboard::models::DashboardProjectScope::All => {
+                Ok(self.earliest_all.filter(|&d| d <= today))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn read_dashboard_usage_with_buckets(
+        &self,
+        range: sona_core::dashboard::models::DashboardTimeRange,
+        scope: &sona_core::dashboard::models::DashboardProjectScope,
+        today: NaiveDate,
+        local_utc_offset_seconds: i32,
+        bucket_plan: Option<&sona_core::dashboard::models::DashboardTrendBucketPlan>,
+    ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DashboardError> {
+        *self.seen_granularity.lock().unwrap() = bucket_plan.map(|plan| plan.granularity);
+        let mut res = self
+            .read_dashboard_usage_for_range_and_scope(range, scope, today, local_utc_offset_seconds)
+            .await?;
+        if let Some(plan) = bucket_plan {
+            res.llm_usage.recent_daily = plan
+                .bucket_specs
+                .iter()
+                .map(
+                    |(date, date_label)| sona_core::dashboard::models::UsageTrendPoint {
+                        date: date.clone(),
+                        date_label: date_label.clone(),
+                        stats: DashboardUsageBucket {
+                            call_count: 0,
+                            call_count_display: "0".to_string(),
+                            calls_with_usage: 0,
+                            calls_with_usage_display: "0".to_string(),
+                            calls_without_usage: 0,
+                            calls_without_usage_display: "0".to_string(),
+                            prompt_tokens: 0,
+                            prompt_tokens_display: "0".to_string(),
+                            completion_tokens: 0,
+                            completion_tokens_display: "0".to_string(),
+                            total_tokens: 0,
+                            total_tokens_display: "0".to_string(),
+                        },
+                    },
+                )
+                .collect();
+        }
+        Ok(res)
+    }
+}
+
+#[tokio::test]
+async fn dashboard_service_shares_unified_all_range_bucket_plan_and_clamps_negative_duration() {
+    use sona_core::dashboard::models::{
+        DashboardProjectScope, DashboardTimeRange, DashboardTrendGranularity,
+    };
+
+    let analytics = Arc::new(RecordingTimelineAnalyticsRepository {
+        // >120 days before 2026-07-08 while history item is today -> must unify to Month for All.
+        earliest_all: Some(NaiveDate::from_ymd_opt(2025, 12, 1).unwrap()),
+        seen_granularity: std::sync::Mutex::new(None),
+    });
+
+    let mut recent = history_item("recent", HistoryItemKind::Recording, Some("proj-new"));
+    recent.duration = -5.0;
+    let mut epoch_item = history_item("epoch", HistoryItemKind::Recording, Some("proj-new"));
+    epoch_item.timestamp = 0;
+    epoch_item.duration = 0.0;
+
+    let service = DashboardService::new(
+        Arc::new(TestHistoryRepository {
+            items: vec![recent, epoch_item],
+            transcripts: vec![],
+        }),
+        Arc::new(TestProjectRepository),
+        analytics.clone(),
+    );
+
+    let snapshot = service
+        .build_snapshot_with_range_at(false, DashboardTimeRange::All, snapshot_time())
+        .await
+        .unwrap();
+    let insights = snapshot.insights.unwrap();
+
+    assert_eq!(insights.granularity, DashboardTrendGranularity::Month);
+    assert_eq!(
+        *analytics.seen_granularity.lock().unwrap(),
+        Some(DashboardTrendGranularity::Month)
+    );
+    let overview_keys: Vec<&str> = snapshot
+        .content
+        .overview
+        .recent_daily_items
+        .iter()
+        .map(|p| p.date.as_str())
+        .collect();
+    let llm_keys: Vec<&str> = snapshot
+        .llm_usage
+        .recent_daily
+        .iter()
+        .map(|p| p.date.as_str())
+        .collect();
+    assert_eq!(overview_keys, llm_keys);
+    assert_eq!(snapshot.content.overview.total_duration_seconds, 0.0);
+    assert_eq!(
+        snapshot
+            .content
+            .overview
+            .recent_daily_items
+            .iter()
+            .map(|p| p.duration_seconds)
+            .sum::<f64>(),
+        0.0
+    );
+    assert_eq!(insights.range_start_date.as_deref(), Some("2025-12-01"));
+
+    // Scoped All view for `proj-new` must ignore Inbox's older date and epoch timestamp=0.
+    let scoped = service
+        .build_snapshot_with_options_at(
+            false,
+            DashboardTimeRange::All,
+            DashboardProjectScope::Project {
+                project_id: "proj-new".to_string(),
+            },
+            snapshot_time(),
+        )
+        .await
+        .unwrap();
+    let scoped_insights = scoped.insights.unwrap();
+    assert_eq!(scoped_insights.granularity, DashboardTrendGranularity::Day);
+    assert_eq!(
+        scoped_insights.range_start_date.as_deref(),
+        Some("2026-07-08")
+    );
+    assert_eq!(scoped.content.overview.recent_daily_items.len(), 1);
 }

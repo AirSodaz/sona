@@ -663,10 +663,73 @@ pub fn read_dashboard_stats(db: &Database) -> Result<LlmUsageDashboardStats, Dat
     ))
 }
 
+fn has_llm_usage_project_id_column(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<bool, rusqlite::Error> {
+    let mut stmt = tx.prepare("PRAGMA analytics.table_info(llm_usage)")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == "project_id" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn clear_llm_usage_project_id_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    project_id: &str,
+) -> Result<(), DatabaseError> {
+    let trimmed = project_id.trim();
+    if trimmed.is_empty() || !has_llm_usage_project_id_column(tx)? {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE analytics.llm_usage
+         SET project_id = NULL
+         WHERE NULLIF(TRIM(project_id, char(9, 10, 13, 32)), '') = ?1",
+        [trimmed],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clear_all_llm_usage_project_ids_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), DatabaseError> {
+    if !has_llm_usage_project_id_column(tx)? {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE analytics.llm_usage
+         SET project_id = NULL
+         WHERE project_id IS NOT NULL",
+        [],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clear_llm_usage_project_ids_not_in_keep_table_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), DatabaseError> {
+    if !has_llm_usage_project_id_column(tx)? {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE analytics.llm_usage
+         SET project_id = NULL
+         WHERE NULLIF(TRIM(project_id, char(9, 10, 13, 32)), '') IS NOT NULL
+           AND NULLIF(TRIM(project_id, char(9, 10, 13, 32)), '') NOT IN (SELECT id FROM keep_projects)",
+        [],
+    )?;
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 struct RawLlmUsageRow {
     occurred_at: String,
-    local_date: NaiveDate,
+    parsed_utc: Option<DateTime<chrono::Utc>>,
+    local_date: Option<NaiveDate>,
     provider: String,
     category: String,
     prompt_tokens: u64,
@@ -675,19 +738,92 @@ struct RawLlmUsageRow {
     cached_input_tokens: u64,
     cache_creation_input_tokens: u64,
     reasoning_tokens: u64,
-    project_id: Option<String>,
 }
 
-fn local_date_for_occurred_at(
-    occurred_at: &str,
+fn parse_occurred_at_utc(occurred_at: &str) -> Option<DateTime<chrono::Utc>> {
+    DateTime::parse_from_rfc3339(occurred_at)
+        .ok()
+        .map(|date| date.with_timezone(&chrono::Utc))
+}
+
+pub fn read_earliest_usage_date(
+    db: &Database,
     local_utc_offset_seconds: i32,
-    fallback: NaiveDate,
-) -> NaiveDate {
+) -> Result<Option<NaiveDate>, DatabaseError> {
+    read_earliest_usage_date_for_scope(
+        db,
+        &sona_core::dashboard::models::DashboardProjectScope::All,
+        None,
+        local_utc_offset_seconds,
+    )
+}
+
+pub fn read_earliest_usage_date_for_scope(
+    db: &Database,
+    scope: &sona_core::dashboard::models::DashboardProjectScope,
+    today: Option<NaiveDate>,
+    local_utc_offset_seconds: i32,
+) -> Result<Option<NaiveDate>, DatabaseError> {
+    use sona_core::dashboard::models::DashboardProjectScope;
+
     let offset = chrono::FixedOffset::east_opt(local_utc_offset_seconds)
         .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("valid UTC offset"));
-    DateTime::parse_from_rfc3339(occurred_at)
-        .map(|date| date.with_timezone(&offset).date_naive())
-        .unwrap_or(fallback)
+    db.with_connection(|conn| {
+        let mut earliest: Option<NaiveDate> = None;
+        let mut update_earliest = |occurred_at: String| {
+            if let Some(date) =
+                parse_occurred_at_utc(&occurred_at).map(|dt| dt.with_timezone(&offset).date_naive())
+                && today.is_none_or(|max_date| date <= max_date)
+            {
+                earliest = Some(match earliest {
+                    Some(current) if current <= date => current,
+                    _ => date,
+                });
+            }
+        };
+
+        match scope {
+            DashboardProjectScope::All => {
+                let mut stmt =
+                    conn.prepare_cached("SELECT occurred_at FROM analytics.llm_usage")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    update_earliest(row.get(0)?);
+                }
+            }
+            DashboardProjectScope::Inbox => {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT u.occurred_at
+                     FROM analytics.llm_usage u
+                     WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') IS NULL
+                        OR NOT EXISTS (
+                            SELECT 1 FROM projects p
+                            WHERE p.id = NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '')
+                        )",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    update_earliest(row.get(0)?);
+                }
+            }
+            DashboardProjectScope::Project { project_id } => {
+                let target = project_id.trim();
+                if !target.is_empty() {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT u.occurred_at
+                         FROM analytics.llm_usage u
+                         WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') = ?1
+                           AND EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1)",
+                    )?;
+                    let mut rows = stmt.query([target])?;
+                    while let Some(row) = rows.next()? {
+                        update_earliest(row.get(0)?);
+                    }
+                }
+            }
+        }
+        Ok(earliest)
+    })
 }
 
 pub fn read_dashboard_stats_for_range(
@@ -696,12 +832,13 @@ pub fn read_dashboard_stats_for_range(
     today: NaiveDate,
     local_utc_offset_seconds: i32,
 ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DatabaseError> {
-    read_dashboard_stats_for_range_and_scope(
+    read_dashboard_stats_with_buckets(
         db,
         range,
         &sona_core::dashboard::models::DashboardProjectScope::All,
         today,
         local_utc_offset_seconds,
+        None,
     )
 }
 
@@ -712,79 +849,152 @@ pub fn read_dashboard_stats_for_range_and_scope(
     today: NaiveDate,
     local_utc_offset_seconds: i32,
 ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DatabaseError> {
+    read_dashboard_stats_with_buckets(db, range, scope, today, local_utc_offset_seconds, None)
+}
+
+pub fn read_dashboard_stats_with_buckets(
+    db: &Database,
+    range: sona_core::dashboard::models::DashboardTimeRange,
+    scope: &sona_core::dashboard::models::DashboardProjectScope,
+    today: NaiveDate,
+    local_utc_offset_seconds: i32,
+    bucket_plan: Option<&sona_core::dashboard::models::DashboardTrendBucketPlan>,
+) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DatabaseError> {
     use sona_core::dashboard::models::{
-        DashboardExtendedTokenMetrics, DashboardRangeUsageResult, DashboardUsageBucket,
-        UsageBreakdown, UsageTrendPoint, dashboard_bucket_key,
+        DashboardExtendedTokenMetrics, DashboardProjectScope, DashboardRangeUsageResult,
+        DashboardUsageBucket, UsageBreakdown, UsageTrendPoint, dashboard_bucket_key,
     };
 
-    let rows: Vec<RawLlmUsageRow> = db.with_connection(|conn| {
-        let mut stmt = conn.prepare_cached(
-            "SELECT occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens,
-                    COALESCE(cached_input_tokens, 0), COALESCE(cache_creation_input_tokens, 0),
-                    COALESCE(reasoning_tokens, 0), project_id
-             FROM analytics.llm_usage
-             ORDER BY occurred_at",
-        )?;
-        let iter = stmt.query_map([], |row| {
-            let occurred_at: String = row.get(0)?;
-            let provider: String = row.get(1)?;
-            let category: String = row.get(2)?;
-            let prompt_tokens = row.get::<_, i64>(3)?.max(0) as u64;
-            let completion_tokens = row.get::<_, i64>(4)?.max(0) as u64;
-            let total_tokens = row.get::<_, i64>(5)?.max(0) as u64;
-            let cached_input_tokens = row.get::<_, i64>(6)?.max(0) as u64;
-            let cache_creation_input_tokens = row.get::<_, i64>(7)?.max(0) as u64;
-            let reasoning_tokens = row.get::<_, i64>(8)?.max(0) as u64;
-            let project_id: Option<String> = row
-                .get::<_, Option<String>>(9)?
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty());
-            Ok(RawLlmUsageRow {
-                local_date: local_date_for_occurred_at(
-                    &occurred_at,
-                    local_utc_offset_seconds,
-                    today,
-                ),
-                occurred_at,
-                provider,
-                category,
-                prompt_tokens,
-                completion_tokens,
-                total_tokens,
-                cached_input_tokens,
-                cache_creation_input_tokens,
-                reasoning_tokens,
-                project_id,
-            })
-        })?;
-        let mut out = Vec::new();
-        for item in iter {
-            out.push(item?);
-        }
-        Ok(out)
-    })?;
+    let offset = chrono::FixedOffset::east_opt(local_utc_offset_seconds)
+        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("valid UTC offset"));
 
-    let scoped_rows: Vec<&RawLlmUsageRow> = rows
-        .iter()
-        .filter(|row| scope.matches_project_id(row.project_id.as_deref()))
-        .collect();
-    let total_llm_call_count = scoped_rows.len() as u64;
-    let started_at = scoped_rows.first().map(|r| r.occurred_at.clone());
-    let last_updated_at = scoped_rows.last().map(|r| r.occurred_at.clone());
+    let (total_llm_call_count, scoped_rows): (u64, Vec<RawLlmUsageRow>) =
+        db.with_connection(|conn| {
+            // Return true global total across all scopes so callers can distinguish
+            // an empty project/range from a globally empty analytics database.
+            let total_count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM analytics.llm_usage", [], |row| {
+                    row.get(0)
+                })?;
+
+            let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<RawLlmUsageRow> {
+                let occurred_at: String = row.get(0)?;
+                let provider: String = row.get(1)?;
+                let category: String = row.get(2)?;
+                let prompt_tokens = row.get::<_, i64>(3)?.max(0) as u64;
+                let completion_tokens = row.get::<_, i64>(4)?.max(0) as u64;
+                let total_tokens = row.get::<_, i64>(5)?.max(0) as u64;
+                let cached_input_tokens = row.get::<_, i64>(6)?.max(0) as u64;
+                let cache_creation_input_tokens = row.get::<_, i64>(7)?.max(0) as u64;
+                let reasoning_tokens = row.get::<_, i64>(8)?.max(0) as u64;
+                let parsed_utc = parse_occurred_at_utc(&occurred_at);
+                let local_date = parsed_utc.map(|dt| dt.with_timezone(&offset).date_naive());
+                Ok(RawLlmUsageRow {
+                    occurred_at,
+                    parsed_utc,
+                    local_date,
+                    provider,
+                    category,
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
+                    cached_input_tokens,
+                    cache_creation_input_tokens,
+                    reasoning_tokens,
+                })
+            };
+
+            let mut out = Vec::new();
+            match scope {
+                DashboardProjectScope::All => {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens,
+                                COALESCE(cached_input_tokens, 0), COALESCE(cache_creation_input_tokens, 0),
+                                COALESCE(reasoning_tokens, 0)
+                         FROM analytics.llm_usage",
+                    )?;
+                    for item in stmt.query_map([], map_row)? {
+                        out.push(item?);
+                    }
+                }
+                DashboardProjectScope::Inbox => {
+                    let mut stmt = conn.prepare_cached(
+                        "SELECT u.occurred_at, u.provider, u.category, u.prompt_tokens, u.completion_tokens, u.total_tokens,
+                                COALESCE(u.cached_input_tokens, 0), COALESCE(u.cache_creation_input_tokens, 0),
+                                COALESCE(u.reasoning_tokens, 0)
+                         FROM analytics.llm_usage u
+                         WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') IS NULL
+                            OR NOT EXISTS (
+                                SELECT 1 FROM projects p
+                                WHERE p.id = NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '')
+                            )",
+                    )?;
+                    for item in stmt.query_map([], map_row)? {
+                        out.push(item?);
+                    }
+                }
+                DashboardProjectScope::Project { project_id } => {
+                    let target = project_id.trim();
+                    if !target.is_empty() {
+                        let mut stmt = conn.prepare_cached(
+                            "SELECT u.occurred_at, u.provider, u.category, u.prompt_tokens, u.completion_tokens, u.total_tokens,
+                                    COALESCE(u.cached_input_tokens, 0), COALESCE(u.cache_creation_input_tokens, 0),
+                                    COALESCE(u.reasoning_tokens, 0)
+                             FROM analytics.llm_usage u
+                             WHERE NULLIF(TRIM(u.project_id, char(9, 10, 13, 32)), '') = ?1
+                               AND EXISTS (SELECT 1 FROM projects p WHERE p.id = ?1)",
+                        )?;
+                        for item in stmt.query_map([target], map_row)? {
+                            out.push(item?);
+                        }
+                    }
+                }
+            }
+
+            Ok((total_count.max(0) as u64, out))
+        })?;
+
+    // Determine tracking bounds chronologically so mixed RFC3339 offsets sort accurately.
+    let mut started: Option<(DateTime<chrono::Utc>, &str)> = None;
+    let mut last_updated: Option<(DateTime<chrono::Utc>, &str)> = None;
+    for row in &scoped_rows {
+        if let Some(utc) = row.parsed_utc {
+            if started.is_none_or(|(current, _)| utc < current) {
+                started = Some((utc, row.occurred_at.as_str()));
+            }
+            if last_updated.is_none_or(|(current, _)| utc > current) {
+                last_updated = Some((utc, row.occurred_at.as_str()));
+            }
+        }
+    }
+    let started_at = started.map(|(_, raw)| raw.to_string());
+    let last_updated_at = last_updated.map(|(_, raw)| raw.to_string());
+
     let range_start_filter = range.start_date(today);
     let filtered: Vec<&RawLlmUsageRow> = scoped_rows
-        .into_iter()
+        .iter()
         .filter(|row| match range_start_filter {
-            Some(start) => row.local_date >= start && row.local_date <= today,
+            // Do not fabricate `today` for unparseable timestamps; exclude them from bounded windows.
+            Some(start) => row
+                .local_date
+                .is_some_and(|date| date >= start && date <= today),
             None => true,
         })
         .collect();
 
-    let earliest_date = filtered.iter().map(|row| row.local_date).min();
-    let (granularity, range_start, bucket_specs) = range.trend_buckets(earliest_date, today);
-    let bucket_start = range_start
-        .unwrap_or(today - chrono::Duration::days(29))
-        .min(today);
+    let owned_plan;
+    let plan = match bucket_plan {
+        Some(supplied) => supplied,
+        None => {
+            let earliest_date = filtered
+                .iter()
+                .filter_map(|row| row.local_date)
+                .filter(|&date| date <= today)
+                .min();
+            owned_plan = range.bucket_plan(earliest_date, today);
+            &owned_plan
+        }
+    };
 
     let mut totals = UsageBucket::default();
     let mut by_provider: BTreeMap<String, UsageBucket> = BTreeMap::new();
@@ -795,6 +1005,8 @@ pub fn read_dashboard_stats_for_range_and_scope(
     let mut reasoning_tokens = 0_u64;
 
     for row in &filtered {
+        // Keep `has_usage` scoped to core prompt/completion/total counters so rows that only
+        // report extended token fields with total_tokens == 0 do not dilute avg_tokens_per_call.
         let has_usage = row.prompt_tokens > 0 || row.completion_tokens > 0 || row.total_tokens > 0;
         let bucket = if has_usage {
             UsageBucket {
@@ -823,8 +1035,12 @@ pub fn read_dashboard_stats_for_range_and_scope(
             by_category.entry(row.category.clone()).or_default(),
             &bucket,
         );
-        let key = dashboard_bucket_key(row.local_date, granularity, bucket_start);
-        add_usage_bucket(bucket_map.entry(key).or_default(), &bucket);
+        if let Some(local_date) = row.local_date
+            && local_date <= today
+        {
+            let key = dashboard_bucket_key(local_date, plan.granularity, plan.bucket_start);
+            add_usage_bucket(bucket_map.entry(key).or_default(), &bucket);
+        }
 
         cached_input_tokens = cached_input_tokens.saturating_add(row.cached_input_tokens);
         cache_creation_input_tokens =
@@ -882,10 +1098,8 @@ pub fn read_dashboard_stats_for_range_and_scope(
         });
         items
     };
-    let offset = chrono::FixedOffset::east_opt(local_utc_offset_seconds)
-        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("valid UTC offset"));
     let format_dt = |value: &str| {
-        DateTime::parse_from_rfc3339(value)
+        parse_occurred_at_utc(value)
             .map(|date| {
                 date.with_timezone(&offset)
                     .date_naive()
@@ -900,12 +1114,13 @@ pub fn read_dashboard_stats_for_range_and_scope(
     let by_provider_max_value = by_provider_vec.iter().map(|i| i.value).max().unwrap_or(0);
     let by_category_max_value = by_category_vec.iter().map(|i| i.value).max().unwrap_or(0);
 
-    let recent_daily = bucket_specs
-        .into_iter()
+    let recent_daily = plan
+        .bucket_specs
+        .iter()
         .map(|(date, date_label)| UsageTrendPoint {
-            stats: to_bucket(&bucket_map.remove(&date).unwrap_or_default()),
-            date,
-            date_label,
+            stats: to_bucket(&bucket_map.remove(date).unwrap_or_default()),
+            date: date.clone(),
+            date_label: date_label.clone(),
         })
         .collect();
 

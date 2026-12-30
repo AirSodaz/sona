@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateAiTitle } from '../../../services/aiRenameService';
 import { DEFAULT_CONFIG } from '../../../stores/configStore';
 import { useEmbyHistoryStore } from '../../../stores/embyHistoryStore';
 import { useTranscriptStore } from '../../../test-utils/transcriptStoreTestUtils';
@@ -75,17 +76,22 @@ vi.mock('../../RenameModal', () => ({
     resetIconValue,
     initialTitle,
     onRename,
+    onAiAction,
   }: {
     isOpen: boolean;
     resetIconValue?: string;
     initialTitle: string;
     onRename: (title: string, icon?: string) => void;
+    onAiAction?: () => Promise<string>;
   }) =>
     isOpen ? (
       <div data-reset-icon={resetIconValue ?? ''}>
         RenameModal
         <button type="button" onClick={() => onRename(initialTitle, undefined)}>
           ClearIconAndSave
+        </button>
+        <button type="button" onClick={() => void onAiAction?.()}>
+          GenerateAiTitle
         </button>
       </div>
     ) : null,
@@ -494,5 +500,52 @@ describe('TranscriptWorkbench', () => {
       icon: null,
     });
     expect(useTranscriptStore.getState().sessions.default.icon).toBeNull();
+  });
+
+  it('passes the current history item projectId to generateAiTitle (and null for Inbox)', async () => {
+    const mockedGenerateAiTitle = vi.mocked(generateAiTitle);
+    mockedGenerateAiTitle.mockClear();
+
+    const segments = [{ id: 'seg-1', text: 'Hello world', start: 0, end: 1, isFinal: true }];
+    mockHistoryItems.current = [
+      { id: 'hist-proj', projectId: 'proj-123', title: 'Project Item' },
+      { id: 'hist-inbox', projectId: null, title: 'Inbox Item' },
+    ];
+    useTranscriptStore.setState({
+      sourceHistoryId: 'hist-proj',
+      title: 'Project Item',
+      segments,
+    });
+
+    const { rerender } = render(<TranscriptWorkbench onClose={vi.fn()} />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'common.rename' }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'GenerateAiTitle' }));
+    });
+    expect(mockedGenerateAiTitle).toHaveBeenLastCalledWith(segments, 'proj-123');
+
+    useTranscriptStore.setState({ sourceHistoryId: 'hist-inbox', title: 'Inbox Item' });
+    rerender(<TranscriptWorkbench onClose={vi.fn()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'GenerateAiTitle' }));
+    });
+    expect(mockedGenerateAiTitle).toHaveBeenLastCalledWith(segments, null);
+
+    useTranscriptStore.setState({ sourceHistoryId: 'current', title: 'Live Session' });
+    rerender(<TranscriptWorkbench onClose={vi.fn()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'GenerateAiTitle' }));
+    });
+    expect(mockedGenerateAiTitle).toHaveBeenLastCalledWith(segments, null);
+
+    useTranscriptStore.setState({ sourceHistoryId: 'missing-id', title: 'Missing Item' });
+    rerender(<TranscriptWorkbench onClose={vi.fn()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'GenerateAiTitle' }));
+    });
+    expect(mockedGenerateAiTitle).toHaveBeenLastCalledWith(segments, null);
   });
 });

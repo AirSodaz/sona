@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import enLocale from '../../../../locales/en.json';
 import { dashboardService } from '../../../../services/dashboardService';
 import type {
   DashboardProjectScope,
@@ -7,6 +8,7 @@ import type {
   DashboardTimeRange,
 } from '../../../../types/dashboard';
 import type { ProjectRecord } from '../../../../types/project';
+import { getStackedSegmentRadii, renderStackedSegmentShape } from '../DashboardCharts';
 import { DashboardModal } from '../DashboardModal';
 import { formatDashboardDuration } from '../formatters';
 
@@ -715,6 +717,11 @@ describe('DashboardModal', () => {
         projectId: 'proj-meetings',
       });
     });
+    await waitFor(() => {
+      screen.getByText(
+        'No records in this scope yet. Switch back to All Projects to view other items.'
+      );
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'All Projects' }));
     await waitFor(() => {
@@ -755,11 +762,150 @@ describe('DashboardModal', () => {
     });
   });
 
-  it('avoids rounding 59.6s to 60s and 0.2s to 0s in formatDashboardDuration', () => {
-    const t = (_key: string, options?: Record<string, unknown>) =>
+  it('avoids rounding 59.6s to 60s and 0.2s to 0s in formatDashboardDuration and localizes compact mode', () => {
+    const enT = (_key: string, options?: Record<string, unknown>) =>
       String(options?.defaultValue ?? '');
-    expect(formatDashboardDuration(59.6, t)).toBe('1m');
-    expect(formatDashboardDuration(0.2, t)).toBe('0m');
-    expect(formatDashboardDuration(45, t)).toBe('45s');
+    const jaT = (key: string, options?: Record<string, unknown>) => {
+      if (key === 'settings.dashboard.duration_hours_only') {
+        return `${options?.hours}時間`;
+      }
+      if (key === 'settings.dashboard.duration_hours') {
+        return `${options?.hours}時間 ${options?.minutes}分`;
+      }
+      if (key === 'settings.dashboard.duration_minutes') {
+        return `${options?.minutes}分`;
+      }
+      return String(options?.defaultValue ?? '');
+    };
+    expect(formatDashboardDuration(59.6, enT)).toBe('1m');
+    expect(formatDashboardDuration(0.2, enT)).toBe('0m');
+    expect(formatDashboardDuration(45, enT)).toBe('45s');
+    expect(formatDashboardDuration(7200, jaT, { compact: true })).toBe('2時間');
+    expect(formatDashboardDuration(5400, jaT, { compact: true })).toBe('1時間 30分');
+    expect(formatDashboardDuration(900, jaT, { compact: true })).toBe('15分');
+  });
+
+  it('uses singular and plural labels for active project count and expands >6 LLM rows', async () => {
+    const snap = makeSnapshot({ deep: true });
+    if (snap.insights) {
+      snap.insights.activeProjectCount = 1;
+    }
+    const makeRows = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        key: `${prefix}_${idx}`,
+        label: `${prefix}_${idx}`,
+        stats: makeBucket(1, 1, 10, 5),
+        value: 15,
+        valueDisplay: '15',
+      }));
+    const providers = makeRows('provider', 8);
+    const categories = makeRows('category', 7);
+    snap.llmUsage.byProvider = providers;
+    snap.llmUsage.byProviderTopRows = providers.slice(0, 6);
+    snap.llmUsage.byCategory = categories;
+    snap.llmUsage.byCategoryTopRows = categories.slice(0, 6);
+
+    vi.mocked(dashboardService.getFastSnapshot).mockResolvedValue(snap);
+    vi.mocked(dashboardService.getDeepSnapshot).mockResolvedValue(snap);
+
+    render(
+      <DashboardModal
+        isOpen
+        initialTab="llm"
+        projects={MOCK_PROJECTS}
+        onClose={vi.fn()}
+        onNavigateToScope={vi.fn()}
+        onOpenLlmSettings={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      screen.getByText('1 active project');
+    });
+
+    const providerList = screen.getByTestId('dashboard-provider-breakdown');
+    expect(providerList.querySelectorAll('.dashboard-ranked-row')).toHaveLength(6);
+    fireEvent.click(screen.getByTestId('dashboard-expand-providers'));
+    expect(providerList.querySelectorAll('.dashboard-ranked-row')).toHaveLength(8);
+    fireEvent.click(screen.getByTestId('dashboard-expand-providers'));
+    expect(providerList.querySelectorAll('.dashboard-ranked-row')).toHaveLength(6);
+
+    const categoryList = screen.getByTestId('dashboard-category-breakdown');
+    expect(categoryList.querySelectorAll('.dashboard-ranked-row')).toHaveLength(6);
+    fireEvent.click(screen.getByTestId('dashboard-expand-categories'));
+    expect(categoryList.querySelectorAll('.dashboard-ranked-row')).toHaveLength(7);
+  });
+
+  it('formats plural active project counts using formattedCount and real locale templates', async () => {
+    const snap = makeSnapshot({ deep: true });
+    if (snap.insights) {
+      snap.insights.activeProjectCount = 1234;
+    }
+    vi.mocked(dashboardService.getFastSnapshot).mockResolvedValue(snap);
+    vi.mocked(dashboardService.getDeepSnapshot).mockResolvedValue(snap);
+
+    render(
+      <DashboardModal
+        isOpen
+        projects={MOCK_PROJECTS}
+        onClose={vi.fn()}
+        onNavigateToScope={vi.fn()}
+        onOpenLlmSettings={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      screen.getByText('1,234 active projects');
+    });
+    expect(enLocale.settings.dashboard.hero_projects_sub_one).toBe(
+      '{{formattedCount}} active project'
+    );
+    expect(enLocale.settings.dashboard.hero_projects_sub_other).toBe(
+      '{{formattedCount}} active projects'
+    );
+  });
+
+  it('rounds exposed corners of stacked token bars and guards invalid SVG geometry', () => {
+    expect(getStackedSegmentRadii('prompt', 100, 0)).toEqual([6, 6, 2, 2]);
+    expect(getStackedSegmentRadii('completion', 0, 50)).toEqual([6, 6, 2, 2]);
+    expect(getStackedSegmentRadii('prompt', 100, 50)).toEqual([0, 0, 2, 2]);
+    expect(getStackedSegmentRadii('completion', 100, 50)).toEqual([6, 6, 0, 0]);
+
+    const payload = {
+      key: '2026-07-10',
+      axisLabel: 'Jul 10',
+      tooltipLabel: 'Jul 10',
+      promptTokens: 100,
+      completionTokens: 0,
+      promptDisplay: '100',
+      completionDisplay: '0',
+      totalDisplay: '100',
+    };
+    const { container, rerender } = render(
+      <svg>
+        {renderStackedSegmentShape('prompt', {
+          x: 10,
+          y: 20,
+          width: 24,
+          height: 80,
+          fill: '#b78137',
+          payload,
+        })}
+      </svg>
+    );
+    const path = container.querySelector('path');
+    expect(path).not.toBeNull();
+    expect(path?.getAttribute('data-radii')).toBe('6,6,2,2');
+    expect(path?.getAttribute('d')).not.toMatch(/NaN|null|Infinity/);
+
+    for (const badProps of [
+      { x: null, y: 20, width: 24, height: 80 },
+      { x: 10, y: Number.NaN, width: 24, height: 80 },
+      { x: Number.POSITIVE_INFINITY, y: 20, width: 24, height: 80 },
+      { x: 10, y: 20, width: 24, height: 0 },
+    ]) {
+      rerender(<svg>{renderStackedSegmentShape('prompt', { ...badProps, payload })}</svg>);
+      expect(container.querySelector('path')).toBeNull();
+    }
   });
 });

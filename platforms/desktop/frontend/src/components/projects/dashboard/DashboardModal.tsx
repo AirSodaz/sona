@@ -355,6 +355,8 @@ export function DashboardModal({
     (overview?.itemCount ?? 0) === 0 &&
     (llmUsage?.totals.callCount ?? 0) === 0;
 
+  const activeProjectCount = insights?.activeProjectCount ?? overview?.projectCount ?? 0;
+
   return (
     <PanelModal
       isOpen={isOpen}
@@ -469,11 +471,12 @@ export function DashboardModal({
               <div className="dashboard-hero-sub">
                 {isAllScope
                   ? t('settings.dashboard.hero_projects_sub', {
-                      count: formatDashboardNumber(
-                        insights?.activeProjectCount ?? overview?.projectCount ?? 0,
-                        locale
-                      ),
-                      defaultValue: '{{count}} active projects',
+                      count: activeProjectCount,
+                      formattedCount: formatDashboardNumber(activeProjectCount, locale),
+                      defaultValue:
+                        activeProjectCount === 1
+                          ? '{{formattedCount}} active project'
+                          : '{{formattedCount}} active projects',
                     })
                   : scopeTitle}
               </div>
@@ -550,10 +553,15 @@ export function DashboardModal({
                 })}
               </div>
               <div className="dashboard-state-desc">
-                {t('settings.dashboard.range_empty_body', {
-                  defaultValue:
-                    'You have historical records outside the selected window. Expand the range to view them.',
-                })}
+                {range === 'all' && !isAllScope
+                  ? t('settings.dashboard.scope_empty_body', {
+                      defaultValue:
+                        'No records in this scope yet. Switch back to All Projects to view other items.',
+                    })
+                  : t('settings.dashboard.range_empty_body', {
+                      defaultValue:
+                        'You have historical records outside the selected window. Expand the range to view them.',
+                    })}
               </div>
               {(range !== 'all' || !isAllScope) && (
                 <div className="dashboard-scope-actions">

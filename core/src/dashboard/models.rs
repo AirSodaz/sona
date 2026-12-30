@@ -56,6 +56,7 @@ impl DashboardTimeRange {
         match self {
             DashboardTimeRange::Days7 => Some(today - Duration::days(6)),
             DashboardTimeRange::Days30 => Some(today - Duration::days(29)),
+            // Intentionally spans 91 inclusive days to produce 13 exact 7-day weekly buckets.
             DashboardTimeRange::Days90 => Some(today - Duration::days(90)),
             DashboardTimeRange::All => None,
         }
@@ -150,6 +151,30 @@ impl DashboardTimeRange {
 
         (granularity, range_start, buckets)
     }
+
+    /// Computes a reusable bucket schedule shared across overview and LLM usage charts.
+    pub fn bucket_plan(
+        self,
+        earliest_date: Option<NaiveDate>,
+        today: NaiveDate,
+    ) -> DashboardTrendBucketPlan {
+        let (granularity, range_start, bucket_specs) = self.trend_buckets(earliest_date, today);
+        let bucket_start = range_start.unwrap_or(today - Duration::days(29)).min(today);
+        DashboardTrendBucketPlan {
+            granularity,
+            range_start,
+            bucket_start,
+            bucket_specs,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DashboardTrendBucketPlan {
+    pub granularity: DashboardTrendGranularity,
+    pub range_start: Option<NaiveDate>,
+    pub bucket_start: NaiveDate,
+    pub bucket_specs: Vec<(String, String)>,
 }
 
 pub fn dashboard_bucket_key(

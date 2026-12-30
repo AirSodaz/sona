@@ -250,6 +250,7 @@ where
                         record_rule_project_clear_in_transaction(tx, rule_id, now_ms)?;
                     }
                     tx.execute("DELETE FROM projects WHERE id = ?1", [project_id])?;
+                    crate::llm_usage::clear_llm_usage_project_id_in_transaction(tx, project_id)?;
                     record_local_delete_in_transaction(
                         tx,
                         SyncEntityKind::Project,
@@ -463,6 +464,7 @@ pub(crate) fn delete_projects_in_transaction(
         [],
     )?;
     tx.execute("DELETE FROM projects", [])?;
+    crate::llm_usage::clear_all_llm_usage_project_ids_in_transaction(tx)?;
     Ok(())
 }
 
@@ -490,6 +492,7 @@ fn replace_projects_in_transaction(
            AND project_id NOT IN (SELECT id FROM keep_projects)",
         [],
     )?;
+    crate::llm_usage::clear_llm_usage_project_ids_not_in_keep_table_in_transaction(tx)?;
     tx.execute("DROP TABLE keep_projects", [])?;
 
     let assignments = PROJECT_COLUMNS
@@ -1036,5 +1039,61 @@ where
                 })
             })
             .map_err(|error| ProjectError::Repository(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Database;
+
+    #[test]
+    fn replace_and_delete_projects_clear_removed_llm_usage_project_ids() {
+        let db = Database::open_in_memory().unwrap();
+        let make_project = |id: &str, name: &str| LegacyBackupProjectRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: String::new(),
+            icon: String::new(),
+            color: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            sort_order: 0,
+        };
+
+        db.with_rw_transaction(|tx| {
+            insert_projects_in_transaction(
+                tx,
+                &[make_project("proj-a", "A"), make_project("proj-b", "B")],
+            )?;
+            tx.execute(
+                "INSERT INTO analytics.llm_usage (occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens, project_id)
+                 VALUES
+                   ('2026-07-01T00:00:00Z', 'open_ai', 'summary', 10, 5, 15, 'proj-a'),
+                   ('2026-07-02T00:00:00Z', 'open_ai', 'summary', 10, 5, 15, 'proj-b')",
+                [],
+            )?;
+            replace_projects_in_transaction(tx, &[make_project("proj-b", "B")])?;
+            let after_replace: Vec<Option<String>> = {
+                let mut stmt = tx.prepare(
+                    "SELECT project_id FROM analytics.llm_usage ORDER BY occurred_at",
+                )?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            assert_eq!(after_replace, vec![None, Some("proj-b".to_string())]);
+
+            delete_projects_in_transaction(tx)?;
+            let after_delete_all: Vec<Option<String>> = {
+                let mut stmt = tx.prepare(
+                    "SELECT project_id FROM analytics.llm_usage ORDER BY occurred_at",
+                )?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            assert_eq!(after_delete_all, vec![None, None]);
+            Ok(())
+        })
+        .unwrap();
     }
 }

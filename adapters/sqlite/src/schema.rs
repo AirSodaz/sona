@@ -175,7 +175,20 @@ fn migrate_v21(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
         )?;
     }
     tx.execute(
-        "CREATE INDEX IF NOT EXISTS analytics.idx_llm_usage_project_id ON llm_usage(project_id)",
+        "UPDATE analytics.llm_usage
+         SET project_id = NULLIF(TRIM(project_id, char(9, 10, 13, 32)), '')
+         WHERE project_id IS NOT NULL
+           AND (project_id = '' OR project_id != TRIM(project_id, char(9, 10, 13, 32)))",
+        [],
+    )?;
+    // Rebuild the index in place so early dev databases from this branch replace the plain column index.
+    tx.execute(
+        "DROP INDEX IF EXISTS analytics.idx_llm_usage_project_id",
+        [],
+    )?;
+    tx.execute(
+        "CREATE INDEX analytics.idx_llm_usage_project_id
+         ON llm_usage(NULLIF(TRIM(project_id, char(9, 10, 13, 32)), ''))",
         [],
     )?;
     Ok(())
@@ -3596,18 +3609,31 @@ mod tests {
         .unwrap();
 
         migrate_v21(&tx).unwrap();
-        // Re-running must be a no-op.
+        // Seed non-canonical rows (including tabs/newlines) after column creation and re-running must normalize them and stay idempotent.
+        tx.execute(
+            "INSERT INTO analytics.llm_usage (occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens, project_id)
+             VALUES
+               ('2026-07-02T10:00:00Z', 'open_ai', 'summary', 1, 1, 2, ''),
+               ('2026-07-03T10:00:00Z', 'open_ai', 'summary', 1, 1, 2, '   '),
+               ('2026-07-04T10:00:00Z', 'open_ai', 'summary', 1, 1, 2, char(9) || 'proj-a' || char(10))",
+            [],
+        )
+        .unwrap();
         migrate_v21(&tx).unwrap();
 
-        let (count, project_id): (i64, Option<String>) = tx
-            .query_row(
-                "SELECT COUNT(*), MAX(project_id) FROM analytics.llm_usage",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(count, 1);
-        assert!(project_id.is_none());
+        let normalized_ids: Vec<Option<String>> = {
+            let mut stmt = tx
+                .prepare("SELECT project_id FROM analytics.llm_usage ORDER BY occurred_at")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            normalized_ids,
+            vec![None, None, None, Some("proj-a".to_string())]
+        );
 
         let has_index: i64 = tx
             .query_row(
