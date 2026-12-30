@@ -192,4 +192,49 @@ describe('ReleaseNotesContent', () => {
     expect(screen.getByText('onnx-nmt').className).toContain('release-notes-scope-badge');
     expect(screen.getByText('KV-cache').tagName).toBe('STRONG');
   });
+
+  it('links every PR number in multi-PR groups and keeps all entries sharing the same PR tag', () => {
+    const markdown = [
+      '### Features',
+      '',
+      '- **desktop:** refined animations (#640, #641)',
+      '- **desktop:** media server pagination (#645)',
+      '',
+      '### Fixes',
+      '',
+      '- **media-server:** unify legacy Emby client (#645)',
+    ].join('\n');
+
+    render(<ReleaseNotesContent body={markdown} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '#640' }));
+    expect(openUrlMock).toHaveBeenCalledWith('https://github.com/AirSodaz/sona/pull/640');
+    fireEvent.click(screen.getByRole('button', { name: '#641' }));
+    expect(openUrlMock).toHaveBeenCalledWith('https://github.com/AirSodaz/sona/pull/641');
+
+    const pr645Buttons = screen.getAllByRole('button', { name: '(#645)' });
+    expect(pr645Buttons).toHaveLength(2);
+    expect(screen.getByText(/media server pagination/)).toBeDefined();
+    expect(screen.getByText(/unify legacy Emby client/)).toBeDefined();
+  });
+
+  it('handles Chinese commas, duplicate PRs, trailing punctuation, and malformed groups', () => {
+    const markdown = [
+      '### Fixes',
+      '',
+      '- **desktop:** handle mixed list (#640， #641, #640).',
+      '- **core:** leave malformed group (#640, oops) as plain text',
+    ].join('\n');
+
+    render(<ReleaseNotesContent body={markdown} />);
+
+    const pr640Buttons = screen.getAllByRole('button', { name: '#640' });
+    expect(pr640Buttons).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: '#641' }));
+    expect(openUrlMock).toHaveBeenCalledWith('https://github.com/AirSodaz/sona/pull/641');
+
+    // Malformed group must not become clickable PR buttons.
+    expect(screen.queryByRole('button', { name: '(#640, oops)' })).toBeNull();
+    expect(screen.getByText(/leave malformed group/)).toBeDefined();
+  });
 });

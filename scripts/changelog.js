@@ -170,6 +170,192 @@ export function filterAndGroupCommits(commits, options = {}) {
   };
 }
 
+function normalizeSectionHeading(heading) {
+  const lower = String(heading ?? '').trim().toLowerCase();
+  if (/^breaking(?:\s+changes?)?$/u.test(lower)) return 'Breaking Changes';
+  if (/^features?$/u.test(lower)) return 'Features';
+  if (/^(?:bug\s+)?fix(?:es|ed)?$/u.test(lower)) return 'Fixes';
+  if (/^perf(?:ormance)?(?:\s+improvements?)?$/u.test(lower)) return 'Performance';
+  return null;
+}
+
+function findActiveTopHeading(changelogContent) {
+  const lines = String(changelogContent ?? '').split(/\r?\n/u);
+  const tracker = createFenceTracker();
+  for (let i = 0; i < lines.length; i += 1) {
+    if (tracker.consume(lines[i])) {
+      continue;
+    }
+    if (UNRELEASED_HEADING_PATTERN.test(lines[i])) {
+      return { kind: 'unreleased', version: null, lineIndex: i };
+    }
+    const match = VERSION_HEADING_PATTERN.exec(lines[i]);
+    if (match) {
+      return { kind: 'version', version: normalizeVersion(match[1]), lineIndex: i };
+    }
+  }
+  return null;
+}
+
+function parseChangelogBulletsBySection(changelogContent, options = {}) {
+  const { activeVersionOnly = false } = options;
+  const entries = [];
+  if (typeof changelogContent !== 'string' || !changelogContent.trim()) {
+    return entries;
+  }
+  const lines = changelogContent.split(/\r?\n/u);
+  const tracker = createFenceTracker();
+  let currentSection = null;
+  let seenReleaseHeading = false;
+  for (const rawLine of lines) {
+    if (tracker.consume(rawLine)) {
+      continue;
+    }
+    // Allow up to 3 leading spaces per CommonMark; ignore 4-space indented lines.
+    const h2Match = /^[ ]{0,3}##\s+/u.test(rawLine);
+    if (h2Match) {
+      const isReleaseHeading =
+        VERSION_HEADING_PATTERN.test(rawLine) || UNRELEASED_HEADING_PATTERN.test(rawLine);
+      if (activeVersionOnly && seenReleaseHeading) {
+        break;
+      }
+      if (isReleaseHeading) {
+        seenReleaseHeading = true;
+      }
+      currentSection = null;
+      continue;
+    }
+    const h3Match = /^[ ]{0,3}###\s+(.+)$/u.exec(rawLine);
+    if (h3Match) {
+      currentSection = activeVersionOnly && !seenReleaseHeading
+        ? null
+        : normalizeSectionHeading(h3Match[1]);
+      continue;
+    }
+    if (!currentSection) {
+      continue;
+    }
+    // Only match top-level bullets (ignore indented nested sub-bullets).
+    const bulletMatch = /^[-*+]\s+(.+)$/u.exec(rawLine);
+    if (bulletMatch) {
+      entries.push({
+        section: currentSection,
+        bullet: `- ${bulletMatch[1].trim()}`,
+      });
+    }
+  }
+  return entries;
+}
+
+function extractPrNumbersFromText(text) {
+  const numbers = new Set();
+  const trailingMatch =
+    /\s+\((?:\[#\d+\]\([^)]+\)|#\d+)(?:\s*[,，]\s*(?:\[#\d+\]\([^)]+\)|#\d+))*\)[.,;:!?。；！？，：]*\s*$/u.exec(
+      String(text ?? ''),
+    );
+  if (!trailingMatch) {
+    return numbers;
+  }
+  for (const numMatch of trailingMatch[0].matchAll(/\[#(\d+)\]\([^)]+\)|#(\d+)/gu)) {
+    numbers.add(numMatch[1] ?? numMatch[2]);
+  }
+  return numbers;
+}
+
+/**
+ * Extracts user-facing bullet entries added in the active (top) version section of `toChangelog`
+ * compared to `fromChangelog`, preserving multiple entries that share the same PR `#NNN` tag.
+ */
+export function extractAddedChangelogEntries(fromChangelog, toChangelog) {
+  const fromTop = findActiveTopHeading(fromChangelog);
+  const toTop = findActiveTopHeading(toChangelog);
+  const openedNewSection =
+    (fromTop?.kind === 'version' && toTop?.kind === 'unreleased') ||
+    (fromTop?.kind === 'version' && toTop?.kind === 'version' && fromTop.version !== toTop.version);
+  const existing = openedNewSection
+    ? new Set()
+    : new Set(
+        parseChangelogBulletsBySection(fromChangelog, { activeVersionOnly: true }).map(
+          (entry) => `${entry.section}::${entry.bullet.toLowerCase()}`,
+        ),
+      );
+  const added = [];
+  const seen = new Set();
+  for (const entry of parseChangelogBulletsBySection(toChangelog, { activeVersionOnly: true })) {
+    const key = `${entry.section}::${entry.bullet.toLowerCase()}`;
+    if (existing.has(key) || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    added.push(entry);
+  }
+  return added;
+}
+
+/**
+ * Builds changelog groups for a commit range, preferring curated CHANGELOG.md entries added
+ * between `fromRef` and `toRef` (preserving multiple entries per PR) and falling back to
+ * Conventional Commit subjects for PRs/commits without CHANGELOG.md additions.
+ */
+export function buildRangeChangelogGroups(fromChangelog, toChangelog, commits, options = {}) {
+  const { fallbackRaw = false, rawLimit = DEFAULT_RAW_FALLBACK_LIMIT } = options;
+  if (typeof fromChangelog !== 'string' || typeof toChangelog !== 'string') {
+    return filterAndGroupCommits(commits, { fallbackRaw, rawLimit });
+  }
+
+  const groups = {
+    'Breaking Changes': [],
+    Features: [],
+    Fixes: [],
+    Performance: [],
+  };
+  const seen = new Set();
+  const coveredPrs = new Set();
+
+  for (const { section, bullet } of extractAddedChangelogEntries(fromChangelog, toChangelog)) {
+    const key = `${section}::${bullet.toLowerCase()}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    groups[section].push(bullet);
+    for (const pr of extractPrNumbersFromText(bullet)) {
+      coveredPrs.add(pr);
+    }
+  }
+
+  const fromCommits = filterAndGroupCommits(commits, { fallbackRaw: false, rawLimit });
+  for (const section of SECTION_ORDER) {
+    for (const bullet of fromCommits.groups[section]) {
+      const prs = extractPrNumbersFromText(bullet);
+      if (prs.size > 0 && [...prs].some((pr) => coveredPrs.has(pr))) {
+        continue;
+      }
+      const key = `${section}::${bullet.toLowerCase()}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      groups[section].push(bullet);
+    }
+  }
+
+  const hasUserFacing = SECTION_ORDER.some((section) => groups[section].length > 0);
+  if (!hasUserFacing && fallbackRaw) {
+    return filterAndGroupCommits(commits, { fallbackRaw: true, rawLimit });
+  }
+  return {
+    groups,
+    rawBullets: [],
+  };
+}
+
+function readGitFileAtRef(repoRoot, ref, relativePath) {
+  const normalizedPath = relativePath.replace(/\\/gu, '/');
+  const res = runGit(['show', `${ref}:${normalizedPath}`], repoRoot);
+  return res.ok ? res.stdout : null;
+}
+
 /**
  * Renders grouped changelog entries as clean Markdown passing markdown-rules.js.
  */
@@ -830,7 +1016,18 @@ function runCli(argv = process.argv.slice(2)) {
       throw new Error('range requires --from <ref>');
     }
     const commits = readCommitsInRange(repoRoot, fromRef, toRef);
-    const grouped = filterAndGroupCommits(commits, { fallbackRaw });
+    const relChangelog = path.relative(repoRoot, changelogFile);
+    const canReadChangelogDiff =
+      relChangelog && !relChangelog.startsWith('..') && !path.isAbsolute(relChangelog);
+    const fromChangelog = canReadChangelogDiff
+      ? readGitFileAtRef(repoRoot, fromRef, relChangelog)
+      : null;
+    const toChangelog = canReadChangelogDiff
+      ? readGitFileAtRef(repoRoot, toRef, relChangelog)
+      : null;
+    const grouped = buildRangeChangelogGroups(fromChangelog, toChangelog, commits, {
+      fallbackRaw,
+    });
     const markdown = renderChangelogSectionMarkdown(grouped);
     writeOutput(outputPath, truncateNotes(markdown, maxLength));
     return;

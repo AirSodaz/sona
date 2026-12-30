@@ -4,21 +4,35 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::common::{
-    download_audio_stream_common, fetch_item_streams_common, normalize_server_url,
-    parse_admin_user_id, parse_login_response, parse_media_items, validate_item_id,
+    download_audio_stream_common, fetch_additional_parts_common, fetch_item_streams_common,
+    fetch_items_common, fetch_libraries_common, normalize_server_url, parse_admin_user_id,
+    parse_login_response, validate_item_id,
 };
 use super::traits::MediaServerClient;
 use super::types::{
     MediaServerError, MediaServerInfo, MediaServerItemListResult, MediaServerLibrary,
-    MediaServerLoginResult, MediaServerProfile, MediaServerStreamInfo,
+    MediaServerLoginResult, MediaServerMediaItem, MediaServerProfile, MediaServerStreamInfo,
     MediaServerSubtitleUploadPayload, MediaServerType, MediaSortOrder,
 };
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::Mutex;
+
+const ADMIN_USER_CACHE_TTL: Duration = Duration::from_secs(300);
+const ADMIN_USER_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug)]
+struct CachedAdminUserId {
+    value: Option<String>,
+    expires_at: Instant,
+}
 
 #[derive(Clone, Debug)]
 pub struct JellyfinClient {
     http: crate::platform::network::ProxyAwareHttpClient,
     profile: MediaServerProfile,
     base_url: String,
+    cached_admin_user_id: Arc<Mutex<Option<CachedAdminUserId>>>,
 }
 
 impl JellyfinClient {
@@ -44,6 +58,7 @@ impl JellyfinClient {
             http,
             profile,
             base_url,
+            cached_admin_user_id: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -145,14 +160,17 @@ impl JellyfinClient {
         format!("{}/{}", self.base_url, clean_endpoint)
     }
 
-    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let auth_header = format!(
+    fn auth_header(&self) -> String {
+        format!(
             "MediaBrowser Client=\"Sona\", Device=\"Desktop\", DeviceId=\"sona-desktop\", Version=\"1.0\", Token=\"{}\"",
             self.profile.api_key
-        );
+        )
+    }
+
+    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         req.header("X-Emby-Token", &self.profile.api_key)
             .header("X-MediaBrowser-Token", &self.profile.api_key)
-            .header("Authorization", auth_header)
+            .header("Authorization", self.auth_header())
     }
 
     pub async fn discover_admin_user_id(&self) -> Option<String> {
@@ -180,7 +198,33 @@ impl JellyfinClient {
                 return Some(trimmed.to_string());
             }
         }
-        self.discover_admin_user_id().await
+        let mut guard = self.cached_admin_user_id.lock().await;
+        if let Some(entry) = guard.as_ref()
+            && entry.expires_at > Instant::now()
+        {
+            return entry.value.clone();
+        }
+        let discovered = self.discover_admin_user_id().await;
+        let ttl = if discovered.is_some() {
+            ADMIN_USER_CACHE_TTL
+        } else {
+            ADMIN_USER_NEGATIVE_CACHE_TTL
+        };
+        *guard = Some(CachedAdminUserId {
+            value: discovered.clone(),
+            expires_at: Instant::now() + ttl,
+        });
+        discovered
+    }
+
+    async fn invalidate_cached_admin_user_id(&self, expected: Option<&str>) {
+        let mut guard = self.cached_admin_user_id.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|entry| entry.value.as_deref() == expected)
+        {
+            *guard = None;
+        }
     }
 }
 
@@ -254,60 +298,27 @@ impl MediaServerClient for JellyfinClient {
 
     async fn get_libraries(&self) -> Result<Vec<MediaServerLibrary>, MediaServerError> {
         let client = self.http_client()?;
-        let url = self.url("/Library/MediaFolders");
-        let req = self.apply_auth(
-            client
-                .get(&url)
-                .query(&[("api_key", &self.profile.api_key)]),
-        );
-
-        let resp = req.send().await.map_err(|e| {
-            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
-                &e.without_url().to_string(),
-            ))
-        })?;
-
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED
-            || resp.status() == reqwest::StatusCode::FORBIDDEN
+        let user_id = self.resolve_admin_user_id().await;
+        let auth_header = self.auth_header();
+        let res = fetch_libraries_common(
+            &client,
+            &self.base_url,
+            &self.profile.api_key,
+            user_id.as_deref(),
+            Some(&auth_header),
+        )
+        .await;
+        if matches!(res, Err(MediaServerError::Unauthorized))
+            && self
+                .profile
+                .admin_user_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
         {
-            return Err(MediaServerError::Unauthorized);
+            self.invalidate_cached_admin_user_id(user_id.as_deref())
+                .await;
         }
-
-        if !resp.status().is_success() {
-            return Err(MediaServerError::ServerError(format!(
-                "Failed to fetch libraries: HTTP {}",
-                resp.status()
-            )));
-        }
-
-        let json: Value = resp.json().await.map_err(|e| {
-            MediaServerError::ServerError(format!("Invalid libraries response: {e}"))
-        })?;
-
-        let mut libraries = Vec::new();
-        if let Some(items) = json.get("Items").and_then(|v| v.as_array()) {
-            for item in items {
-                let id = item.get("Id").and_then(|v| v.as_str()).unwrap_or_default();
-                let name = item
-                    .get("Name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
-                let collection_type = item
-                    .get("CollectionType")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-
-                if !id.is_empty() && !name.is_empty() {
-                    libraries.push(MediaServerLibrary {
-                        id: id.to_string(),
-                        name: name.to_string(),
-                        collection_type,
-                    });
-                }
-            }
-        }
-
-        Ok(libraries)
+        res
     }
 
     async fn get_items(
@@ -318,71 +329,51 @@ impl MediaServerClient for JellyfinClient {
         start_index: u32,
         sort_order: MediaSortOrder,
     ) -> Result<MediaServerItemListResult, MediaServerError> {
-        let url = self.url("/Items");
-        let start_str = start_index.to_string();
-        let limit_str = limit.to_string();
-
-        let mut query: Vec<(&str, &str)> = vec![
-            ("IncludeItemTypes", "Movie,Episode"),
-            (
-                "Fields",
-                "MediaStreams,RunTimeTicks,DateCreated,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container",
-            ),
-            ("StartIndex", &start_str),
-            ("Limit", &limit_str),
-            ("Recursive", "true"),
-            ("api_key", &self.profile.api_key),
-        ];
-
-        query.extend(sort_order.query());
-        if let Some(pid) = parent_id.filter(|s| !s.is_empty()) {
-            query.push(("ParentId", pid));
-        }
-        if let Some(st) = search_term.filter(|s| !s.is_empty()) {
-            query.push(("SearchTerm", st));
-        }
-
         let client = self.http_client()?;
-        let req = self.apply_auth(client.get(&url).query(&query));
-        let resp = req.send().await.map_err(|e| {
-            MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
-                &e.without_url().to_string(),
-            ))
-        })?;
-
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED
-            || resp.status() == reqwest::StatusCode::FORBIDDEN
+        let user_id = self.resolve_admin_user_id().await;
+        let auth_header = self.auth_header();
+        let res = fetch_items_common(
+            &client,
+            &self.base_url,
+            &self.profile.api_key,
+            user_id.as_deref(),
+            Some(&auth_header),
+            parent_id,
+            search_term,
+            limit,
+            start_index,
+            sort_order,
+        )
+        .await;
+        if matches!(res, Err(MediaServerError::Unauthorized))
+            && self
+                .profile
+                .admin_user_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
         {
-            return Err(MediaServerError::Unauthorized);
+            self.invalidate_cached_admin_user_id(user_id.as_deref())
+                .await;
         }
+        res
+    }
 
-        if !resp.status().is_success() {
-            return Err(MediaServerError::ServerError(format!(
-                "Failed to fetch items: HTTP {}",
-                resp.status()
-            )));
-        }
-
-        let json: Value = resp
-            .json()
-            .await
-            .map_err(|e| MediaServerError::ServerError(format!("Invalid items response: {e}")))?;
-
-        let total_record_count = json
-            .get("TotalRecordCount")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32;
-
-        let items = if let Some(raw_items) = json.get("Items").and_then(|v| v.as_array()) {
-            parse_media_items(raw_items)
-        } else {
-            Vec::new()
-        };
-
-        Ok(MediaServerItemListResult {
-            items,
-            total_record_count,
-        })
+    async fn get_additional_parts(
+        &self,
+        item_id: &str,
+    ) -> Result<Vec<MediaServerMediaItem>, MediaServerError> {
+        let client = self.http_client()?;
+        let user_id = self.resolve_admin_user_id().await;
+        let auth_header = self.auth_header();
+        fetch_additional_parts_common(
+            &client,
+            &self.base_url,
+            &self.profile.api_key,
+            user_id.as_deref(),
+            Some(&auth_header),
+            item_id,
+        )
+        .await
     }
 
     async fn get_item_streams(

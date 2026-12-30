@@ -1,6 +1,6 @@
 import { Film, Tv } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Dropdown, type DropdownOption } from '../../../../components/Dropdown';
 import { SearchInput } from '../../../../components/ui/SearchInput';
@@ -51,6 +51,8 @@ export function EmbyLibraryToolbar({
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const [tabsScrollState, setTabsScrollState] = useState({ left: false, right: false });
   const subtitleOptions = [
     { value: 'all', label: t('emby.filter_all', { defaultValue: 'All' }) },
     {
@@ -71,6 +73,51 @@ export function EmbyLibraryToolbar({
       subtitleOptions.find((option) => option.value === subtitleFilter)?.label,
     sortOrder !== 'added-desc' && sortOptions.find((option) => option.value === sortOrder)?.label,
   ].filter(Boolean);
+
+  const updateTabsScrollState = useCallback(() => {
+    const el = tabsRef.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    const nextLeft = el.scrollLeft > 2;
+    const nextRight = maxScroll > 2 && el.scrollLeft < maxScroll - 2;
+    setTabsScrollState((prev) =>
+      prev.left === nextLeft && prev.right === nextRight
+        ? prev
+        : { left: nextLeft, right: nextRight }
+    );
+  }, []);
+
+  const tabLabelsKey = libraries.map((lib) => `${lib.id}:${lib.name}`).join('\0');
+  useEffect(() => {
+    if (!tabLabelsKey) {
+      setTabsScrollState((prev) =>
+        prev.left || prev.right ? { left: false, right: false } : prev
+      );
+      return;
+    }
+    updateTabsScrollState();
+    const el = tabsRef.current;
+    if (!el) return;
+    const handleWheel = (event: WheelEvent) => {
+      const maxScroll = el.scrollWidth - el.clientWidth;
+      if (maxScroll <= 0) return;
+      if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+        const scrollingLeft = event.deltaY < 0;
+        const canScroll = scrollingLeft ? el.scrollLeft > 0 : el.scrollLeft < maxScroll - 1;
+        if (!canScroll) return;
+        el.scrollLeft += event.deltaY;
+        event.preventDefault();
+      }
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateTabsScrollState);
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+      observer?.disconnect();
+    };
+  }, [tabLabelsKey, updateTabsScrollState]);
 
   useEffect(() => {
     if (!open) return;
@@ -101,24 +148,33 @@ export function EmbyLibraryToolbar({
     <div className="emby-library-toolbar">
       {/* 1. Horizontal Library Tabs */}
       {libraries.length > 0 && (
-        <div className="emby-library-tabs" role="tablist">
-          {libraries.map((lib) => {
-            const isSelected = lib.id === selectedLibraryId;
-            const isMovie = lib.collectionType === 'movies';
-            return (
-              <button
-                key={lib.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                className={`emby-library-tab ${isSelected ? 'active' : ''}`}
-                onClick={() => onSelectLibrary(lib.id)}
-              >
-                {isMovie ? <Film size={14} /> : <Tv size={14} />}
-                <span>{lib.name}</span>
-              </button>
-            );
-          })}
+        <div
+          className={`emby-library-tabs-wrap ${tabsScrollState.left ? 'can-scroll-left' : ''} ${tabsScrollState.right ? 'can-scroll-right' : ''}`}
+        >
+          <div
+            ref={tabsRef}
+            className="emby-library-tabs"
+            role="tablist"
+            onScroll={updateTabsScrollState}
+          >
+            {libraries.map((lib) => {
+              const isSelected = lib.id === selectedLibraryId;
+              const isMovie = lib.collectionType === 'movies';
+              return (
+                <button
+                  key={lib.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className={`emby-library-tab ${isSelected ? 'active' : ''}`}
+                  onClick={() => onSelectLibrary(lib.id)}
+                >
+                  {isMovie ? <Film size={14} /> : <Tv size={14} />}
+                  <span>{lib.name}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 

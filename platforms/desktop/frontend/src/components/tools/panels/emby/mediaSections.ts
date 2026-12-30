@@ -55,19 +55,20 @@ function numberOrder(left?: number, right?: number) {
   return (left ?? Infinity) - (right ?? Infinity) || 0;
 }
 
+/**
+ * Groups episodes into season cards while strictly preserving the server-returned order
+ * for movies and season groups (each season appears at its first visible episode's position).
+ * Inside each season group, episodes are stably ordered by episode number, falling back to
+ * the server order when episode numbers are absent or equal.
+ */
 export function buildMediaSections(
   items: EmbyMediaItem[],
-  order: MediaSortOrder,
-  language: string
+  _order?: MediaSortOrder,
+  _language?: string
 ): MediaSection[] {
   const keys = seasonKeys(items);
-  const collator = new Intl.Collator(language, { numeric: true, sensitivity: 'base' });
-  const byDate = order === 'added-asc' || order === 'added-desc';
-  const direction = order === 'added-asc' || order === 'title-asc' ? 1 : -1;
-  const groups = new Map<
-    string,
-    { key: string; title: string; date: number; items: EmbyMediaItem[] }
-  >();
+  const groups = new Map<string, { key: string; items: EmbyMediaItem[] }>();
+
   for (const item of items) {
     const season = keys.get(item.id);
     const key = season ?? 'movie:' + item.id;
@@ -75,47 +76,26 @@ export function buildMediaSections(
     if (!group) {
       group = {
         key,
-        title: item.name,
-        date: Infinity,
         items: [],
       };
       groups.set(key, group);
     }
     group.items.push(item);
-    // Rank the season by its newest/oldest visible episode, leaving unknown dates last.
-    if (byDate && item.dateCreated) {
-      const date = Date.parse(item.dateCreated);
-      if (Number.isFinite(date)) group.date = Math.min(group.date, direction * date);
-    }
   }
 
-  // Pick the same representative for title sorting and the displayed season label,
-  // regardless of the order in which the server returned the episodes.
-  for (const group of groups.values()) {
-    if (!keys.has(group.items[0].id)) continue;
-    group.items.sort(
-      (a, b) =>
-        numberOrder(a.episodeIndex, b.episodeIndex) ||
-        collator.compare(a.name, b.name) ||
-        collator.compare(a.id, b.id)
-    );
-    group.title =
-      group.items.find((item) => item.seriesName?.trim())?.seriesName?.trim() || 'Series';
-  }
-  const sorted = Array.from(groups.values()).sort(
-    (a, b) =>
-      a.date - b.date ||
-      (byDate ? 1 : direction) * collator.compare(a.title, b.title) ||
-      numberOrder(seasonNumber(a.items[0]), seasonNumber(b.items[0])) ||
-      collator.compare(a.key, b.key)
-  );
   const sections: MediaSection[] = [];
-  for (const { key, title, items: group } of sorted) {
+  for (const { key, items: group } of groups.values()) {
     if (keys.has(group[0].id)) {
+      const orderedEpisodes = group
+        .map((item, idx) => ({ item, idx }))
+        .sort((a, b) => numberOrder(a.item.episodeIndex, b.item.episodeIndex) || a.idx - b.idx)
+        .map((entry) => entry.item);
+      const title =
+        orderedEpisodes.find((item) => item.seriesName?.trim())?.seriesName?.trim() || 'Series';
       const season =
-        group.find((item) => item.seasonName?.trim())?.seasonName?.trim() ||
-        `Season ${group[0].seasonIndex ?? 1}`;
-      sections.push({ key, seasonLabel: `${title} - ${season}`, items: group });
+        orderedEpisodes.find((item) => item.seasonName?.trim())?.seasonName?.trim() ||
+        `Season ${orderedEpisodes[0].seasonIndex ?? 1}`;
+      sections.push({ key, seasonLabel: `${title} - ${season}`, items: orderedEpisodes });
     } else {
       // Consecutive movies share a card without moving them ahead of other groups.
       const last = sections.at(-1);

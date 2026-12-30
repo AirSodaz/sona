@@ -1,6 +1,7 @@
 use super::types::{
     MediaServerError, MediaServerInfo, MediaServerItemListResult, MediaServerLibrary,
-    MediaServerProfile, MediaServerStreamInfo, MediaServerSubtitleUploadPayload, MediaSortOrder,
+    MediaServerMediaItem, MediaServerProfile, MediaServerStreamInfo,
+    MediaServerSubtitleUploadPayload, MediaSortOrder,
 };
 use std::path::Path;
 
@@ -17,6 +18,10 @@ pub trait MediaServerClient: Send + Sync + std::fmt::Debug {
         start_index: u32,
         sort_order: MediaSortOrder,
     ) -> Result<MediaServerItemListResult, MediaServerError>;
+    async fn get_additional_parts(
+        &self,
+        item_id: &str,
+    ) -> Result<Vec<MediaServerMediaItem>, MediaServerError>;
     async fn get_item_streams(
         &self,
         item_id: &str,

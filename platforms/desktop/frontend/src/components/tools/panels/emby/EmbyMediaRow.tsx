@@ -1,4 +1,4 @@
-import { Clock, Film } from 'lucide-react';
+import { ChevronDown, ChevronRight, Clock, Film, Loader2 } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Dropdown } from '../../../../components/Dropdown';
@@ -31,6 +31,12 @@ export interface EmbyMediaRowProps {
   selectedAudioIndex?: number;
   onToggleSelect: (id: string) => void;
   onAudioTrackChange: (itemId: string, streamIndex: number) => void;
+  partBadge?: string;
+  isPartRow?: boolean;
+  partCount?: number;
+  isPartsExpanded?: boolean;
+  isPartsLoading?: boolean;
+  onToggleParts?: (item: EmbyMediaItem) => void;
 }
 
 export const EmbyMediaRow = React.memo(function EmbyMediaRow({
@@ -41,6 +47,12 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
   selectedAudioIndex,
   onToggleSelect,
   onAudioTrackChange,
+  partBadge,
+  isPartRow = false,
+  partCount,
+  isPartsExpanded = false,
+  isPartsLoading = false,
+  onToggleParts,
 }: EmbyMediaRowProps): React.JSX.Element {
   const { t } = useTranslation();
 
@@ -50,8 +62,11 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
   const currentAudioIndex = selectedAudioIndex ?? bestAudio?.index ?? audios[0]?.index;
   const hasSub = itemHasTargetSubtitle(item, targetLanguage);
   const duration = formatDurationTicks(item.runtimeTicks);
+  const hasAdditionalParts = !isPartRow && (partCount ?? 0) > 1 && Boolean(onToggleParts);
   return (
-    <div className={`emby-media-row ${isSelected ? 'selected' : ''} ${isQueued ? 'queued' : ''}`}>
+    <div
+      className={`emby-media-row ${isSelected ? 'selected' : ''} ${isQueued ? 'queued' : ''} ${isPartRow ? 'emby-media-row--part' : ''}`}
+    >
       <div className="emby-item-left">
         <label className="emby-row-checkbox-label">
           <input
@@ -59,11 +74,13 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
             checked={isQueued ? true : isSelected}
             disabled={isQueued}
             onChange={() => onToggleSelect(item.id)}
-            aria-label={`${t('common.select', { defaultValue: 'Select' })} ${item.episodeIndex != null ? `E${item.episodeIndex} - ` : ''}${item.name}`}
+            aria-label={`${t('common.select', { defaultValue: 'Select' })} ${partBadge ? `${partBadge} - ` : item.episodeIndex != null ? `E${item.episodeIndex} - ` : ''}${item.name}`}
           />
         </label>
 
-        {item.episodeIndex != null ? (
+        {partBadge ? (
+          <span className="emby-episode-badge emby-part-badge">{partBadge}</span>
+        ) : item.episodeIndex != null ? (
           <span className="emby-episode-badge">E{item.episodeIndex}</span>
         ) : (
           <span className="emby-movie-icon-badge" aria-hidden="true">
@@ -79,6 +96,37 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
               <Clock size={11} aria-hidden="true" />
               <span>{duration}</span>
             </span>
+          )}
+          {hasAdditionalParts && (
+            <button
+              type="button"
+              className="emby-parts-toggle"
+              aria-expanded={isPartsExpanded}
+              disabled={isPartsLoading}
+              onClick={() => onToggleParts?.(item)}
+              aria-label={
+                isPartsExpanded
+                  ? `${t('emby.parts_collapse', { defaultValue: 'Collapse additional parts' })} - ${item.name}`
+                  : `${t('emby.parts_expand', {
+                      count: partCount,
+                      defaultValue: `Expand ${partCount} parts`,
+                    })} - ${item.name}`
+              }
+            >
+              {isPartsLoading ? (
+                <Loader2 size={12} className="spin" aria-hidden="true" />
+              ) : isPartsExpanded ? (
+                <ChevronDown size={12} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={12} aria-hidden="true" />
+              )}
+              <span>
+                {t('emby.parts_count', {
+                  count: partCount,
+                  defaultValue: `${partCount} parts`,
+                })}
+              </span>
+            </button>
           )}
         </div>
       </div>

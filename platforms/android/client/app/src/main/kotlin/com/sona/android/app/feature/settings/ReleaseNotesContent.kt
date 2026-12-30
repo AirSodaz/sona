@@ -459,7 +459,7 @@ private fun buildInlineAnnotatedString(
                         linkInteractionListener = { onOpenUrl(token.url) },
                     )
                     withLink(link) {
-                        append("(#${token.number})")
+                        append(token.displayText)
                     }
                 }
             }

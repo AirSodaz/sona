@@ -19,7 +19,8 @@ private val FENCE_REGEX = Regex("""^[ ]{0,3}(`{3,}|~{3,})(.*)$""")
 private val HEADING_REGEX = Regex("""^#{1,6}\s+(.+)$""")
 private val BULLET_REGEX = Regex("""^[-*+]\s+(.+)$""")
 private val HR_REGEX = Regex("""^---+$""")
-private val PR_LINK_PREFIX_REGEX = Regex("""^\(#(\d+)\)""")
+private val PR_LINK_GROUP_PREFIX_REGEX = Regex("""^\((#\d+(?:\s*[,，]\s*#\d+)*)\)""")
+private val PR_LINK_PART_REGEX = Regex("""(\s*[,，]\s*|#\d+)""")
 private val LEADING_SCOPE_REGEX =
     Regex("""^\*\*([a-zA-Z0-9][a-zA-Z0-9._/,-]{0,31})(?::\*\*|\*\*:)\s+(.+)$""")
 private val CANONICAL_BREAKING_REGEX = Regex("""^breaking(?:\s+changes?)?$""")
@@ -86,7 +87,11 @@ sealed interface ReleaseNotesInline {
     data class Bold(val text: String) : ReleaseNotesInline
     data class Code(val text: String) : ReleaseNotesInline
     data class Link(val label: String, val url: String) : ReleaseNotesInline
-    data class PrLink(val number: String, val url: String) : ReleaseNotesInline
+    data class PrLink(
+        val number: String,
+        val url: String,
+        val displayText: String = "(#$number)",
+    ) : ReleaseNotesInline
 }
 
 object ReleaseNotesParser {
@@ -443,17 +448,39 @@ object ReleaseNotesParser {
             }
 
             if (ch == '(' && i + 1 < text.length && text[i + 1] == '#') {
-                val prMatch = PR_LINK_PREFIX_REGEX.find(text.substring(i))
-                if (prMatch != null) {
+                val prGroupMatch = PR_LINK_GROUP_PREFIX_REGEX.find(text.substring(i))
+                if (prGroupMatch != null) {
                     flushPlain()
-                    val prNumber = prMatch.groupValues[1]
-                    tokens.add(
-                        ReleaseNotesInline.PrLink(
-                            number = prNumber,
-                            url = "$REPO_PR_BASE_URL$prNumber",
-                        ),
-                    )
-                    i += prMatch.value.length
+                    val inner = prGroupMatch.groupValues[1]
+                    val segments = PR_LINK_PART_REGEX.findAll(inner).map { it.value }.toList()
+                    val prCount = segments.count { it.startsWith('#') }
+                    if (prCount == 1) {
+                        val prNumber = inner.substring(1)
+                        tokens.add(
+                            ReleaseNotesInline.PrLink(
+                                number = prNumber,
+                                url = "$REPO_PR_BASE_URL$prNumber",
+                            ),
+                        )
+                    } else {
+                        tokens.add(ReleaseNotesInline.Text("("))
+                        for (segment in segments) {
+                            if (segment.startsWith('#')) {
+                                val prNumber = segment.substring(1)
+                                tokens.add(
+                                    ReleaseNotesInline.PrLink(
+                                        number = prNumber,
+                                        url = "$REPO_PR_BASE_URL$prNumber",
+                                        displayText = "#$prNumber",
+                                    ),
+                                )
+                            } else {
+                                tokens.add(ReleaseNotesInline.Text(segment))
+                            }
+                        }
+                        tokens.add(ReleaseNotesInline.Text(")"))
+                    }
+                    i += prGroupMatch.value.length
                     continue
                 }
             }

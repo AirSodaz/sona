@@ -2,7 +2,7 @@ use tauri::State;
 
 use crate::integrations::emby::{
     EmbyClient, EmbyConnectionConfig, EmbyError, EmbyItemListResult, EmbyLibrary, EmbyLoginPayload,
-    EmbyServerInfo, EmbyState, EmbyStreamInfo, SubtitleUploadPayload,
+    EmbyMediaItem, EmbyServerInfo, EmbyState, EmbyStreamInfo, SubtitleUploadPayload,
 };
 use crate::integrations::media_server::{
     MediaServerProfile, MediaServerRegistry, MediaServerType, MediaSortOrder,
@@ -172,10 +172,14 @@ fn sync_legacy_emby_to_registry(
 pub async fn emby_test_connection(
     mut config: EmbyConnectionConfig,
 ) -> Result<EmbyServerInfo, String> {
+    let raw_server_url_empty = config.server_url.trim().is_empty();
     config.server_url = crate::integrations::emby::normalize_server_url(&config.server_url);
     config.api_key = config.api_key.trim().to_string();
-    if config.server_url.is_empty() || config.api_key.is_empty() {
+    if raw_server_url_empty || config.api_key.is_empty() {
         return Err("Server URL and API key cannot be empty".to_string());
+    }
+    if config.server_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
     let api_key = config.api_key.clone();
     let client = EmbyClient::new(config).map_err(|e| sanitize_emby_error(e, Some(&api_key)))?;
@@ -193,11 +197,15 @@ pub async fn emby_login(
     registry: State<'_, MediaServerRegistry>,
     payload: EmbyLoginPayload,
 ) -> Result<EmbyServerInfo, String> {
+    let raw_server_url_empty = payload.server_url.trim().is_empty();
     let clean_url = crate::integrations::emby::normalize_server_url(&payload.server_url);
     let clean_user = payload.username.trim().to_string();
     let password = payload.password.unwrap_or_default();
-    if clean_url.is_empty() || clean_user.is_empty() {
+    if raw_server_url_empty || clean_user.is_empty() {
         return Err("Server URL and username cannot be empty".to_string());
+    }
+    if clean_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
 
     let login_res = EmbyClient::authenticate_by_name(
@@ -323,10 +331,14 @@ pub async fn emby_save_config(
     config: EmbyConnectionConfig,
 ) -> Result<(), String> {
     let mut config = config;
+    let raw_server_url_empty = config.server_url.trim().is_empty();
     config.server_url = crate::integrations::emby::normalize_server_url(&config.server_url);
     config.api_key = config.api_key.trim().to_string();
-    if config.server_url.is_empty() || config.api_key.is_empty() {
+    if raw_server_url_empty || config.api_key.is_empty() {
         return Err("Server URL and API key cannot be empty".to_string());
+    }
+    if config.server_url.is_empty() {
+        return Err("Invalid server URL: must include a valid http/https host".to_string());
     }
     config.username = config
         .username
@@ -722,6 +734,24 @@ pub async fn emby_get_items(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn emby_get_additional_parts(
+    emby_state: State<'_, EmbyState>,
+    item_id: String,
+) -> Result<Vec<EmbyMediaItem>, String> {
+    let clean_id =
+        crate::integrations::media_server::validate_item_id(&item_id).map_err(|e| e.to_string())?;
+    let client = emby_state
+        .get_client()
+        .await
+        .map_err(|e| sanitize_emby_error(e, None))?;
+    let api_key = client.config().api_key.clone();
+    client
+        .get_additional_parts(clean_id)
+        .await
+        .map_err(|e| sanitize_emby_error(e, Some(&api_key)))
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn emby_download_audio(
     emby_state: State<'_, EmbyState>,
     item_id: String,
@@ -897,13 +927,26 @@ pub async fn emby_upload_subtitle(
         Err(e) => return Err(sanitize_emby_error(e, Some(&api_key))),
     }
 
-    if let Err(e) = client.refresh_item_metadata(&payload.item_id).await {
-        log::warn!(
-            "Failed to refresh metadata after upload for {}: {}",
-            payload.item_id,
-            sanitize_emby_error(&e, Some(&api_key))
-        );
-    }
+    let refresh_client = client.clone();
+    let refresh_item_id = payload.item_id.clone();
+    let refresh_api_key = api_key.clone();
+    static REFRESH_SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    let semaphore = std::sync::Arc::clone(
+        REFRESH_SEMAPHORE.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4))),
+    );
+    tokio::spawn(async move {
+        let Ok(_permit) = semaphore.acquire_owned().await else {
+            return;
+        };
+        if let Err(e) = refresh_client.refresh_item_metadata(&refresh_item_id).await {
+            log::warn!(
+                "Failed to refresh metadata after upload for {}: {}",
+                refresh_item_id,
+                sanitize_emby_error(&e, Some(&refresh_api_key))
+            );
+        }
+    });
     Ok(())
 }
 

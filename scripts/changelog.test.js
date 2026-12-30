@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  buildRangeChangelogGroups,
+  extractAddedChangelogEntries,
   extractVersionSection,
   filterAndGroupCommits,
   findFirstVersionHeading,
@@ -57,6 +59,55 @@ test('parseConventionalCommit parses scopes, breaking markers, and footers', () 
   );
 
   assert.equal(parseConventionalCommit('Merge branch main'), null);
+});
+
+test('buildRangeChangelogGroups preserves multiple CHANGELOG entries sharing a PR tag', () => {
+  const fromChangelog = `# Changelog
+
+## [0.10.14]
+
+### Features
+
+- **desktop:** existing item (#643)
+`;
+  const toChangelog = `# Changelog
+
+## [0.10.14]
+
+### Features
+
+- **desktop:** feature one (#645)
+- **desktop:** feature two (#645)
+- **desktop:** existing item (#643)
+
+### Fixes
+
+- **media-server:** fix bug (#645)
+
+### Performance
+
+- **media-server:** cache admin id (#645)
+`;
+  const commits = [
+    { subject: 'feat(desktop): squash title only (#645)', body: '' },
+    { subject: 'fix(other): commit without changelog entry (#646)', body: '' },
+  ];
+
+  const added = extractAddedChangelogEntries(fromChangelog, toChangelog);
+  assert.equal(added.length, 4);
+
+  const grouped = buildRangeChangelogGroups(fromChangelog, toChangelog, commits);
+  assert.deepEqual(grouped.groups.Features, [
+    '- **desktop:** feature one (#645)',
+    '- **desktop:** feature two (#645)',
+  ]);
+  assert.deepEqual(grouped.groups.Fixes, [
+    '- **media-server:** fix bug (#645)',
+    '- **other:** commit without changelog entry (#646)',
+  ]);
+  assert.deepEqual(grouped.groups.Performance, [
+    '- **media-server:** cache admin id (#645)',
+  ]);
 });
 
 test('filterAndGroupCommits includes only user-facing or breaking entries', () => {
@@ -429,4 +480,164 @@ test('findPreviousTag throws on git failure and generateDraftMarkdown rejects ta
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('buildRangeChangelogGroups handles missing changelog, older edits, version bumps, nested bullets, and non-PR hashes', () => {
+  const commits = [
+    { subject: 'fix(core): real fix (issue #42)', body: '' },
+    { subject: 'feat(ui): fallback commit (#700)', body: '' },
+  ];
+
+  // Missing fromChangelog falls back to commits cleanly.
+  const missingFrom = buildRangeChangelogGroups(null, '## [0.10.14]\n', commits);
+  assert.deepEqual(missingFrom.groups.Fixes, ['- **core:** real fix (issue #42)']);
+  assert.deepEqual(missingFrom.groups.Features, ['- **ui:** fallback commit (#700)']);
+
+  // Typo edit in an older version is ignored; nested sub-bullets are ignored; non-PR (#42) does not suppress commit.
+  const fromSameVersion = `# Changelog
+
+## [0.10.14]
+
+### Fixes
+
+- **old:** existing item (#42)
+
+## [0.10.13]
+
+### Fixes
+
+- **legacy:** typo word (#100)
+`;
+  const toSameVersion = `# Changelog
+
+## [0.10.14]
+
+### Fixes
+
+- **old:** existing item (#42)
+- **media:** curated entry (#645)
+  - nested implementation detail (#645)
+
+## [0.10.13]
+
+### Fixes
+
+- **legacy:** fixed typo word (#100)
+`;
+  const sameVerGrouped = buildRangeChangelogGroups(fromSameVersion, toSameVersion, [
+    { subject: 'fix(core): issue fix (issue #42)', body: '' },
+    { subject: 'fix(media): squash title (#645)', body: '' },
+  ]);
+  assert.deepEqual(sameVerGrouped.groups.Fixes, [
+    '- **media:** curated entry (#645)',
+    '- **core:** issue fix (issue #42)',
+  ]);
+
+  // Across a version bump, an identically worded bullet in the new top version is NOT suppressed.
+  const fromPrevVer = `# Changelog
+
+## [0.10.13]
+
+### Fixes
+
+- **deps:** update dependencies (#600)
+`;
+  const toNextVer = `# Changelog
+
+## [0.10.14]
+
+### Fixes
+
+- **deps:** update dependencies (#600)
+`;
+  const addedOnBump = extractAddedChangelogEntries(fromPrevVer, toNextVer);
+  assert.deepEqual(addedOnBump, [
+    { section: 'Fixes', bullet: '- **deps:** update dependencies (#600)' },
+  ]);
+});
+
+test('buildRangeChangelogGroups handles Unreleased transitions, preamble headings, trailing punctuation, and markdown PR links', () => {
+  // Renaming Unreleased -> 0.10.14 should NOT re-emit pre-existing Unreleased bullets.
+  const fromUnreleased = `# Changelog
+
+## [Unreleased]
+
+### Features
+
+- **desktop:** existing pending feature (#644)
+
+## [0.10.13]
+
+### Fixes
+
+- **core:** released fix (#600)
+`;
+  const toRenamed = `# Changelog
+
+## [0.10.14]
+
+### Features
+
+- **desktop:** existing pending feature (#644)
+- **desktop:** new feature after rename (#645).
+
+## [0.10.13]
+
+### Fixes
+
+- **core:** released fix (#600)
+`;
+  const renamedGrouped = buildRangeChangelogGroups(fromUnreleased, toRenamed, [
+    { subject: 'feat(desktop): squash title (#645)', body: '' },
+  ]);
+  assert.deepEqual(renamedGrouped.groups.Features, [
+    '- **desktop:** new feature after rename (#645).',
+  ]);
+
+  // Inserting a new Unreleased above 0.10.13 should NOT suppress matching text from 0.10.13.
+  const fromReleased = `# Changelog
+
+## [0.10.13]
+
+### Fixes
+
+- **deps:** update dependencies ([#600](https://github.com/AirSodaz/sona/pull/600))
+`;
+  const toNewUnreleased = `# Changelog
+
+## [Unreleased]
+
+### Fixes
+
+- **deps:** update dependencies ([#600](https://github.com/AirSodaz/sona/pull/600))
+
+## [0.10.13]
+
+### Fixes
+
+- **deps:** update dependencies ([#600](https://github.com/AirSodaz/sona/pull/600))
+`;
+  const newUnreleasedGrouped = buildRangeChangelogGroups(fromReleased, toNewUnreleased, [
+    { subject: 'fix(deps): commit title (#600)', body: '' },
+  ]);
+  assert.deepEqual(newUnreleasedGrouped.groups.Fixes, [
+    '- **deps:** update dependencies ([#600](https://github.com/AirSodaz/sona/pull/600))',
+  ]);
+
+  // Non-semver preamble heading like "## Notes" must not stop activeVersionOnly before "## [0.10.14]".
+  const withPreamble = `# Changelog
+
+## Notes
+
+Some release notes intro.
+
+## [0.10.14]
+
+### Fixes
+
+- **media:** preamble-safe fix (#650)
+`;
+  assert.deepEqual(extractAddedChangelogEntries('# Changelog\n', withPreamble), [
+    { section: 'Fixes', bullet: '- **media:** preamble-safe fix (#650)' },
+  ]);
 });

@@ -5,6 +5,7 @@ import { Button, IconButton } from '../../../ui/Button';
 
 export interface EmbySubmitBarProps {
   selectedCount: number;
+  selectedInCurrentPageCount?: number;
   totalSelectableCount: number;
   missingSelectableCount?: number;
   isAllMissingSelected?: boolean;
@@ -17,6 +18,7 @@ export interface EmbySubmitBarProps {
 
 export function EmbySubmitBar({
   selectedCount,
+  selectedInCurrentPageCount,
   totalSelectableCount,
   missingSelectableCount = 0,
   isAllMissingSelected = false,
@@ -28,7 +30,8 @@ export function EmbySubmitBar({
 }: EmbySubmitBarProps): React.JSX.Element {
   const { t } = useTranslation();
 
-  const isAllSelected = totalSelectableCount > 0 && selectedCount === totalSelectableCount;
+  const currentSelectedCount = selectedInCurrentPageCount ?? selectedCount;
+  const isAllSelected = totalSelectableCount > 0 && currentSelectedCount === totalSelectableCount;
 
   return (
     <div className="emby-submit-bar-wrapper">

@@ -5,10 +5,14 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 use super::types::{
-    MediaServerError, MediaServerLoginResult, MediaServerMediaItem, MediaServerStreamInfo,
+    MediaServerError, MediaServerItemListResult, MediaServerLibrary, MediaServerLoginResult,
+    MediaServerMediaItem, MediaServerStreamInfo, MediaSortOrder,
 };
 
 pub const MEDIA_SERVER_USER_AGENT: &str = "Sona-Desktop/1.0";
+pub const MEDIA_ITEM_LIST_FIELDS: &str = "MediaStreams,RunTimeTicks,DateCreated,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,MediaSources,Container,PartCount";
+pub const ADDITIONAL_PART_FIELDS: &str =
+    "MediaStreams,RunTimeTicks,DateCreated,MediaSources,Container,PartCount";
 const MAX_SAME_ORIGIN_REDIRECTS: usize = 5;
 
 /// Computes the 0-based ordinal index among embedded (non-external) audio streams
@@ -751,34 +755,43 @@ pub async fn extract_audio_from_direct_url_cancellable(
     Ok(meta.len())
 }
 
-/// Normalizes server URL by trimming whitespace, ensuring scheme, and removing trailing slashes.
+/// Normalizes server URL by trimming whitespace, matching http/https case-insensitively,
+/// rejecting scheme-only/hostless values, and removing trailing slashes.
 pub fn normalize_server_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
 
-    let with_scheme = if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        format!("http://{}", trimmed)
-    } else {
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "http:" | "https:" | "http://" | "https://") {
+        return String::new();
+    }
+
+    let with_scheme = if lower.starts_with("http://") || lower.starts_with("https://") {
         trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
     };
 
     let without_trailing = with_scheme.trim_end_matches('/');
-
-    match reqwest::Url::parse(without_trailing) {
-        Ok(parsed) => {
-            let scheme = parsed.scheme();
-            let host = parsed.host_str().unwrap_or("");
-            let port_part = match parsed.port() {
-                Some(p) => format!(":{}", p),
-                None => String::new(),
-            };
-            let path = parsed.path().trim_end_matches('/');
-            format!("{}://{}{}{}", scheme, host, port_part, path)
-        }
-        Err(_) => without_trailing.to_string(),
+    let Ok(parsed) = reqwest::Url::parse(without_trailing) else {
+        return String::new();
+    };
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none_or(|h| h.is_empty())
+    {
+        return String::new();
     }
+
+    let scheme = parsed.scheme();
+    let host = parsed.host_str().unwrap_or("");
+    let port_part = match parsed.port() {
+        Some(p) => format!(":{p}"),
+        None => String::new(),
+    };
+    let path = parsed.path().trim_end_matches('/');
+    format!("{scheme}://{host}{port_part}{path}")
 }
 
 pub struct PartFileGuard<'a> {
@@ -1147,6 +1160,11 @@ pub fn parse_media_items(raw_items: &[Value]) -> Vec<MediaServerMediaItem> {
             .and_then(|s| s.get("Container").and_then(|v| v.as_str()))
             .or_else(|| raw.get("Container").and_then(|v| v.as_str()))
             .map(|s| s.to_string());
+        let part_count = raw
+            .get("PartCount")
+            .and_then(Value::as_i64)
+            .and_then(|v| i32::try_from(v).ok())
+            .filter(|&v| v > 0);
 
         let (media_streams, has_chinese_subtitles, has_embedded_chinese) =
             if let Some(streams_val) = raw.get("MediaStreams") {
@@ -1181,6 +1199,7 @@ pub fn parse_media_items(raw_items: &[Value]) -> Vec<MediaServerMediaItem> {
             item_type,
             media_source_id,
             container,
+            part_count,
         });
     }
     items
@@ -1287,6 +1306,323 @@ pub fn check_plugin_response_body_helper(body_text: &str) -> Result<(), MediaSer
         }
     }
     Ok(())
+}
+
+pub fn parse_libraries_response(json: &Value) -> Vec<MediaServerLibrary> {
+    let raw_items = json
+        .get("Items")
+        .and_then(Value::as_array)
+        .or_else(|| json.as_array());
+    let mut libraries = Vec::new();
+    if let Some(items) = raw_items {
+        for item in items {
+            let id = item.get("Id").and_then(|v| v.as_str()).unwrap_or_default();
+            let name = item
+                .get("Name")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let collection_type = item
+                .get("CollectionType")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+
+            if !id.is_empty() && !name.is_empty() {
+                libraries.push(MediaServerLibrary {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    collection_type,
+                });
+            }
+        }
+    }
+    libraries
+}
+
+fn apply_common_auth(
+    req: reqwest::RequestBuilder,
+    api_key: &str,
+    auth_header: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let mut req = req.header("X-Emby-Token", api_key);
+    if let Some(header) = auth_header {
+        req = req
+            .header("X-MediaBrowser-Token", api_key)
+            .header("Authorization", header);
+    }
+    req
+}
+
+/// Fetches libraries in the user's server-configured display order via `/Users/{userId}/Views`
+/// (which respects `OrderedViews`). Only falls back to `/Library/MediaFolders` when no user ID is
+/// available or `/Users/{userId}/Views` is unsupported/unreachable (404/405/network error).
+/// Returns `Ok(vec![])` when `/Users/{uid}/Views` validly returns an empty list so restricted users
+/// never receive server-wide folders.
+pub async fn fetch_libraries_common(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    user_id: Option<&str>,
+    auth_header: Option<&str>,
+) -> Result<Vec<MediaServerLibrary>, MediaServerError> {
+    let clean_base = base_url.trim_end_matches('/');
+
+    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match validate_item_id(uid) {
+            Ok(clean_uid) => {
+                let views_url = format!("{clean_base}/Users/{clean_uid}/Views");
+                let req = apply_common_auth(
+                    client.get(&views_url).query(&[("api_key", api_key)]),
+                    api_key,
+                    auth_header,
+                );
+                match req.send().await {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        if status == reqwest::StatusCode::UNAUTHORIZED
+                            || status == reqwest::StatusCode::FORBIDDEN
+                        {
+                            return Err(MediaServerError::Unauthorized);
+                        }
+                        if status.is_success() {
+                            let json: Value = resp.json().await.map_err(|e| {
+                                MediaServerError::ServerError(format!(
+                                    "Invalid libraries response: {e}"
+                                ))
+                            })?;
+                            return Ok(parse_libraries_response(&json));
+                        }
+                        if matches!(
+                            status,
+                            reqwest::StatusCode::NOT_FOUND
+                                | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                        ) {
+                            log::warn!(
+                                "[MediaServer] /Users/{{id}}/Views returned HTTP {status}; falling back to /Library/MediaFolders"
+                            );
+                        } else {
+                            return Err(MediaServerError::ServerError(format!(
+                                "Failed to fetch libraries: HTTP {status}"
+                            )));
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "[MediaServer] /Users/{{id}}/Views request failed ({}); falling back to /Library/MediaFolders",
+                            sona_core::network::sanitize_global_proxy_error_text(
+                                &e.without_url().to_string()
+                            )
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                log::warn!(
+                    "[MediaServer] Ignoring invalid cached user_id in fetch_libraries_common: {err}"
+                );
+            }
+        }
+    }
+
+    let url = format!("{clean_base}/Library/MediaFolders");
+    let req = apply_common_auth(
+        client.get(&url).query(&[("api_key", api_key)]),
+        api_key,
+        auth_header,
+    );
+    let resp = req.send().await.map_err(|e| {
+        MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+            &e.without_url().to_string(),
+        ))
+    })?;
+
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+        || resp.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err(MediaServerError::Unauthorized);
+    }
+
+    if !resp.status().is_success() {
+        return Err(MediaServerError::ServerError(format!(
+            "Failed to fetch libraries: HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| MediaServerError::ServerError(format!("Invalid libraries response: {e}")))?;
+    Ok(parse_libraries_response(&json))
+}
+
+/// Fetches paged media items preferring user-scoped `/Users/{userId}/Items` (respecting user
+/// permissions and server sort order) and falling back to `/Items` if unavailable.
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_items_common(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    user_id: Option<&str>,
+    auth_header: Option<&str>,
+    parent_id: Option<&str>,
+    search_term: Option<&str>,
+    limit: u32,
+    start_index: u32,
+    sort_order: MediaSortOrder,
+) -> Result<MediaServerItemListResult, MediaServerError> {
+    let clean_base = base_url.trim_end_matches('/');
+    let start_str = start_index.to_string();
+    let limit_str = limit.to_string();
+
+    let mut query: Vec<(&str, &str)> = vec![
+        ("IncludeItemTypes", "Movie,Episode"),
+        ("Fields", MEDIA_ITEM_LIST_FIELDS),
+        ("StartIndex", &start_str),
+        ("Limit", &limit_str),
+        ("Recursive", "true"),
+        ("api_key", api_key),
+    ];
+    query.extend(sort_order.query());
+    if let Some(pid) = parent_id.map(str::trim).filter(|s| !s.is_empty()) {
+        query.push(("ParentId", pid));
+    }
+    if let Some(st) = search_term.map(str::trim).filter(|s| !s.is_empty()) {
+        query.push(("SearchTerm", st));
+    }
+
+    let mut urls: Vec<String> = Vec::with_capacity(2);
+    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match validate_item_id(uid) {
+            Ok(clean_uid) => urls.push(format!("{clean_base}/Users/{clean_uid}/Items")),
+            Err(err) => {
+                log::warn!("[MediaServer] Ignoring invalid user_id in fetch_items_common: {err}");
+            }
+        }
+    }
+    urls.push(format!("{clean_base}/Items"));
+
+    let mut last_err: Option<MediaServerError> = None;
+    for (idx, url) in urls.iter().enumerate() {
+        let is_fallback = idx + 1 == urls.len();
+        let req = apply_common_auth(client.get(url).query(&query), api_key, auth_header);
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let err = MediaServerError::Network(
+                    sona_core::network::sanitize_global_proxy_error_text(
+                        &e.without_url().to_string(),
+                    ),
+                );
+                if is_fallback {
+                    return Err(err);
+                }
+                log::warn!(
+                    "[MediaServer] /Users/{{id}}/Items request failed ({err}); falling back to /Items"
+                );
+                last_err = Some(err);
+                continue;
+            }
+        };
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(MediaServerError::Unauthorized);
+        }
+        if !status.is_success() {
+            let err =
+                MediaServerError::ServerError(format!("Failed to fetch items: HTTP {status}"));
+            let can_fallback = matches!(
+                status,
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+            );
+            if is_fallback || !can_fallback {
+                return Err(err);
+            }
+            log::warn!(
+                "[MediaServer] /Users/{{id}}/Items returned HTTP {status}; falling back to /Items"
+            );
+            last_err = Some(err);
+            continue;
+        }
+
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| MediaServerError::ServerError(format!("Invalid items response: {e}")))?;
+        let total_record_count = json
+            .get("TotalRecordCount")
+            .and_then(|v| v.as_u64())
+            .map(|v| u32::try_from(v).unwrap_or(u32::MAX))
+            .unwrap_or(0);
+        let items = json
+            .get("Items")
+            .and_then(|v| v.as_array())
+            .map(|raw_items| parse_media_items(raw_items))
+            .unwrap_or_default();
+        return Ok(MediaServerItemListResult {
+            items,
+            total_record_count,
+        });
+    }
+
+    Err(last_err
+        .unwrap_or_else(|| MediaServerError::ServerError("Failed to fetch items".to_string())))
+}
+
+/// Fetches additional parts (e.g. `.part2`, `.part3`) for a stacked multi-part video item.
+pub async fn fetch_additional_parts_common(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    user_id: Option<&str>,
+    auth_header: Option<&str>,
+    item_id: &str,
+) -> Result<Vec<MediaServerMediaItem>, MediaServerError> {
+    let clean_id = validate_item_id(item_id)?;
+    let clean_base = base_url.trim_end_matches('/');
+    let url = format!("{clean_base}/Videos/{clean_id}/AdditionalParts");
+
+    let mut query: Vec<(&str, &str)> =
+        vec![("Fields", ADDITIONAL_PART_FIELDS), ("api_key", api_key)];
+    if let Some(uid) = user_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match validate_item_id(uid) {
+            Ok(clean_uid) => query.push(("UserId", clean_uid)),
+            Err(err) => {
+                log::warn!(
+                    "[MediaServer] Ignoring invalid user_id in fetch_additional_parts_common: {err}"
+                );
+            }
+        }
+    }
+
+    let req = apply_common_auth(client.get(&url).query(&query), api_key, auth_header);
+    let resp = req.send().await.map_err(|e| {
+        MediaServerError::Network(sona_core::network::sanitize_global_proxy_error_text(
+            &e.without_url().to_string(),
+        ))
+    })?;
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(MediaServerError::Unauthorized);
+    }
+    if !status.is_success() {
+        return Err(MediaServerError::ServerError(format!(
+            "Failed to fetch additional parts: HTTP {status}"
+        )));
+    }
+
+    let json: Value = resp.json().await.map_err(|e| {
+        MediaServerError::ServerError(format!("Invalid additional parts response: {e}"))
+    })?;
+
+    let raw_items = json
+        .get("Items")
+        .and_then(Value::as_array)
+        .or_else(|| json.as_array());
+    Ok(raw_items
+        .map(|items| parse_media_items(items))
+        .unwrap_or_default())
 }
 
 pub fn parse_item_streams_response(raw: &Value) -> Vec<MediaServerStreamInfo> {
@@ -1644,6 +1980,7 @@ mod tests {
     #[test]
     fn media_server_sort_orders_map_to_item_queries() {
         use super::super::MediaSortOrder;
+        assert_eq!(MediaSortOrder::default(), MediaSortOrder::AddedDesc);
         for (value, field, direction) in [
             ("added-desc", "DateCreated", "Descending"),
             ("added-asc", "DateCreated", "Ascending"),
@@ -1659,22 +1996,211 @@ mod tests {
     fn media_items_preserve_optional_sort_and_group_fields() {
         let date = "2026-01-12T07:30:12.1234567Z";
         let items = parse_media_items(&[
-            serde_json::json!({"Id": "1", "DateCreated": date, "SeriesId":"series", "SeasonId":"season"}),
-            serde_json::json!({"Id": "2"}),
+            serde_json::json!({"Id": "1", "DateCreated": date, "SeriesId":"series", "SeasonId":"season", "PartCount": 3}),
+            serde_json::json!({"Id": "2", "PartCount": 0}),
         ]);
         let result = serde_json::to_value(items).unwrap();
         assert_eq!(result[0]["dateCreated"], date);
         assert_eq!(result[0]["seriesId"], "series");
         assert_eq!(result[0]["seasonId"], "season");
+        assert_eq!(result[0]["partCount"], 3);
         assert!(result[1].get("seriesId").is_none());
         assert!(result[1].get("seasonId").is_none());
         assert!(result[1].get("dateCreated").is_none());
+        assert!(result[1].get("partCount").is_none());
+    }
+
+    #[tokio::test]
+    async fn fetch_libraries_prefers_user_views_and_falls_back_to_media_folders() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let mut reqs = Vec::new();
+            for idx in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap();
+                reqs.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp = match idx {
+                    0 => {
+                        let body = r#"{"Items":[{"Id":"tv","Name":"TV","CollectionType":"tvshows"},{"Id":"mv","Name":"Movies","CollectionType":"movies"}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                    1 => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string(),
+                    _ => {
+                        let body = r#"{"Items":[{"Id":"fb","Name":"Fallback"}]}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+            reqs
+        });
+
+        let client = reqwest::Client::new();
+        let libs = fetch_libraries_common(&client, &base_url, "tok", Some("admin1"), None)
+            .await
+            .unwrap();
+        assert_eq!(libs.len(), 2);
+        assert_eq!(libs[0].id, "tv");
+        assert_eq!(libs[1].id, "mv");
+
+        let fallback = fetch_libraries_common(&client, &base_url, "tok", Some("admin1"), None)
+            .await
+            .unwrap();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].id, "fb");
+
+        let reqs = server.await.unwrap();
+        assert!(reqs[0].starts_with("GET /Users/admin1/Views?"));
+        assert!(reqs[1].starts_with("GET /Users/admin1/Views?"));
+        assert!(reqs[2].starts_with("GET /Library/MediaFolders?"));
+    }
+
+    #[tokio::test]
+    async fn fetch_libraries_returns_empty_views_without_leaking_media_folders() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"Items":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            req
+        });
+
+        let client = reqwest::Client::new();
+        let libs = fetch_libraries_common(&client, &base_url, "tok", Some("restricted"), None)
+            .await
+            .unwrap();
+        assert!(libs.is_empty());
+        let req = server.await.unwrap();
+        assert!(req.starts_with("GET /Users/restricted/Views?"));
+    }
+
+    #[tokio::test]
+    async fn fetch_items_uses_default_added_desc_and_includes_part_count() {
+        use super::super::MediaSortOrder;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"TotalRecordCount":1,"Items":[{"Id":"m1","Name":"Split Movie","Type":"Movie","PartCount":3}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+            req
+        });
+
+        let client = reqwest::Client::new();
+        let res = fetch_items_common(
+            &client,
+            &base_url,
+            "tok",
+            Some("u1"),
+            None,
+            Some("lib1"),
+            None,
+            50,
+            0,
+            MediaSortOrder::default(),
+        )
+        .await
+        .unwrap();
+        let req = server.await.unwrap();
+        assert!(req.starts_with("GET /Users/u1/Items?"));
+        assert!(req.contains("PartCount"));
+        assert!(req.contains("SortBy=DateCreated"));
+        assert!(req.contains("SortOrder=Descending"));
+        assert_eq!(res.items[0].part_count, Some(3));
+    }
+
+    #[tokio::test]
+    async fn fetch_additional_parts_supports_items_object_and_array() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let mut reqs = Vec::new();
+            for idx in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap();
+                reqs.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let body = if idx == 0 {
+                    r#"{"Items":[{"Id":"p2","Name":"Movie Part 2","RunTimeTicks":100000000}]}"#
+                } else {
+                    r#"[{"Id":"p3","Name":"Movie Part 3"}]"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+            reqs
+        });
+
+        let client = reqwest::Client::new();
+        let first =
+            fetch_additional_parts_common(&client, &base_url, "tok", Some("u1"), None, "m1")
+                .await
+                .unwrap();
+        let second = fetch_additional_parts_common(&client, &base_url, "tok", None, None, "m1")
+            .await
+            .unwrap();
+        let reqs = server.await.unwrap();
+        assert!(reqs[0].starts_with("GET /Videos/m1/AdditionalParts?"));
+        assert!(reqs[0].contains("UserId=u1"));
+        assert_eq!(first[0].id, "p2");
+        assert_eq!(first[0].runtime_ticks, Some(100_000_000));
+        assert_eq!(second[0].id, "p3");
     }
 
     #[test]
     fn test_normalize_server_url() {
         assert_eq!(
             normalize_server_url("http://localhost:8096/"),
+            "http://localhost:8096"
+        );
+        assert_eq!(
+            normalize_server_url("HTTP://localhost:8096/"),
             "http://localhost:8096"
         );
         assert_eq!(
@@ -1685,6 +2211,10 @@ mod tests {
             normalize_server_url("https://emby.example.com/emby/"),
             "https://emby.example.com/emby"
         );
+        assert_eq!(normalize_server_url("http:"), "");
+        assert_eq!(normalize_server_url("https:"), "");
+        assert_eq!(normalize_server_url("http://"), "");
+        assert_eq!(normalize_server_url("https://"), "");
     }
 
     #[test]
@@ -2227,5 +2757,85 @@ mod tests {
         assert!(reqs[1].starts_with("GET /Users/user1/Items/131121"));
         assert_eq!(resolve_audio_stream_ordinal(&streams, Some(1)), Some(0));
         assert_eq!(resolve_audio_stream_ordinal(&streams, Some(2)), Some(1));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_libraries_invalid_json_returns_server_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let body = "{not-valid-json";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+
+        let client = reqwest::Client::new();
+        let err = fetch_libraries_common(&client, &base_url, "tok", Some("user1"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MediaServerError::ServerError(_)));
+        let _ = server.await;
+    }
+
+    #[test]
+    fn test_validate_item_id_rejects_traversal_and_special_chars() {
+        assert_eq!(validate_item_id(" abc_123-XYZ ").unwrap(), "abc_123-XYZ");
+        assert!(validate_item_id("").is_err());
+        assert!(validate_item_id("../System/Info").is_err());
+        assert!(validate_item_id("123?api_key=x").is_err());
+        assert!(validate_item_id("123/AdditionalParts").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_items_common_does_not_fallback_on_500() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://127.0.0.1:{}", addr.port());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+
+        let client = reqwest::Client::new();
+        let err = fetch_items_common(
+            &client,
+            &base_url,
+            "tok",
+            Some("user1"),
+            None,
+            None,
+            None,
+            50,
+            0,
+            MediaSortOrder::AddedDesc,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, MediaServerError::ServerError(msg) if msg.contains("500")));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let _ = server.await;
     }
 }

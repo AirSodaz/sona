@@ -189,24 +189,55 @@ export function renderInlineMarkdown(
     }
 
     if (ch === '(' && text[i + 1] === '#') {
-      const prMatch = /^\(#(\d+)\)/.exec(text.slice(i));
-      if (prMatch) {
+      const prGroupMatch = /^\((#\d+(?:\s*[,，]\s*#\d+)*)\)/.exec(text.slice(i));
+      if (prGroupMatch) {
         flushPlain();
-        const key = `${keyPrefix}-${tokenIndex}`;
-        tokenIndex += 1;
-        const prNumber = prMatch[1];
-        const prUrl = `${REPO_PR_BASE_URL}${prNumber}`;
-        nodes.push(
-          <button
-            key={key}
-            type="button"
-            className="release-notes-link release-notes-pr-link"
-            onClick={() => void openSafeExternalUrl(prUrl)}
-          >
-            (#{prNumber})
-          </button>
-        );
-        i += prMatch[0].length;
+        const inner = prGroupMatch[1];
+        const parts = inner.split(/(\s*[,，]\s*)/);
+        const prCount = parts.filter((part) => /^#\d+$/.test(part)).length;
+        if (prCount === 1) {
+          const prNumber = inner.slice(1);
+          const key = `${keyPrefix}-${tokenIndex}`;
+          tokenIndex += 1;
+          const prUrl = `${REPO_PR_BASE_URL}${prNumber}`;
+          nodes.push(
+            <button
+              key={key}
+              type="button"
+              className="release-notes-link release-notes-pr-link"
+              onClick={() => void openSafeExternalUrl(prUrl)}
+            >
+              (#{prNumber})
+            </button>
+          );
+        } else {
+          plainBuffer += '(';
+          flushPlain();
+          for (const part of parts) {
+            if (/^#\d+$/.test(part)) {
+              const prNumber = part.slice(1);
+              const key = `${keyPrefix}-${tokenIndex}`;
+              tokenIndex += 1;
+              const prUrl = `${REPO_PR_BASE_URL}${prNumber}`;
+              nodes.push(
+                <button
+                  key={key}
+                  type="button"
+                  className="release-notes-link release-notes-pr-link"
+                  onClick={() => void openSafeExternalUrl(prUrl)}
+                >
+                  #{prNumber}
+                </button>
+              );
+            } else if (part) {
+              plainBuffer += part;
+              flushPlain();
+            }
+          }
+          plainBuffer += ')';
+          flushPlain();
+        }
+        i += prGroupMatch[0].length;
         continue;
       }
     }

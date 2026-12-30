@@ -8,6 +8,7 @@ import { Button, IconButton } from '../../ui/Button';
 import { ToolHeroHeader, type ToolHeroStatusTone } from '../ToolHeroHeader';
 import { EmbyLibraryToolbar } from './emby/EmbyLibraryToolbar';
 import { EmbyMediaRow } from './emby/EmbyMediaRow';
+import { EmbyPaginationBar } from './emby/EmbyPaginationBar';
 import { EmbyPluginGuideModal } from './emby/EmbyPluginGuideModal';
 import { EmbyProcessingSettingsModal } from './emby/EmbyProcessingSettingsModal';
 import { EmbySeasonGroup } from './emby/EmbySeasonGroup';
@@ -47,10 +48,21 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     setSelectedLibraryId,
     items,
     filteredItems,
+    selectableFilteredItems,
     isLoadingItems,
     fetchItems,
-    loadMore,
-    nextPage,
+    currentPage,
+    pageSize,
+    totalCount,
+    totalPages,
+    goToPage,
+    setPageSize,
+
+    additionalPartsMap,
+    expandedPartsIds,
+    loadingPartsIds,
+    partsErrorMap,
+    toggleMovieParts,
 
     searchTerm,
     setSearchTerm,
@@ -83,14 +95,11 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
 
   const [isProcessingSettingsModalOpen, setIsProcessingSettingsModalOpen] = useState(false);
 
-  const selectableFilteredItems = useMemo(() => {
-    return filteredItems.filter((item) => !queuedItemIds.has(item.id));
-  }, [filteredItems, queuedItemIds]);
-
   const totalSelectableCount = selectableFilteredItems.length;
   const selectedInFilteredCount = useMemo(() => {
     return selectableFilteredItems.filter((item) => selectedItemIds.has(item.id)).length;
   }, [selectableFilteredItems, selectedItemIds]);
+  const totalSelectedCount = selectedItemIds.size;
 
   const missingSelectableItems = useMemo(() => {
     return selectableFilteredItems.filter((item) => !itemHasTargetSubtitle(item, targetLanguage));
@@ -291,7 +300,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
               />
 
               <div className="emby-media-list-container">
-                {isLoadingItems && !nextPage ? (
+                {isLoadingItems ? (
                   <div
                     className="emby-loading-state emby-state-card"
                     role="status"
@@ -302,7 +311,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                       {t('emby.loading_items', { defaultValue: 'Loading media library items...' })}
                     </p>
                   </div>
-                ) : connectionError && !nextPage && filteredItems.length === 0 ? (
+                ) : connectionError && filteredItems.length === 0 ? (
                   <div
                     className="emby-empty-media-card emby-state-card emby-state-error"
                     role="alert"
@@ -322,9 +331,14 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                 ) : filteredItems.length === 0 ? (
                   <div className="emby-empty-media-card emby-state-card">
                     <p>
-                      {t('emby.no_items_found', {
-                        defaultValue: 'No media items found matching the current filter.',
-                      })}
+                      {subtitleFilter !== 'all' && totalCount > 0
+                        ? t('emby.no_items_current_page_filter', {
+                            defaultValue:
+                              'No media items match the subtitle filter on this page. Try another page.',
+                          })
+                        : t('emby.no_items_found', {
+                            defaultValue: 'No media items found matching the current filter.',
+                          })}
                     </p>
                   </div>
                 ) : (
@@ -348,43 +362,121 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
                         />
                       ) : (
                         <div key={key} className="emby-standalone-list">
-                          {group.map((item) => (
-                            <EmbyMediaRow
-                              key={item.id}
-                              item={item}
-                              targetLanguage={targetLanguage}
-                              isSelected={selectedItemIds.has(item.id)}
-                              isQueued={queuedItemIds.has(item.id)}
-                              selectedAudioIndex={audioTrackMap[item.id]}
-                              onToggleSelect={toggleItemSelection}
-                              onAudioTrackChange={handleAudioTrackChange}
-                            />
-                          ))}
+                          {group.flatMap((item) => {
+                            const hasParts = (item.partCount ?? 0) > 1;
+                            const isPartsExpanded = hasParts && expandedPartsIds.has(item.id);
+                            const isPartsLoading = hasParts && loadingPartsIds.has(item.id);
+                            const partsError = hasParts ? partsErrorMap[item.id] : undefined;
+                            const parts = isPartsExpanded
+                              ? (additionalPartsMap[item.id] ?? [])
+                                  .map((part, originalIdx) => ({
+                                    part,
+                                    partNumber: originalIdx + 2,
+                                  }))
+                                  .filter(({ part }) =>
+                                    subtitleFilter === 'all'
+                                      ? true
+                                      : itemHasTargetSubtitle(part, targetLanguage) ===
+                                        (subtitleFilter === 'present')
+                                  )
+                              : [];
+                            const rows: React.JSX.Element[] = [
+                              <EmbyMediaRow
+                                key={item.id}
+                                item={item}
+                                targetLanguage={targetLanguage}
+                                isSelected={selectedItemIds.has(item.id)}
+                                isQueued={queuedItemIds.has(item.id)}
+                                selectedAudioIndex={audioTrackMap[item.id]}
+                                onToggleSelect={toggleItemSelection}
+                                onAudioTrackChange={handleAudioTrackChange}
+                                partCount={item.partCount}
+                                isPartsExpanded={isPartsExpanded}
+                                isPartsLoading={isPartsLoading}
+                                onToggleParts={toggleMovieParts}
+                              />,
+                            ];
+                            if (isPartsExpanded && isPartsLoading) {
+                              rows.push(
+                                <div
+                                  key={`${item.id}-parts-loading`}
+                                  className="emby-parts-status-row"
+                                  role="status"
+                                >
+                                  <RefreshCw size={12} className="spin" aria-hidden="true" />
+                                  <span>
+                                    {t('emby.parts_loading', {
+                                      defaultValue: 'Loading additional parts...',
+                                    })}
+                                  </span>
+                                </div>
+                              );
+                            } else if (isPartsExpanded && partsError) {
+                              rows.push(
+                                <div
+                                  key={`${item.id}-parts-error`}
+                                  className="emby-parts-status-row emby-parts-error-row"
+                                  role="alert"
+                                >
+                                  <span>
+                                    {t('emby.parts_load_error', {
+                                      error: partsError,
+                                      defaultValue: `Failed to load additional parts: ${partsError}`,
+                                    })}
+                                  </span>
+                                  <Button
+                                    tier="secondary"
+                                    size="xs"
+                                    onClick={() => void toggleMovieParts(item, { retry: true })}
+                                  >
+                                    {t('common.retry', { defaultValue: 'Retry' })}
+                                  </Button>
+                                </div>
+                              );
+                            } else if (isPartsExpanded) {
+                              for (const { part, partNumber } of parts) {
+                                rows.push(
+                                  <EmbyMediaRow
+                                    key={part.id}
+                                    item={part}
+                                    targetLanguage={targetLanguage}
+                                    isSelected={selectedItemIds.has(part.id)}
+                                    isQueued={queuedItemIds.has(part.id)}
+                                    selectedAudioIndex={audioTrackMap[part.id]}
+                                    onToggleSelect={toggleItemSelection}
+                                    onAudioTrackChange={handleAudioTrackChange}
+                                    isPartRow
+                                    partBadge={t('emby.part_label', {
+                                      part: partNumber,
+                                      defaultValue: `P${partNumber}`,
+                                    })}
+                                  />
+                                );
+                              }
+                            }
+                            return rows;
+                          })}
                         </div>
                       )
                     )}
                   </div>
                 )}
-                {nextPage && (
-                  <>
-                    {connectionError && (
-                      <span role="alert" className="emby-state-error-text">
-                        {connectionError}
-                      </span>
-                    )}
-                    <Button tier="secondary" size="sm" onClick={loadMore} disabled={isLoadingItems}>
-                      {t('emby.load_more', {
-                        loaded: items.length,
-                        total: nextPage.total,
-                        defaultValue: `Load more (${items.length}/${nextPage.total})`,
-                      })}
-                    </Button>
-                  </>
-                )}
+
+                <EmbyPaginationBar
+                  currentPage={currentPage}
+                  totalPages={totalPages}
+                  totalCount={totalCount}
+                  pageSize={pageSize}
+                  isLoading={isLoadingItems}
+                  isFilteredOnCurrentPage={subtitleFilter !== 'all'}
+                  onPageChange={goToPage}
+                  onPageSizeChange={setPageSize}
+                />
               </div>
 
               <EmbySubmitBar
-                selectedCount={selectedInFilteredCount}
+                selectedCount={totalSelectedCount}
+                selectedInCurrentPageCount={selectedInFilteredCount}
                 totalSelectableCount={totalSelectableCount}
                 missingSelectableCount={missingSelectableCount}
                 isAllMissingSelected={isAllMissingSelected}
