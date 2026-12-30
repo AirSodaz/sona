@@ -6,6 +6,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Features
 
+- **desktop:** use server-ordered Media Server libraries/items, add on-demand `.part2`/`.part3` movie parts detection, and redesign pagination with cross-page selection and page jump (#645)
 - **desktop:** unify `46px` opaque floating islands and checkboxes, add "Select Missing Subtitles" in Media Server Assistant, and polish Projects views with a sticky table header (#644)
 - **desktop:** unify batch ASR, auxiliary, LLM, and translation models under shared VRAM release policies with a Local Model & Memory Management modal and live ASR residency toggle (#643)
 - **desktop:** redesign Statistics (formerly Dashboard) as a compact Projects modal with project/Inbox scoping, time-range filters, extended token metrics, and per-project LLM usage tracking (#642)
@@ -18,6 +19,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Fixes
 
+- **media-server:** unify legacy Emby client (fix stream/refresh 404s) and clear stale items on sort change (#645)
 - **desktop:** fix Media Server Assistant bar offset, checkbox dark-mode and uncheck flicker, button visual weight and `SplitButton` seams, and Projects table header scrollbar alignment (#644)
 - **desktop:** stretch sync pairing credentials to full width and prevent double modal backdrop darkening on nested close (#640)
 - **desktop:** dismiss open popovers and dropdowns when clicking the title bar on macOS and Linux, and keep Settings open when pressing Escape during shortcut recording or manual shortcut editing (#638)
@@ -28,6 +30,7 @@ User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]
 
 ### Performance
 
+- **media-server:** cache admin user ID, parallelize connection check, debounce search only, refresh metadata asynchronously, and memoize season groups (#645)
 - **transcription:** speed up subtitle splitting, bound alignment memory, and offload Sherpa blocking work (#632)
 
 ## [0.10.13]
