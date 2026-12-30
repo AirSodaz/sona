@@ -259,6 +259,39 @@ export function ProjectsResults({
 }: ProjectsResultsProps): React.JSX.Element {
   const virtuosoRef = React.useRef<VirtuosoHandle | null>(null);
   const virtuosoGridRef = React.useRef<VirtuosoGridHandle | null>(null);
+  const tableShellRef = React.useRef<HTMLDivElement | null>(null);
+  const tableScrollerRef = React.useRef<HTMLElement | null>(null);
+  const tableObserverRef = React.useRef<ResizeObserver | null>(null);
+  const syncTableScrollbarWidth = React.useCallback(() => {
+    const shell = tableShellRef.current;
+    const scroller = tableScrollerRef.current;
+    if (!shell || !scroller) {
+      return;
+    }
+    const width = Math.max(0, scroller.offsetWidth - scroller.clientWidth);
+    shell.style.setProperty('--projects-table-scrollbar-width', `${width}px`);
+  }, []);
+  const handleTableScrollerRef = React.useCallback(
+    (node: HTMLElement | Window | null) => {
+      tableObserverRef.current?.disconnect();
+      tableObserverRef.current = null;
+      const scroller = node instanceof HTMLElement ? node : null;
+      tableScrollerRef.current = scroller;
+      syncTableScrollbarWidth();
+      if (scroller && typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(syncTableScrollbarWidth);
+        observer.observe(scroller);
+        tableObserverRef.current = observer;
+      }
+    },
+    [syncTableScrollbarWidth]
+  );
+  React.useEffect(() => {
+    return () => {
+      tableObserverRef.current?.disconnect();
+      tableObserverRef.current = null;
+    };
+  }, []);
   const selectedIdsSet = new Set(selectedIds);
   const totalVisibleCount = filteredAndSortedItems.length;
   const selectedVisibleCount = filteredAndSortedItems.reduce(
@@ -469,7 +502,7 @@ export function ProjectsResults({
       )}
 
       {!isLoading && filteredAndSortedItems.length > 0 && viewMode === 'table' && (
-        <div className="projects-table-shell">
+        <div className="projects-table-shell" ref={tableShellRef}>
           <ProjectsTableHeader
             isAllSelected={isAllSelected}
             isPartiallySelected={isPartiallySelected}
@@ -492,6 +525,7 @@ export function ProjectsResults({
             endReached={() => void onLoadMore()}
             onScroll={onScroll}
             ref={virtuosoRef}
+            scrollerRef={handleTableScrollerRef}
           />
         </div>
       )}

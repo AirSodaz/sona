@@ -71,7 +71,7 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
     selectAllMissingInSeason,
     toggleSelectMissing,
     selectAllFiltered,
-    clearSelection,
+    deselectFiltered,
     audioTrackMap,
     handleAudioTrackChange,
     setSubtitleMode,
@@ -107,9 +107,9 @@ export function ToolMediaServerSyncPanel(): React.JSX.Element {
   const handleToggleSelectAll = useCallback(
     (checked: boolean) => {
       if (checked) selectAllFiltered(selectableFilteredItems);
-      else clearSelection();
+      else deselectFiltered(selectableFilteredItems);
     },
-    [clearSelection, selectAllFiltered, selectableFilteredItems]
+    [deselectFiltered, selectAllFiltered, selectableFilteredItems]
   );
 
   const handleToggleSelectMissing = useCallback(() => {

@@ -140,6 +140,7 @@ export interface UseEmbySyncReturn {
   selectAllMissingInSeason: (seasonItems: EmbyMediaItem[]) => void;
   toggleSelectMissing: (items: EmbyMediaItem[]) => void;
   selectAllFiltered: (items: EmbyMediaItem[]) => void;
+  deselectFiltered: (items: EmbyMediaItem[]) => void;
   clearSelection: () => void;
 
   // Audio Tracks & Options
@@ -831,6 +832,18 @@ export function useEmbySync(): UseEmbySyncReturn {
     [queuedItemIds]
   );
 
+  const deselectFiltered = useCallback((itemsToDeselect: EmbyMediaItem[]) => {
+    if (itemsToDeselect.length === 0) return;
+    setSelectedItemIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const item of itemsToDeselect) {
+        if (next.delete(item.id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
   const clearSelection = useCallback(() => {
     setSelectedItemIds(new Set());
   }, []);
@@ -1098,6 +1111,7 @@ export function useEmbySync(): UseEmbySyncReturn {
     selectAllMissingInSeason,
     toggleSelectMissing,
     selectAllFiltered,
+    deselectFiltered,
     clearSelection,
 
     audioTrackMap,

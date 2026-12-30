@@ -46,5 +46,31 @@ test('supports checked, indeterminate, and disabled states', () => {
   expect(root.getAttribute('aria-disabled')).toBe('true');
   expect(root.getAttribute('tabindex')).toBe('-1');
   fireEvent.click(root);
+  fireEvent.keyDown(root, { key: 'Enter' });
+  fireEvent.keyDown(root, { key: ' ' });
   expect(onChange).not.toHaveBeenCalled();
+});
+
+test('supports keyboard toggle and clicking from indeterminate state', () => {
+  const onChange = vi.fn();
+  const { container, rerender } = render(
+    <Checkbox checked={false} onChange={onChange} label="Keyboard" />
+  );
+  const root = container.querySelector('[role="checkbox"]') as HTMLElement;
+
+  fireEvent.keyDown(root, { key: 'Enter' });
+  expect(onChange).toHaveBeenLastCalledWith(true);
+
+  fireEvent.keyDown(root, { key: ' ' });
+  expect(onChange).toHaveBeenLastCalledWith(true);
+
+  rerender(<Checkbox checked onChange={onChange} label="Checked Keyboard" />);
+  fireEvent.keyDown(root, { key: 'Enter' });
+  expect(onChange).toHaveBeenLastCalledWith(false);
+  fireEvent.keyDown(root, { key: ' ' });
+  expect(onChange).toHaveBeenLastCalledWith(false);
+
+  rerender(<Checkbox checked={false} indeterminate onChange={onChange} label="Mixed" />);
+  fireEvent.click(root);
+  expect(onChange).toHaveBeenLastCalledWith(true);
 });

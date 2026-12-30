@@ -590,9 +590,11 @@
 /* --- Bottom Floating Sticky Action Bar --- */
 .emby-submit-bar-wrapper {
   position: sticky;
-  /* Scroll container (.tools-detail-pane--emby) already applies --floating-island-bottom padding;
-     keep bottom: 0 so sticky doesn't double-count the 24px offset. */
-  bottom: 0;
+  /* Keep bottom and margin-bottom aligned with --floating-island-bottom while
+     .tools-detail-pane--emby uses padding-bottom: 0 so the bar floats 24px above
+     the bottom edge both mid-scroll and at scroll end across all engines. */
+  bottom: var(--floating-island-bottom);
+  margin-bottom: var(--floating-island-bottom);
   z-index: 10;
   margin-top: auto;
   padding-top: 8px;
@@ -834,6 +836,13 @@
     padding: 6px 8px 6px 14px;
     justify-content: space-between;
     gap: 8px;
+  }
+
+  .emby-submit-bar .projects-selection-copy {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 

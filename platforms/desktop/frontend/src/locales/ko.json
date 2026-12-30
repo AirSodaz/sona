@@ -3926,7 +3926,6 @@
     "overwrite_external": "동일 언어의 외부 자막이 이미 있는 경우 덮어쓰기",
     "submit_btn": "텍스트 변환 및 동기화 시작 (선택: {{count}}개)",
     "submit_btn_compact": "텍스트 변환 시작",
-    "selected_counter": "{{total}}개 중 {{selected}}개 선택됨",
     "submitted_success": "{{count}}개의 작업을 대기열에 추가했습니다",
     "modal_config_title": "Emby 서버 연결 설정",
     "modal_url_label": "서버 URL (포트 및 경로 포함)",

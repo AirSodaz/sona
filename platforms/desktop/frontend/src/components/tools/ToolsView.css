@@ -251,7 +251,7 @@
 }
 
 .tools-detail-pane.tools-detail-pane--emby {
-  padding-bottom: var(--floating-island-bottom);
+  padding-bottom: 0;
 }
 
 .tools-detail-pane.tools-detail-pane--emby .settings-tab-container {

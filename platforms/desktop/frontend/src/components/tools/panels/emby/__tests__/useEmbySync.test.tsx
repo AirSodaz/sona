@@ -995,4 +995,190 @@ describe('useEmbySync', () => {
 
     resolvePendingItems?.({ totalRecordCount: 0, items: [] });
   });
+
+  it('toggles missing subtitle items without affecting unrelated selections or queued items', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Movies' },
+    ]);
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: 0,
+      items: [],
+    });
+
+    useBatchQueueStore.setState({
+      queueItems: [
+        {
+          id: 'q-1',
+          filename: 'queued.mkv',
+          filePath: '/queued.mkv',
+          status: 'pending',
+          progress: 0,
+          segments: [],
+          projectId: null,
+          mediaServerContext: {
+            serverId: 'srv-emby-guid',
+            serverType: 'emby',
+            itemId: 'item-queued',
+            itemName: 'Queued Missing',
+            serverUrl: embyProfile.serverUrl,
+            audioStreamIndex: 0,
+            subtitleMode: 'bilingual',
+            overwriteExistingExternal: false,
+            targetLanguage: 'zh-CN',
+          },
+        },
+      ],
+    });
+
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => {
+      expect(result.current.isConnected).toBe(true);
+    });
+    await waitFor(() => {
+      expect(result.current.queuedItemIds.has('item-queued')).toBe(true);
+    });
+
+    const missingA = {
+      id: 'missing-a',
+      name: 'Missing A',
+      itemType: 'Movie',
+      hasChineseSubtitles: false,
+      hasEmbeddedChinese: false,
+      mediaStreams: [],
+    };
+    const missingB = {
+      id: 'missing-b',
+      name: 'Missing B',
+      itemType: 'Movie',
+      hasChineseSubtitles: false,
+      hasEmbeddedChinese: false,
+      mediaStreams: [],
+    };
+    const hasSub = {
+      id: 'has-sub',
+      name: 'Has Sub',
+      itemType: 'Movie',
+      hasChineseSubtitles: true,
+      hasEmbeddedChinese: false,
+      mediaStreams: [
+        {
+          index: 1,
+          streamType: 'Subtitle',
+          language: result.current.targetLanguage,
+          isExternal: false,
+          isForced: false,
+          isDefault: false,
+        },
+      ],
+    };
+    const queuedMissing = {
+      id: 'item-queued',
+      name: 'Queued Missing',
+      itemType: 'Movie',
+      hasChineseSubtitles: false,
+      hasEmbeddedChinese: false,
+      mediaStreams: [],
+    };
+
+    // Empty list and no-missing lists are no-ops
+    act(() => {
+      result.current.toggleSelectMissing([]);
+      result.current.toggleSelectMissing([hasSub, queuedMissing]);
+    });
+    expect(result.current.selectedItemIds.size).toBe(0);
+
+    // Pre-select an item with existing subtitle + one missing item
+    act(() => {
+      result.current.toggleItemSelection('has-sub');
+      result.current.toggleItemSelection('missing-a');
+    });
+    expect(Array.from(result.current.selectedItemIds).sort()).toEqual(['has-sub', 'missing-a']);
+
+    // Partial missing selected -> selects remaining missing items, keeps has-sub, skips queued
+    act(() => {
+      result.current.toggleSelectMissing([missingA, missingB, hasSub, queuedMissing]);
+    });
+    expect(Array.from(result.current.selectedItemIds).sort()).toEqual([
+      'has-sub',
+      'missing-a',
+      'missing-b',
+    ]);
+
+    // All eligible missing selected -> deselects only missing items in passed list
+    act(() => {
+      result.current.toggleSelectMissing([missingA, missingB, hasSub, queuedMissing]);
+    });
+    expect(Array.from(result.current.selectedItemIds)).toEqual(['has-sub']);
+  });
+
+  it('deselects only items within the provided filtered slice', async () => {
+    vi.mocked(mediaServerService.listMediaServerProfiles).mockResolvedValue([embyProfile]);
+    vi.mocked(mediaServerService.testMediaServerConnection).mockResolvedValue({
+      id: 'srv-emby-guid',
+      serverName: 'Home Emby',
+      version: '4.8.8.0',
+      hasSubtitleManagerPlugin: true,
+      serverType: 'emby',
+    });
+    vi.mocked(mediaServerService.getMediaServerLibraries).mockResolvedValue([
+      { id: 'lib-1', name: 'Movies' },
+    ]);
+    vi.mocked(mediaServerService.getMediaServerItems).mockResolvedValue({
+      totalRecordCount: 0,
+      items: [],
+    });
+    const { result } = renderHook(() => useEmbySync());
+    await waitFor(() => {
+      expect(result.current.isConnected).toBe(true);
+    });
+    const itemA = {
+      id: 'a',
+      name: 'A',
+      itemType: 'Movie',
+      hasChineseSubtitles: false,
+      hasEmbeddedChinese: false,
+      mediaStreams: [],
+    };
+    const itemB = {
+      id: 'b',
+      name: 'B',
+      itemType: 'Movie',
+      hasChineseSubtitles: false,
+      hasEmbeddedChinese: false,
+      mediaStreams: [],
+    };
+    const itemC = {
+      id: 'c',
+      name: 'C',
+      itemType: 'Movie',
+      hasChineseSubtitles: false,
+      hasEmbeddedChinese: false,
+      mediaStreams: [],
+    };
+
+    act(() => {
+      result.current.selectAllFiltered([itemA, itemB, itemC]);
+    });
+    expect(Array.from(result.current.selectedItemIds).sort()).toEqual(['a', 'b', 'c']);
+
+    act(() => {
+      result.current.deselectFiltered([itemA, itemC]);
+    });
+    expect(Array.from(result.current.selectedItemIds)).toEqual(['b']);
+
+    const prevSelectedSet = result.current.selectedItemIds;
+    act(() => {
+      result.current.deselectFiltered([]);
+      result.current.deselectFiltered([itemA]);
+    });
+    expect(result.current.selectedItemIds).toBe(prevSelectedSet);
+  });
 });

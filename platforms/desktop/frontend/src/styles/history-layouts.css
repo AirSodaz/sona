@@ -487,13 +487,6 @@
 }
 
 .projects-layout-table {
-  --projects-table-action-width: 80px;
-  --projects-table-row-divider: color-mix(
-    in srgb,
-    var(--color-border) 76%,
-    var(--color-border-hover)
-  );
-  --projects-table-selection-width: 40px;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -504,10 +497,7 @@
 }
 
 .projects-results-scroll--table .projects-layout-table {
-  border-top: 0;
-  border-right: 0;
-  border-left: 0;
-  border-bottom: 0;
+  border: 0;
   border-radius: 0;
 }
 
@@ -515,7 +505,7 @@
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  padding: 10px 16px;
+  padding: 10px calc(16px + var(--projects-table-scrollbar-width, 0px)) 10px 16px;
   background: var(--color-bg-secondary);
   border-bottom: 1px solid var(--color-border);
   font-size: 0.75rem;
