@@ -85,7 +85,7 @@ pub async fn transcribe_file(
     let task_instance_id = instance_id.clone();
     let task_history_id = history_id.clone();
     tokio::spawn(async move {
-        let _cancel_guard = cancel_guard;
+        let cancel_guard = cancel_guard;
         let _sleep_guard = crate::platform::system::power::SleepPreventionGuard::acquire(
             "Agent Audio Batch Transcription",
         );
@@ -109,6 +109,13 @@ pub async fn transcribe_file(
             Some(task_instance_id.clone()),
         )
         .await;
+        drop(cancel_guard);
+        if task_services.local_model_pool.should_purge_on_task_end() {
+            task_services
+                .local_model_pool
+                .purge_idle_on_task_end()
+                .await;
+        }
 
         match result {
             Ok(segments) => {

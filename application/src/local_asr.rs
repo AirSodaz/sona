@@ -56,6 +56,14 @@ impl LocalAsrRegistry {
             })
             .collect()
     }
+
+    /// Releases live-prepared leases across all registered local adapters without
+    /// force-evicting unrelated idle batch models retained under the memory policy.
+    pub async fn release_prepared_live_resources(&self) {
+        for adapter in &self.adapters {
+            adapter.release_prepared_live_resources().await;
+        }
+    }
 }
 
 #[async_trait]
@@ -164,10 +172,10 @@ impl LocalStreamingAsrFactory {
         Ok((engine, factory))
     }
 
-    async fn prune_other_local_engines(&self, active_engine: LocalAsrEngine) {
+    async fn release_other_local_live_engines(&self, active_engine: LocalAsrEngine) {
         for adapter in &self.registry.adapters {
             if adapter.engine() != active_engine {
-                adapter.prune_idle_resources().await;
+                adapter.release_prepared_live_resources().await;
             }
         }
     }
@@ -178,7 +186,7 @@ impl StreamingAsrFactoryPort for LocalStreamingAsrFactory {
     async fn prepare(&self, spec: &StreamingInferenceSpec) -> Result<(), AsrPortError> {
         let (engine, factory) = self.local_streaming_factory(spec)?;
         factory.prepare(spec).await?;
-        self.prune_other_local_engines(engine).await;
+        self.release_other_local_live_engines(engine).await;
         Ok(())
     }
 
@@ -190,7 +198,7 @@ impl StreamingAsrFactoryPort for LocalStreamingAsrFactory {
     ) -> Result<Arc<dyn AsrStreamingSession>, AsrPortError> {
         let (engine, factory) = self.local_streaming_factory(spec)?;
         let session = factory.create(pipeline_id, spec, observer).await?;
-        self.prune_other_local_engines(engine).await;
+        self.release_other_local_live_engines(engine).await;
         Ok(session)
     }
 }
@@ -244,7 +252,13 @@ impl HybridStreamingAsrFactory {
         registry: LocalAsrRegistry,
         online: Option<Arc<dyn StreamingAsrFactoryPort>>,
     ) -> Self {
-        let pruner: Arc<dyn IdleResourcePruner> = Arc::new(registry.clone());
+        let pruner_registry = registry.clone();
+        let pruner: Arc<dyn IdleResourcePruner> = Arc::new(move || {
+            let pruner_registry = pruner_registry.clone();
+            async move {
+                pruner_registry.release_prepared_live_resources().await;
+            }
+        });
         Self::new(Arc::new(LocalStreamingAsrFactory::new(registry)), online)
             .with_idle_pruner(pruner)
     }
@@ -334,6 +348,8 @@ mod tests {
     struct FakeAdapter {
         engine: LocalAsrEngine,
         calls: Arc<AtomicUsize>,
+        prune_calls: Arc<AtomicUsize>,
+        release_live_calls: Arc<AtomicUsize>,
         streaming: bool,
         hotwords: bool,
     }
@@ -392,6 +408,24 @@ mod tests {
                 None
             }
         }
+
+        fn prune_idle_resources<'a>(
+            &'a self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            let prune_calls = self.prune_calls.clone();
+            Box::pin(async move {
+                prune_calls.fetch_add(1, Ordering::SeqCst);
+            })
+        }
+
+        fn release_prepared_live_resources<'a>(
+            &'a self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            let release_live_calls = self.release_live_calls.clone();
+            Box::pin(async move {
+                release_live_calls.fetch_add(1, Ordering::SeqCst);
+            })
+        }
     }
 
     impl FakeAdapter {
@@ -399,6 +433,8 @@ mod tests {
             Self {
                 engine: LocalAsrEngine::SherpaOnnx,
                 calls,
+                prune_calls: Arc::new(AtomicUsize::new(0)),
+                release_live_calls: Arc::new(AtomicUsize::new(0)),
                 streaming: true,
                 hotwords: true,
             }
@@ -408,6 +444,8 @@ mod tests {
             Self {
                 engine: LocalAsrEngine::LlamaCpp,
                 calls,
+                prune_calls: Arc::new(AtomicUsize::new(0)),
+                release_live_calls: Arc::new(AtomicUsize::new(0)),
                 streaming: false,
                 hotwords: true,
             }
@@ -682,5 +720,45 @@ mod tests {
             0,
             "idle pruner must not be invoked when online factory is absent"
         );
+    }
+
+    #[tokio::test]
+    async fn switching_live_engine_releases_prepared_live_without_force_pruning_batch() {
+        let sherpa_calls = Arc::new(AtomicUsize::new(0));
+        let llama_calls = Arc::new(AtomicUsize::new(0));
+        let sherpa = FakeAdapter::sherpa(sherpa_calls.clone());
+        let llama = FakeAdapter::llama(llama_calls.clone());
+        let sherpa_prune = sherpa.prune_calls.clone();
+        let sherpa_release_live = sherpa.release_live_calls.clone();
+        let llama_prune = llama.prune_calls.clone();
+        let llama_release_live = llama.release_live_calls.clone();
+
+        let registry = LocalAsrRegistry::empty()
+            .register(Arc::new(sherpa))
+            .register(Arc::new(llama));
+        let online_calls = Arc::new(AtomicUsize::new(0));
+        let online_factory: Arc<dyn StreamingAsrFactoryPort> = Arc::new(CountingStreamingFactory {
+            calls: online_calls.clone(),
+        });
+        let factory =
+            HybridStreamingAsrFactory::from_local_registry(registry, Some(online_factory));
+
+        // Preparing Sherpa live releases llama.cpp live leases without force-pruning batch caches.
+        factory
+            .prepare(&streaming_spec(LocalAsrEngine::SherpaOnnx))
+            .await
+            .unwrap();
+        assert_eq!(llama_release_live.load(Ordering::SeqCst), 1);
+        assert_eq!(llama_prune.load(Ordering::SeqCst), 0);
+        assert_eq!(sherpa_release_live.load(Ordering::SeqCst), 0);
+        assert_eq!(sherpa_prune.load(Ordering::SeqCst), 0);
+
+        // Switching to online live releases all local live leases without force-pruning batch caches.
+        factory.prepare(&online_streaming_spec()).await.unwrap();
+        assert_eq!(online_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(sherpa_release_live.load(Ordering::SeqCst), 1);
+        assert_eq!(llama_release_live.load(Ordering::SeqCst), 2);
+        assert_eq!(sherpa_prune.load(Ordering::SeqCst), 0);
+        assert_eq!(llama_prune.load(Ordering::SeqCst), 0);
     }
 }

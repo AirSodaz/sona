@@ -314,6 +314,16 @@ impl LoadedModelGuard {
             entry_handle: 0,
         }
     }
+
+    /// Returns the memory summary for this guard's tracked model entry while it is still registered.
+    pub fn summary(&self) -> Option<EvictedModelSummary> {
+        if self.entry_handle == 0 {
+            return None;
+        }
+        self.registry
+            .upgrade()
+            .and_then(|registry| registry.entry_summary_for_handle(self.entry_handle))
+    }
 }
 
 impl Drop for LoadedModelGuard {
@@ -462,6 +472,20 @@ impl ModelMemoryRegistry {
                 }
             }
         }
+    }
+
+    pub(crate) fn entry_summary_for_handle(
+        &self,
+        entry_handle: u64,
+    ) -> Option<EvictedModelSummary> {
+        let entries = self.entries.lock().ok()?;
+        entries.get(&entry_handle).map(|r| EvictedModelSummary {
+            id: r.spec.id.clone(),
+            family: r.spec.family,
+            display_name: r.spec.display_name.clone(),
+            estimated_ram_mb: r.spec.estimated_ram_mb,
+            estimated_vram_mb: r.spec.estimated_vram_mb,
+        })
     }
 
     pub fn entry_summary_for_id(&self, model_id: &str) -> Option<EvictedModelSummary> {

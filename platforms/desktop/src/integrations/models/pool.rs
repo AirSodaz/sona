@@ -842,6 +842,54 @@ impl LocalModelPool {
         }
     }
 
+    /// Purges unleased idle models at the end of a task (Immediate mode / Game Mode).
+    ///
+    /// Always evicts unleased local LLM and ONNX NMT models, and evicts unleased external
+    /// batch ASR caches only when no batch queue or ASR task is active (keeping multi-file
+    /// batch queues warm between consecutive files).
+    pub async fn purge_idle_on_task_end(&self) {
+        let (llm_dropped, onnx_dropped) = {
+            let mut llm_cache = self.llama_models.lock();
+            let mut onnx_cache = self.onnx_models.lock();
+
+            let mut llm_dropped = Vec::new();
+            let mut onnx_dropped = Vec::new();
+
+            llm_cache.retain(|_, entry| {
+                if entry.active_leases.load(Ordering::Relaxed) == 0 {
+                    llm_dropped.push(Arc::clone(entry));
+                    false
+                } else {
+                    true
+                }
+            });
+
+            onnx_cache.retain(|_, entry| {
+                if entry.active_leases.load(Ordering::Relaxed) == 0 {
+                    onnx_dropped.push(Arc::clone(entry));
+                    false
+                } else {
+                    true
+                }
+            });
+
+            (llm_dropped, onnx_dropped)
+        };
+
+        if !llm_dropped.is_empty() || !onnx_dropped.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                drop(llm_dropped);
+                drop(onnx_dropped);
+            })
+            .await
+            .ok();
+        }
+
+        if !self.is_batch_queue_active() && !self.check_asr_busy().await {
+            let _ = self.prune_external_idle(None).await;
+        }
+    }
+
     pub(crate) async fn reap_once(&self) {
         let mode = *self.release_mode.read();
         let ttl = *self.idle_ttl.read();
@@ -1139,5 +1187,38 @@ mod tests {
         pool.set_release_mode(ModelReleaseMode::Never);
         pool.reap_once().await;
         assert!(recorded_calls.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_purge_idle_on_task_end_respects_batch_queue_and_asr_busy() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+        let busy_flag = Arc::new(AtomicBool::new(false));
+        let busy_ref = Arc::clone(&busy_flag);
+        pool.set_asr_busy_checker(Some(Arc::new(move || {
+            let is_busy = busy_ref.load(Ordering::SeqCst);
+            Box::pin(async move { is_busy })
+        })));
+
+        // While batch queue is active, task-end purge does not evict external batch ASR caches.
+        pool.set_batch_queue_active(true);
+        pool.purge_idle_on_task_end().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // While an ASR task is busy, task-end purge does not evict external batch ASR caches.
+        pool.set_batch_queue_active(false);
+        busy_flag.store(true, Ordering::SeqCst);
+        pool.purge_idle_on_task_end().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Once both queue and ASR are idle, task-end purge immediately evicts external ASR caches.
+        busy_flag.store(false, Ordering::SeqCst);
+        pool.purge_idle_on_task_end().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
     }
 }

@@ -1202,10 +1202,21 @@ pub trait LocalAsrAdapter: Send + Sync {
     fn streaming_factory(&self) -> Option<Arc<dyn StreamingAsrFactoryPort>>;
 
     /// Prunes idle engine resources (such as idle model weights or execution
-    /// contexts) to reclaim memory when switching away from this engine.
+    /// contexts) to reclaim memory when shutting down or mutating runtime addons.
     ///
     /// Default implementation is a no-op.
     fn prune_idle_resources<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
+    }
+
+    /// Releases live-prepared leases held by this adapter when another engine becomes
+    /// the active live streaming engine, evicting only the replaced live entries if
+    /// unleased without force-evicting unrelated idle batch models.
+    ///
+    /// Default implementation is a no-op.
+    fn release_prepared_live_resources<'a>(
         &'a self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(std::future::ready(()))

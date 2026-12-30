@@ -7,6 +7,8 @@ use sona_core::ports::vad::{StreamingVadPort, VadDetectionOptions, VadStreamEven
 /// Buffers incoming audio samples, executes incremental recurrent inference on complete
 /// windows via [`VadModelRunner::step`], and feeds probabilities into [`UniversalVadStateMachine`].
 pub struct NativeStreamingVad {
+    // Field order matters: refresh `last_used_at` before `runner` releases its session Arc.
+    _touch_on_drop: Option<crate::engine::TouchOnDrop>,
     runner: Box<dyn VadModelRunner>,
     state_machine: UniversalVadStateMachine,
     buffer: Vec<f32>,
@@ -25,6 +27,7 @@ impl NativeStreamingVad {
         let frame_delay_samples = runner.frame_delay_samples();
         let state_machine = UniversalVadStateMachine::new(options, sample_rate);
         Self {
+            _touch_on_drop: None,
             runner,
             state_machine,
             buffer: Vec::with_capacity(window_size * 2),
@@ -34,6 +37,11 @@ impl NativeStreamingVad {
                 std::time::Duration::from_secs(1),
             ),
         }
+    }
+
+    pub(crate) fn with_touch_on_drop(mut self, touch: crate::engine::TouchOnDrop) -> Self {
+        self._touch_on_drop = Some(touch);
+        self
     }
 
     fn adjust_event(&self, event: VadStreamEvent) -> VadStreamEvent {

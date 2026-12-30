@@ -283,23 +283,33 @@ impl AsrState {
         sona_llama_cpp::prune_idle_llm_models();
     }
 
-    /// Prunes unleased idle batch ASR and auxiliary caches (Sherpa offline/punct/aligner/speaker,
-    /// llama.cpp ASR, VAD) according to `max_idle`. Models held by active tasks or live-prepared
-    /// leases keep `Arc::strong_count > 1` and are retained automatically.
+    /// Prunes unleased idle ASR and auxiliary caches (orphaned Sherpa live pool entries,
+    /// Sherpa offline/punct/aligner/speaker, llama.cpp ASR, VAD) according to `max_idle`.
+    /// Models held by active tasks or live-prepared leases keep `Arc::strong_count > 1`
+    /// and are retained automatically.
     pub async fn prune_idle_batch_models_with_policy(
         &self,
         max_idle: Option<Duration>,
     ) -> Vec<EvictedModelSummary> {
-        tokio::task::spawn_blocking(move || {
-            let mut evicted = sona_sherpa_onnx::prune_idle_batch_caches_with_policy(max_idle);
-            evicted.extend(sona_llama_cpp::prune_idle_llama_models_with_policy(
+        // First evict any unleased (`strong_count <= 1`) orphaned entries from `recognizer_pool`
+        // (live-prepared models hold `strong_count >= 2` and stay intact) so any released
+        // `SharedOfflineRecognizer` drops its Arc before we prune `OFFLINE_RECOGNIZER_CACHE`.
+        let mut evicted = self
+            .recognizer_pool
+            .prune_unleased_entries_with_summaries()
+            .await;
+        let batch_evicted = tokio::task::spawn_blocking(move || {
+            let mut batch_evicted = sona_sherpa_onnx::prune_idle_batch_caches_with_policy(max_idle);
+            batch_evicted.extend(sona_llama_cpp::prune_idle_llama_models_with_policy(
                 max_idle,
             ));
-            evicted.extend(sona_vad::prune_idle_sessions_with_policy(max_idle));
-            evicted
+            batch_evicted.extend(sona_vad::prune_idle_sessions_with_policy(max_idle));
+            batch_evicted
         })
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+        evicted.extend(batch_evicted);
+        evicted
     }
 
     pub async fn clear_model_caches(&self) {

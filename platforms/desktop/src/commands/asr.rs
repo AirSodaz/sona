@@ -25,19 +25,16 @@ pub async fn cancel_batch_task(
 /// Synchronizes whether the desktop frontend batch queue currently has active/pending items.
 ///
 /// While `active` is `true`, `immediate` release mode keeps batch ASR models warm across
-/// consecutive queued files; once `active` transitions to `false`, idle non-live-pinned
-/// models are purged immediately if configured.
+/// consecutive queued files; once `active` transitions to `false`, unleased idle models
+/// are purged immediately if configured.
 #[tauri::command]
 pub async fn set_batch_queue_active(
     services: State<'_, DesktopServices>,
     active: bool,
 ) -> Result<(), String> {
     services.local_model_pool.set_batch_queue_active(active);
-    if !active
-        && !services.asr.is_busy().await
-        && services.local_model_pool.should_purge_on_task_end()
-    {
-        services.local_model_pool.purge_all_idle().await;
+    if !active && services.local_model_pool.should_purge_on_task_end() {
+        services.local_model_pool.purge_idle_on_task_end().await;
     }
     Ok(())
 }
@@ -111,7 +108,7 @@ pub async fn start_external_live_transcription(
     if acquire_res.is_err() && !services.asr.live_coordinator().is_active().await {
         services.asr.live_coordinator().set_translation(None);
         if services.local_model_pool.should_purge_on_task_end() {
-            services.local_model_pool.purge_all_idle().await;
+            services.local_model_pool.purge_idle_on_task_end().await;
         }
         services.translation_pool.unload_all();
     }
@@ -275,7 +272,7 @@ pub async fn start_native_live_transcription(
             if !services.asr.live_coordinator().is_active().await
                 && services.local_model_pool.should_purge_on_task_end()
             {
-                services.local_model_pool.purge_all_idle().await;
+                services.local_model_pool.purge_idle_on_task_end().await;
             }
             let _ = crate::integrations::audio::stop_native_live_capture(
                 &services.audio,
@@ -392,7 +389,7 @@ pub async fn stop_live_transcription(
     if !services.asr.live_coordinator().is_active().await {
         services.asr.live_coordinator().set_translation(None);
         if services.local_model_pool.should_purge_on_task_end() {
-            services.local_model_pool.purge_all_idle().await;
+            services.local_model_pool.purge_idle_on_task_end().await;
         }
     }
     {
@@ -531,7 +528,7 @@ pub async fn resume_native_live_transcription(
             if !services.asr.live_coordinator().is_active().await
                 && services.local_model_pool.should_purge_on_task_end()
             {
-                services.local_model_pool.purge_all_idle().await;
+                services.local_model_pool.purge_idle_on_task_end().await;
             }
             let _ = crate::integrations::audio::set_native_live_capture_paused(
                 &services.audio,
@@ -592,7 +589,7 @@ pub async fn stop_native_live_transcription(
     if !services.asr.live_coordinator().is_active().await {
         services.asr.live_coordinator().set_translation(None);
         if services.local_model_pool.should_purge_on_task_end() {
-            services.local_model_pool.purge_all_idle().await;
+            services.local_model_pool.purge_idle_on_task_end().await;
         }
     }
     {
@@ -636,11 +633,8 @@ pub async fn process_batch_file(
         instance_id,
     )
     .await;
-    if !services.local_model_pool.is_batch_queue_active()
-        && !services.asr.is_busy().await
-        && services.local_model_pool.should_purge_on_task_end()
-    {
-        services.local_model_pool.purge_all_idle().await;
+    if services.local_model_pool.should_purge_on_task_end() {
+        services.local_model_pool.purge_idle_on_task_end().await;
     }
     result
 }
@@ -1040,7 +1034,7 @@ pub async fn toggle_live_translation(
     if !enabled {
         services.asr.live_coordinator().set_translation(None);
         if services.local_model_pool.should_purge_on_task_end() {
-            services.local_model_pool.purge_all_idle().await;
+            services.local_model_pool.purge_idle_on_task_end().await;
         }
         return Ok(());
     }

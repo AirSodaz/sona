@@ -1151,7 +1151,9 @@ export const useIsQueuePaused = () => useBatchQueueStore((state) => state.isQueu
 
 registerBatchActiveItemIdResolver(() => useBatchQueueStore.getState().activeItemId);
 
-let lastSyncedBatchQueueActive = false;
+let lastSyncedBatchQueueActive: boolean | null = false;
+let pendingBatchQueueActive: boolean | null = null;
+let isSyncingBatchQueueActive = false;
 
 function isBatchQueueActiveState(state: {
   isQueuePaused: boolean;
@@ -1163,20 +1165,47 @@ function isBatchQueueActiveState(state: {
   );
 }
 
+function flushBatchQueueActiveSync(): void {
+  if (isSyncingBatchQueueActive || pendingBatchQueueActive === null) {
+    return;
+  }
+  const nextActive = pendingBatchQueueActive;
+  pendingBatchQueueActive = null;
+  if (nextActive === lastSyncedBatchQueueActive) {
+    return;
+  }
+  if (typeof setBatchQueueActive !== 'function') {
+    lastSyncedBatchQueueActive = nextActive;
+    return;
+  }
+  isSyncingBatchQueueActive = true;
+  void Promise.resolve(setBatchQueueActive(nextActive))
+    .then(() => {
+      lastSyncedBatchQueueActive = nextActive;
+    })
+    .catch((error) => {
+      // Mark unknown so the next transition retries cleanly.
+      lastSyncedBatchQueueActive = null;
+      logger.debug('[BatchQueue] Failed to sync batch queue active state:', error);
+    })
+    .finally(() => {
+      isSyncingBatchQueueActive = false;
+      if (pendingBatchQueueActive !== null) {
+        flushBatchQueueActiveSync();
+      }
+    });
+}
+
 function syncBatchQueueActiveToBackend(state: {
   isQueuePaused: boolean;
   queueItems: BatchQueueItem[];
 }): void {
   const nextActive = isBatchQueueActiveState(state);
-  if (nextActive === lastSyncedBatchQueueActive) {
+  if (!isSyncingBatchQueueActive && nextActive === lastSyncedBatchQueueActive) {
     return;
   }
-  lastSyncedBatchQueueActive = nextActive;
-  if (typeof setBatchQueueActive === 'function') {
-    void Promise.resolve(setBatchQueueActive(nextActive)).catch((error) => {
-      logger.debug('[BatchQueue] Failed to sync batch queue active state:', error);
-    });
-  }
+  pendingBatchQueueActive = nextActive;
+  flushBatchQueueActiveSync();
 }
 
 useBatchQueueStore.subscribe((state) => {

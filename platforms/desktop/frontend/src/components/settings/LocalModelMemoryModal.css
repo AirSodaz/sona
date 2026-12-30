@@ -4,7 +4,6 @@
    ========================================================================= */
 
 .local-model-memory-modal.shared-modal-shell {
-  width: min(640px, 92vw);
   max-height: min(760px, 85vh);
 }
 

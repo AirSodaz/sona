@@ -366,11 +366,13 @@ async fn load_streaming_resources(
                 .await?;
                 resolved_provider = acquired.provider.clone();
                 cold_loaded = acquired.created;
-                shared_model_entry_id = Some(acquired.model_entry_id);
+                shared_model_entry_id = Some(acquired.model_entry_id.clone());
                 shared_load_measurement = acquired.load_measurement;
                 Arc::new(Recognizer::from_shared_offline(
                     acquired.recognizer,
                     acquired.shared_recognizer_refs,
+                    acquired.model_entry_id,
+                    acquired._touch_on_drop,
                 ))
             } else {
                 cold_window = Some(registry.begin_load_window());
@@ -436,10 +438,7 @@ async fn load_streaming_resources(
             provider: resolved_provider.clone(),
             cuda_addon_epoch: sona_core::runtime::cuda_addon::cuda_addon_epoch(),
         };
-        shared_offline_lease_counter = crate::batch::mark_offline_recognizer_live(&offline_key);
-    } else {
-        crate::batch::unpin_live_offline_models();
-        crate::batch::prune_idle_offline_batch_caches();
+        shared_offline_lease_counter = crate::batch::offline_recognizer_lease_counter(&offline_key);
     }
 
     let provider_label = resolved_provider
@@ -616,9 +615,6 @@ async fn load_streaming_resources(
     if punctuation.is_none() {
         recognizer_pool.prune_idle_punctuations(None).await;
     }
-    recognizer_pool
-        .prune_idle_vads(request.vad_model.as_deref())
-        .await;
     Ok(LocalStreamingResources {
         recognizer,
         punctuation,
@@ -629,30 +625,71 @@ async fn load_streaming_resources(
 /// streaming inference session, storing their live leases in `recognizer_pool`.
 pub async fn prepare_streaming_resources(
     recognizer_pool: RecognizerPool,
+    vad_engines: VadEngineSet,
     punct_engines: PunctuationEngineSet,
     request: &LocalSherpaStreamingRequest,
-    prepared_vad: Option<Box<dyn sona_core::ports::vad::StreamingVadPort>>,
 ) -> Result<(), AsrPortError> {
     let resources =
         load_streaming_resources(&recognizer_pool, &punct_engines, request, None).await?;
-
-    let prepared_speaker = request
+    let is_offline = resources.recognizer.is_offline();
+    let vad_path = if is_offline {
+        request
+            .vad_model
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .map(std::path::PathBuf::from)
+    } else {
+        None
+    };
+    let vad_buffer = request.vad_buffer;
+    let speaker_model_path = request
         .speaker_processing
         .as_ref()
         .and_then(|sp| sp.speaker_embedding_model_path.as_deref())
         .filter(|p| !p.trim().is_empty())
-        .and_then(|spk_path| crate::speaker_processing::resolve_model_path(Some(spk_path)).ok())
-        .and_then(|model_path| {
-            crate::speaker::preload_speaker_embedding_extractor(&model_path).ok()
-        });
+        .map(str::to_string);
 
-    recognizer_pool.set_prepared_live(crate::runtime::PreparedLiveLeases {
-        _recognizer: Some(resources.recognizer),
-        _punctuation: resources.punctuation,
-        _vad: prepared_vad,
-        _speaker: prepared_speaker,
-    });
-    recognizer_pool.prune_unleased_live_entries().await;
+    let (prepared_vad, prepared_speaker, prepared_speaker_touch) = {
+        let vad_path_for_load = vad_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let prepared_vad = vad_path_for_load.as_deref().and_then(|path| {
+                let mut opts = VadDetectionOptions::streaming_defaults(path);
+                if vad_buffer > 0.0 {
+                    opts.buffer_seconds = vad_buffer;
+                }
+                vad_engines.create_stream_detector(&opts).ok()
+            });
+            let (prepared_speaker, prepared_speaker_touch) = match speaker_model_path
+                .as_deref()
+                .and_then(|spk_path| {
+                    crate::speaker_processing::resolve_model_path(Some(spk_path)).ok()
+                })
+                .and_then(|model_path| {
+                    crate::speaker::acquire_speaker_embedding_extractor(&model_path).ok()
+                }) {
+                Some((extractor, touch)) => (Some(extractor), Some(touch)),
+                None => (None, None),
+            };
+            (prepared_vad, prepared_speaker, prepared_speaker_touch)
+        })
+        .await
+        .map_err(|error| {
+            AsrPortError::runtime(format!(
+                "Failed to prepare auxiliary live resources: {error}"
+            ))
+        })?
+    };
+
+    recognizer_pool
+        .replace_prepared_live_and_prune(crate::runtime::PreparedLiveLeases {
+            _speaker_touch: prepared_speaker_touch,
+            _recognizer: Some(resources.recognizer),
+            _punctuation: resources.punctuation,
+            _vad: prepared_vad,
+            _speaker: prepared_speaker,
+            vad_path,
+        })
+        .await;
 
     Ok(())
 }
@@ -672,31 +709,65 @@ pub async fn create_streaming_session(
         Some(observer.as_ref()),
     )
     .await?;
-    let prepared_vad = request
-        .vad_model
-        .as_deref()
-        .filter(|p| !p.trim().is_empty())
-        .and_then(|vad_path| {
-            vad_engines
-                .create_stream_detector(&VadDetectionOptions::streaming_defaults(vad_path))
-                .ok()
-        });
-    let prepared_speaker = request
+    let is_offline = resources.recognizer.is_offline();
+    let vad_path = if is_offline {
+        request
+            .vad_model
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .map(std::path::PathBuf::from)
+    } else {
+        None
+    };
+    let vad_buffer = request.vad_buffer;
+    let speaker_model_path = request
         .speaker_processing
         .as_ref()
         .and_then(|sp| sp.speaker_embedding_model_path.as_deref())
         .filter(|p| !p.trim().is_empty())
-        .and_then(|spk_path| crate::speaker_processing::resolve_model_path(Some(spk_path)).ok())
-        .and_then(|model_path| {
-            crate::speaker::preload_speaker_embedding_extractor(&model_path).ok()
-        });
-    recognizer_pool.set_prepared_live(crate::runtime::PreparedLiveLeases {
-        _recognizer: Some(Arc::clone(&resources.recognizer)),
-        _punctuation: resources.punctuation.clone(),
-        _vad: prepared_vad,
-        _speaker: prepared_speaker,
-    });
-    recognizer_pool.prune_unleased_live_entries().await;
+        .map(str::to_string);
+
+    let (prepared_vad, prepared_speaker, prepared_speaker_touch) = {
+        let vad_engines = vad_engines.clone();
+        let vad_path_for_load = vad_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let prepared_vad = vad_path_for_load.as_deref().and_then(|path| {
+                let mut opts = VadDetectionOptions::streaming_defaults(path);
+                if vad_buffer > 0.0 {
+                    opts.buffer_seconds = vad_buffer;
+                }
+                vad_engines.create_stream_detector(&opts).ok()
+            });
+            let (prepared_speaker, prepared_speaker_touch) = match speaker_model_path
+                .as_deref()
+                .and_then(|spk_path| {
+                    crate::speaker_processing::resolve_model_path(Some(spk_path)).ok()
+                })
+                .and_then(|model_path| {
+                    crate::speaker::acquire_speaker_embedding_extractor(&model_path).ok()
+                }) {
+                Some((extractor, touch)) => (Some(extractor), Some(touch)),
+                None => (None, None),
+            };
+            (prepared_vad, prepared_speaker, prepared_speaker_touch)
+        })
+        .await
+        .map_err(|error| {
+            AsrPortError::runtime(format!(
+                "Failed to prepare auxiliary live resources: {error}"
+            ))
+        })?
+    };
+    recognizer_pool
+        .replace_prepared_live_and_prune(crate::runtime::PreparedLiveLeases {
+            _speaker_touch: prepared_speaker_touch,
+            _recognizer: Some(Arc::clone(&resources.recognizer)),
+            _punctuation: resources.punctuation.clone(),
+            _vad: prepared_vad,
+            _speaker: prepared_speaker,
+            vad_path,
+        })
+        .await;
     let LocalSherpaStreamingRequest {
         instance_id,
         vad_model,

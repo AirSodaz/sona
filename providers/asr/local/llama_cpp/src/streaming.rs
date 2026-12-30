@@ -24,10 +24,10 @@ use sona_core::transcription::pseudo_streaming::{
 
 use crate::batch::{
     GpuOffload, LlamaGpuBackend, MAX_GENERATED_TOKENS, MODEL_TYPE_CONFUCIUS4_R2T2,
-    MODEL_TYPE_QWEN3_ASR, N_BATCH, QWEN3_ASR_HOTWORDS_MAX_CHARS, backend, init_inference,
-    init_inference_with_fallback, normalize_hotwords, parse_qwen3_asr_output,
-    parse_qwen3_asr_partial_output, prune_idle_llama_models, qwen3_asr_language, qwen3_asr_prompt,
-    resolve_asr_gpu_offload, resolve_gpu_offload, resolve_required_model_file,
+    MODEL_TYPE_QWEN3_ASR, N_BATCH, QWEN3_ASR_HOTWORDS_MAX_CHARS, TouchOnDrop, backend,
+    init_inference, init_inference_with_fallback, normalize_hotwords, parse_qwen3_asr_output,
+    parse_qwen3_asr_partial_output, prune_idle_llama_model_if_unleased, qwen3_asr_language,
+    qwen3_asr_prompt, resolve_asr_gpu_offload, resolve_gpu_offload, resolve_required_model_file,
 };
 
 const MAX_PARTIAL_GENERATED_TOKENS: usize = 256;
@@ -158,6 +158,8 @@ pub(crate) fn validate_streaming_request(
 }
 
 struct Qwen3DecoderState {
+    // Field order matters: refresh `last_used_at` before dropping `model` Arc.
+    _touch_on_drop: Option<TouchOnDrop>,
     model: Arc<LlamaModel>,
     mtmd: MtmdContext,
     using_gpu: bool,
@@ -186,6 +188,7 @@ impl Qwen3PseudoStreamDecoder {
         Self {
             backend,
             state: Mutex::new(Qwen3DecoderState {
+                _touch_on_drop: None,
                 model,
                 mtmd,
                 using_gpu: false,
@@ -208,6 +211,13 @@ impl Qwen3PseudoStreamDecoder {
         self.mmproj_file = Some(mmproj_file);
         if let Ok(mut state) = self.state.lock() {
             state.using_gpu = using_gpu;
+        }
+        self
+    }
+
+    pub(crate) fn with_touch_on_drop(self, touch: TouchOnDrop) -> Self {
+        if let Ok(mut state) = self.state.lock() {
+            state._touch_on_drop = Some(touch);
         }
         self
     }
@@ -402,13 +412,14 @@ impl PseudoStreamDecoder for Qwen3PseudoStreamDecoder {
                 let model_file = self.model_file.as_ref().expect("checked");
                 let mmproj_file = self.mmproj_file.as_ref().expect("checked");
                 log::warn!("llama.cpp streaming GPU inference failed; reloading on CPU: {error}");
-                let (cpu_model, cpu_mtmd, _cpu_touch) = init_inference(
+                let (cpu_model, cpu_mtmd, cpu_touch) = init_inference(
                     self.backend,
                     model_file,
                     mmproj_file,
                     self.num_threads,
                     LlamaGpuBackend::Cpu,
                 )?;
+                state_ref._touch_on_drop = Some(cpu_touch);
                 state_ref.model = cpu_model;
                 state_ref.mtmd = cpu_mtmd;
                 state_ref.using_gpu = false;
@@ -433,8 +444,33 @@ impl PseudoStreamDecoder for Qwen3PseudoStreamDecoder {
 /// resident under the unified lease-based eviction rule without special pin flags.
 #[derive(Default)]
 pub(crate) struct PreparedLlamaLiveLeases {
+    // Field order matters: refresh `last_used_at` before releasing `_model` Arc.
+    pub _touch: Option<TouchOnDrop>,
     pub _model: Option<Arc<LlamaModel>>,
     pub _vad: Option<Box<dyn StreamingVadPort>>,
+    pub vad_path: Option<PathBuf>,
+}
+
+/// Replaces `prepared_live` and evicts only the previously prepared live model/VAD
+/// if they now have zero active leases, leaving unrelated idle batch models intact.
+pub(crate) fn replace_prepared_live_and_prune(
+    prepared_live: &Mutex<PreparedLlamaLiveLeases>,
+    vad_engines: &VadEngineSet,
+    next: PreparedLlamaLiveLeases,
+) {
+    let old = {
+        let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *guard, next)
+    };
+    let old_model_weak = old._model.as_ref().map(Arc::downgrade);
+    let old_vad_path = old.vad_path.clone();
+    drop(old);
+    if let Some(weak_model) = old_model_weak {
+        prune_idle_llama_model_if_unleased(&weak_model);
+    }
+    if let Some(vad_path) = old_vad_path {
+        vad_engines.prune_idle_path(&vad_path);
+    }
 }
 
 /// Factory producing streaming ASR sessions backed by llama.cpp and [`PseudoStreamingSession`].
@@ -478,37 +514,35 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
         tokio::task::spawn_blocking(move || {
             let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
             let backend = backend()?;
-            let (model, _mtmd, _used_gpu, _touch) = init_inference_with_fallback(
+            let (model, _mtmd, _used_gpu, touch) = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
                 validated.num_threads,
                 gpu_backend,
             )?;
-            let prepared_vad = validated
+            let vad_path = validated
                 .vad_model
                 .as_deref()
                 .filter(|p| !p.trim().is_empty())
-                .and_then(|vad_path| {
-                    let mut opts = VadDetectionOptions::streaming_defaults(vad_path);
-                    if validated.vad_buffer > 0.0 {
-                        opts.buffer_seconds = validated.vad_buffer;
-                    }
-                    vad_engines.create_stream_detector(&opts).ok()
-                });
-            let old = {
-                let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
-                std::mem::replace(
-                    &mut *guard,
-                    PreparedLlamaLiveLeases {
-                        _model: Some(model),
-                        _vad: prepared_vad,
-                    },
-                )
-            };
-            drop(old);
-            prune_idle_llama_models();
-            vad_engines.prune_idle(None);
+                .map(PathBuf::from);
+            let prepared_vad = vad_path.as_deref().and_then(|vad_path| {
+                let mut opts = VadDetectionOptions::streaming_defaults(vad_path);
+                if validated.vad_buffer > 0.0 {
+                    opts.buffer_seconds = validated.vad_buffer;
+                }
+                vad_engines.create_stream_detector(&opts).ok()
+            });
+            replace_prepared_live_and_prune(
+                &prepared_live,
+                &vad_engines,
+                PreparedLlamaLiveLeases {
+                    _touch: Some(touch),
+                    _model: Some(model),
+                    _vad: prepared_vad,
+                    vad_path,
+                },
+            );
             Ok(())
         })
         .await
@@ -535,7 +569,7 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
         tokio::task::spawn_blocking(move || {
             let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
             let backend = backend()?;
-            let (model, mtmd, using_gpu, _touch) = init_inference_with_fallback(
+            let (model, mtmd, using_gpu, touch) = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
@@ -558,25 +592,22 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                     )
                 })?;
 
-            let mut vad_options = VadDetectionOptions::streaming_defaults(vad_path);
+            let mut vad_options = VadDetectionOptions::streaming_defaults(vad_path.clone());
             if validated.vad_buffer > 0.0 {
                 vad_options.buffer_seconds = validated.vad_buffer;
             }
             let vad = vad_engines.create_stream_detector(&vad_options)?;
             let prepared_vad = vad_engines.create_stream_detector(&vad_options).ok();
-            let old = {
-                let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
-                std::mem::replace(
-                    &mut *guard,
-                    PreparedLlamaLiveLeases {
-                        _model: Some(Arc::clone(&model)),
-                        _vad: prepared_vad,
-                    },
-                )
-            };
-            drop(old);
-            prune_idle_llama_models();
-            vad_engines.prune_idle(None);
+            replace_prepared_live_and_prune(
+                &prepared_live,
+                &vad_engines,
+                PreparedLlamaLiveLeases {
+                    _touch: Some(touch.clone()),
+                    _model: Some(Arc::clone(&model)),
+                    _vad: prepared_vad,
+                    vad_path: Some(vad_path),
+                },
+            );
 
             let punctuation = load_configured_punctuation(
                 &punct_engines,
@@ -592,11 +623,8 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                     language_forced,
                     validated.num_threads,
                 )
-                .with_cpu_fallback(
-                    validated.model_file,
-                    validated.mmproj_file,
-                    using_gpu,
-                ),
+                .with_cpu_fallback(validated.model_file, validated.mmproj_file, using_gpu)
+                .with_touch_on_drop(touch),
             );
 
             let session = PseudoStreamingSession::new(PseudoStreamingSessionConfig {

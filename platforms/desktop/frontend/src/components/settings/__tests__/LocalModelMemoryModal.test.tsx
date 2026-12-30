@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { persistConfigImmediately } from '../../../services/configPersistenceService';
 import { getModelMemorySnapshot } from '../../../services/tauri/app';
 import { purgeLocalModelCache } from '../../../services/tauri/llm';
 import { useConfigStore } from '../../../stores/configStore';
@@ -15,6 +16,14 @@ vi.mock('react-i18next', () => ({
         options[k] !== undefined ? String(options[k]) : `{{${k}}}`
       );
     },
+  }),
+}));
+
+vi.mock('../../../services/configPersistenceService', () => ({
+  persistConfigImmediately: vi.fn(async (patch: Record<string, unknown>) => {
+    useConfigStore.setState((state) => ({
+      config: { ...state.config, ...patch },
+    }));
   }),
 }));
 
@@ -115,6 +124,9 @@ describe('LocalModelMemoryModal', () => {
 
     const gameSwitch = screen.getByRole('switch');
     fireEvent.click(gameSwitch);
+    await waitFor(() => {
+      expect(persistConfigImmediately).toHaveBeenCalledWith({ gameModeEnabled: true });
+    });
     expect(useConfigStore.getState().config.gameModeEnabled).toBe(true);
 
     const processInput = screen.getByPlaceholderText('eldenring.exe, cs2.exe, cyberpunk2077.exe');
@@ -169,6 +181,38 @@ describe('LocalModelMemoryModal', () => {
     ).toBeTruthy();
     expect(screen.queryByText('Qwen3-ASR Batch')).toBeNull();
     expect(screen.getByText('SenseVoice Live')).toBeTruthy();
+
+    // Clicking Refresh clears stale purge summary and fetches a fresh snapshot.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => {
+      expect(getModelMemorySnapshot).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      screen.queryByText('Unloaded 1 idle local model(s) (est. RAM 256.0 MB / VRAM 1800.0 MB).')
+    ).toBeNull();
+  });
+
+  it('refreshes memory snapshot automatically when switching release mode to immediate', async () => {
+    render(<LocalModelMemoryModal isOpen={true} onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(getModelMemorySnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Standard \(5-min Idle TTL\)/i }));
+    fireEvent.click(await screen.findByText('Immediate (Release when task ends)'));
+
+    await waitFor(() => {
+      expect(persistConfigImmediately).toHaveBeenCalledWith({
+        localModelReleaseMode: 'immediate',
+      });
+    });
+    expect(useConfigStore.getState().config.localModelReleaseMode).toBe('immediate');
+    await waitFor(
+      () => {
+        expect(getModelMemorySnapshot).toHaveBeenCalledTimes(2);
+      },
+      { timeout: 1500 }
+    );
   });
 
   it('formats summary text consistently for release mode and game mode', () => {

@@ -464,15 +464,26 @@ enum RecognizerInner {
 }
 
 struct SharedOfflineRecognizer {
-    recognizer: Arc<SafeOfflineRecognizer>,
+    // Field order matters: refresh `last_used_at` and release shared live ref count
+    // before dropping the underlying `recognizer` Arc.
+    _touch_on_drop: crate::batch::TouchOnDrop,
     _lease: SharedOfflineRecognizerLease,
+    recognizer: Arc<SafeOfflineRecognizer>,
 }
 
-struct SharedOfflineRecognizerLease(Arc<AtomicUsize>);
+struct SharedOfflineRecognizerLease {
+    shared_refs: Arc<AtomicUsize>,
+    model_entry_id: String,
+}
 
 impl Drop for SharedOfflineRecognizerLease {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        if self.shared_refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+            sona_core::runtime::model_memory::ModelMemoryRegistry::global().set_model_family(
+                &self.model_entry_id,
+                sona_core::runtime::model_memory::ModelFamily::AsrBatch,
+            );
+        }
     }
 }
 
@@ -525,13 +536,30 @@ impl Recognizer {
     pub(crate) fn from_shared_offline(
         recognizer: Arc<SafeOfflineRecognizer>,
         shared_recognizer_refs: Arc<AtomicUsize>,
+        model_entry_id: String,
+        touch_on_drop: crate::batch::TouchOnDrop,
     ) -> Self {
-        shared_recognizer_refs.fetch_add(1, Ordering::Relaxed);
+        shared_recognizer_refs.fetch_add(1, Ordering::AcqRel);
+        sona_core::runtime::model_memory::ModelMemoryRegistry::global().set_model_family(
+            &model_entry_id,
+            sona_core::runtime::model_memory::ModelFamily::AsrStreaming,
+        );
         Self {
             inner: RecognizerInner::SharedOffline(SharedOfflineRecognizer {
+                _touch_on_drop: touch_on_drop,
+                _lease: SharedOfflineRecognizerLease {
+                    shared_refs: shared_recognizer_refs,
+                    model_entry_id,
+                },
                 recognizer,
-                _lease: SharedOfflineRecognizerLease(shared_recognizer_refs),
             }),
+        }
+    }
+
+    pub(crate) fn shared_offline_weak(&self) -> Option<std::sync::Weak<SafeOfflineRecognizer>> {
+        match &self.inner {
+            RecognizerInner::SharedOffline(shared) => Some(Arc::downgrade(&shared.recognizer)),
+            _ => None,
         }
     }
 

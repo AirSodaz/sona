@@ -1571,7 +1571,50 @@ describe('batchQueueStore', () => {
 
       // Completing the final item transitions backend queue active back to false.
       useBatchQueueStore.getState().updateItemStatus('batch-sync-2', 'complete', 100);
-      expect(setActiveMock).toHaveBeenCalledWith(false);
+      await vi.waitFor(() => {
+        expect(setActiveMock).toHaveBeenCalledWith(false);
+      });
+    });
+
+    it('serializes rapid batch queue active transitions in order', async () => {
+      const { setBatchQueueActive } = await import('../../services/tauri/recognizer');
+      const setActiveMock = vi.mocked(setBatchQueueActive);
+      setActiveMock.mockClear();
+
+      let resolveFirst!: () => void;
+      const firstPromise = new Promise<void>((resolve) => {
+        resolveFirst = resolve;
+      });
+      setActiveMock.mockImplementationOnce(() => firstPromise).mockResolvedValue(undefined);
+
+      useBatchQueueStore.setState({
+        isQueuePaused: false,
+        isQueueProcessing: false,
+        queueItems: [
+          {
+            id: 'batch-order-1',
+            filePath: '/audio/order.wav',
+            filename: 'order.wav',
+            status: 'pending',
+            progress: 0,
+            segments: [],
+            audioUrl: null,
+            projectId: null,
+          },
+        ],
+      });
+      expect(setActiveMock).toHaveBeenCalledTimes(1);
+      expect(setActiveMock).toHaveBeenNthCalledWith(1, true);
+
+      // Transition to false while the first invoke is still in flight; it must queue behind it.
+      useBatchQueueStore.setState({ isQueuePaused: true });
+      expect(setActiveMock).toHaveBeenCalledTimes(1);
+
+      resolveFirst();
+      await vi.waitFor(() => {
+        expect(setActiveMock).toHaveBeenCalledTimes(2);
+      });
+      expect(setActiveMock).toHaveBeenNthCalledWith(2, false);
     });
   });
 });

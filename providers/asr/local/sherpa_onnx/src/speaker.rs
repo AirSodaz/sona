@@ -18,7 +18,8 @@ pub struct SafeSpeakerEmbeddingExtractor(pub(crate) SpeakerEmbeddingExtractor);
 unsafe impl Send for SafeSpeakerEmbeddingExtractor {}
 unsafe impl Sync for SafeSpeakerEmbeddingExtractor {}
 
-struct TouchOnDrop(Arc<Mutex<Instant>>);
+#[derive(Clone)]
+pub(crate) struct TouchOnDrop(Arc<Mutex<Instant>>);
 
 impl Drop for TouchOnDrop {
     fn drop(&mut self) {
@@ -54,7 +55,7 @@ pub fn preload_speaker_embedding_extractor(
     acquire_speaker_embedding_extractor(embedding_model).map(|(extractor, _)| extractor)
 }
 
-fn acquire_speaker_embedding_extractor(
+pub(crate) fn acquire_speaker_embedding_extractor(
     embedding_model: &Path,
 ) -> Result<(Arc<SafeSpeakerEmbeddingExtractor>, TouchOnDrop), AsrPortError> {
     crate::ensure_windows_runtime_dlls();
@@ -188,6 +189,39 @@ pub fn prune_idle_speaker_caches_with_policy(
         .collect();
     drop(evicted);
     summaries
+}
+
+/// Evicts only the specific cached speaker extractor matching `target` when it has
+/// zero active leases (`strong_count <= 1`), leaving unrelated idle batch extractors intact.
+pub(crate) fn prune_idle_speaker_if_unleased(
+    target: &std::sync::Weak<SafeSpeakerEmbeddingExtractor>,
+) {
+    let (evicted, cache_empty) = {
+        let mut cache = EXTRACTOR_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let target_ptr = target.as_ptr();
+        let keys_to_remove: Vec<PathBuf> = cache
+            .iter()
+            .filter(|(_, entry)| {
+                std::ptr::eq(Arc::as_ptr(&entry.extractor), target_ptr)
+                    && Arc::strong_count(&entry.extractor) <= 1
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        let mut dropped = Vec::with_capacity(keys_to_remove.len());
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
+        }
+        (dropped, cache.is_empty())
+    };
+    if cache_empty && !evicted.is_empty() {
+        let mut sample_cache = SAMPLE_EMBEDDING_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sample_cache.clear();
+    }
+    drop(evicted);
 }
 
 pub fn clear_speaker_caches() {

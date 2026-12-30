@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub(crate) struct TouchOnDrop(pub(crate) Arc<Mutex<Instant>>);
 
 impl Drop for TouchOnDrop {
@@ -103,7 +104,6 @@ struct CachedOfflineRecognizer {
     key: OfflineRecognizerCacheKey,
     entry: GuardedBatchModel<SafeOfflineRecognizer>,
     model_entry_id: String,
-    pinned_for_live: bool,
     shared_recognizer_refs: Arc<AtomicUsize>,
     is_cached: Arc<AtomicBool>,
 }
@@ -216,14 +216,7 @@ pub(crate) fn get_or_create_offline_recognizer(
     let mut cache = OFFLINE_RECOGNIZER_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if cache.iter().any(|cached| cached.key == key) {
-        if usage == OfflineRecognizerUse::Live {
-            pin_live_offline_recognizer(&mut cache, &key);
-        }
-        let cached = cache
-            .iter_mut()
-            .find(|cached| cached.key == key)
-            .expect("cache entry checked above");
+    if let Some(cached) = cache.iter_mut().find(|cached| cached.key == key) {
         let cached_model_entry_id = cached.model_entry_id.clone();
         *cached
             .entry
@@ -234,7 +227,9 @@ pub(crate) fn get_or_create_offline_recognizer(
         registry.touch_model(&cached_model_entry_id);
         registry.set_model_family(
             &cached_model_entry_id,
-            if cached.pinned_for_live {
+            if cached.shared_recognizer_refs.load(Ordering::Acquire) > 0
+                || usage == OfflineRecognizerUse::Live
+            {
                 ModelFamily::AsrStreaming
             } else {
                 ModelFamily::AsrBatch
@@ -317,9 +312,6 @@ pub(crate) fn get_or_create_offline_recognizer(
         default_leases: 0,
     });
 
-    if usage == OfflineRecognizerUse::Live {
-        unpin_live_offline_recognizers(&mut cache);
-    }
     cache.retain(|cached| keep_offline_cache_entry(Arc::strong_count(&cached.entry.model)));
     let last_used_at = Arc::new(Mutex::new(Instant::now()));
     cache.push(CachedOfflineRecognizer {
@@ -331,7 +323,6 @@ pub(crate) fn get_or_create_offline_recognizer(
             _memory_guard: guard,
         },
         model_entry_id: model_entry_id.clone(),
-        pinned_for_live: usage == OfflineRecognizerUse::Live,
         shared_recognizer_refs: Arc::clone(&shared_recognizer_refs),
         is_cached,
     });
@@ -597,7 +588,7 @@ pub fn prune_idle_offline_batch_caches_with_policy(
                 .entry_summary_for_id(&cached.model_entry_id)
                 .unwrap_or(EvictedModelSummary {
                     id: cached.model_entry_id.clone(),
-                    family: if cached.pinned_for_live {
+                    family: if cached.shared_recognizer_refs.load(Ordering::Acquire) > 0 {
                         ModelFamily::AsrStreaming
                     } else {
                         ModelFamily::AsrBatch
@@ -649,35 +640,42 @@ fn keep_offline_cache_entry(strong_count: usize) -> bool {
     strong_count > 1
 }
 
-fn unpin_live_offline_recognizers(cache: &mut [CachedOfflineRecognizer]) {
-    let registry = ModelMemoryRegistry::global();
-    for cached in cache.iter_mut().filter(|cached| cached.pinned_for_live) {
-        cached.pinned_for_live = false;
-        registry.set_model_family(&cached.model_entry_id, ModelFamily::AsrBatch);
-    }
-}
-
-fn pin_live_offline_recognizer(
-    cache: &mut [CachedOfflineRecognizer],
-    key: &OfflineRecognizerCacheKey,
+/// Evicts only the specific cached offline recognizer matching `target` when it has
+/// zero active leases (`strong_count <= 1`), leaving unrelated idle batch models intact.
+pub(crate) fn prune_idle_offline_recognizer_if_unleased(
+    target: &std::sync::Weak<SafeOfflineRecognizer>,
 ) {
-    unpin_live_offline_recognizers(cache);
-    if let Some(cached) = cache.iter_mut().find(|cached| cached.key == *key) {
-        cached.pinned_for_live = true;
-        ModelMemoryRegistry::global()
-            .set_model_family(&cached.model_entry_id, ModelFamily::AsrStreaming);
-        ModelMemoryRegistry::global().touch_model(&cached.model_entry_id);
-    }
+    let evicted = {
+        let mut cache = OFFLINE_RECOGNIZER_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let target_ptr = target.as_ptr();
+        let mut retained = Vec::with_capacity(cache.len());
+        let mut dropped = Vec::new();
+        for cached in cache.drain(..) {
+            let is_target = std::ptr::eq(Arc::as_ptr(&cached.entry.model), target_ptr);
+            if is_target && !keep_offline_cache_entry(Arc::strong_count(&cached.entry.model)) {
+                dropped.push(cached);
+            } else {
+                retained.push(cached);
+            }
+        }
+        *cache = retained;
+        if !dropped.is_empty() {
+            prune_offline_fallback_entries(&cache);
+        }
+        dropped
+    };
+    drop(evicted);
 }
 
-pub(crate) fn mark_offline_recognizer_live(
+pub(crate) fn offline_recognizer_lease_counter(
     key: &OfflineRecognizerCacheKey,
 ) -> Option<LeaseCounter> {
-    let mut cache = OFFLINE_RECOGNIZER_CACHE
+    let cache = OFFLINE_RECOGNIZER_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    pin_live_offline_recognizer(&mut cache, key);
-    let lease_counter = cache
+    cache
         .iter()
         .find(|cached| cached.key == *key)
         .map(|cached| {
@@ -686,17 +684,7 @@ pub(crate) fn mark_offline_recognizer_live(
                 &cached.shared_recognizer_refs,
                 &cached.is_cached,
             )
-        });
-    drop(cache);
-    prune_idle_offline_batch_caches();
-    lease_counter
-}
-
-pub(crate) fn unpin_live_offline_models() {
-    let mut cache = OFFLINE_RECOGNIZER_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    unpin_live_offline_recognizers(&mut cache);
+        })
 }
 
 fn prune_offline_fallback_entries(cache: &[CachedOfflineRecognizer]) {

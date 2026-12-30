@@ -92,6 +92,15 @@ impl LocalAsrAdapter for SherpaOnnxAdapter {
             pool.prune_all_idle().await;
         })
     }
+
+    fn release_prepared_live_resources<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        let pool = self.recognizer_pool.clone();
+        Box::pin(async move {
+            pool.release_prepared_live_resources().await;
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -110,22 +119,11 @@ impl StreamingAsrFactoryPort for SherpaOnnxStreamingFactory {
         self.recognizer_pool
             .set_vad_engines(self.vad_engines.clone())
             .await;
-        let prepared_vad = request
-            .vad_model
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
-            .and_then(|vad_path| {
-                self.vad_engines
-                    .create_stream_detector(
-                        &sona_core::ports::vad::VadDetectionOptions::streaming_defaults(vad_path),
-                    )
-                    .ok()
-            });
         prepare_streaming_resources(
             self.recognizer_pool.clone(),
+            self.vad_engines.clone(),
             self.punct_engines.clone(),
             &request,
-            prepared_vad,
         )
         .await
     }

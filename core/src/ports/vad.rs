@@ -148,6 +148,10 @@ pub trait VadEnginePort: Send + Sync {
     /// Prunes idle cached resources from this engine.
     fn prune_idle(&self, _active_path: Option<&Path>) {}
 
+    /// Prunes a specific cached model path if it has no active leases, leaving
+    /// unrelated idle cached models untouched.
+    fn prune_idle_path(&self, _path: &Path) {}
+
     /// Clears all cached resources unconditionally.
     fn clear_cache(&self) {}
 
@@ -253,6 +257,13 @@ impl VadEngineSet {
     pub fn prune_idle(&self, active_path: Option<&Path>) {
         for engine in &self.engines {
             engine.prune_idle(active_path);
+        }
+    }
+
+    /// Prunes a specific cached VAD model path if it has no active leases.
+    pub fn prune_idle_path(&self, path: &Path) {
+        for engine in &self.engines {
+            engine.prune_idle_path(path);
         }
     }
 

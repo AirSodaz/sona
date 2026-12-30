@@ -3,7 +3,7 @@ use crate::speaker::SafeSpeakerEmbeddingExtractor;
 use sona_core::ports::asr::TranscriptNormalizationOptions;
 use sona_core::ports::punctuation::PunctuationModel;
 use sona_core::ports::vad::{StreamingVadPort, VadEngineSet};
-use sona_core::runtime::model_memory::LoadedModelGuard;
+use sona_core::runtime::model_memory::{EvictedModelSummary, LoadedModelGuard};
 use sona_core::transcription::postprocess::TranscriptPostprocessor;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -21,10 +21,13 @@ type FallbackProviderMap = HashMap<FallbackKey, (u64, Option<String>)>;
 /// remain resident under the unified lease-based eviction rule without special pin flags.
 #[derive(Default)]
 pub(crate) struct PreparedLiveLeases {
+    // Field order matters: refresh `last_used_at` before releasing model Arcs.
+    pub _speaker_touch: Option<crate::speaker::TouchOnDrop>,
     pub _recognizer: Option<Arc<Recognizer>>,
     pub _punctuation: Option<Arc<dyn PunctuationModel>>,
     pub _vad: Option<Box<dyn StreamingVadPort>>,
     pub _speaker: Option<Arc<SafeSpeakerEmbeddingExtractor>>,
+    pub vad_path: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone)]
@@ -76,19 +79,184 @@ impl RecognizerPool {
         }
     }
 
-    pub(crate) fn set_prepared_live(&self, leases: PreparedLiveLeases) {
-        let old = {
-            let mut guard = self.prepared_live.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::replace(&mut *guard, leases)
-        };
-        drop(old);
+    pub(crate) fn set_prepared_live(&self, leases: PreparedLiveLeases) -> PreparedLiveLeases {
+        let mut guard = self.prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *guard, leases)
     }
 
     pub fn clear_prepared_live(&self) {
-        self.set_prepared_live(PreparedLiveLeases::default());
+        let old = self.set_prepared_live(PreparedLiveLeases::default());
+        drop(old);
     }
 
-    /// Prunes unleased live recognizer/punctuation/VAD entries after replacing prepared live leases.
+    /// Extracts unleased (`strong_count <= 1`) recognizer and punctuation entries together with
+    /// their memory guards from `self`, without touching `prepared_live`.
+    async fn take_unleased_live_pool_entries(
+        &self,
+    ) -> (
+        Vec<RecognizerCell>,
+        Vec<LoadedModelGuard>,
+        Vec<PunctuationCell>,
+        Vec<LoadedModelGuard>,
+    ) {
+        let (dropped_recognizers, dropped_recognizer_guards) = {
+            let mut recognizers = self.recognizers.lock().await;
+            let keys_to_remove: Vec<ModelConfigKey> = recognizers
+                .iter()
+                .filter(|(_, cell)| {
+                    if let Some(recognizer) = cell.get() {
+                        Arc::strong_count(recognizer) <= 1
+                    } else {
+                        Arc::strong_count(cell) <= 1
+                    }
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut dropped_cells = Vec::with_capacity(keys_to_remove.len());
+            let mut dropped_guards = Vec::with_capacity(keys_to_remove.len());
+            let mut guards = self.recognizer_guards.lock().ok();
+            for key in keys_to_remove {
+                if let Some(cell) = recognizers.remove(&key) {
+                    dropped_cells.push(cell);
+                }
+                if let Some(ref mut guard_map) = guards
+                    && let Some(guard) = guard_map.remove(&key)
+                {
+                    dropped_guards.push(guard);
+                }
+            }
+            (dropped_cells, dropped_guards)
+        };
+
+        let (dropped_punctuations, dropped_punctuation_guards) = {
+            let mut punctuations = self.punctuations.lock().await;
+            let keys_to_remove: Vec<String> = punctuations
+                .iter()
+                .filter(|(_, cell)| {
+                    if let Some(punctuation) = cell.get() {
+                        Arc::strong_count(punctuation) <= 1
+                    } else {
+                        Arc::strong_count(cell) <= 1
+                    }
+                })
+                .map(|(path, _)| path.clone())
+                .collect();
+            let mut dropped_cells = Vec::with_capacity(keys_to_remove.len());
+            let mut dropped_guards = Vec::with_capacity(keys_to_remove.len());
+            let mut guards = self.punctuation_guards.lock().ok();
+            for key in keys_to_remove {
+                if let Some(cell) = punctuations.remove(&key) {
+                    dropped_cells.push(cell);
+                }
+                if let Some(ref mut guard_map) = guards
+                    && let Some(guard) = guard_map.remove(&key)
+                {
+                    dropped_guards.push(guard);
+                }
+            }
+            (dropped_cells, dropped_guards)
+        };
+
+        (
+            dropped_recognizers,
+            dropped_recognizer_guards,
+            dropped_punctuations,
+            dropped_punctuation_guards,
+        )
+    }
+
+    /// Prunes any unleased (`strong_count <= 1`) orphaned entries in `recognizers` and
+    /// `punctuations` while keeping active and live-prepared leases intact.
+    ///
+    /// Drops native model destructors on a blocking thread and returns their memory summaries.
+    pub async fn prune_unleased_entries_with_summaries(&self) -> Vec<EvictedModelSummary> {
+        let (
+            dropped_recognizers,
+            dropped_recognizer_guards,
+            dropped_punctuations,
+            dropped_punctuation_guards,
+        ) = self.take_unleased_live_pool_entries().await;
+
+        let mut summaries = Vec::new();
+        for guard in &dropped_recognizer_guards {
+            if let Some(summary) = guard.summary() {
+                summaries.push(summary);
+            }
+        }
+        for guard in &dropped_punctuation_guards {
+            if let Some(summary) = guard.summary() {
+                summaries.push(summary);
+            }
+        }
+
+        if !dropped_recognizers.is_empty()
+            || !dropped_recognizer_guards.is_empty()
+            || !dropped_punctuations.is_empty()
+            || !dropped_punctuation_guards.is_empty()
+        {
+            let _ = tokio::task::spawn_blocking(move || {
+                drop(dropped_recognizers);
+                drop(dropped_recognizer_guards);
+                drop(dropped_punctuations);
+                drop(dropped_punctuation_guards);
+            })
+            .await;
+        }
+
+        summaries
+    }
+
+    /// Replaces `prepared_live` and evicts only the replaced live entries that now have zero
+    /// leases (recognizers, punctuations, and the specific old live offline/speaker/VAD models),
+    /// leaving unrelated idle batch models intact under the unified memory release policy.
+    pub(crate) async fn replace_prepared_live_and_prune(&self, leases: PreparedLiveLeases) {
+        let old = self.set_prepared_live(leases);
+        let old_offline_weak = old
+            ._recognizer
+            .as_ref()
+            .and_then(|rec| rec.shared_offline_weak());
+        let old_speaker_weak = old._speaker.as_ref().map(Arc::downgrade);
+        let old_vad_path = old.vad_path.clone();
+
+        // Drop `old` off the async worker first so replaced live Arcs drop before inspecting pool refcounts.
+        let _ = tokio::task::spawn_blocking(move || drop(old)).await;
+
+        // Evict unleased live pool entries first so an evicted SharedOffline Recognizer drops
+        // its `Arc<SafeOfflineRecognizer>` before we check the offline cache's strong_count.
+        let (
+            dropped_recognizers,
+            dropped_recognizer_guards,
+            dropped_punctuations,
+            dropped_punctuation_guards,
+        ) = self.take_unleased_live_pool_entries().await;
+        let vad_engines = self.vad_engines.lock().await.clone();
+
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(dropped_recognizers);
+            drop(dropped_recognizer_guards);
+            drop(dropped_punctuations);
+            drop(dropped_punctuation_guards);
+            if let Some(weak_offline) = old_offline_weak {
+                crate::batch::prune_idle_offline_recognizer_if_unleased(&weak_offline);
+            }
+            if let Some(weak_speaker) = old_speaker_weak {
+                crate::speaker::prune_idle_speaker_if_unleased(&weak_speaker);
+            }
+            if let (Some(vad_path), Some(engines)) = (old_vad_path, vad_engines) {
+                engines.prune_idle_path(&vad_path);
+            }
+        })
+        .await;
+    }
+
+    /// Releases live-prepared leases when another engine becomes the active live ASR engine,
+    /// without force-evicting unrelated idle batch models.
+    pub async fn release_prepared_live_resources(&self) {
+        self.replace_prepared_live_and_prune(PreparedLiveLeases::default())
+            .await;
+    }
+
+    /// Prunes all unleased live pool entries (recognizers, punctuations, VADs).
     pub(crate) async fn prune_unleased_live_entries(&self) {
         let mut recognizers = self.recognizers.lock().await;
         Self::prune_idle_recognizers_locked(&mut recognizers, None, None);
@@ -1633,5 +1801,156 @@ mod tests {
         assert!(idle_cell.set(Arc::new(Recognizer::test_dummy())).is_ok());
         drop(idle_cell);
         assert!(!pool.has_active_cuda_recognizer().await);
+    }
+
+    #[tokio::test]
+    async fn replace_prepared_live_evicts_old_live_recognizer_and_retains_new_one() {
+        let pool = RecognizerPool::new();
+        let key_a = ModelConfigKey::new(
+            "models/model-a".to_string(),
+            "zipformer".to_string(),
+            2,
+            false,
+            "zh".to_string(),
+            None,
+            None,
+        );
+        let key_b = ModelConfigKey::new(
+            "models/model-b".to_string(),
+            "zipformer".to_string(),
+            2,
+            false,
+            "zh".to_string(),
+            None,
+            None,
+        );
+
+        let (cell_a, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(&key_a, vec![None], None)
+            .await;
+        let rec_a = Arc::new(Recognizer::test_dummy());
+        assert!(cell_a.set(Arc::clone(&rec_a)).is_ok());
+        let weak_a = Arc::downgrade(&rec_a);
+        drop(cell_a);
+
+        // Prepare live model A: pool + prepared_live keep it alive.
+        pool.replace_prepared_live_and_prune(PreparedLiveLeases {
+            _recognizer: Some(rec_a),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(weak_a.strong_count(), 2);
+
+        // Switch live model to B: A's prepared lease drops and A is evicted from the pool, while B stays resident.
+        let (cell_b, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(&key_b, vec![None], None)
+            .await;
+        let rec_b = Arc::new(Recognizer::test_dummy());
+        assert!(cell_b.set(Arc::clone(&rec_b)).is_ok());
+        let weak_b = Arc::downgrade(&rec_b);
+        drop(cell_b);
+
+        pool.replace_prepared_live_and_prune(PreparedLiveLeases {
+            _recognizer: Some(rec_b),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(weak_a.strong_count(), 0);
+        assert_eq!(weak_b.strong_count(), 2);
+
+        // Releasing live resources (e.g. switching to llama.cpp or online ASR) evicts B.
+        pool.release_prepared_live_resources().await;
+        assert_eq!(weak_b.strong_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn prune_unleased_entries_with_summaries_evicts_only_orphaned_entries() {
+        use sona_core::runtime::model_memory::{
+            AttributionConfidence, ModelFamily, ModelMemoryRegistry, NoopMemoryProbe,
+            RegisteredModelSpec,
+        };
+
+        let pool = RecognizerPool::new();
+        let registry = ModelMemoryRegistry::with_probe(Arc::new(NoopMemoryProbe));
+        let key_orphan = ModelConfigKey::new(
+            "models/orphan".to_string(),
+            "zipformer".to_string(),
+            2,
+            false,
+            "zh".to_string(),
+            None,
+            None,
+        );
+        let key_live = ModelConfigKey::new(
+            "models/live".to_string(),
+            "zipformer".to_string(),
+            2,
+            false,
+            "zh".to_string(),
+            None,
+            None,
+        );
+
+        let (cell_orphan, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(&key_orphan, vec![None], None)
+            .await;
+        let rec_orphan = Arc::new(Recognizer::test_dummy());
+        assert!(cell_orphan.set(Arc::clone(&rec_orphan)).is_ok());
+        let weak_orphan = Arc::downgrade(&rec_orphan);
+        let guard_orphan = registry.register_model(RegisteredModelSpec {
+            id: "asr_streaming:orphan".to_string(),
+            family: ModelFamily::AsrStreaming,
+            display_name: "Orphan Zipformer".to_string(),
+            model_path: "models/orphan".to_string(),
+            execution_provider: "cpu".to_string(),
+            uses_mmap: false,
+            file_size_mb: Some(120.0),
+            ram_delta_mb: Some(120.0),
+            vram_delta_mb: None,
+            estimated_ram_mb: Some(120.0),
+            estimated_vram_mb: None,
+            attribution_confidence: AttributionConfidence::ExactDelta,
+            active_leases: None,
+            lease_counter: None,
+            default_leases: 0,
+        });
+        pool.register_recognizer_memory_guard(
+            key_orphan.with_gpu_provider(None),
+            &cell_orphan,
+            guard_orphan,
+        )
+        .await;
+        drop(cell_orphan);
+
+        // Simulate an active recording holding `rec_orphan` while live prepares `key_live`.
+        let (cell_live, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(&key_live, vec![None], None)
+            .await;
+        let rec_live = Arc::new(Recognizer::test_dummy());
+        assert!(cell_live.set(Arc::clone(&rec_live)).is_ok());
+        let weak_live = Arc::downgrade(&rec_live);
+        drop(cell_live);
+
+        pool.replace_prepared_live_and_prune(PreparedLiveLeases {
+            _recognizer: Some(rec_live),
+            ..Default::default()
+        })
+        .await;
+        // Orphan is still held by active recording (`rec_orphan`), so it survives switch.
+        assert_eq!(weak_orphan.strong_count(), 2);
+        assert_eq!(weak_live.strong_count(), 2);
+
+        // Recording finishes: orphan drops to strong_count == 1.
+        drop(rec_orphan);
+        assert_eq!(weak_orphan.strong_count(), 1);
+
+        // Policy pruner evicts the orphaned entry with its summary and keeps `key_live` intact.
+        let summaries = pool.prune_unleased_entries_with_summaries().await;
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, "asr_streaming:orphan");
+        assert_eq!(summaries[0].estimated_ram_mb, Some(120.0));
+        assert_eq!(weak_orphan.strong_count(), 0);
+        assert_eq!(weak_live.strong_count(), 2);
+        assert!(registry.snapshot().loaded_models.is_empty());
     }
 }

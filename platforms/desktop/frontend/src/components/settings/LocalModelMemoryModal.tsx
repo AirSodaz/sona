@@ -3,6 +3,7 @@ import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
+import { persistConfigImmediately } from '../../services/configPersistenceService';
 import { formatModelFamily } from '../../services/diagnostics/metricsBuilders';
 import { getModelMemorySnapshot } from '../../services/tauri/app';
 import { purgeLocalModelCache } from '../../services/tauri/llm';
@@ -76,6 +77,7 @@ export function LocalModelMemoryModal({
   const [isLoadingMemory, setIsLoadingMemory] = useState(false);
   const [purgeResult, setPurgeResult] = useState<ModelMemoryPurgeResult | null>(null);
   const purgeSuccessTimerRef = useRef<number | null>(null);
+  const policyRefreshTimerRef = useRef<number | null>(null);
   const memoryRequestIdRef = useRef(0);
   const isMountedRef = useRef(true);
 
@@ -86,6 +88,9 @@ export function LocalModelMemoryModal({
       memoryRequestIdRef.current += 1;
       if (purgeSuccessTimerRef.current !== null) {
         window.clearTimeout(purgeSuccessTimerRef.current);
+      }
+      if (policyRefreshTimerRef.current !== null) {
+        window.clearTimeout(policyRefreshTimerRef.current);
       }
     };
   }, []);
@@ -110,9 +115,23 @@ export function LocalModelMemoryModal({
     }
   }, []);
 
+  const schedulePolicyRefresh = useCallback(() => {
+    if (policyRefreshTimerRef.current !== null) {
+      window.clearTimeout(policyRefreshTimerRef.current);
+    }
+    policyRefreshTimerRef.current = window.setTimeout(() => {
+      policyRefreshTimerRef.current = null;
+      void refreshMemorySnapshot();
+    }, 150);
+  }, [refreshMemorySnapshot]);
+
   useEffect(() => {
     if (!isOpen) {
       memoryRequestIdRef.current += 1;
+      if (policyRefreshTimerRef.current !== null) {
+        window.clearTimeout(policyRefreshTimerRef.current);
+        policyRefreshTimerRef.current = null;
+      }
       setPurgeResult(null);
       setPurgeSuccess(false);
       return;
@@ -198,11 +217,21 @@ export function LocalModelMemoryModal({
             <div className="local-model-memory-row-action local-model-memory-dropdown">
               <Dropdown
                 value={localModelReleaseMode || 'standard'}
-                onChange={(val) =>
-                  updateConfig({
-                    localModelReleaseMode: val as 'immediate' | 'standard' | 'never',
-                  })
-                }
+                onChange={(val) => {
+                  const nextMode = val as 'immediate' | 'standard' | 'never';
+                  if (nextMode === 'immediate') {
+                    setPurgeResult(null);
+                  }
+                  void persistConfigImmediately({ localModelReleaseMode: nextMode })
+                    .catch((err) => {
+                      logger.error('Failed to persist localModelReleaseMode:', err);
+                    })
+                    .finally(() => {
+                      if (isMountedRef.current && nextMode === 'immediate') {
+                        schedulePolicyRefresh();
+                      }
+                    });
+                }}
                 options={[
                   {
                     value: 'immediate',
@@ -244,7 +273,17 @@ export function LocalModelMemoryModal({
             <div className="local-model-memory-row-action">
               <Switch
                 checked={gameModeEnabled ?? false}
-                onChange={(checked) => updateConfig({ gameModeEnabled: checked })}
+                onChange={(checked) => {
+                  void persistConfigImmediately({ gameModeEnabled: checked })
+                    .catch((err) => {
+                      logger.error('Failed to persist gameModeEnabled:', err);
+                    })
+                    .finally(() => {
+                      if (isMountedRef.current && checked) {
+                        schedulePolicyRefresh();
+                      }
+                    });
+                }}
               />
             </div>
           </div>
@@ -351,7 +390,10 @@ export function LocalModelMemoryModal({
                 tier="ghost"
                 size="sm"
                 loading={isLoadingMemory}
-                onClick={() => void refreshMemorySnapshot()}
+                onClick={() => {
+                  setPurgeResult(null);
+                  void refreshMemorySnapshot();
+                }}
               >
                 <RefreshCw size={14} />
                 {t('settings.llm.memory_refresh', { defaultValue: 'Refresh' })}

@@ -50,6 +50,7 @@ pub(crate) const MAX_GENERATED_TOKENS: usize = 4096;
 /// stays negligible against audio and generation tokens.
 pub(crate) const QWEN3_ASR_HOTWORDS_MAX_CHARS: usize = 2048;
 
+#[derive(Clone)]
 pub(crate) struct TouchOnDrop(Arc<Mutex<Instant>>);
 
 impl Drop for TouchOnDrop {
@@ -2035,6 +2036,36 @@ pub fn prune_idle_llama_models_with_policy(max_idle: Option<Duration>) -> Vec<Ev
         .collect();
     drop(evicted);
     summaries
+}
+
+/// Prunes a specific llama.cpp ASR model from the cache only if it currently has no
+/// active or live-prepared leases (`strong_count <= 1`), leaving unrelated idle batch models intact.
+pub(crate) fn prune_idle_llama_model_if_unleased(target: &std::sync::Weak<LlamaModel>) {
+    let evicted = {
+        let Some(cache) = MODEL_CACHE.get() else {
+            return;
+        };
+        let Ok(mut cache) = cache.lock() else {
+            return;
+        };
+        let target_ptr = target.as_ptr();
+        let keys_to_remove: Vec<ModelCacheKey> = cache
+            .iter()
+            .filter(|(_, entry)| {
+                std::ptr::eq(Arc::as_ptr(&entry.model), target_ptr)
+                    && Arc::strong_count(&entry.model) <= 1
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut dropped = Vec::with_capacity(keys_to_remove.len());
+        for key in keys_to_remove {
+            if let Some(entry) = cache.remove(&key) {
+                dropped.push(entry);
+            }
+        }
+        dropped
+    };
+    drop(evicted);
 }
 
 /// Prunes all unleased idle models from the ASR model cache whose strong reference count is 1.
