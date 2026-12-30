@@ -1616,5 +1616,52 @@ describe('batchQueueStore', () => {
       });
       expect(setActiveMock).toHaveBeenNthCalledWith(2, false);
     });
+
+    it('retries transient failures when transitioning batch queue active to false', async () => {
+      vi.useFakeTimers();
+      try {
+        const { setBatchQueueActive } = await import('../../services/tauri/recognizer');
+        const setActiveMock = vi.mocked(setBatchQueueActive);
+        setActiveMock.mockClear();
+        setActiveMock
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new Error('ipc transient'))
+          .mockResolvedValueOnce(undefined);
+
+        useBatchQueueStore.setState({
+          isQueuePaused: false,
+          isQueueProcessing: false,
+          queueItems: [
+            {
+              id: 'batch-retry-1',
+              filePath: '/audio/retry.wav',
+              filename: 'retry.wav',
+              status: 'pending',
+              progress: 0,
+              segments: [],
+              audioUrl: null,
+              projectId: null,
+            },
+          ],
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // Drain the queue: first `false` IPC fails, retry fires after 250ms and succeeds.
+        useBatchQueueStore.getState().updateItemStatus('batch-retry-1', 'complete', 100);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(setActiveMock).toHaveBeenCalledTimes(2);
+        expect(setActiveMock).toHaveBeenNthCalledWith(2, false);
+
+        await vi.advanceTimersByTimeAsync(250);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(setActiveMock).toHaveBeenCalledTimes(3);
+        expect(setActiveMock).toHaveBeenNthCalledWith(3, false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

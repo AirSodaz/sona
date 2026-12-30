@@ -1688,10 +1688,12 @@ export function SettingsModelsTab({
         </SettingsItem>
       </SettingsSection>
 
-      <LocalModelMemoryModal
-        isOpen={isMemoryModalOpen}
-        onClose={() => setIsMemoryModalOpen(false)}
-      />
+      {isMemoryModalOpen && (
+        <LocalModelMemoryModal
+          isOpen={isMemoryModalOpen}
+          onClose={() => setIsMemoryModalOpen(false)}
+        />
+      )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-start', marginTop: '8px' }}>
         <Button

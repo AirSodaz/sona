@@ -197,6 +197,7 @@ pub async fn start_recording(
 
     let mut has_coordinator_consumer = false;
     if let Some(asr_req) = resolved_asr_req.clone() {
+        let handoff_key = crate::commands::asr::live_prepare_handoff_key(&asr_req);
         if services
             .asr
             .live_coordinator()
@@ -219,10 +220,15 @@ pub async fn start_recording(
             .await
         {
             Ok(_) => {
+                services
+                    .local_model_pool
+                    .clear_live_prepare_handoff_for(&handoff_key);
                 has_coordinator_consumer = true;
             }
             Err(e) => {
-                services.local_model_pool.clear_live_prepare_handoff();
+                services
+                    .local_model_pool
+                    .clear_live_prepare_handoff_for(&handoff_key);
                 let _ = crate::integrations::audio::stop_native_live_capture(
                     &services.audio,
                     &source_kind,
@@ -422,7 +428,6 @@ pub async fn stop_recording(
                 *session_guard = None;
                 services.recording_session.notify_cleared();
             }
-            services.local_model_pool.clear_live_prepare_handoff();
             if !services.asr.live_coordinator().is_active().await
                 && services.local_model_pool.should_purge_on_task_end()
             {
@@ -660,7 +665,6 @@ pub async fn stop_recording(
         *session_guard = None;
         services.recording_session.notify_cleared();
     }
-    services.local_model_pool.clear_live_prepare_handoff();
     if !services.asr.live_coordinator().is_active().await
         && services.local_model_pool.should_purge_on_task_end()
     {

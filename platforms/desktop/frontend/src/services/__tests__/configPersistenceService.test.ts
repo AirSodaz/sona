@@ -675,4 +675,48 @@ describe('configPersistenceService', () => {
     });
     expect(useConfigStore.getState().config.httpServerApiKey).toBe('');
   });
+
+  it('serializes concurrent persistConfigImmediately calls, rolls back failures to baseline, and skips echo scheduling', async () => {
+    vi.useFakeTimers();
+    try {
+      const base: AppConfig = {
+        ...DEFAULT_CONFIG,
+        keepLiveAsrResident: true,
+        gameModeEnabled: false,
+      };
+      useConfigStore.getState().setConfig(base);
+      setPersistedConfigBaseline(base);
+      vi.mocked(patchDeviceConfig).mockClear();
+
+      // T1 fails (`keepLiveAsrResident: false`), T2 succeeds (`gameModeEnabled: true`).
+      // T2 must NOT replay T1's failed field, and T1 must roll back cleanly to `true`.
+      vi.mocked(patchDeviceConfig)
+        .mockRejectedValueOnce(new Error('t1 write failed'))
+        .mockResolvedValueOnce({} as never);
+
+      const t1 = persistConfigImmediately({ keepLiveAsrResident: false });
+      const t2 = persistConfigImmediately({ gameModeEnabled: true });
+
+      await expect(t1).rejects.toThrow('t1 write failed');
+      await expect(t2).resolves.toBeUndefined();
+
+      expect(patchDeviceConfig).toHaveBeenCalledTimes(2);
+      expect(patchDeviceConfig).toHaveBeenNthCalledWith(1, {
+        desktop: { keepLiveAsrResident: false },
+      });
+      expect(patchDeviceConfig).toHaveBeenNthCalledWith(2, {
+        desktop: { gameModeEnabled: true },
+      });
+      expect(useConfigStore.getState().config.keepLiveAsrResident).toBe(true);
+      expect(useConfigStore.getState().config.gameModeEnabled).toBe(true);
+
+      // Echo from React effect with the same config reference must not arm a 500ms flush.
+      scheduleConfigPersistence(useConfigStore.getState().config);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(patchDeviceConfig).toHaveBeenCalledTimes(2);
+    } finally {
+      cancelPendingConfigPersistence();
+      vi.useRealTimers();
+    }
+  });
 });

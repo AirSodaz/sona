@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -127,7 +127,16 @@ type OnnxLoadingNotifier = (Mutex<HashSet<OnnxCacheKey>>, Condvar);
 #[derive(Default)]
 struct LivePrepareHandoffState {
     in_flight: usize,
-    grace_until: Option<Instant>,
+    grace_by_key: HashMap<String, VecDeque<Instant>>,
+}
+
+impl LivePrepareHandoffState {
+    fn prune_expired(&mut self, now: Instant) {
+        self.grace_by_key.retain(|_, deadlines| {
+            deadlines.retain(|until| now < *until);
+            !deadlines.is_empty()
+        });
+    }
 }
 
 /// RAII guard protecting a `prepare_live_transcription` -> `start_*_live_transcription`
@@ -135,23 +144,28 @@ struct LivePrepareHandoffState {
 ///
 /// While held, `in_flight > 0` suppresses immediate external ASR eviction for the full
 /// duration of model loading. Call [`Self::finish_ok`] to arm a short post-prepare grace
-/// window; dropping without calling `finish_ok` (error or cancellation) decrements
-/// `in_flight` without clobbering any overlapping prepare's grace window.
+/// window scoped to this guard's request key (supporting concurrent prepares for the same
+/// key); dropping without calling `finish_ok` (error or cancellation) decrements `in_flight`
+/// without clobbering any overlapping prepare's grace window.
 pub struct LivePrepareHandoffGuard {
     state: Arc<Mutex<LivePrepareHandoffState>>,
+    key: String,
     finished: bool,
 }
 
 impl LivePrepareHandoffGuard {
     pub fn finish_ok(mut self, grace: Duration) {
         self.finished = true;
+        let now = Instant::now();
         let mut state = self.state.lock();
         state.in_flight = state.in_flight.saturating_sub(1);
-        let deadline = Instant::now() + grace;
-        state.grace_until = Some(match state.grace_until {
-            Some(existing) if existing > deadline => existing,
-            _ => deadline,
-        });
+        state.prune_expired(now);
+        let deadline = now + grace;
+        state
+            .grace_by_key
+            .entry(self.key.clone())
+            .or_default()
+            .push_back(deadline);
     }
 }
 
@@ -238,31 +252,42 @@ impl LocalModelPool {
     /// eviction for the entire duration of model loading and (after [`LivePrepareHandoffGuard::finish_ok`])
     /// for a short handoff grace window until `start_*_live_transcription` acquires the session.
     pub fn begin_live_prepare_handoff(&self) -> LivePrepareHandoffGuard {
+        self.begin_live_prepare_handoff_for(String::new())
+    }
+
+    pub fn begin_live_prepare_handoff_for(&self, key: String) -> LivePrepareHandoffGuard {
         let mut state = self.live_prepare_handoff.lock();
+        state.prune_expired(Instant::now());
         state.in_flight = state.in_flight.saturating_add(1);
         LivePrepareHandoffGuard {
             state: Arc::clone(&self.live_prepare_handoff),
+            key,
             finished: false,
         }
     }
 
     pub fn clear_live_prepare_handoff(&self) {
-        self.live_prepare_handoff.lock().grace_until = None;
+        self.live_prepare_handoff.lock().grace_by_key.clear();
+    }
+
+    pub fn clear_live_prepare_handoff_for(&self, key: &str) {
+        let mut state = self.live_prepare_handoff.lock();
+        state.prune_expired(Instant::now());
+        if let Some(deadlines) = state.grace_by_key.get_mut(key) {
+            deadlines.pop_front();
+            if deadlines.is_empty() {
+                state.grace_by_key.remove(key);
+            }
+        }
     }
 
     fn has_active_live_prepare_handoff(&self) -> bool {
         let mut state = self.live_prepare_handoff.lock();
+        state.prune_expired(Instant::now());
         if state.in_flight > 0 {
             return true;
         }
-        match state.grace_until {
-            Some(until) if Instant::now() < until => true,
-            Some(_) => {
-                state.grace_until = None;
-                false
-            }
-            None => false,
-        }
+        !state.grace_by_key.is_empty()
     }
 
     async fn check_asr_busy(&self) -> bool {
@@ -970,9 +995,13 @@ impl LocalModelPool {
         let mode = *self.release_mode.read();
         let ttl = *self.idle_ttl.read();
         let is_game_fg = self.check_game_mode_foreground();
-        let suppress_immediate = self.is_batch_queue_active()
-            || self.has_active_live_prepare_handoff()
-            || self.check_asr_busy().await;
+        let suppress_immediate = if mode == ModelReleaseMode::Immediate || is_game_fg {
+            self.is_batch_queue_active()
+                || self.has_active_live_prepare_handoff()
+                || self.check_asr_busy().await
+        } else {
+            false
+        };
         let is_game_fg_effective = is_game_fg && !suppress_immediate;
 
         let (llm_dropped, onnx_dropped) = {
@@ -1335,5 +1364,73 @@ mod tests {
         pool.clear_live_prepare_handoff();
         pool.reap_once().await;
         assert_eq!(*recorded_calls.lock(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn test_keyed_live_prepare_handoff_does_not_clobber_other_keys() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+        pool.set_release_mode(ModelReleaseMode::Immediate);
+
+        let guard_live = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:a".to_string());
+        let guard_caption = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:b".to_string());
+        guard_live.finish_ok(Duration::from_secs(5));
+        guard_caption.finish_ok(Duration::from_secs(5));
+
+        // Clearing key A must leave key B's grace window intact.
+        pool.clear_live_prepare_handoff_for("local:sherpa-onnx:a");
+        pool.reap_once().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Clearing key B removes the last grace window and resumes immediate eviction.
+        pool.clear_live_prepare_handoff_for("local:sherpa-onnx:b");
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn test_same_key_concurrent_prepare_handoffs_consume_one_per_clear() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+        pool.set_release_mode(ModelReleaseMode::Immediate);
+
+        let guard_1 = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:shared".to_string());
+        let guard_2 = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:shared".to_string());
+        guard_1.finish_ok(Duration::from_secs(5));
+        guard_2.finish_ok(Duration::from_secs(5));
+
+        // First consumer finishing only consumes one slot; second consumer remains protected.
+        pool.clear_live_prepare_handoff_for("local:sherpa-onnx:shared");
+        pool.reap_once().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Second consumer finishing clears the final slot and resumes immediate eviction.
+        pool.clear_live_prepare_handoff_for("local:sherpa-onnx:shared");
+        pool.reap_once().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+
+        // Expired entries are pruned even when `begin_live_prepare_handoff_for` runs in Standard mode.
+        pool.set_release_mode(ModelReleaseMode::Standard);
+        let short_guard = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:old".to_string());
+        short_guard.finish_ok(Duration::from_millis(1));
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let _next_guard = pool.begin_live_prepare_handoff_for("local:sherpa-onnx:new".to_string());
+        assert!(
+            !pool
+                .live_prepare_handoff
+                .lock()
+                .grace_by_key
+                .contains_key("local:sherpa-onnx:old")
+        );
     }
 }

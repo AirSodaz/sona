@@ -500,10 +500,12 @@ export function SettingsLLMServiceTab({
         </SettingsItem>
       </SettingsSection>
 
-      <LocalModelMemoryModal
-        isOpen={isMemoryModalOpen}
-        onClose={() => setIsMemoryModalOpen(false)}
-      />
+      {isMemoryModalOpen && (
+        <LocalModelMemoryModal
+          isOpen={isMemoryModalOpen}
+          onClose={() => setIsMemoryModalOpen(false)}
+        />
+      )}
 
       <Modal
         isOpen={isAddProviderOpen}

@@ -312,6 +312,8 @@ pub(crate) fn get_or_create_offline_recognizer(
         default_leases: 0,
     });
 
+    // Intentionally evict unleased idle offline recognizers before inserting a new one to
+    // bound peak RAM/VRAM usage across large ASR models, independent of the idle TTL policy.
     cache.retain(|cached| keep_offline_cache_entry(Arc::strong_count(&cached.entry.model)));
     let last_used_at = Arc::new(Mutex::new(Instant::now()));
     cache.push(CachedOfflineRecognizer {
@@ -701,18 +703,29 @@ fn prune_offline_fallback_entries(cache: &[CachedOfflineRecognizer]) {
 }
 
 pub fn prune_offline_batch_caches() {
-    let mut cache = OFFLINE_RECOGNIZER_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    cache.clear();
-    let mut fallback = OFFLINE_FALLBACK_PROVIDER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    fallback.clear();
-    let mut punct = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *punct = None;
-    let mut aligner = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *aligner = None;
+    let evicted_recognizers: Vec<CachedOfflineRecognizer> = {
+        let mut cache = OFFLINE_RECOGNIZER_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.drain(..).collect()
+    };
+    {
+        let mut fallback = OFFLINE_FALLBACK_PROVIDER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        fallback.clear();
+    }
+    let evicted_punct = {
+        let mut punct = PUNCTUATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        punct.take()
+    };
+    let evicted_aligner = {
+        let mut aligner = ALIGNER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        aligner.take()
+    };
+    drop(evicted_recognizers);
+    drop(evicted_punct);
+    drop(evicted_aligner);
 }
 
 fn select_offline_provider_candidates(

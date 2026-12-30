@@ -1154,6 +1154,16 @@ registerBatchActiveItemIdResolver(() => useBatchQueueStore.getState().activeItem
 let lastSyncedBatchQueueActive: boolean | null = false;
 let pendingBatchQueueActive: boolean | null = null;
 let isSyncingBatchQueueActive = false;
+let batchQueueActiveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let batchQueueActiveFalseRetries = 0;
+const MAX_BATCH_QUEUE_INACTIVE_RETRIES = 3;
+
+function clearBatchQueueActiveRetryTimer(): void {
+  if (batchQueueActiveRetryTimer !== null) {
+    clearTimeout(batchQueueActiveRetryTimer);
+    batchQueueActiveRetryTimer = null;
+  }
+}
 
 function isBatchQueueActiveState(state: {
   isQueuePaused: boolean;
@@ -1169,6 +1179,7 @@ function flushBatchQueueActiveSync(): void {
   if (isSyncingBatchQueueActive || pendingBatchQueueActive === null) {
     return;
   }
+  clearBatchQueueActiveRetryTimer();
   const nextActive = pendingBatchQueueActive;
   pendingBatchQueueActive = null;
   if (nextActive === lastSyncedBatchQueueActive) {
@@ -1176,17 +1187,37 @@ function flushBatchQueueActiveSync(): void {
   }
   if (typeof setBatchQueueActive !== 'function') {
     lastSyncedBatchQueueActive = nextActive;
+    batchQueueActiveFalseRetries = 0;
     return;
   }
   isSyncingBatchQueueActive = true;
   void Promise.resolve(setBatchQueueActive(nextActive))
     .then(() => {
       lastSyncedBatchQueueActive = nextActive;
+      batchQueueActiveFalseRetries = 0;
     })
     .catch((error) => {
       // Mark unknown so the next transition retries cleanly.
       lastSyncedBatchQueueActive = null;
       logger.debug('[BatchQueue] Failed to sync batch queue active state:', error);
+      // Bounded retry for `false` transitions so a transient IPC error cannot pin
+      // backend `batch_queue_active = true` indefinitely after the queue drains.
+      if (
+        !nextActive &&
+        pendingBatchQueueActive === null &&
+        !isBatchQueueActiveState(useBatchQueueStore.getState()) &&
+        batchQueueActiveFalseRetries < MAX_BATCH_QUEUE_INACTIVE_RETRIES
+      ) {
+        const delayMs = 250 * 2 ** batchQueueActiveFalseRetries;
+        batchQueueActiveFalseRetries += 1;
+        batchQueueActiveRetryTimer = setTimeout(() => {
+          batchQueueActiveRetryTimer = null;
+          if (!isBatchQueueActiveState(useBatchQueueStore.getState())) {
+            pendingBatchQueueActive = false;
+            flushBatchQueueActiveSync();
+          }
+        }, delayMs);
+      }
     })
     .finally(() => {
       isSyncingBatchQueueActive = false;
@@ -1204,6 +1235,8 @@ function syncBatchQueueActiveToBackend(state: {
   if (!isSyncingBatchQueueActive && nextActive === lastSyncedBatchQueueActive) {
     return;
   }
+  clearBatchQueueActiveRetryTimer();
+  batchQueueActiveFalseRetries = 0;
   pendingBatchQueueActive = nextActive;
   flushBatchQueueActiveSync();
 }

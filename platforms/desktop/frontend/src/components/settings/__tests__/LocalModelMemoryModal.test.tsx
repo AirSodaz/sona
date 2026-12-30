@@ -226,7 +226,7 @@ describe('LocalModelMemoryModal', () => {
       expect(getModelMemorySnapshot).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /Standard \(5-min Idle TTL\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'VRAM Release Mode' }));
     fireEvent.click(await screen.findByText('Immediate (Release when task ends)'));
 
     await waitFor(() => {
@@ -255,6 +255,32 @@ describe('LocalModelMemoryModal', () => {
 
     await waitFor(() => {
       expect(getModelMemorySnapshot).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('skips post-save snapshot refresh when persistConfigImmediately rejects and exposes a11y labels', async () => {
+    vi.mocked(persistConfigImmediately).mockRejectedValueOnce(new Error('disk write failed'));
+
+    render(<LocalModelMemoryModal isOpen={true} onClose={vi.fn()} />);
+    await waitFor(() => expect(getModelMemorySnapshot).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByRole('button', { name: 'VRAM Release Mode' })).toBeTruthy();
+
+    const liveResidentSwitch = screen.getByRole('switch', {
+      name: 'Keep Live Recording Model Resident',
+    });
+    fireEvent.click(liveResidentSwitch);
+
+    await waitFor(() => {
+      expect(persistConfigImmediately).toHaveBeenCalledWith({ keepLiveAsrResident: false });
+    });
+    await Promise.resolve();
+    expect(getModelMemorySnapshot).toHaveBeenCalledTimes(1);
+
+    const gameSwitch = screen.getByRole('switch', { name: 'Game Mode (Auto Release)' });
+    fireEvent.click(gameSwitch);
+    await waitFor(() => {
+      expect(screen.getByRole('textbox', { name: 'Game Process Names' })).toBeTruthy();
     });
   });
 

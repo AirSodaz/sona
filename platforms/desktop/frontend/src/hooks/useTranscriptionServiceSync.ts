@@ -96,7 +96,15 @@ export function useTranscriptionServiceSync() {
         // Wait for any in-flight device config patch (e.g. toggling `keepLiveAsrResident` ON)
         // so Rust's `live_asr_resident` flag is updated before `prepare_live_transcription` runs.
         if (hasPendingConfigPersistence()) {
-          await flushConfigPersistence().catch(() => undefined);
+          try {
+            await flushConfigPersistence();
+          } catch (flushError) {
+            logger.debug(
+              '[useTranscriptionServiceSync] Skipping prepare after config persistence failure:',
+              flushError
+            );
+            return;
+          }
         }
         if (cancelled || !(useConfigStore.getState().config.keepLiveAsrResident ?? true)) {
           return;

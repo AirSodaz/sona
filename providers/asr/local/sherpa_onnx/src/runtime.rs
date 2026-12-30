@@ -2,7 +2,7 @@ use crate::recognizer::{Recognizer, SafeStream};
 use crate::speaker::SafeSpeakerEmbeddingExtractor;
 use sona_core::ports::asr::TranscriptNormalizationOptions;
 use sona_core::ports::punctuation::PunctuationModel;
-use sona_core::ports::vad::{StreamingVadPort, VadEngineSet};
+use sona_core::ports::vad::{StreamingVadPort, VadEngineSet, VadSessionLease};
 use sona_core::runtime::model_memory::{EvictedModelSummary, LoadedModelGuard};
 use sona_core::transcription::postprocess::TranscriptPostprocessor;
 use std::collections::{HashMap, VecDeque};
@@ -27,7 +27,7 @@ pub(crate) struct PreparedLiveLeases {
     pub _speaker_touch: Option<crate::speaker::TouchOnDrop>,
     pub _recognizer: Option<Arc<Recognizer>>,
     pub _punctuation: Option<Arc<dyn PunctuationModel>>,
-    pub _vad: Option<Box<dyn StreamingVadPort>>,
+    pub _vad: Option<VadSessionLease>,
     pub _speaker: Option<Arc<SafeSpeakerEmbeddingExtractor>>,
     pub vad_path: Option<std::path::PathBuf>,
 }
@@ -345,6 +345,8 @@ impl RecognizerPool {
     }
 
     async fn evict_replaced_prepared_live(&self, old: PreparedLiveLeases) {
+        let old_recognizer_weak = old._recognizer.as_ref().map(Arc::downgrade);
+        let old_punctuation_weak = old._punctuation.as_ref().map(Arc::downgrade);
         let old_offline_weak = old
             ._recognizer
             .as_ref()
@@ -355,14 +357,85 @@ impl RecognizerPool {
         // Drop `old` off the async worker first so replaced live Arcs drop before inspecting pool refcounts.
         let _ = tokio::task::spawn_blocking(move || drop(old)).await;
 
-        // Evict unleased live pool entries first so an evicted SharedOffline Recognizer drops
-        // its `Arc<SafeOfflineRecognizer>` before we check the offline cache's strong_count.
-        let (
-            dropped_recognizers,
-            dropped_recognizer_guards,
-            dropped_punctuations,
-            dropped_punctuation_guards,
-        ) = self.take_unleased_live_pool_entries(None).await;
+        // Evict only the replaced live pool entries (never unrelated TTL-retained entries)
+        // before checking `OFFLINE_RECOGNIZER_CACHE` refcounts so any released
+        // `SharedOfflineRecognizer` drops its `Arc<SafeOfflineRecognizer>` first.
+        let (dropped_recognizers, dropped_recognizer_guards) = if let Some(target_rec) =
+            old_recognizer_weak
+        {
+            let mut recognizers = self.recognizers.lock().await;
+            let target_ptr = target_rec.as_ptr();
+            let mut last_used_map = self
+                .recognizer_last_used
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let keys_to_remove: Vec<ModelConfigKey> = recognizers
+                .iter()
+                .filter(|(_, cell)| {
+                    Arc::strong_count(cell) <= 1
+                        && cell.get().is_some_and(|r| {
+                            std::ptr::eq(Arc::as_ptr(r), target_ptr) && Arc::strong_count(r) <= 1
+                        })
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut dropped_cells = Vec::with_capacity(keys_to_remove.len());
+            let mut dropped_guards = Vec::with_capacity(keys_to_remove.len());
+            let mut guards = self.recognizer_guards.lock().ok();
+            for key in keys_to_remove {
+                if let Some(cell) = recognizers.remove(&key) {
+                    dropped_cells.push(cell);
+                }
+                if let Some(ref mut guard_map) = guards
+                    && let Some(guard) = guard_map.remove(&key)
+                {
+                    dropped_guards.push(guard);
+                }
+                last_used_map.remove(&key);
+            }
+            (dropped_cells, dropped_guards)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let (dropped_punctuations, dropped_punctuation_guards) = if let Some(target_punct) =
+            old_punctuation_weak
+        {
+            let mut punctuations = self.punctuations.lock().await;
+            let target_ptr = target_punct.as_ptr();
+            let mut last_used_map = self
+                .punctuation_last_used
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let keys_to_remove: Vec<String> = punctuations
+                .iter()
+                .filter(|(_, cell)| {
+                    Arc::strong_count(cell) <= 1
+                        && cell.get().is_some_and(|p| {
+                            std::ptr::eq(Arc::as_ptr(p), target_ptr) && Arc::strong_count(p) <= 1
+                        })
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut dropped_cells = Vec::with_capacity(keys_to_remove.len());
+            let mut dropped_guards = Vec::with_capacity(keys_to_remove.len());
+            let mut guards = self.punctuation_guards.lock().ok();
+            for key in keys_to_remove {
+                if let Some(cell) = punctuations.remove(&key) {
+                    dropped_cells.push(cell);
+                }
+                if let Some(ref mut guard_map) = guards
+                    && let Some(guard) = guard_map.remove(&key)
+                {
+                    dropped_guards.push(guard);
+                }
+                last_used_map.remove(&key);
+            }
+            (dropped_cells, dropped_guards)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
         let vad_engines = self.vad_engines.lock().await.clone();
 
         let _ = tokio::task::spawn_blocking(move || {
@@ -392,30 +465,24 @@ impl RecognizerPool {
 
     /// Prunes all unleased live pool entries (recognizers, punctuations, VADs).
     pub(crate) async fn prune_unleased_live_entries(&self) {
-        let mut recognizers = self.recognizers.lock().await;
-        Self::prune_idle_recognizers_locked(&mut recognizers, None, None);
-        if let Ok(mut guards) = self.recognizer_guards.lock() {
-            guards.retain(|k, _| recognizers.contains_key(k));
-        }
-        if let Ok(mut last_used) = self.recognizer_last_used.lock() {
-            last_used.retain(|k, _| recognizers.contains_key(k));
-        }
-        drop(recognizers);
+        let (
+            dropped_recognizers,
+            dropped_recognizer_guards,
+            dropped_punctuations,
+            dropped_punctuation_guards,
+        ) = self.take_unleased_live_pool_entries(None).await;
+        let vad_engines = self.vad_engines.lock().await.clone();
 
-        let mut punctuations = self.punctuations.lock().await;
-        Self::prune_idle_punctuations_locked(&mut punctuations, None);
-        if let Ok(mut guards) = self.punctuation_guards.lock() {
-            guards.retain(|k, _| punctuations.contains_key(k));
-        }
-        if let Ok(mut last_used) = self.punctuation_last_used.lock() {
-            last_used.retain(|k, _| punctuations.contains_key(k));
-        }
-        drop(punctuations);
-
-        let vads = self.vad_engines.lock().await;
-        if let Some(ref engines) = *vads {
-            engines.prune_idle(None);
-        }
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(dropped_recognizers);
+            drop(dropped_recognizer_guards);
+            drop(dropped_punctuations);
+            drop(dropped_punctuation_guards);
+            if let Some(engines) = vad_engines {
+                engines.prune_idle(None);
+            }
+        })
+        .await;
     }
 
     pub async fn set_vad_engines(&self, vad_engines: VadEngineSet) {
@@ -440,11 +507,10 @@ impl RecognizerPool {
                     return true;
                 }
             }
-            if let Some(recognizer) = cell.get() {
-                Arc::strong_count(recognizer) > 1
-            } else {
-                Arc::strong_count(cell) > 1
+            if Arc::strong_count(cell) > 1 {
+                return true;
             }
+            cell.get().is_some_and(|r| Arc::strong_count(r) > 1)
         });
     }
 
@@ -458,25 +524,27 @@ impl RecognizerPool {
             {
                 return true;
             }
-            if let Some(punctuation) = cell.get() {
-                Arc::strong_count(punctuation) > 1
-            } else {
-                Arc::strong_count(cell) > 1
+            if Arc::strong_count(cell) > 1 {
+                return true;
             }
+            cell.get().is_some_and(|p| Arc::strong_count(p) > 1)
         });
     }
 
     pub async fn prune_all_idle(&self) {
-        self.clear_prepared_live();
+        self.clear_prepared_live_leases().await;
         self.prune_unleased_live_entries().await;
 
-        let _ = crate::speaker::prune_idle_speaker_caches_with_policy(None);
-        crate::batch::prune_idle_offline_batch_caches();
+        let _ = tokio::task::spawn_blocking(|| {
+            let _ = crate::speaker::prune_idle_speaker_caches_with_policy(None);
+            crate::batch::prune_idle_offline_batch_caches();
+        })
+        .await;
     }
 
     pub async fn clear(&self) {
-        self.clear_prepared_live();
-        {
+        self.clear_prepared_live_leases().await;
+        let (dropped_recognizers, dropped_recognizer_guards) = {
             let mut recognizers = self.recognizers.lock().await;
             if let Ok(mut evicted) = self.evicted_cuda_recognizers.lock() {
                 evicted.retain(|weak| weak.strong_count() > 0);
@@ -491,37 +559,49 @@ impl RecognizerPool {
                     }
                 }
             }
-            recognizers.clear();
-            if let Ok(mut guards) = self.recognizer_guards.lock() {
-                guards.clear();
-            }
+            let cells: Vec<RecognizerCell> = recognizers.drain().map(|(_, v)| v).collect();
+            let guards: Vec<LoadedModelGuard> = self
+                .recognizer_guards
+                .lock()
+                .map(|mut map| map.drain().map(|(_, v)| v).collect())
+                .unwrap_or_default();
             if let Ok(mut last_used) = self.recognizer_last_used.lock() {
                 last_used.clear();
             }
             if let Ok(mut fallbacks) = self.fallback_providers.lock() {
                 fallbacks.clear();
             }
-        }
+            (cells, guards)
+        };
 
-        {
+        let (dropped_punctuations, dropped_punctuation_guards) = {
             let mut punctuations = self.punctuations.lock().await;
-            punctuations.clear();
-            if let Ok(mut guards) = self.punctuation_guards.lock() {
-                guards.clear();
-            }
+            let cells: Vec<PunctuationCell> = punctuations.drain().map(|(_, v)| v).collect();
+            let guards: Vec<LoadedModelGuard> = self
+                .punctuation_guards
+                .lock()
+                .map(|mut map| map.drain().map(|(_, v)| v).collect())
+                .unwrap_or_default();
             if let Ok(mut last_used) = self.punctuation_last_used.lock() {
                 last_used.clear();
             }
-        }
+            (cells, guards)
+        };
 
-        let vads = self.vad_engines.lock().await;
-        if let Some(ref engines) = *vads {
-            engines.clear();
-        }
-        drop(vads);
+        let vad_engines = self.vad_engines.lock().await.clone();
 
-        crate::speaker::clear_speaker_caches();
-        crate::batch::prune_offline_batch_caches();
+        let _ = tokio::task::spawn_blocking(move || {
+            drop(dropped_recognizers);
+            drop(dropped_recognizer_guards);
+            drop(dropped_punctuations);
+            drop(dropped_punctuation_guards);
+            if let Some(engines) = vad_engines {
+                engines.clear();
+            }
+            crate::speaker::clear_speaker_caches();
+            crate::batch::prune_offline_batch_caches();
+        })
+        .await;
     }
 
     pub async fn prune_idle_punctuations(&self, active_path: Option<&str>) {
@@ -1526,8 +1606,9 @@ mod tests {
         assert!(is_new1);
         let rec1 = Arc::new(Recognizer::test_dummy());
         assert!(cell1.set(rec1.clone()).is_ok());
-        // Drop local reference so only cell1 holds rec1 (strong_count == 1)
+        // Drop local references so only the pool holds cell1/rec1 (strong_count == 1)
         drop(rec1);
+        drop(cell1);
         assert_eq!(pool.cached_recognizer_count().await, 1);
 
         // 2. Switch to model 2: model 1 is idle and should be evicted
@@ -1547,6 +1628,7 @@ mod tests {
         assert!(cell2.set(rec2.clone()).is_ok());
         let active_session_rec2 = rec2.clone();
         drop(rec2);
+        drop(cell2);
         assert_eq!(Arc::strong_count(&active_session_rec2), 2);
 
         // 4. Switch to model 3 while model 2 is still active in a session
@@ -1580,6 +1662,8 @@ mod tests {
         // 6. prune_all_idle removes model 3 as well if it's idle
         let rec3 = Arc::new(Recognizer::test_dummy());
         assert!(cell3.set(rec3).is_ok());
+        drop(cell3);
+        drop(cell3_again);
         pool.prune_all_idle().await;
         assert_eq!(pool.cached_recognizer_count().await, 0);
     }
@@ -1600,6 +1684,8 @@ mod tests {
         assert!(is_new1);
         let rec_cuda = Arc::new(Recognizer::test_dummy());
         assert!(cell_cuda.set(rec_cuda).is_ok());
+        let weak_cuda = Arc::downgrade(&cell_cuda);
+        drop(cell_cuda);
         assert_eq!(pool.cached_recognizer_count().await, 1);
 
         // Switch to cpu only: cuda is idle and should be evicted
@@ -1611,7 +1697,8 @@ mod tests {
             )
             .await;
         assert!(is_new2);
-        assert!(!Arc::ptr_eq(&cell_cuda, &cell_cpu));
+        assert_eq!(weak_cuda.strong_count(), 0);
+        assert!(cell_cpu.get().is_none());
         // CUDA instance was evicted, only CPU instance remains
         assert_eq!(pool.cached_recognizer_count().await, 1);
     }
@@ -1626,6 +1713,7 @@ mod tests {
         let punct1: Arc<dyn PunctuationModel> =
             Arc::new(crate::punctuation::Punctuation::test_dummy());
         assert!(cell1.set(punct1).is_ok());
+        drop(cell1);
         assert_eq!(pool.cached_punctuation_count().await, 1);
 
         // Switch to punct2: punct1 is idle and should be evicted
@@ -1638,6 +1726,7 @@ mod tests {
         assert!(cell2.set(punct2.clone()).is_ok());
         let active_session_punct = punct2.clone();
         drop(punct2);
+        drop(cell2);
 
         // Re-accessing punct1 while punct2 is active keeps punct2
         let _ = pool.punctuation_cell_for_path(path1.clone()).await;
@@ -2249,5 +2338,82 @@ mod tests {
         drop(cell);
         let _ = pool.prune_unleased_entries_with_summaries(None).await;
         assert_eq!(weak.strong_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn replace_prepared_live_preserves_unrelated_unleased_entries() {
+        let pool = RecognizerPool::new();
+        let key_old = ModelConfigKey::new(
+            "models/old-live".to_string(),
+            "zipformer".to_string(),
+            2,
+            false,
+            "zh".to_string(),
+            None,
+            None,
+        );
+        let key_other = ModelConfigKey::new(
+            "models/other-ttl".to_string(),
+            "zipformer".to_string(),
+            2,
+            false,
+            "zh".to_string(),
+            None,
+            None,
+        );
+
+        let (cell_old, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(&key_old, vec![None], None)
+            .await;
+        let rec_old = Arc::new(Recognizer::test_dummy());
+        assert!(cell_old.set(Arc::clone(&rec_old)).is_ok());
+        let weak_old = Arc::downgrade(&rec_old);
+        drop(cell_old);
+
+        let (cell_other, _, _) = pool
+            .recognizer_cell_and_provider_for_gpu_plan(&key_other, vec![None], None)
+            .await;
+        let rec_other = Arc::new(Recognizer::test_dummy());
+        assert!(cell_other.set(Arc::clone(&rec_other)).is_ok());
+        let weak_other = Arc::downgrade(&rec_other);
+        drop(cell_other);
+        drop(rec_other);
+
+        pool.replace_prepared_live_and_prune(PreparedLiveLeases {
+            _recognizer: Some(rec_old),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(weak_old.strong_count(), 2);
+        assert_eq!(weak_other.strong_count(), 1);
+
+        // Replacing `rec_old` evicts ONLY `rec_old`; unrelated unleased `rec_other` stays cached.
+        pool.release_prepared_live_resources().await;
+        assert_eq!(weak_old.strong_count(), 0);
+        assert_eq!(weak_other.strong_count(), 1);
+    }
+
+    #[test]
+    fn prune_idle_recognizers_locked_retains_initialized_cell_held_by_concurrent_caller() {
+        let key = ModelConfigKey::new(
+            "models/locked-cell".to_string(),
+            "zipformer".to_string(),
+            2,
+            false,
+            "zh".to_string(),
+            None,
+            None,
+        );
+        let cell: RecognizerCell = Arc::new(OnceCell::new());
+        assert!(cell.set(Arc::new(Recognizer::test_dummy())).is_ok());
+        let mut map = HashMap::new();
+        map.insert(key.clone(), Arc::clone(&cell));
+
+        RecognizerPool::prune_idle_recognizers_locked(&mut map, None, None);
+        assert!(map.contains_key(&key));
+
+        drop(cell);
+        RecognizerPool::prune_idle_recognizers_locked(&mut map, None, None);
+        assert!(!map.contains_key(&key));
     }
 }

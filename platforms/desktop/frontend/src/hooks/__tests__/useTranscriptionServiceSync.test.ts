@@ -157,4 +157,18 @@ describe('useTranscriptionServiceSync', () => {
 
     expect(captionTranscriptionService.prepare).not.toHaveBeenCalled();
   });
+
+  it('skips prepare when flushing pending config persistence rejects', async () => {
+    vi.mocked(hasPendingConfigPersistence).mockReturnValue(true);
+    vi.mocked(flushConfigPersistence).mockRejectedValueOnce(new Error('persist failed'));
+
+    renderHook(() => useTranscriptionServiceSync());
+
+    await waitFor(() => {
+      expect(flushConfigPersistence).toHaveBeenCalledTimes(1);
+    });
+    await Promise.resolve();
+    expect(transcriptionService.prepare).not.toHaveBeenCalled();
+    expect(captionTranscriptionService.prepare).not.toHaveBeenCalled();
+  });
 });

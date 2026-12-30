@@ -387,14 +387,20 @@ export class TranscriptionService {
       throw new Error('ASR is not configured');
     }
     if (this.transport === 'native' && this.nativeSourceKind) {
-      await prepareLiveTranscription(config);
+      const sourceKind = this.nativeSourceKind;
+      let paused = false;
       try {
-        await pauseNativeLiveTranscription(this.instanceId, this.nativeSourceKind);
+        // Pause the previous native stream BEFORE preparing the new config so
+        // `pause_native_live_transcription` (when no recording session exists,
+        // e.g. Voice Typing) does not purge the freshly prepared model in `Immediate` mode.
+        await pauseNativeLiveTranscription(this.instanceId, sourceKind);
+        paused = true;
         this.lifecycle.markStopped();
+        await prepareLiveTranscription(config);
         this.runningConfig = config;
         await resumeNativeLiveTranscription({
           consumerId: this.instanceId,
-          sourceKind: this.nativeSourceKind,
+          sourceKind,
           gain: this.nativeGain,
           recordingSessionId: this.recordingSessionId,
           ...(recordingTranslation(this.recordingSessionId) ? { externalTranslation: true } : {}),
@@ -402,6 +408,20 @@ export class TranscriptionService {
         });
         this.lifecycle.markNativeRunning();
       } catch (error) {
+        if (paused) {
+          // Release the paused native capture lease so failures during prepare/resume
+          // do not leak an orphaned active capture handle.
+          await stopNativeLiveTranscription(
+            this.instanceId,
+            sourceKind,
+            this.recordingSessionId
+          ).catch((stopError) => {
+            logger.warn(
+              `[TranscriptionService] Failed to release paused native capture for ${this.instanceId}:`,
+              stopError
+            );
+          });
+        }
         this.lifecycle.markStopped();
         this.runningConfig = null;
         this.transport = 'idle';

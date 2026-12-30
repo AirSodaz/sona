@@ -668,7 +668,6 @@ pub async fn prepare_streaming_resources(
     } else {
         None
     };
-    let vad_buffer = request.vad_buffer;
     let speaker_model_path = request
         .speaker_processing
         .as_ref()
@@ -679,13 +678,9 @@ pub async fn prepare_streaming_resources(
     let (prepared_vad, prepared_speaker, prepared_speaker_touch) = {
         let vad_path_for_load = vad_path.clone();
         tokio::task::spawn_blocking(move || {
-            let prepared_vad = vad_path_for_load.as_deref().and_then(|path| {
-                let mut opts = VadDetectionOptions::streaming_defaults(path);
-                if vad_buffer > 0.0 {
-                    opts.buffer_seconds = vad_buffer;
-                }
-                vad_engines.create_stream_detector(&opts).ok()
-            });
+            let prepared_vad = vad_path_for_load
+                .as_deref()
+                .and_then(|path| vad_engines.acquire_session_lease(path).ok());
             let (prepared_speaker, prepared_speaker_touch) = match speaker_model_path
                 .as_deref()
                 .and_then(|spk_path| {
@@ -766,7 +761,6 @@ pub async fn create_streaming_session(
         } else {
             None
         };
-        let vad_buffer = request.vad_buffer;
         let speaker_model_path = request
             .speaker_processing
             .as_ref()
@@ -778,13 +772,9 @@ pub async fn create_streaming_session(
             let vad_engines = vad_engines.clone();
             let vad_path_for_load = vad_path.clone();
             tokio::task::spawn_blocking(move || {
-                let prepared_vad = vad_path_for_load.as_deref().and_then(|path| {
-                    let mut opts = VadDetectionOptions::streaming_defaults(path);
-                    if vad_buffer > 0.0 {
-                        opts.buffer_seconds = vad_buffer;
-                    }
-                    vad_engines.create_stream_detector(&opts).ok()
-                });
+                let prepared_vad = vad_path_for_load
+                    .as_deref()
+                    .and_then(|path| vad_engines.acquire_session_lease(path).ok());
                 let (prepared_speaker, prepared_speaker_touch) = match speaker_model_path
                     .as_deref()
                     .and_then(|spk_path| {

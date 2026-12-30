@@ -306,13 +306,29 @@ async fn apply_device_config_runtime_effects(
     }
 }
 
-async fn apply_live_asr_residency_effect(services: &DesktopServices, keep_resident: bool) {
+pub(crate) async fn apply_live_asr_residency_effect(
+    services: &DesktopServices,
+    keep_resident: bool,
+) {
     let was_resident = services.asr.set_live_asr_resident(keep_resident);
     if was_resident && !keep_resident {
         services.asr.clear_prepared_live_leases().await;
         if services.local_model_pool.should_purge_on_task_end() {
             services.local_model_pool.purge_idle_on_task_end().await;
         }
+    }
+}
+
+/// Synchronizes `live_asr_resident` and clears resident `prepared_live` leases when disabled,
+/// without running `purge_idle_on_task_end()` so in-flight `start_*`/`resume_*` calls do not
+/// self-evict freshly prepared models before `acquire`.
+pub(crate) async fn sync_live_asr_residency_without_purge(
+    services: &DesktopServices,
+    keep_resident: bool,
+) {
+    let was_resident = services.asr.set_live_asr_resident(keep_resident);
+    if was_resident && !keep_resident {
+        services.asr.clear_prepared_live_leases().await;
     }
 }
 

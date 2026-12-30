@@ -16,7 +16,7 @@ use sona_core::ports::asr::{
     local_asr_engine_mismatch, validate_local_asr_mode,
 };
 use sona_core::ports::punctuation::{PunctuationEngineSet, load_configured_punctuation};
-use sona_core::ports::vad::{StreamingVadPort, VadDetectionOptions, VadEngineSet};
+use sona_core::ports::vad::{VadDetectionOptions, VadEngineSet, VadSessionLease};
 use sona_core::transcription::pseudo_streaming::{
     DecodeStage, PseudoStreamDecodeResult, PseudoStreamDecoder, PseudoStreamingSession,
     PseudoStreamingSessionConfig,
@@ -158,10 +158,11 @@ pub(crate) fn validate_streaming_request(
 }
 
 struct Qwen3DecoderState {
-    // Field order matters: refresh `last_used_at` before dropping `model` Arc.
+    // Field order matters: refresh `last_used_at`, then free `mtmd` while `model` is still
+    // alive so `mtmd_free` never runs after `LlamaModel` is freed.
     _touch_on_drop: Option<TouchOnDrop>,
-    model: Arc<LlamaModel>,
     mtmd: MtmdContext,
+    model: Arc<LlamaModel>,
     using_gpu: bool,
 }
 
@@ -420,8 +421,10 @@ impl PseudoStreamDecoder for Qwen3PseudoStreamDecoder {
                     LlamaGpuBackend::Cpu,
                 )?;
                 state_ref._touch_on_drop = Some(cpu_touch);
-                state_ref.model = cpu_model;
+                // Replace `mtmd` BEFORE `model` so the old GPU `MtmdContext` is freed while
+                // its owning `LlamaModel` is still alive.
                 state_ref.mtmd = cpu_mtmd;
+                state_ref.model = cpu_model;
                 state_ref.using_gpu = false;
                 Self::decode_with_state(
                     self.backend,
@@ -447,7 +450,7 @@ pub(crate) struct PreparedLlamaLiveLeases {
     // Field order matters: refresh `last_used_at` before releasing `_model` Arc.
     pub _touch: Option<TouchOnDrop>,
     pub _model: Option<Arc<LlamaModel>>,
-    pub _vad: Option<Box<dyn StreamingVadPort>>,
+    pub _vad: Option<VadSessionLease>,
     pub vad_path: Option<PathBuf>,
 }
 
@@ -568,13 +571,9 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                 .as_deref()
                 .filter(|p| !p.trim().is_empty())
                 .map(PathBuf::from);
-            let prepared_vad = vad_path.as_deref().and_then(|vad_path| {
-                let mut opts = VadDetectionOptions::streaming_defaults(vad_path);
-                if validated.vad_buffer > 0.0 {
-                    opts.buffer_seconds = validated.vad_buffer;
-                }
-                vad_engines.create_stream_detector(&opts).ok()
-            });
+            let prepared_vad = vad_path
+                .as_deref()
+                .and_then(|vad_path| vad_engines.acquire_session_lease(vad_path).ok());
             replace_prepared_live_if_resident_and_prune(
                 &prepared_live,
                 &keep_live_resident,
@@ -642,7 +641,7 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
             }
             let vad = vad_engines.create_stream_detector(&vad_options)?;
             if keep_live_resident.load(std::sync::atomic::Ordering::Acquire) {
-                let prepared_vad = vad_engines.create_stream_detector(&vad_options).ok();
+                let prepared_vad = vad_engines.acquire_session_lease(&vad_path).ok();
                 replace_prepared_live_if_resident_and_prune(
                     &prepared_live,
                     &keep_live_resident,

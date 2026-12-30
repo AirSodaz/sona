@@ -1905,7 +1905,8 @@ fn load_model(
         ));
     }
 
-    // Evict unleased idle models that do not match the requested cache_key before loading a new one.
+    // Intentionally evict unleased idle models before loading a different model to avoid
+    // peak-VRAM OOM across large GGUF weights, independent of the idle TTL policy.
     cache.retain(|k, entry| k == &cache_key || Arc::strong_count(&entry.model) > 1);
 
     let registry = ModelMemoryRegistry::global();

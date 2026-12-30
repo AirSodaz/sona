@@ -28,6 +28,8 @@ let committedGeneration = 0;
 let activeFlushPromise: Promise<void> | null = null;
 let persistedBaseline: AppConfig | null = null;
 let baselineVersion = 0;
+let immediateHandledConfig: AppConfig | null = null;
+let immediatePersistQueue: Promise<void> = Promise.resolve();
 
 interface CredentialEntry {
   entityId: string;
@@ -864,6 +866,7 @@ export function cancelPendingConfigPersistence(): void {
   clearTimeout(pendingTimer);
   pendingTimer = undefined;
   pendingConfig = null;
+  immediateHandledConfig = null;
   pendingGeneration += 1;
   committedGeneration = pendingGeneration;
   baselineVersion += 1;
@@ -979,6 +982,14 @@ export function hasPendingConfigPersistence(): boolean {
 }
 
 export function scheduleConfigPersistence(config: AppConfig): void {
+  // Skip the React effect echo triggered by `persistConfigImmediately`'s synchronous
+  // `setConfig(next)` or failure rollback so we do not arm a redundant 500ms flush or
+  // emit a duplicate `asr-config-updated` event.
+  if (config === immediateHandledConfig) {
+    immediateHandledConfig = null;
+    return;
+  }
+  immediateHandledConfig = null;
   pendingConfig = config;
   pendingGeneration += 1;
   clearTimeout(pendingTimer);
@@ -990,13 +1001,58 @@ export function scheduleConfigPersistence(config: AppConfig): void {
 }
 
 export async function persistConfigImmediately(patch: Partial<AppConfig>): Promise<void> {
-  const { config, setConfig } = useConfigStore.getState();
-  const next = { ...config, ...patch };
-  // Arm and start flushing BEFORE notifying store subscribers so background pre-warm
-  // effects can await the in-flight `patchDeviceConfig` IPC before calling `prepare()`.
-  pendingConfig = next;
-  pendingGeneration += 1;
-  const flushPromise = flushConfigPersistence();
-  setConfig(next);
-  await flushPromise;
+  const run = async (): Promise<void> => {
+    // Wait for any in-flight flush before capturing the baseline and applying this patch
+    // so a failing earlier immediate write cannot be silently replayed by a queued write.
+    while (activeFlushPromise) {
+      await activeFlushPromise.catch(() => undefined);
+    }
+
+    const { config, setConfig } = useConfigStore.getState();
+    const rollbackSource = persistedBaseline ?? config;
+    const previousEntries = new Map<keyof AppConfig, unknown>();
+    for (const key of Object.keys(patch) as (keyof AppConfig)[]) {
+      previousEntries.set(key, rollbackSource[key]);
+    }
+
+    const next = { ...config, ...patch };
+    // Arm and start flushing BEFORE notifying store subscribers so background pre-warm
+    // effects can await the in-flight `patchDeviceConfig` IPC before calling `prepare()`.
+    immediateHandledConfig = next;
+    pendingConfig = next;
+    const targetGeneration = ++pendingGeneration;
+    const flushPromise = flushConfigPersistence();
+    setConfig(next);
+
+    try {
+      await flushPromise;
+    } catch (error) {
+      if (pendingGeneration === targetGeneration) {
+        pendingConfig = null;
+        committedGeneration = targetGeneration;
+      }
+      const latest = useConfigStore.getState().config;
+      const rollbackPatch: Partial<AppConfig> = {};
+      let shouldRollback = false;
+      for (const [key, attemptedValue] of Object.entries(patch) as [keyof AppConfig, unknown][]) {
+        if (latest[key] === attemptedValue) {
+          (rollbackPatch as Record<string, unknown>)[key] = previousEntries.get(key);
+          shouldRollback = true;
+        }
+      }
+      if (shouldRollback) {
+        const rolledBack = { ...latest, ...rollbackPatch };
+        immediateHandledConfig = rolledBack;
+        setConfig(rolledBack);
+      }
+      throw error;
+    }
+  };
+
+  const chained = immediatePersistQueue.then(run, run);
+  immediatePersistQueue = chained.then(
+    () => undefined,
+    () => undefined
+  );
+  return chained;
 }

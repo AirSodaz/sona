@@ -165,7 +165,7 @@ pub fn prune_idle_speaker_caches_with_policy(
         (dropped, cache.is_empty())
     };
 
-    if cache_empty {
+    if cache_empty && !evicted.is_empty() {
         let mut sample_cache = SAMPLE_EMBEDDING_CACHE
             .lock()
             .unwrap_or_else(|e| e.into_inner());

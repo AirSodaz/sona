@@ -381,13 +381,23 @@ export class VoiceTypingService {
       if (shouldPrepareAsr) {
         // Wait for any in-flight device config patch so Rust's `live_asr_resident` flag
         // matches the store before `prepare_live_transcription` runs.
+        let flushed = true;
         if (hasPendingConfigPersistence()) {
-          await flushConfigPersistence().catch(() => undefined);
+          try {
+            await flushConfigPersistence();
+          } catch (flushError) {
+            flushed = false;
+            logger.debug(
+              '[VoiceTypingService] Skipping ASR prepare after config persistence failure:',
+              flushError
+            );
+          }
         }
         const latestConfig = this.ports.getConfig();
         if (
-          options?.forcePrepareAsr ||
-          (latestConfig.voiceTypingEnabled && (latestConfig.keepLiveAsrResident ?? true))
+          flushed &&
+          (options?.forcePrepareAsr ||
+            (latestConfig.voiceTypingEnabled && (latestConfig.keepLiveAsrResident ?? true)))
         ) {
           await this.transcriptionService.prepare();
         }

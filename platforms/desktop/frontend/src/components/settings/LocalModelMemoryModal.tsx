@@ -138,6 +138,29 @@ export function LocalModelMemoryModal({
     }, 150);
   }, [refreshMemorySnapshot]);
 
+  const persistSetting = useCallback(
+    (
+      patch: Partial<ReturnType<typeof useConfigStore.getState>['config']>,
+      refreshMode: 'immediate' | 'delayed' | 'none'
+    ) => {
+      void persistConfigImmediately(patch)
+        .then(() => {
+          if (!isMountedRef.current) {
+            return;
+          }
+          if (refreshMode === 'immediate') {
+            void refreshMemorySnapshot();
+          } else if (refreshMode === 'delayed') {
+            schedulePolicyRefresh();
+          }
+        })
+        .catch((err) => {
+          logger.error('Failed to persist local model memory setting:', err);
+        });
+    },
+    [refreshMemorySnapshot, schedulePolicyRefresh]
+  );
+
   useEffect(() => {
     if (!isOpen) {
       memoryRequestIdRef.current += 1;
@@ -232,21 +255,19 @@ export function LocalModelMemoryModal({
             </div>
             <div className="local-model-memory-row-action local-model-memory-dropdown">
               <Dropdown
+                aria-label={t('settings.llm.vram_release_mode_title', {
+                  defaultValue: 'VRAM Release Mode',
+                })}
                 value={localModelReleaseMode || 'standard'}
                 onChange={(val) => {
                   const nextMode = val as 'immediate' | 'standard' | 'never';
                   if (nextMode === 'immediate') {
                     setPurgeResult(null);
                   }
-                  void persistConfigImmediately({ localModelReleaseMode: nextMode })
-                    .catch((err) => {
-                      logger.error('Failed to persist localModelReleaseMode:', err);
-                    })
-                    .finally(() => {
-                      if (isMountedRef.current && nextMode === 'immediate') {
-                        schedulePolicyRefresh();
-                      }
-                    });
+                  persistSetting(
+                    { localModelReleaseMode: nextMode },
+                    nextMode === 'immediate' ? 'delayed' : 'none'
+                  );
                 }}
                 options={[
                   {
@@ -294,15 +315,10 @@ export function LocalModelMemoryModal({
                 checked={keepLiveAsrResident ?? true}
                 onChange={(checked) => {
                   setPurgeResult(null);
-                  void persistConfigImmediately({ keepLiveAsrResident: checked })
-                    .catch((err) => {
-                      logger.error('Failed to persist keepLiveAsrResident:', err);
-                    })
-                    .finally(() => {
-                      if (isMountedRef.current) {
-                        schedulePolicyRefresh();
-                      }
-                    });
+                  persistSetting(
+                    { keepLiveAsrResident: checked },
+                    checked ? 'delayed' : 'immediate'
+                  );
                 }}
               />
             </div>
@@ -329,15 +345,7 @@ export function LocalModelMemoryModal({
                 })}
                 checked={gameModeEnabled ?? false}
                 onChange={(checked) => {
-                  void persistConfigImmediately({ gameModeEnabled: checked })
-                    .catch((err) => {
-                      logger.error('Failed to persist gameModeEnabled:', err);
-                    })
-                    .finally(() => {
-                      if (isMountedRef.current && checked) {
-                        schedulePolicyRefresh();
-                      }
-                    });
+                  persistSetting({ gameModeEnabled: checked }, checked ? 'delayed' : 'none');
                 }}
               />
             </div>
@@ -359,6 +367,9 @@ export function LocalModelMemoryModal({
                 </div>
               </div>
               <textarea
+                aria-label={t('settings.llm.game_mode_processes_title', {
+                  defaultValue: 'Game Process Names',
+                })}
                 className="input local-model-memory-textarea"
                 value={gameModeProcessList ?? ''}
                 placeholder="eldenring.exe, cs2.exe, cyberpunk2077.exe"
