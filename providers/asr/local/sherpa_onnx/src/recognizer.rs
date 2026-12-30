@@ -464,10 +464,11 @@ enum RecognizerInner {
 }
 
 struct SharedOfflineRecognizer {
-    // Field order matters: refresh `last_used_at` and release shared live ref count
-    // before dropping the underlying `recognizer` Arc.
-    _touch_on_drop: crate::batch::TouchOnDrop,
+    // Field order matters: release shared live ref count before dropping the underlying
+    // `recognizer` Arc. `last_used_at` is shared directly with `RecognizerPool` / sessions
+    // so evicting this wrapper at TTL does not reset `OFFLINE_RECOGNIZER_CACHE`'s idle timer.
     _lease: SharedOfflineRecognizerLease,
+    last_used_at: Arc<std::sync::Mutex<std::time::Instant>>,
     recognizer: Arc<SafeOfflineRecognizer>,
 }
 
@@ -537,7 +538,7 @@ impl Recognizer {
         recognizer: Arc<SafeOfflineRecognizer>,
         shared_recognizer_refs: Arc<AtomicUsize>,
         model_entry_id: String,
-        touch_on_drop: crate::batch::TouchOnDrop,
+        last_used_at: Arc<std::sync::Mutex<std::time::Instant>>,
     ) -> Self {
         shared_recognizer_refs.fetch_add(1, Ordering::AcqRel);
         sona_core::runtime::model_memory::ModelMemoryRegistry::global().set_model_family(
@@ -546,11 +547,11 @@ impl Recognizer {
         );
         Self {
             inner: RecognizerInner::SharedOffline(SharedOfflineRecognizer {
-                _touch_on_drop: touch_on_drop,
                 _lease: SharedOfflineRecognizerLease {
                     shared_refs: shared_recognizer_refs,
                     model_entry_id,
                 },
+                last_used_at,
                 recognizer,
             }),
         }
@@ -559,6 +560,15 @@ impl Recognizer {
     pub(crate) fn shared_offline_weak(&self) -> Option<std::sync::Weak<SafeOfflineRecognizer>> {
         match &self.inner {
             RecognizerInner::SharedOffline(shared) => Some(Arc::downgrade(&shared.recognizer)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn shared_offline_last_used_at(
+        &self,
+    ) -> Option<Arc<std::sync::Mutex<std::time::Instant>>> {
+        match &self.inner {
+            RecognizerInner::SharedOffline(shared) => Some(Arc::clone(&shared.last_used_at)),
             _ => None,
         }
     }

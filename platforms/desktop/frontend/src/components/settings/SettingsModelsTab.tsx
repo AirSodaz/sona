@@ -161,11 +161,13 @@ export function SettingsModelsTab({
   const [runtimeGpuCaps, setRuntimeGpuCaps] = useState<RuntimeGpuCapabilities | null>(null);
   const [isMemoryModalOpen, setIsMemoryModalOpen] = useState(false);
   const localModelReleaseMode = useConfigStore((state) => state.config.localModelReleaseMode);
+  const keepLiveAsrResident = useConfigStore((state) => state.config.keepLiveAsrResident);
   const gameModeEnabled = useConfigStore((state) => state.config.gameModeEnabled);
   const localModelPoolSummary = formatLocalModelPoolSummary(
     t,
     localModelReleaseMode,
-    gameModeEnabled
+    gameModeEnabled,
+    keepLiveAsrResident
   );
   const cudaMirrorPrefs = useMemo(
     () =>

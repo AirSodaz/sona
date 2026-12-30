@@ -31,6 +31,17 @@ vi.mock('../../../services/tauri/app', () => ({
   getModelMemorySnapshot: vi.fn(),
 }));
 
+const preparedListeners = vi.hoisted(() => new Set<() => void>());
+
+vi.mock('../../../services/transcriptionService', () => ({
+  onLiveAsrPrepared: (listener: () => void) => {
+    preparedListeners.add(listener);
+    return () => {
+      preparedListeners.delete(listener);
+    };
+  },
+}));
+
 vi.mock('../../../services/tauri/llm', () => ({
   purgeLocalModelCache: vi.fn(),
 }));
@@ -92,6 +103,7 @@ describe('LocalModelMemoryModal', () => {
       config: {
         ...state.config,
         localModelReleaseMode: 'standard',
+        keepLiveAsrResident: true,
         gameModeEnabled: false,
         gameModeProcessList: '',
       },
@@ -118,11 +130,27 @@ describe('LocalModelMemoryModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('updates release mode and game mode settings in config store', async () => {
+  it('updates release mode, live residency, and game mode settings in config store', async () => {
     render(<LocalModelMemoryModal isOpen={true} onClose={vi.fn()} />);
     await waitFor(() => expect(getModelMemorySnapshot).toHaveBeenCalledTimes(1));
 
-    const gameSwitch = screen.getByRole('switch');
+    const liveResidentSwitch = screen.getByRole('switch', {
+      name: 'Keep Live Recording Model Resident',
+    });
+    expect(liveResidentSwitch.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(liveResidentSwitch);
+    await waitFor(() => {
+      expect(persistConfigImmediately).toHaveBeenCalledWith({ keepLiveAsrResident: false });
+    });
+    expect(useConfigStore.getState().config.keepLiveAsrResident).toBe(false);
+    await waitFor(
+      () => {
+        expect(getModelMemorySnapshot).toHaveBeenCalledTimes(2);
+      },
+      { timeout: 1500 }
+    );
+
+    const gameSwitch = screen.getByRole('switch', { name: 'Game Mode (Auto Release)' });
     fireEvent.click(gameSwitch);
     await waitFor(() => {
       expect(persistConfigImmediately).toHaveBeenCalledWith({ gameModeEnabled: true });
@@ -215,10 +243,33 @@ describe('LocalModelMemoryModal', () => {
     );
   });
 
-  it('formats summary text consistently for release mode and game mode', () => {
+  it('refreshes memory snapshot automatically when async live ASR pre-warming completes', async () => {
+    render(<LocalModelMemoryModal isOpen={true} onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(getModelMemorySnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    for (const listener of preparedListeners) {
+      listener();
+    }
+
+    await waitFor(() => {
+      expect(getModelMemorySnapshot).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('formats summary text consistently for release mode, live residency, and game mode', () => {
     const t = (_key: string, options?: Record<string, unknown>) =>
       String(options?.defaultValue ?? _key);
-    expect(formatLocalModelPoolSummary(t, 'standard', false)).toBe('Standard (5-min Idle TTL)');
+    expect(formatLocalModelPoolSummary(t, 'standard', false, true)).toBe(
+      'Standard (5-min Idle TTL)'
+    );
+    expect(formatLocalModelPoolSummary(t, 'standard', false, false)).toBe(
+      'Standard (5-min Idle TTL) · Live ASR On-Demand'
+    );
+    expect(formatLocalModelPoolSummary(t, 'immediate', true, false)).toBe(
+      'Immediate (Release when task ends) · Live ASR On-Demand · Game Mode On'
+    );
     expect(formatLocalModelPoolSummary(t, 'immediate', true)).toBe(
       'Immediate (Release when task ends) · Game Mode On'
     );

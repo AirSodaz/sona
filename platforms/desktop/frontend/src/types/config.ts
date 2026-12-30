@@ -363,6 +363,8 @@ export interface LlmAssistantConfig {
   llmRequestTimeoutSeconds?: number;
   /** Local model VRAM release mode: 'immediate', 'standard' (5min idle TTL), or 'never'. */
   localModelReleaseMode?: 'immediate' | 'standard' | 'never';
+  /** Whether live recording / caption / voice-typing ASR models pre-warm and stay resident. */
+  keepLiveAsrResident?: boolean;
   /** Whether Game Mode auto-release is enabled when configured processes are in foreground. */
   gameModeEnabled?: boolean;
   /** Comma- or newline-separated executable process names for Game Mode. */

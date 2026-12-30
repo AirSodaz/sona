@@ -322,6 +322,24 @@ describe('voiceTypingService', () => {
     expect(useVoiceTypingRuntimeStore.getState().warmup).toBe('ready');
   });
 
+  it('skips ASR pre-warm while still reaching ready state when keepLiveAsrResident is false', async () => {
+    mocks.config = {
+      ...mocks.defaultConfig,
+      voiceTypingEnabled: true,
+      keepLiveAsrResident: false,
+    };
+
+    const service = await loadService();
+    const { useVoiceTypingRuntimeStore } = await loadRuntimeStore();
+
+    service.init();
+    await flushMicrotasks(8);
+
+    expect(mocks.mockPrepare).not.toHaveBeenCalled();
+    expect(mocks.windowPrepare).toHaveBeenCalledWith([0, 0]);
+    expect(useVoiceTypingRuntimeStore.getState().warmup).toBe('ready');
+  });
+
   it('passes the configured microphone boost into native voice typing inference', async () => {
     mocks.config = {
       ...mocks.defaultConfig,

@@ -222,6 +222,7 @@ pub async fn start_recording(
                 has_coordinator_consumer = true;
             }
             Err(e) => {
+                services.local_model_pool.clear_live_prepare_handoff();
                 let _ = crate::integrations::audio::stop_native_live_capture(
                     &services.audio,
                     &source_kind,
@@ -239,6 +240,11 @@ pub async fn start_recording(
                         )
                     })
                     .await;
+                if !services.asr.live_coordinator().is_active().await
+                    && services.local_model_pool.should_purge_on_task_end()
+                {
+                    services.local_model_pool.purge_idle_on_task_end().await;
+                }
                 return Err(format!(
                     "ASR_ACQUIRE_FAILED: Failed to acquire ASR coordinator for live transcription: {e}"
                 ));
@@ -411,9 +417,17 @@ pub async fn stop_recording(
                     .get_cached_saved_wav_path(&session_snapshot.consumer_id)
                     .await;
             }
-            let mut session_guard = active_session.lock().await;
-            *session_guard = None;
-            services.recording_session.notify_cleared();
+            {
+                let mut session_guard = active_session.lock().await;
+                *session_guard = None;
+                services.recording_session.notify_cleared();
+            }
+            services.local_model_pool.clear_live_prepare_handoff();
+            if !services.asr.live_coordinator().is_active().await
+                && services.local_model_pool.should_purge_on_task_end()
+            {
+                services.local_model_pool.purge_idle_on_task_end().await;
+            }
             if !req.discard {
                 let segments = session_snapshot
                     .segments
@@ -644,6 +658,13 @@ pub async fn stop_recording(
     {
         let mut session_guard = active_session.lock().await;
         *session_guard = None;
+        services.recording_session.notify_cleared();
+    }
+    services.local_model_pool.clear_live_prepare_handoff();
+    if !services.asr.live_coordinator().is_active().await
+        && services.local_model_pool.should_purge_on_task_end()
+    {
+        services.local_model_pool.purge_idle_on_task_end().await;
     }
 
     let _ = services.emitter.emit(

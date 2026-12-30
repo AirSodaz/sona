@@ -535,8 +535,9 @@ impl SpeakerModelThresholds {
 
 pub struct SpeakerEmbeddingIndex {
     pub(crate) model_path: PathBuf,
-    extractor: Option<Arc<SafeSpeakerEmbeddingExtractor>>,
+    // Field order matters: refresh `last_used_at` before releasing the `extractor` Arc.
     _touch_on_drop: Option<TouchOnDrop>,
+    extractor: Option<Arc<SafeSpeakerEmbeddingExtractor>>,
     manager: SafeSpeakerEmbeddingManager,
 }
 

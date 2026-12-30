@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sona_core::ports::asr::{
@@ -13,11 +14,18 @@ use crate::streaming::{
 };
 
 /// Provider facade for the llama.cpp local ASR engine (Qwen3-ASR batch and pseudo-streaming inference).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct LlamaCppAdapter {
     vad_engines: VadEngineSet,
     punct_engines: PunctuationEngineSet,
     prepared_live: Arc<Mutex<PreparedLlamaLiveLeases>>,
+    keep_live_resident: Arc<AtomicBool>,
+}
+
+impl Default for LlamaCppAdapter {
+    fn default() -> Self {
+        Self::new(VadEngineSet::empty(), PunctuationEngineSet::empty())
+    }
 }
 
 impl LlamaCppAdapter {
@@ -26,6 +34,7 @@ impl LlamaCppAdapter {
             vad_engines,
             punct_engines,
             prepared_live: Arc::new(Mutex::new(PreparedLlamaLiveLeases::default())),
+            keep_live_resident: Arc::new(AtomicBool::new(true)),
         }
     }
 }
@@ -59,6 +68,7 @@ impl LocalAsrAdapter for LlamaCppAdapter {
             self.vad_engines.clone(),
             self.punct_engines.clone(),
             Arc::clone(&self.prepared_live),
+            Arc::clone(&self.keep_live_resident),
         )))
     }
 
@@ -93,6 +103,27 @@ impl LocalAsrAdapter for LlamaCppAdapter {
                     &vad_engines,
                     PreparedLlamaLiveLeases::default(),
                 );
+            })
+            .await;
+        })
+    }
+
+    fn set_live_residency(&self, keep_resident: bool) {
+        self.keep_live_resident
+            .store(keep_resident, Ordering::Release);
+    }
+
+    fn clear_prepared_live_leases<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        let prepared_live = Arc::clone(&self.prepared_live);
+        Box::pin(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                let old = {
+                    let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+                    std::mem::take(&mut *guard)
+                };
+                drop(old);
             })
             .await;
         })

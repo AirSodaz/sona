@@ -13,6 +13,7 @@ import {
   VOICE_TYPING_SCOPE_NAME,
 } from '../utils/yamlDictionaryParser';
 import { isAsrRequestConfigured } from './asrConfigService';
+import { flushConfigPersistence, hasPendingConfigPersistence } from './configPersistenceService';
 import { TauriEvent } from './tauri/events';
 import { listen } from './tauri/platform/events';
 import { isRegistered, register, unregister } from './tauri/platform/globalShortcut';
@@ -266,7 +267,22 @@ export class VoiceTypingService {
 
       this.lastConfigSnapshot = nextSnapshot;
 
-      if (nextSnapshot.enabled && (change.configChanged || change.enabledChanged)) {
+      const clearWarmupErrorAfterDisablingResidency =
+        nextSnapshot.enabled &&
+        change.keepLiveAsrResidentChanged &&
+        !nextSnapshot.keepLiveAsrResident &&
+        this.ports.getVoiceTypingRuntimeStore().lastErrorSource === 'warmup';
+
+      if (clearWarmupErrorAfterDisablingResidency) {
+        this.ports.getVoiceTypingRuntimeStore().clearRuntimeFailure({
+          resetWarmup: true,
+        });
+      }
+
+      if (
+        nextSnapshot.enabled &&
+        (change.configChanged || change.enabledChanged || clearWarmupErrorAfterDisablingResidency)
+      ) {
         void this.syncAndPrepare();
       }
     });
@@ -344,7 +360,7 @@ export class VoiceTypingService {
     this.lastConfigSnapshot = null;
   }
 
-  private async syncAndPrepare() {
+  private async syncAndPrepare(options?: { forcePrepareAsr?: boolean }) {
     const config = this.ports.getConfig();
     const asr = resolveVoiceTypingAsr(this.ports.getEffectiveConfigSnapshot());
     if (!config.voiceTypingEnabled || !isAsrRequestConfigured(asr)) {
@@ -354,9 +370,28 @@ export class VoiceTypingService {
 
     try {
       this.ports.getVoiceTypingRuntimeStore().setWarmupStatus('preparing');
-      logger.info('[VoiceTypingService] Pre-warming transcription model and microphone...');
+      const keepLiveAsrResident = config.keepLiveAsrResident ?? true;
+      const shouldPrepareAsr = keepLiveAsrResident || Boolean(options?.forcePrepareAsr);
+      logger.info(
+        shouldPrepareAsr
+          ? '[VoiceTypingService] Pre-warming transcription model and microphone...'
+          : '[VoiceTypingService] Preparing voice typing overlay and microphone (on-demand ASR)...'
+      );
       this.configureTranscriptionService();
-      await this.transcriptionService.prepare();
+      if (shouldPrepareAsr) {
+        // Wait for any in-flight device config patch so Rust's `live_asr_resident` flag
+        // matches the store before `prepare_live_transcription` runs.
+        if (hasPendingConfigPersistence()) {
+          await flushConfigPersistence().catch(() => undefined);
+        }
+        const latestConfig = this.ports.getConfig();
+        if (
+          options?.forcePrepareAsr ||
+          (latestConfig.voiceTypingEnabled && (latestConfig.keepLiveAsrResident ?? true))
+        ) {
+          await this.transcriptionService.prepare();
+        }
+      }
 
       const lastPosition = this.sessionMachine.getLastPosition() ?? [0, 0];
       await this.overlayPresenter.prepare(lastPosition);
@@ -718,7 +753,7 @@ export class VoiceTypingService {
       resetWarmup: true,
     });
     await this.stopMicrophoneCapture();
-    await this.syncAndPrepare();
+    await this.syncAndPrepare({ forcePrepareAsr: true });
   }
 
   resetForTest() {

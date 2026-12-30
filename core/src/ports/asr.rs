@@ -1221,6 +1221,23 @@ pub trait LocalAsrAdapter: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(std::future::ready(()))
     }
+
+    /// Configures whether live streaming models prepared or used by this adapter
+    /// should retain resident `prepared_live` leases between sessions.
+    ///
+    /// Default implementation is a no-op.
+    fn set_live_residency(&self, _keep_resident: bool) {}
+
+    /// Drops any live-prepared residency leases held by this adapter without
+    /// force-evicting cached models, allowing them to follow the active idle
+    /// release policy (Immediate / Standard TTL / Never / manual Purge Now).
+    ///
+    /// Default implementation is a no-op.
+    fn clear_prepared_live_leases<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 pub fn pcm_i16_to_f32(samples: &[i16]) -> Vec<f32> {

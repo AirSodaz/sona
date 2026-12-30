@@ -54,6 +54,30 @@ export interface TranscriptionServicePorts {
   processBatchFile: typeof processBatchFile;
 }
 
+type LiveAsrPreparedListener = () => void;
+const liveAsrPreparedListeners = new Set<LiveAsrPreparedListener>();
+
+/**
+ * Subscribe to notifications fired after a background live ASR `prepare()` completes.
+ * Used by `LocalModelMemoryModal` to refresh its snapshot once async pre-warming lands.
+ */
+export function onLiveAsrPrepared(listener: LiveAsrPreparedListener): () => void {
+  liveAsrPreparedListeners.add(listener);
+  return () => {
+    liveAsrPreparedListeners.delete(listener);
+  };
+}
+
+function notifyLiveAsrPrepared(): void {
+  for (const listener of liveAsrPreparedListeners) {
+    try {
+      listener();
+    } catch (error) {
+      logger.debug('[TranscriptionService] onLiveAsrPrepared listener threw:', error);
+    }
+  }
+}
+
 /**
  * Service to manage the transcription process via the Rust backend.
  * Uses a Global Bus pattern for event reliability.
@@ -99,6 +123,7 @@ export class TranscriptionService {
     const config = this._buildStreamingServiceConfig();
     if (!isTranscriptionRequestConfigured(config)) return;
     await prepareLiveTranscription(config);
+    notifyLiveAsrPrepared();
   }
 
   async startExternal(
@@ -354,12 +379,15 @@ export class TranscriptionService {
   }
 
   async restartStream(): Promise<void> {
+    if (this.transport === 'idle') {
+      return;
+    }
     const config = this._buildStreamingServiceConfig();
     if (!isTranscriptionRequestConfigured(config)) {
       throw new Error('ASR is not configured');
     }
-    await prepareLiveTranscription(config);
     if (this.transport === 'native' && this.nativeSourceKind) {
+      await prepareLiveTranscription(config);
       try {
         await pauseNativeLiveTranscription(this.instanceId, this.nativeSourceKind);
         this.lifecycle.markStopped();
@@ -388,7 +416,10 @@ export class TranscriptionService {
     }
     if (this.transport === 'external') {
       try {
+        // Stop old external stream BEFORE preparing the new config so `stop_live_transcription`
+        // does not evict the freshly prepared model in `Immediate` mode when residency is off.
         await this.lifecycle.stopExternal();
+        await prepareLiveTranscription(config);
         await this.lifecycle.startExternal(
           config,
           (error) => this.onError?.(error),

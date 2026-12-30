@@ -7,6 +7,7 @@ import { persistConfigImmediately } from '../../services/configPersistenceServic
 import { formatModelFamily } from '../../services/diagnostics/metricsBuilders';
 import { getModelMemorySnapshot } from '../../services/tauri/app';
 import { purgeLocalModelCache } from '../../services/tauri/llm';
+import { onLiveAsrPrepared } from '../../services/transcriptionService';
 import { useConfigStore, useSetConfig } from '../../stores/configStore';
 import type { ModelMemoryPurgeResult, ModelMemorySnapshot } from '../../types/runtime';
 import { logger } from '../../utils/logger';
@@ -26,7 +27,8 @@ function formatOptionalMb(value: number | null | undefined, withUnit = true): st
 export function formatLocalModelPoolSummary(
   t: (key: string, options?: Record<string, unknown>) => string,
   releaseMode: 'immediate' | 'standard' | 'never' | undefined,
-  gameModeEnabled: boolean | undefined
+  gameModeEnabled: boolean | undefined,
+  keepLiveAsrResident: boolean | undefined = true
 ): string {
   const mode = releaseMode || 'standard';
   const modeLabel =
@@ -42,14 +44,23 @@ export function formatLocalModelPoolSummary(
             defaultValue: 'Standard (5-min Idle TTL)',
           });
 
+  const parts = [modeLabel];
+  if (keepLiveAsrResident === false) {
+    parts.push(
+      t('settings.llm.live_asr_on_demand_short', {
+        defaultValue: 'Live ASR On-Demand',
+      })
+    );
+  }
   if (gameModeEnabled) {
-    const gameModeLabel = t('settings.llm.game_mode_short', {
-      defaultValue: 'Game Mode On',
-    });
-    return `${modeLabel} · ${gameModeLabel}`;
+    parts.push(
+      t('settings.llm.game_mode_short', {
+        defaultValue: 'Game Mode On',
+      })
+    );
   }
 
-  return modeLabel;
+  return parts.join(' · ');
 }
 
 export interface LocalModelMemoryModalProps {
@@ -63,13 +74,15 @@ export function LocalModelMemoryModal({
 }: LocalModelMemoryModalProps): React.JSX.Element {
   const { t } = useTranslation();
   const updateConfig = useSetConfig();
-  const { localModelReleaseMode, gameModeEnabled, gameModeProcessList } = useConfigStore(
-    useShallow((state) => ({
-      localModelReleaseMode: state.config.localModelReleaseMode,
-      gameModeEnabled: state.config.gameModeEnabled,
-      gameModeProcessList: state.config.gameModeProcessList,
-    }))
-  );
+  const { localModelReleaseMode, keepLiveAsrResident, gameModeEnabled, gameModeProcessList } =
+    useConfigStore(
+      useShallow((state) => ({
+        localModelReleaseMode: state.config.localModelReleaseMode,
+        keepLiveAsrResident: state.config.keepLiveAsrResident,
+        gameModeEnabled: state.config.gameModeEnabled,
+        gameModeProcessList: state.config.gameModeProcessList,
+      }))
+    );
 
   const [isPurging, setIsPurging] = useState(false);
   const [purgeSuccess, setPurgeSuccess] = useState(false);
@@ -137,6 +150,9 @@ export function LocalModelMemoryModal({
       return;
     }
     void refreshMemorySnapshot();
+    return onLiveAsrPrepared(() => {
+      void refreshMemorySnapshot();
+    });
   }, [isOpen, refreshMemorySnapshot]);
 
   const handlePurgeCache = useCallback(async () => {
@@ -195,7 +211,7 @@ export function LocalModelMemoryModal({
         <p className="local-model-memory-description">
           {t('settings.llm.local_model_pool_description', {
             defaultValue:
-              'Configure VRAM cache release strategies for local batch ASR, LLM, and translation models. Live recording models stay resident.',
+              'Configure VRAM cache release strategies for local ASR, LLM, and translation models, and control whether live recording models stay resident.',
           })}
         </p>
 
@@ -210,7 +226,7 @@ export function LocalModelMemoryModal({
               <div className="local-model-memory-row-hint">
                 {t('settings.llm.vram_release_mode_hint', {
                   defaultValue:
-                    'Configure how idle local batch ASR, LLM, and translation models are released from GPU memory when not in use. Live recording models stay resident.',
+                    'Configure how idle local batch ASR, LLM, and translation models (and live ASR models when residency is off) are released from GPU memory.',
                 })}
               </div>
             </div>
@@ -259,6 +275,42 @@ export function LocalModelMemoryModal({
           <div className="local-model-memory-row">
             <div className="local-model-memory-row-info">
               <div className="local-model-memory-row-title">
+                {t('settings.llm.keep_live_asr_resident_title', {
+                  defaultValue: 'Keep Live Recording Model Resident',
+                })}
+              </div>
+              <div className="local-model-memory-row-hint">
+                {t('settings.llm.keep_live_asr_resident_hint', {
+                  defaultValue:
+                    'Pre-warm and keep live recording, live caption, and voice typing ASR models resident in memory for instant startup. When turned off, models load on demand without pre-warming and follow the VRAM release rules above.',
+                })}
+              </div>
+            </div>
+            <div className="local-model-memory-row-action">
+              <Switch
+                aria-label={t('settings.llm.keep_live_asr_resident_title', {
+                  defaultValue: 'Keep Live Recording Model Resident',
+                })}
+                checked={keepLiveAsrResident ?? true}
+                onChange={(checked) => {
+                  setPurgeResult(null);
+                  void persistConfigImmediately({ keepLiveAsrResident: checked })
+                    .catch((err) => {
+                      logger.error('Failed to persist keepLiveAsrResident:', err);
+                    })
+                    .finally(() => {
+                      if (isMountedRef.current) {
+                        schedulePolicyRefresh();
+                      }
+                    });
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="local-model-memory-row">
+            <div className="local-model-memory-row-info">
+              <div className="local-model-memory-row-title">
                 {t('settings.llm.game_mode_title', {
                   defaultValue: 'Game Mode (Auto Release)',
                 })}
@@ -266,12 +318,15 @@ export function LocalModelMemoryModal({
               <div className="local-model-memory-row-hint">
                 {t('settings.llm.game_mode_hint', {
                   defaultValue:
-                    'Automatically release all inactive batch ASR, LLM, and translation models from VRAM when specified games or applications are running in the foreground and no transcription tasks are active.',
+                    'Automatically release all inactive local ASR, LLM, and translation models from VRAM when specified games or applications are running in the foreground and no transcription tasks are active.',
                 })}
               </div>
             </div>
             <div className="local-model-memory-row-action">
               <Switch
+                aria-label={t('settings.llm.game_mode_title', {
+                  defaultValue: 'Game Mode (Auto Release)',
+                })}
                 checked={gameModeEnabled ?? false}
                 onChange={(checked) => {
                   void persistConfigImmediately({ gameModeEnabled: checked })
@@ -322,7 +377,7 @@ export function LocalModelMemoryModal({
               <div className="local-model-memory-row-hint">
                 {t('settings.llm.purge_vram_hint', {
                   defaultValue:
-                    'Manually evict all currently inactive local batch ASR, LLM, and translation models from memory and GPU VRAM. Live recording models stay resident.',
+                    'Manually evict all currently inactive local ASR, LLM, and translation models from memory and GPU VRAM. Resident live recording models are skipped while residency is enabled.',
                 })}
               </div>
             </div>
@@ -354,7 +409,7 @@ export function LocalModelMemoryModal({
               <div className="local-model-memory-row-hint">
                 {t('settings.llm.memory_snapshot_hint', {
                   defaultValue:
-                    'On-demand host RAM and GPU VRAM snapshot (excludes separate WebView subprocesses). Purge evicts idle batch ASR, LLM, and translation models while keeping live recording models resident.',
+                    'On-demand host RAM and GPU VRAM snapshot (excludes separate WebView subprocesses). Purge evicts all currently idle local models.',
                 })}
               </div>
             </div>

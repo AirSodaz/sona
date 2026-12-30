@@ -121,6 +121,7 @@ const DESKTOP_DEVICE_KEYS = [
   'ffmpegPath',
   'gpuAcceleration',
   'localModelReleaseMode',
+  'keepLiveAsrResident',
   'gameModeEnabled',
   'gameModeProcessList',
   'liveSentenceOnly',
@@ -991,8 +992,11 @@ export function scheduleConfigPersistence(config: AppConfig): void {
 export async function persistConfigImmediately(patch: Partial<AppConfig>): Promise<void> {
   const { config, setConfig } = useConfigStore.getState();
   const next = { ...config, ...patch };
-  setConfig(next);
+  // Arm and start flushing BEFORE notifying store subscribers so background pre-warm
+  // effects can await the in-flight `patchDeviceConfig` IPC before calling `prepare()`.
   pendingConfig = next;
   pendingGeneration += 1;
-  await flushConfigPersistence();
+  const flushPromise = flushConfigPersistence();
+  setConfig(next);
+  await flushPromise;
 }

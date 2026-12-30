@@ -337,6 +337,7 @@ pub(crate) async fn refresh_runtime_config_services(app_handle: &tauri::AppHandl
     let Some(services) = app_handle.try_state::<DesktopServices>() else {
         return;
     };
+    crate::commands::config::sync_runtime_model_memory_config(&services).await;
     let loaded_config = services.config.load().ok().flatten();
     if let Some(registry) =
         app_handle.try_state::<crate::integrations::media_server::MediaServerRegistry>()

@@ -15,6 +15,7 @@ export interface VoiceTypingConfigSnapshot {
   vadModelPath: string;
   microphoneId: string;
   keepMicrophoneActive: boolean;
+  keepLiveAsrResident: boolean;
   language: string;
   enableItn: boolean;
 }
@@ -28,6 +29,7 @@ export interface VoiceTypingRuntimeChange {
   vadModelChanged: boolean;
   microphoneChanged: boolean;
   keepMicrophoneActiveChanged: boolean;
+  keepLiveAsrResidentChanged: boolean;
   asrChanged: boolean;
   languageChanged: boolean;
   enableItnChanged: boolean;
@@ -65,6 +67,7 @@ export function resolveVoiceTypingConfigSnapshot(config: AppConfig): VoiceTyping
     vadModelPath: getScenarioVadModelPath(config, 'live'),
     microphoneId: config.microphoneId || 'default',
     keepMicrophoneActive: config.keepMicrophoneActive ?? false,
+    keepLiveAsrResident: config.keepLiveAsrResident ?? true,
     language: config.language || 'auto',
     enableItn: config.enableITN ?? true,
   };
@@ -82,6 +85,7 @@ export function resolveVoiceTypingRuntimeChange(
   const vadModelChanged = next.vadModelPath !== previous.vadModelPath;
   const microphoneChanged = next.microphoneId !== previous.microphoneId;
   const keepMicrophoneActiveChanged = next.keepMicrophoneActive !== previous.keepMicrophoneActive;
+  const keepLiveAsrResidentChanged = next.keepLiveAsrResident !== previous.keepLiveAsrResident;
   const asrChanged = next.asrSignature !== previous.asrSignature;
   const languageChanged = next.language !== previous.language;
   const enableItnChanged = next.enableItn !== previous.enableItn;
@@ -94,6 +98,7 @@ export function resolveVoiceTypingRuntimeChange(
     vadModelChanged,
     microphoneChanged,
     keepMicrophoneActiveChanged,
+    keepLiveAsrResidentChanged,
     asrChanged,
     languageChanged,
     enableItnChanged,
@@ -102,6 +107,7 @@ export function resolveVoiceTypingRuntimeChange(
       vadModelChanged ||
       microphoneChanged ||
       keepMicrophoneActiveChanged ||
+      (keepLiveAsrResidentChanged && next.keepLiveAsrResident) ||
       languageChanged ||
       enableItnChanged ||
       targetLanguageChanged,

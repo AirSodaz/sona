@@ -621,6 +621,7 @@ pub struct DesktopDeviceConfig {
     pub ffmpeg_path: String,
     pub gpu_acceleration: GpuAcceleration,
     pub local_model_release_mode: String,
+    pub keep_live_asr_resident: bool,
     pub game_mode_enabled: bool,
     pub game_mode_process_list: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -747,6 +748,7 @@ impl Default for DesktopDeviceConfig {
             ffmpeg_path: String::new(),
             gpu_acceleration: GpuAcceleration::Auto,
             local_model_release_mode: "standard".to_string(),
+            keep_live_asr_resident: true,
             game_mode_enabled: false,
             game_mode_process_list: String::new(),
             live_sentence_only: None,
@@ -1051,6 +1053,8 @@ pub struct DesktopDevicePatch {
     pub gpu_acceleration: PatchField<GpuAcceleration>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub local_model_release_mode: PatchField<String>,
+    #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
+    pub keep_live_asr_resident: PatchField<bool>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
     pub game_mode_enabled: PatchField<bool>,
     #[serde(default, skip_serializing_if = "PatchField::is_unchanged")]
@@ -1635,6 +1639,9 @@ fn apply_desktop_patch(target: &mut DesktopDeviceConfig, patch: &DesktopDevicePa
         .apply_with_default(&mut target.local_model_release_mode, || {
             "standard".to_string()
         });
+    patch
+        .keep_live_asr_resident
+        .apply_with_default(&mut target.keep_live_asr_resident, || true);
     patch
         .game_mode_enabled
         .apply_with_default(&mut target.game_mode_enabled, || false);
@@ -2548,6 +2555,13 @@ pub fn split_flat_app_config(raw: &Value) -> Result<(PortableConfig, DeviceConfi
     {
         device.desktop.local_model_release_mode = val.to_string();
     }
+    if let Some(val) = typed
+        .extra
+        .get("keepLiveAsrResident")
+        .and_then(Value::as_bool)
+    {
+        device.desktop.keep_live_asr_resident = val;
+    }
     if let Some(val) = typed.extra.get("gameModeEnabled").and_then(Value::as_bool) {
         device.desktop.game_mode_enabled = val;
     }
@@ -2738,6 +2752,7 @@ fn is_handled_extra_key(key: &str) -> bool {
         key,
         "dictionaryContent"
             | "localModelReleaseMode"
+            | "keepLiveAsrResident"
             | "gameModeEnabled"
             | "gameModeProcessList"
             | "liveSentenceOnly"

@@ -124,6 +124,46 @@ type LlamaCacheKey = (PathBuf, LlamaGpuBackend, u32);
 type OnnxCacheKey = (String, String, OnnxCacheMode);
 type OnnxLoadingNotifier = (Mutex<HashSet<OnnxCacheKey>>, Condvar);
 
+#[derive(Default)]
+struct LivePrepareHandoffState {
+    in_flight: usize,
+    grace_until: Option<Instant>,
+}
+
+/// RAII guard protecting a `prepare_live_transcription` -> `start_*_live_transcription`
+/// transition from `Immediate` / Game-Mode eviction when live residency is disabled.
+///
+/// While held, `in_flight > 0` suppresses immediate external ASR eviction for the full
+/// duration of model loading. Call [`Self::finish_ok`] to arm a short post-prepare grace
+/// window; dropping without calling `finish_ok` (error or cancellation) decrements
+/// `in_flight` without clobbering any overlapping prepare's grace window.
+pub struct LivePrepareHandoffGuard {
+    state: Arc<Mutex<LivePrepareHandoffState>>,
+    finished: bool,
+}
+
+impl LivePrepareHandoffGuard {
+    pub fn finish_ok(mut self, grace: Duration) {
+        self.finished = true;
+        let mut state = self.state.lock();
+        state.in_flight = state.in_flight.saturating_sub(1);
+        let deadline = Instant::now() + grace;
+        state.grace_until = Some(match state.grace_until {
+            Some(existing) if existing > deadline => existing,
+            _ => deadline,
+        });
+    }
+}
+
+impl Drop for LivePrepareHandoffGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut state = self.state.lock();
+            state.in_flight = state.in_flight.saturating_sub(1);
+        }
+    }
+}
+
 pub struct LocalModelPool {
     llama_models: Mutex<HashMap<LlamaCacheKey, Arc<ModelEntry<LlamaModel>>>>,
     onnx_models: Mutex<HashMap<OnnxCacheKey, Arc<ModelEntry<OnnxNmtAdapter>>>>,
@@ -136,6 +176,7 @@ pub struct LocalModelPool {
     external_idle_pruner: RwLock<Option<ExternalIdleModelPruner>>,
     asr_busy_checker: RwLock<Option<AsrBusyChecker>>,
     batch_queue_active: AtomicBool,
+    live_prepare_handoff: Arc<Mutex<LivePrepareHandoffState>>,
     game_mode_enabled: Arc<AtomicBool>,
     game_mode_processes: Arc<RwLock<HashSet<String>>>,
     idle_ttl: RwLock<Duration>,
@@ -158,6 +199,7 @@ impl Default for LocalModelPool {
             external_idle_pruner: RwLock::new(None),
             asr_busy_checker: RwLock::new(None),
             batch_queue_active: AtomicBool::new(false),
+            live_prepare_handoff: Arc::new(Mutex::new(LivePrepareHandoffState::default())),
             game_mode_enabled: Arc::new(AtomicBool::new(false)),
             game_mode_processes: Arc::new(RwLock::new(HashSet::new())),
             idle_ttl: RwLock::new(Duration::from_secs(DEFAULT_IDLE_TTL_SECS)),
@@ -190,6 +232,37 @@ impl LocalModelPool {
 
     pub fn is_batch_queue_active(&self) -> bool {
         self.batch_queue_active.load(Ordering::SeqCst)
+    }
+
+    /// Begins an in-flight live prepare handoff guard, suppressing `Immediate`/Game-Mode
+    /// eviction for the entire duration of model loading and (after [`LivePrepareHandoffGuard::finish_ok`])
+    /// for a short handoff grace window until `start_*_live_transcription` acquires the session.
+    pub fn begin_live_prepare_handoff(&self) -> LivePrepareHandoffGuard {
+        let mut state = self.live_prepare_handoff.lock();
+        state.in_flight = state.in_flight.saturating_add(1);
+        LivePrepareHandoffGuard {
+            state: Arc::clone(&self.live_prepare_handoff),
+            finished: false,
+        }
+    }
+
+    pub fn clear_live_prepare_handoff(&self) {
+        self.live_prepare_handoff.lock().grace_until = None;
+    }
+
+    fn has_active_live_prepare_handoff(&self) -> bool {
+        let mut state = self.live_prepare_handoff.lock();
+        if state.in_flight > 0 {
+            return true;
+        }
+        match state.grace_until {
+            Some(until) if Instant::now() < until => true,
+            Some(_) => {
+                state.grace_until = None;
+                false
+            }
+            None => false,
+        }
     }
 
     async fn check_asr_busy(&self) -> bool {
@@ -885,7 +958,10 @@ impl LocalModelPool {
             .ok();
         }
 
-        if !self.is_batch_queue_active() && !self.check_asr_busy().await {
+        if !self.is_batch_queue_active()
+            && !self.has_active_live_prepare_handoff()
+            && !self.check_asr_busy().await
+        {
             let _ = self.prune_external_idle(None).await;
         }
     }
@@ -894,7 +970,9 @@ impl LocalModelPool {
         let mode = *self.release_mode.read();
         let ttl = *self.idle_ttl.read();
         let is_game_fg = self.check_game_mode_foreground();
-        let suppress_immediate = self.is_batch_queue_active() || self.check_asr_busy().await;
+        let suppress_immediate = self.is_batch_queue_active()
+            || self.has_active_live_prepare_handoff()
+            || self.check_asr_busy().await;
         let is_game_fg_effective = is_game_fg && !suppress_immediate;
 
         let (llm_dropped, onnx_dropped) = {
@@ -1219,6 +1297,43 @@ mod tests {
         // Once both queue and ASR are idle, task-end purge immediately evicts external ASR caches.
         busy_flag.store(false, Ordering::SeqCst);
         pool.purge_idle_on_task_end().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+    }
+
+    #[tokio::test]
+    async fn test_live_prepare_handoff_suppresses_immediate_reaper_until_cleared() {
+        let pool = Arc::new(LocalModelPool::default());
+        let recorded_calls: Arc<Mutex<Vec<Option<Duration>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded_calls);
+        pool.set_external_idle_pruner(Some(Arc::new(move |max_idle| {
+            recorded_ref.lock().push(max_idle);
+            Box::pin(async { Vec::new() })
+        })));
+        pool.set_release_mode(ModelReleaseMode::Immediate);
+
+        // In-flight guard suppresses both background reap_once and purge_idle_on_task_end.
+        let guard_a = pool.begin_live_prepare_handoff();
+        let guard_b = pool.begin_live_prepare_handoff();
+        pool.reap_once().await;
+        pool.purge_idle_on_task_end().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Guard A finishing arms the post-prepare grace window; Guard B failing/dropping
+        // does not clobber Guard A's grace window.
+        guard_a.finish_ok(Duration::from_secs(5));
+        drop(guard_b);
+        pool.reap_once().await;
+        pool.purge_idle_on_task_end().await;
+        assert!(recorded_calls.lock().is_empty());
+
+        // Manual purge_all_idle ignores handoff grace and evicts immediately.
+        let _ = pool.purge_all_idle().await;
+        assert_eq!(*recorded_calls.lock(), vec![None]);
+        recorded_calls.lock().clear();
+
+        // Clearing handoff resumes immediate eviction on reap_once and purge_idle_on_task_end.
+        pool.clear_live_prepare_handoff();
+        pool.reap_once().await;
         assert_eq!(*recorded_calls.lock(), vec![None]);
     }
 }

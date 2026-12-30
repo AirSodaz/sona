@@ -101,6 +101,19 @@ impl LocalAsrAdapter for SherpaOnnxAdapter {
             pool.release_prepared_live_resources().await;
         })
     }
+
+    fn set_live_residency(&self, keep_resident: bool) {
+        self.recognizer_pool.set_live_residency(keep_resident);
+    }
+
+    fn clear_prepared_live_leases<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        let pool = self.recognizer_pool.clone();
+        Box::pin(async move {
+            pool.clear_prepared_live_leases().await;
+        })
+    }
 }
 
 #[derive(Clone)]

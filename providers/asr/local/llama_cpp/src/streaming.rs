@@ -451,6 +451,40 @@ pub(crate) struct PreparedLlamaLiveLeases {
     pub vad_path: Option<PathBuf>,
 }
 
+/// Atomically checks `keep_live_resident` under the `prepared_live` lock to close the
+/// TOCTOU race if residency is disabled while a model load is in flight.
+fn replace_prepared_live_if_resident_and_prune(
+    prepared_live: &Mutex<PreparedLlamaLiveLeases>,
+    keep_live_resident: &std::sync::atomic::AtomicBool,
+    vad_engines: &VadEngineSet,
+    next: PreparedLlamaLiveLeases,
+) {
+    let (stored, old, rejected) = {
+        let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+        if keep_live_resident.load(std::sync::atomic::Ordering::Acquire) {
+            let old = std::mem::replace(&mut *guard, next);
+            (true, old, None)
+        } else {
+            let old = std::mem::take(&mut *guard);
+            (false, old, Some(next))
+        }
+    };
+    if !stored {
+        drop(old);
+        drop(rejected);
+        return;
+    }
+    let old_model_weak = old._model.as_ref().map(Arc::downgrade);
+    let old_vad_path = old.vad_path.clone();
+    drop(old);
+    if let Some(weak_model) = old_model_weak {
+        prune_idle_llama_model_if_unleased(&weak_model);
+    }
+    if let Some(vad_path) = old_vad_path {
+        vad_engines.prune_idle_path(&vad_path);
+    }
+}
+
 /// Replaces `prepared_live` and evicts only the previously prepared live model/VAD
 /// if they now have zero active leases, leaving unrelated idle batch models intact.
 pub(crate) fn replace_prepared_live_and_prune(
@@ -479,6 +513,7 @@ pub struct LlamaCppStreamingFactory {
     vad_engines: VadEngineSet,
     punct_engines: PunctuationEngineSet,
     prepared_live: Arc<Mutex<PreparedLlamaLiveLeases>>,
+    keep_live_resident: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LlamaCppStreamingFactory {
@@ -487,6 +522,7 @@ impl LlamaCppStreamingFactory {
             vad_engines,
             punct_engines,
             prepared_live: Arc::new(Mutex::new(PreparedLlamaLiveLeases::default())),
+            keep_live_resident: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
     }
 
@@ -494,11 +530,13 @@ impl LlamaCppStreamingFactory {
         vad_engines: VadEngineSet,
         punct_engines: PunctuationEngineSet,
         prepared_live: Arc<Mutex<PreparedLlamaLiveLeases>>,
+        keep_live_resident: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self {
             vad_engines,
             punct_engines,
             prepared_live,
+            keep_live_resident,
         }
     }
 }
@@ -510,17 +548,21 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
         let validated = validate_streaming_request(&request)?;
         let vad_engines = self.vad_engines.clone();
         let prepared_live = Arc::clone(&self.prepared_live);
+        let keep_live_resident = Arc::clone(&self.keep_live_resident);
 
         tokio::task::spawn_blocking(move || {
             let gpu_backend = resolve_asr_gpu_offload(validated.gpu_offload);
             let backend = backend()?;
-            let (model, _mtmd, _used_gpu, touch) = init_inference_with_fallback(
+            let (model, mtmd, _used_gpu, touch) = init_inference_with_fallback(
                 backend,
                 &validated.model_file,
                 &validated.mmproj_file,
                 validated.num_threads,
                 gpu_backend,
             )?;
+            // Explicitly drop `mtmd` while `model` is still alive so `mtmd_free` never runs
+            // after `LlamaModel` is freed.
+            drop(mtmd);
             let vad_path = validated
                 .vad_model
                 .as_deref()
@@ -533,8 +575,9 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                 }
                 vad_engines.create_stream_detector(&opts).ok()
             });
-            replace_prepared_live_and_prune(
+            replace_prepared_live_if_resident_and_prune(
                 &prepared_live,
+                &keep_live_resident,
                 &vad_engines,
                 PreparedLlamaLiveLeases {
                     _touch: Some(touch),
@@ -564,6 +607,7 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
         let vad_engines = self.vad_engines.clone();
         let punct_engines = self.punct_engines.clone();
         let prepared_live = Arc::clone(&self.prepared_live);
+        let keep_live_resident = Arc::clone(&self.keep_live_resident);
         let pipeline_id = pipeline_id.to_string();
 
         tokio::task::spawn_blocking(move || {
@@ -597,17 +641,26 @@ impl StreamingAsrFactoryPort for LlamaCppStreamingFactory {
                 vad_options.buffer_seconds = validated.vad_buffer;
             }
             let vad = vad_engines.create_stream_detector(&vad_options)?;
-            let prepared_vad = vad_engines.create_stream_detector(&vad_options).ok();
-            replace_prepared_live_and_prune(
-                &prepared_live,
-                &vad_engines,
-                PreparedLlamaLiveLeases {
-                    _touch: Some(touch.clone()),
-                    _model: Some(Arc::clone(&model)),
-                    _vad: prepared_vad,
-                    vad_path: Some(vad_path),
-                },
-            );
+            if keep_live_resident.load(std::sync::atomic::Ordering::Acquire) {
+                let prepared_vad = vad_engines.create_stream_detector(&vad_options).ok();
+                replace_prepared_live_if_resident_and_prune(
+                    &prepared_live,
+                    &keep_live_resident,
+                    &vad_engines,
+                    PreparedLlamaLiveLeases {
+                        _touch: Some(touch.clone()),
+                        _model: Some(Arc::clone(&model)),
+                        _vad: prepared_vad,
+                        vad_path: Some(vad_path),
+                    },
+                );
+            } else {
+                let old = {
+                    let mut guard = prepared_live.lock().unwrap_or_else(|e| e.into_inner());
+                    std::mem::take(&mut *guard)
+                };
+                drop(old);
+            }
 
             let punctuation = load_configured_punctuation(
                 &punct_engines,

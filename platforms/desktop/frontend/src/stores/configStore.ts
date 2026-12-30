@@ -173,6 +173,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   polishCustomPresets: [],
   llmRequestTimeoutSeconds: 180,
   localModelReleaseMode: 'standard',
+  keepLiveAsrResident: true,
   gameModeEnabled: false,
   gameModeProcessList: '',
 
@@ -365,6 +366,7 @@ const LLM_KEYS: (keyof LlmAssistantConfig)[] = [
   'polishCustomPresets',
   'llmRequestTimeoutSeconds',
   'localModelReleaseMode',
+  'keepLiveAsrResident',
   'gameModeEnabled',
   'gameModeProcessList',
 ];

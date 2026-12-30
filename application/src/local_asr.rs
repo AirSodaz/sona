@@ -64,6 +64,22 @@ impl LocalAsrRegistry {
             adapter.release_prepared_live_resources().await;
         }
     }
+
+    /// Configures whether registered local ASR adapters retain live-prepared leases
+    /// between streaming sessions.
+    pub fn set_live_residency(&self, keep_resident: bool) {
+        for adapter in &self.adapters {
+            adapter.set_live_residency(keep_resident);
+        }
+    }
+
+    /// Drops live-prepared residency leases across all registered local adapters
+    /// without force-evicting cached models.
+    pub async fn clear_prepared_live_leases(&self) {
+        for adapter in &self.adapters {
+            adapter.clear_prepared_live_leases().await;
+        }
+    }
 }
 
 #[async_trait]
@@ -350,6 +366,8 @@ mod tests {
         calls: Arc<AtomicUsize>,
         prune_calls: Arc<AtomicUsize>,
         release_live_calls: Arc<AtomicUsize>,
+        clear_live_leases_calls: Arc<AtomicUsize>,
+        live_resident: Arc<std::sync::atomic::AtomicBool>,
         streaming: bool,
         hotwords: bool,
     }
@@ -426,6 +444,19 @@ mod tests {
                 release_live_calls.fetch_add(1, Ordering::SeqCst);
             })
         }
+
+        fn set_live_residency(&self, keep_resident: bool) {
+            self.live_resident.store(keep_resident, Ordering::SeqCst);
+        }
+
+        fn clear_prepared_live_leases<'a>(
+            &'a self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+            let clear_calls = self.clear_live_leases_calls.clone();
+            Box::pin(async move {
+                clear_calls.fetch_add(1, Ordering::SeqCst);
+            })
+        }
     }
 
     impl FakeAdapter {
@@ -435,6 +466,8 @@ mod tests {
                 calls,
                 prune_calls: Arc::new(AtomicUsize::new(0)),
                 release_live_calls: Arc::new(AtomicUsize::new(0)),
+                clear_live_leases_calls: Arc::new(AtomicUsize::new(0)),
+                live_resident: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 streaming: true,
                 hotwords: true,
             }
@@ -446,6 +479,8 @@ mod tests {
                 calls,
                 prune_calls: Arc::new(AtomicUsize::new(0)),
                 release_live_calls: Arc::new(AtomicUsize::new(0)),
+                clear_live_leases_calls: Arc::new(AtomicUsize::new(0)),
+                live_resident: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 streaming: false,
                 hotwords: true,
             }
@@ -760,5 +795,31 @@ mod tests {
         assert_eq!(llama_release_live.load(Ordering::SeqCst), 2);
         assert_eq!(sherpa_prune.load(Ordering::SeqCst), 0);
         assert_eq!(llama_prune.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn registry_forwards_live_residency_and_clear_leases_to_all_adapters() {
+        let sherpa = FakeAdapter::sherpa(Arc::new(AtomicUsize::new(0)));
+        let llama = FakeAdapter::llama(Arc::new(AtomicUsize::new(0)));
+        let sherpa_resident = sherpa.live_resident.clone();
+        let llama_resident = llama.live_resident.clone();
+        let sherpa_clear = sherpa.clear_live_leases_calls.clone();
+        let llama_clear = llama.clear_live_leases_calls.clone();
+
+        let registry = LocalAsrRegistry::empty()
+            .register(Arc::new(sherpa))
+            .register(Arc::new(llama));
+
+        registry.set_live_residency(false);
+        assert!(!sherpa_resident.load(Ordering::SeqCst));
+        assert!(!llama_resident.load(Ordering::SeqCst));
+
+        registry.clear_prepared_live_leases().await;
+        assert_eq!(sherpa_clear.load(Ordering::SeqCst), 1);
+        assert_eq!(llama_clear.load(Ordering::SeqCst), 1);
+
+        registry.set_live_residency(true);
+        assert!(sherpa_resident.load(Ordering::SeqCst));
+        assert!(llama_resident.load(Ordering::SeqCst));
     }
 }

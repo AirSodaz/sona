@@ -293,7 +293,8 @@ export function SettingsLLMServiceTab({
   const localModelPoolSummary = formatLocalModelPoolSummary(
     t,
     config.localModelReleaseMode,
-    config.gameModeEnabled
+    config.gameModeEnabled,
+    config.keepLiveAsrResident
   );
 
   return (
@@ -481,7 +482,7 @@ export function SettingsLLMServiceTab({
         })}
         description={t('settings.llm.local_model_pool_description', {
           defaultValue:
-            'Configure VRAM cache release strategies for local batch ASR, LLM, and translation models. Live recording models stay resident.',
+            'Configure VRAM cache release strategies for local ASR, LLM, and translation models, and control whether live recording models stay resident.',
         })}
         icon={<Cpu size={20} />}
       >

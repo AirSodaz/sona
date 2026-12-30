@@ -44,7 +44,15 @@ pub async fn prepare_live_transcription(
     services: State<'_, DesktopServices>,
     asr_request: AsrTranscriptionRequest,
 ) -> Result<(), AsrPortError> {
-    services.asr.live_coordinator().prepare(&asr_request).await
+    let handoff_guard = (!services.asr.is_live_asr_resident())
+        .then(|| services.local_model_pool.begin_live_prepare_handoff());
+    let result = services.asr.live_coordinator().prepare(&asr_request).await;
+    if result.is_ok()
+        && let Some(guard) = handoff_guard
+    {
+        guard.finish_ok(std::time::Duration::from_secs(5));
+    }
+    result
 }
 
 #[tauri::command(async)]
@@ -64,11 +72,12 @@ pub async fn start_external_live_transcription(
     external_translation: Option<bool>,
     asr_request: AsrTranscriptionRequest,
 ) -> Result<sona_application::live_transcription::LiveTranscriptionSubscription, AsrPortError> {
-    let (source, source_cursor) = services
-        .asr
-        .external_source(&source_token)
-        .await
-        .ok_or_else(|| AsrPortError::invalid_request("External live source token is invalid"))?;
+    let Some((source, source_cursor)) = services.asr.external_source(&source_token).await else {
+        services.local_model_pool.clear_live_prepare_handoff();
+        return Err(AsrPortError::invalid_request(
+            "External live source token is invalid",
+        ));
+    };
     let observer = Arc::new(match recording_session_key(recording_session_id) {
         Some(session_id) => TauriAsrRuntimeObserver::for_recording(
             services.emitter.clone(),
@@ -105,6 +114,7 @@ pub async fn start_external_live_transcription(
             external_translation,
         )
         .await;
+    services.local_model_pool.clear_live_prepare_handoff();
     if acquire_res.is_err() && !services.asr.live_coordinator().is_active().await {
         services.asr.live_coordinator().set_translation(None);
         if services.local_model_pool.should_purge_on_task_end() {
@@ -184,7 +194,13 @@ pub async fn start_native_live_transcription(
     {
         Ok(lease) => lease,
         Err(err) => {
+            services.local_model_pool.clear_live_prepare_handoff();
             services.asr.live_coordinator().set_translation(None);
+            if !services.asr.live_coordinator().is_active().await
+                && services.local_model_pool.should_purge_on_task_end()
+            {
+                services.local_model_pool.purge_idle_on_task_end().await;
+            }
             return Err(AsrPortError::runtime(err));
         }
     };
@@ -218,7 +234,7 @@ pub async fn start_native_live_transcription(
     }
     let asr_request_for_session = asr_request.clone();
 
-    match services
+    let acquire_res = services
         .asr
         .live_coordinator()
         .acquire_with_translation_policy(
@@ -230,8 +246,9 @@ pub async fn start_native_live_transcription(
             observer,
             external_translation,
         )
-        .await
-    {
+        .await;
+    services.local_model_pool.clear_live_prepare_handoff();
+    match acquire_res {
         Ok(subscription) => {
             crate::app::tray::set_recording_active(&app, true);
             {
@@ -385,13 +402,8 @@ pub async fn stop_live_transcription(
     consumer_id: String,
     recording_session_id: Option<String>,
 ) -> Result<(), AsrPortError> {
+    services.local_model_pool.clear_live_prepare_handoff();
     let res = release_live_consumer(&services, &consumer_id, recording_session_id).await;
-    if !services.asr.live_coordinator().is_active().await {
-        services.asr.live_coordinator().set_translation(None);
-        if services.local_model_pool.should_purge_on_task_end() {
-            services.local_model_pool.purge_idle_on_task_end().await;
-        }
-    }
     {
         let mut guard = services.recording_session.lock().await;
         if let Some(session) = guard.as_ref()
@@ -399,6 +411,12 @@ pub async fn stop_live_transcription(
         {
             *guard = None;
             services.recording_session.notify_cleared();
+        }
+    }
+    if !services.asr.live_coordinator().is_active().await {
+        services.asr.live_coordinator().set_translation(None);
+        if services.local_model_pool.should_purge_on_task_end() {
+            services.local_model_pool.purge_idle_on_task_end().await;
         }
     }
     if !services.audio.has_active_captures() {
@@ -448,14 +466,29 @@ pub async fn pause_native_live_transcription(
         }
     };
     if res.is_ok() {
-        let mut guard = services.recording_session.lock().await;
-        if let Some(session) = guard.as_mut()
-            && session.consumer_id == consumer_id
-            && !session.is_paused
+        let mut is_paused_recording = false;
         {
-            session.is_paused = true;
-            session.paused_at_instant = Some(std::time::Instant::now());
-            session.coordinator_released = true;
+            let mut guard = services.recording_session.lock().await;
+            if let Some(session) = guard.as_mut()
+                && session.consumer_id == consumer_id
+            {
+                is_paused_recording = true;
+                if !session.is_paused {
+                    session.is_paused = true;
+                    session.paused_at_instant = Some(std::time::Instant::now());
+                    session.coordinator_released = true;
+                }
+            }
+        }
+        // Voice Typing ends sessions via `softStop()` -> `pause_native_live_transcription`
+        // without creating a `recording_session`. When no recording session is merely paused
+        // and no other live consumer remains active, clear handoff and apply immediate purge.
+        if !is_paused_recording && !services.asr.live_coordinator().is_active().await {
+            services.local_model_pool.clear_live_prepare_handoff();
+            services.asr.live_coordinator().set_translation(None);
+            if services.local_model_pool.should_purge_on_task_end() {
+                services.local_model_pool.purge_idle_on_task_end().await;
+            }
         }
     }
 
@@ -472,13 +505,18 @@ pub async fn resume_native_live_transcription(
     external_translation: Option<bool>,
     asr_request: AsrTranscriptionRequest,
 ) -> Result<LiveNativeTranscriptionStart, AsrPortError> {
-    let lease = crate::integrations::audio::set_native_live_capture_paused(
+    let lease = match crate::integrations::audio::set_native_live_capture_paused(
         &services.audio,
         &source_kind,
         &consumer_id,
         false,
-    )
-    .map_err(|err| AsrPortError::runtime(err.to_string()))?;
+    ) {
+        Ok(lease) => lease,
+        Err(err) => {
+            services.local_model_pool.clear_live_prepare_handoff();
+            return Err(AsrPortError::runtime(err.to_string()));
+        }
+    };
     let observer = Arc::new(match recording_session_key(recording_session_id) {
         Some(session_id) => TauriAsrRuntimeObserver::for_recording(
             services.emitter.clone(),
@@ -491,7 +529,7 @@ pub async fn resume_native_live_transcription(
     }) as Arc<dyn AsrRuntimeObserver>;
     let external_translation = external_translation.unwrap_or(false);
     configure_realtime_translation(&services, external_translation);
-    match services
+    let acquire_res = services
         .asr
         .live_coordinator()
         .acquire_with_translation_policy(
@@ -503,8 +541,9 @@ pub async fn resume_native_live_transcription(
             observer,
             external_translation,
         )
-        .await
-    {
+        .await;
+    services.local_model_pool.clear_live_prepare_handoff();
+    match acquire_res {
         Ok(subscription) => {
             {
                 let mut guard = services.recording_session.lock().await;
@@ -585,13 +624,8 @@ pub async fn stop_native_live_transcription(
             }
         }
     };
+    services.local_model_pool.clear_live_prepare_handoff();
     let release_result = release_live_consumer(&services, &consumer_id, recording_session_id).await;
-    if !services.asr.live_coordinator().is_active().await {
-        services.asr.live_coordinator().set_translation(None);
-        if services.local_model_pool.should_purge_on_task_end() {
-            services.local_model_pool.purge_idle_on_task_end().await;
-        }
-    }
     {
         let mut guard = services.recording_session.lock().await;
         if let Some(session) = guard.as_ref()
@@ -599,6 +633,12 @@ pub async fn stop_native_live_transcription(
         {
             *guard = None;
             services.recording_session.notify_cleared();
+        }
+    }
+    if !services.asr.live_coordinator().is_active().await {
+        services.asr.live_coordinator().set_translation(None);
+        if services.local_model_pool.should_purge_on_task_end() {
+            services.local_model_pool.purge_idle_on_task_end().await;
         }
     }
     if !services.audio.has_active_captures() {
@@ -985,6 +1025,14 @@ fn configure_realtime_translation(services: &DesktopServices, external_translati
     services
         .local_model_pool
         .set_game_mode(game_enabled, &game_procs);
+    let keep_live_resident = services
+        .config
+        .get_setting("keepLiveAsrResident")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let _ = services.asr.set_live_asr_resident(keep_live_resident);
 
     // Keep shared pool settings current without replacing another subscriber's translator.
     if external_translation {

@@ -56,6 +56,10 @@ impl DesktopRecordingSessionTracker {
         self.inner.lock().await
     }
 
+    pub async fn has_active_session(&self) -> bool {
+        self.inner.lock().await.is_some()
+    }
+
     pub fn operation_lock_handle(&self) -> Arc<tokio::sync::Mutex<()>> {
         self.operation_lock.clone()
     }
@@ -309,6 +313,13 @@ impl DesktopServicesBuilder {
         {
             local_model_pool.set_release_mode(mode_str.into());
         }
+        let keep_live_asr_resident = config
+            .get_setting("keepLiveAsrResident")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        asr.set_live_asr_resident(keep_live_asr_resident);
         let game_enabled = config
             .get_setting("gameModeEnabled")
             .ok()
@@ -332,9 +343,13 @@ impl DesktopServicesBuilder {
                 Box::pin(async move { asr.prune_idle_batch_models_with_policy(max_idle).await })
             })));
             let asr_for_busy = Arc::clone(&asr);
+            let recording_session_for_busy = recording_session.clone();
             local_model_pool.set_asr_busy_checker(Some(Arc::new(move || {
                 let asr = Arc::clone(&asr_for_busy);
-                Box::pin(async move { asr.is_busy().await })
+                let recording_session = recording_session_for_busy.clone();
+                Box::pin(async move {
+                    asr.is_busy().await || recording_session.has_active_session().await
+                })
             })));
         }
         let translation_pool = self.translation_pool.unwrap_or_else(|| {
