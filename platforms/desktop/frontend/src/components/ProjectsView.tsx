@@ -1301,6 +1301,7 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
             onOpenHistoryContextMenu={openHistoryContextMenu}
             onRetryInitialLoad={browseState.retryInitialLoad}
             onScroll={browseState.handleScroll}
+            onToggleSelectAll={selectionState.handleToggleSelectAll}
             onToggleSelection={selectionState.toggleSelection}
             resetBrowseState={browseState.resetBrowseState}
             filteredItemCount={adjustedFilteredItemCount}

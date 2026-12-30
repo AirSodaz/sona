@@ -110,3 +110,89 @@ it('keeps loaded results and exposes a retry action after pagination fails', () 
 
   expect(props.onLoadMore).toHaveBeenCalledTimes(1);
 });
+
+it('renders a sticky table header with select-all checkbox and selection bottom spacer', () => {
+  const onToggleSelectAll = vi.fn();
+  const secondItem = { ...historyItem, id: 'item-2', title: 'Second item' };
+  const { container, rerender } = render(
+    <ProjectsResults
+      {...({
+        activeSearchResultId: null,
+        filteredAndSortedItems: [historyItem, secondItem],
+        filteredItemCount: 2,
+        handleOpenItem: vi.fn(),
+        initialLoadError: false,
+        isAllItemsScope: true,
+        isHistoryLoading: false,
+        isInitialLoading: false,
+        isLoadingMore: false,
+        isSelectionMode: true,
+        loadMoreError: false,
+        lockedHistoryId: null,
+        onDeleteHistoryItem: vi.fn(),
+        onLoadMore: vi.fn(),
+        onRenameHistoryItem: vi.fn(),
+        onOpenHistoryContextMenu: vi.fn(),
+        activeContextId: null,
+        onRetryInitialLoad: vi.fn(),
+        onScroll: vi.fn(),
+        onToggleSelectAll,
+        onToggleSelection: vi.fn(),
+        resetBrowseState: vi.fn(),
+        scopeItemCount: 2,
+        searchMatchByItemId: new Map(),
+        searchQuery: '',
+        selectedHistoryId: null,
+        selectedIds: ['item-1'],
+        t: (_key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? '',
+        viewMode: 'table',
+      } as any)}
+    />
+  );
+
+  expect(container.querySelector('.projects-table-shell')).not.toBeNull();
+  expect(container.querySelector('.projects-virtual-spacer--selection-bottom')).not.toBeNull();
+  const selectAll = screen.getByRole('checkbox', { name: 'Select All' });
+  expect(selectAll.getAttribute('aria-checked')).toBe('mixed');
+  fireEvent.click(selectAll);
+  expect(onToggleSelectAll).toHaveBeenCalledTimes(1);
+
+  rerender(
+    <ProjectsResults
+      {...({
+        activeSearchResultId: null,
+        filteredAndSortedItems: [historyItem, secondItem],
+        filteredItemCount: 2,
+        handleOpenItem: vi.fn(),
+        initialLoadError: false,
+        isAllItemsScope: true,
+        isHistoryLoading: false,
+        isInitialLoading: false,
+        isLoadingMore: false,
+        isSelectionMode: true,
+        loadMoreError: false,
+        lockedHistoryId: null,
+        onDeleteHistoryItem: vi.fn(),
+        onLoadMore: vi.fn(),
+        onRenameHistoryItem: vi.fn(),
+        onOpenHistoryContextMenu: vi.fn(),
+        activeContextId: null,
+        onRetryInitialLoad: vi.fn(),
+        onScroll: vi.fn(),
+        onToggleSelectAll,
+        onToggleSelection: vi.fn(),
+        resetBrowseState: vi.fn(),
+        scopeItemCount: 2,
+        searchMatchByItemId: new Map(),
+        searchQuery: '',
+        selectedHistoryId: null,
+        selectedIds: ['item-1', 'item-2'],
+        t: (_key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? '',
+        viewMode: 'table',
+      } as any)}
+    />
+  );
+  expect(screen.getByRole('checkbox', { name: 'Select All' }).getAttribute('aria-checked')).toBe(
+    'true'
+  );
+});

@@ -932,6 +932,10 @@
   pointer-events: none;
 }
 
+.projects-virtual-spacer--selection-bottom {
+  height: 88px;
+}
+
 .projects-pagination-footer {
   display: flex;
   align-items: center;
@@ -984,6 +988,10 @@
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+.projects-layout-list {
+  gap: 10px;
 }
 
 .projects-layout-guttered {
