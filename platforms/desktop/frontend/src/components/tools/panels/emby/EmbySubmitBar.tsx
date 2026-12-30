@@ -75,9 +75,9 @@ export function EmbySubmitBar({
           <div className="projects-toolbar-divider" />
           <Button
             tier="primary"
-            size="xs"
+            size="sm"
             className="emby-submit-btn"
-            leftIcon={<Download size={13} />}
+            leftIcon={<Download size={14} />}
             disabled={selectedCount === 0 || disabled}
             onClick={onSubmitBatch}
           >

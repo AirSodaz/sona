@@ -637,23 +637,9 @@
 }
 
 .emby-submit-btn {
-  display: inline-flex;
-  align-items: center;
   font-weight: 600;
-  height: 28px;
-  min-block-size: 28px;
-  font-size: 0.75rem;
   gap: 5px;
   padding: 0 12px;
-  border-radius: 8px;
-  white-space: nowrap;
-}
-
-@supports (corner-shape: squircle) {
-  .emby-submit-btn {
-    corner-shape: squircle;
-    border-radius: 11px;
-  }
 }
 
 /* --- Sub-Modals (Config & Plugin Guide — Unified with MediaServerManageModal) --- */
