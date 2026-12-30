@@ -1,13 +1,15 @@
-import { Check, Download } from 'lucide-react';
+import { CaptionsOff, Check, Download, ListChecks } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button } from '../../../ui/Button';
+import { Button, IconButton } from '../../../ui/Button';
 
 export interface EmbySubmitBarProps {
   selectedCount: number;
   totalSelectableCount: number;
+  missingSelectableCount?: number;
+  isAllMissingSelected?: boolean;
   onToggleSelectAll: (checked: boolean) => void;
+  onToggleSelectMissing?: () => void;
   onSubmitBatch: () => void;
   submittedNotice?: string | null;
   disabled?: boolean;
@@ -16,7 +18,10 @@ export interface EmbySubmitBarProps {
 export function EmbySubmitBar({
   selectedCount,
   totalSelectableCount,
+  missingSelectableCount = 0,
+  isAllMissingSelected = false,
   onToggleSelectAll,
+  onToggleSelectMissing,
   onSubmitBatch,
   submittedNotice,
   disabled = false,
@@ -24,14 +29,6 @@ export function EmbySubmitBar({
   const { t } = useTranslation();
 
   const isAllSelected = totalSelectableCount > 0 && selectedCount === totalSelectableCount;
-  const isIndeterminate = selectedCount > 0 && !isAllSelected;
-  const indeterminateRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (indeterminateRef.current) {
-      indeterminateRef.current.indeterminate = isIndeterminate;
-    }
-  }, [isIndeterminate]);
 
   return (
     <div className="emby-submit-bar-wrapper">
@@ -43,40 +40,50 @@ export function EmbySubmitBar({
       )}
 
       <div className="emby-submit-bar">
-        <div className="emby-selection-zone">
-          <label className="emby-select-all">
-            <input
-              type="checkbox"
-              className="emby-checkbox"
-              ref={indeterminateRef}
-              checked={isAllSelected}
-              onChange={(event) => onToggleSelectAll(event.target.checked)}
-              disabled={disabled || totalSelectableCount === 0}
-            />
-            <span>{t('common.select_all', { defaultValue: 'Select All' })}</span>
-          </label>
-          <span className={`emby-selection-counter ${selectedCount > 0 ? 'has-selection' : ''}`}>
-            {t('emby.selected_counter', {
-              selected: selectedCount,
-              total: totalSelectableCount,
-              defaultValue: `Selected ${selectedCount} / ${totalSelectableCount} items`,
-            })}
-          </span>
+        <div className="projects-selection-copy">
+          {t('projects.selected_count', {
+            count: selectedCount,
+            defaultValue: `${selectedCount} selected`,
+          })}
         </div>
 
-        <div className="emby-submit-action">
+        <div className="projects-fab-actions">
+          <IconButton
+            tier="ghost"
+            size="md"
+            active={isAllSelected}
+            aria-pressed={isAllSelected}
+            className="projects-toolbar-icon"
+            icon={<ListChecks size={16} />}
+            onClick={() => onToggleSelectAll(!isAllSelected)}
+            disabled={disabled || totalSelectableCount === 0}
+            aria-label={t('common.select_all', { defaultValue: 'Select All' })}
+            tooltipPos="top"
+          />
+          <IconButton
+            tier="ghost"
+            size="md"
+            active={isAllMissingSelected}
+            aria-pressed={isAllMissingSelected}
+            className="projects-toolbar-icon"
+            icon={<CaptionsOff size={16} />}
+            onClick={onToggleSelectMissing}
+            disabled={disabled || missingSelectableCount === 0 || !onToggleSelectMissing}
+            aria-label={t('emby.select_missing', { defaultValue: 'Select Missing Subtitles' })}
+            tooltipPos="top"
+          />
+          <div className="projects-toolbar-divider" />
           <Button
             tier="primary"
-            size="sm"
+            size="xs"
             className="emby-submit-btn"
-            leftIcon={<Download size={14} />}
+            leftIcon={<Download size={13} />}
             disabled={selectedCount === 0 || disabled}
             onClick={onSubmitBatch}
           >
             <span>
               {t('emby.submit_btn_compact', {
-                count: selectedCount,
-                defaultValue: `Transcribe (${selectedCount})`,
+                defaultValue: 'Transcribe',
               })}
             </span>
           </Button>

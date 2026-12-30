@@ -138,6 +138,7 @@ export interface UseEmbySyncReturn {
   queuedItemIds: Set<string>;
   toggleItemSelection: (id: string) => void;
   selectAllMissingInSeason: (seasonItems: EmbyMediaItem[]) => void;
+  toggleSelectMissing: (items: EmbyMediaItem[]) => void;
   selectAllFiltered: (items: EmbyMediaItem[]) => void;
   clearSelection: () => void;
 
@@ -795,6 +796,26 @@ export function useEmbySync(): UseEmbySyncReturn {
     [targetLanguage, queuedItemIds]
   );
 
+  const toggleSelectMissing = useCallback(
+    (itemsToToggle: EmbyMediaItem[]) => {
+      const eligible = itemsToToggle.filter(
+        (item) => !itemHasTargetSubtitle(item, targetLanguage) && !queuedItemIds.has(item.id)
+      );
+      if (eligible.length === 0) return;
+      setSelectedItemIds((prev) => {
+        const allSelected = eligible.every((item) => prev.has(item.id));
+        const next = new Set(prev);
+        if (allSelected) {
+          for (const item of eligible) next.delete(item.id);
+        } else {
+          for (const item of eligible) next.add(item.id);
+        }
+        return next;
+      });
+    },
+    [targetLanguage, queuedItemIds]
+  );
+
   const selectAllFiltered = useCallback(
     (itemsToSelect: EmbyMediaItem[]) => {
       setSelectedItemIds((prev) => {
@@ -1075,6 +1096,7 @@ export function useEmbySync(): UseEmbySyncReturn {
     queuedItemIds,
     toggleItemSelection,
     selectAllMissingInSeason,
+    toggleSelectMissing,
     selectAllFiltered,
     clearSelection,
 

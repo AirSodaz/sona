@@ -227,7 +227,7 @@ describe('ToolsView', () => {
           .getElementById('tools-panel-emby_sync')
           ?.closest('.tools-detail-pane > div') as HTMLElement | null
       )?.style.display
-    ).toBe('block');
+    ).toBe('flex');
     expect(
       (
         document

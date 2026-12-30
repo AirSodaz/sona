@@ -250,6 +250,15 @@
   padding: 0;
 }
 
+.tools-detail-pane.tools-detail-pane--emby {
+  padding-bottom: var(--floating-island-bottom);
+}
+
+.tools-detail-pane.tools-detail-pane--emby .settings-tab-container {
+  width: 100%;
+  flex: 1;
+}
+
 .tool-hero-header {
   display: flex;
   align-items: flex-start;

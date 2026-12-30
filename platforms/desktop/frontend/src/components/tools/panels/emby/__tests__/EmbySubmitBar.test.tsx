@@ -8,10 +8,7 @@ vi.mock('react-i18next', async (importOriginal) => {
   return {
     ...actual,
     useTranslation: () => ({
-      t: (key: string, opts?: { defaultValue?: string; count?: number }) => {
-        if (key === 'emby.submit_btn_compact') {
-          return `Transcribe (${opts?.count ?? 0})`;
-        }
+      t: (key: string, opts?: { defaultValue?: string }) => {
         return opts?.defaultValue ?? key;
       },
       i18n: { language: 'en' },
@@ -31,31 +28,57 @@ describe('EmbySubmitBar', () => {
         onSubmitBatch={vi.fn()}
       />
     );
-    const master = screen.getByRole('checkbox', { name: 'Select All' }) as HTMLInputElement;
-    expect(master.disabled).toBe(true);
-    expect(master.checked).toBe(false);
-    expect(master.indeterminate).toBe(false);
-    expect(screen.getByText('Selected 0 / 0 items')).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Transcribe (0)' }).hasAttribute('disabled')).toBe(
-      true
-    );
-    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+    const selectAll = screen.getByRole('button', { name: 'Select All' });
+    expect(selectAll.hasAttribute('disabled')).toBe(true);
+    expect(selectAll.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('0 selected')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Transcribe' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByText(/Subtitle Mode|Overwrite/i)).toBeNull();
   });
 
   it('tracks partial and full selection and submits the selected items', () => {
     const props = { totalSelectableCount: 5, onToggleSelectAll: vi.fn(), onSubmitBatch: vi.fn() };
     const { rerender } = render(<EmbySubmitBar {...props} selectedCount={2} />);
-    const master = screen.getByRole('checkbox', { name: 'Select All' }) as HTMLInputElement;
-    expect(master.indeterminate).toBe(true);
-    expect(screen.getByText('Selected 2 / 5 items')).toBeDefined();
-    fireEvent.click(master);
-    expect(props.onToggleSelectAll).toHaveBeenCalledTimes(1);
+    const selectAll = screen.getByRole('button', { name: 'Select All' });
+    expect(selectAll.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('2 selected')).toBeDefined();
+    fireEvent.click(selectAll);
+    expect(props.onToggleSelectAll).toHaveBeenCalledWith(true);
     rerender(<EmbySubmitBar {...props} selectedCount={5} />);
-    expect(master.indeterminate).toBe(false);
-    expect(master.checked).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Transcribe (5)' }));
+    expect(selectAll.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(selectAll);
+    expect(props.onToggleSelectAll).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Transcribe' }));
     expect(props.onSubmitBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports toggling all missing subtitles independently', () => {
+    const onToggleSelectMissing = vi.fn();
+    const props = {
+      selectedCount: 1,
+      totalSelectableCount: 5,
+      missingSelectableCount: 3,
+      onToggleSelectAll: vi.fn(),
+      onToggleSelectMissing,
+      onSubmitBatch: vi.fn(),
+    };
+    const { rerender } = render(<EmbySubmitBar {...props} isAllMissingSelected={false} />);
+    const missingBtn = screen.getByRole('button', { name: 'Select Missing Subtitles' });
+    expect(missingBtn.hasAttribute('disabled')).toBe(false);
+    expect(missingBtn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(missingBtn);
+    expect(onToggleSelectMissing).toHaveBeenCalledTimes(1);
+
+    rerender(<EmbySubmitBar {...props} isAllMissingSelected />);
+    expect(
+      screen.getByRole('button', { name: 'Select Missing Subtitles' }).getAttribute('aria-pressed')
+    ).toBe('true');
+
+    rerender(<EmbySubmitBar {...props} missingSelectableCount={0} isAllMissingSelected={false} />);
+    expect(
+      screen.getByRole('button', { name: 'Select Missing Subtitles' }).hasAttribute('disabled')
+    ).toBe(true);
   });
 
   it('disables both actions while loading and displays the submission notice', () => {
@@ -63,16 +86,19 @@ describe('EmbySubmitBar', () => {
       <EmbySubmitBar
         selectedCount={3}
         totalSelectableCount={3}
+        missingSelectableCount={2}
         onToggleSelectAll={vi.fn()}
+        onToggleSelectMissing={vi.fn()}
         onSubmitBatch={vi.fn()}
         disabled
         submittedNotice="Added 3 items to queue"
       />
     );
-    expect(screen.getByRole('checkbox').hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('button', { name: 'Transcribe (3)' }).hasAttribute('disabled')).toBe(
-      true
-    );
+    expect(screen.getByRole('button', { name: 'Select All' }).hasAttribute('disabled')).toBe(true);
+    expect(
+      screen.getByRole('button', { name: 'Select Missing Subtitles' }).hasAttribute('disabled')
+    ).toBe(true);
+    expect(screen.getByRole('button', { name: 'Transcribe' }).hasAttribute('disabled')).toBe(true);
     expect(screen.getByRole('status').textContent).toBe('Added 3 items to queue');
   });
 });

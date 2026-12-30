@@ -56,7 +56,6 @@ export const EmbyMediaRow = React.memo(function EmbyMediaRow({
         <label className="emby-row-checkbox-label">
           <input
             type="checkbox"
-            className="emby-checkbox"
             checked={isQueued ? true : isSelected}
             disabled={isQueued}
             onChange={() => onToggleSelect(item.id)}

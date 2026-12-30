@@ -208,18 +208,18 @@ describe('ToolEmbySyncPanel', () => {
     expect(screen.getByText('绝命毒师 Pilot')).toBeDefined();
     // Episode 2 has external Chinese subtitles, so it should be filtered out
     expect(screen.queryByText('绝命毒师 Cat in the Bag')).toBeNull();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select All' }));
-    expect(screen.getByText('Selected 1 / 1 items')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }));
+    expect(screen.getByText('1 selected')).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: 'Subtitle status' }));
     fireEvent.click(screen.getByRole('option', { name: 'Has Subtitles' }));
-    expect(screen.getByText('Selected 0 / 2 items')).toBeDefined();
+    expect(screen.getByText('0 selected')).toBeDefined();
     expect(screen.queryByText('绝命毒师 Pilot')).toBeNull();
     expect(screen.getByText('盗梦空间 Inception')).toBeDefined();
     expect(screen.getByText('绝命毒师 Cat in the Bag')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Subtitle status' }));
     fireEvent.click(screen.getByRole('option', { name: 'All' }));
-    expect(screen.getByText('Selected 0 / 3 items')).toBeDefined();
+    expect(screen.getByText('0 selected')).toBeDefined();
   });
 
   it('treats embedded and external subtitles equally as present (binary check)', async () => {
@@ -306,8 +306,8 @@ describe('ToolEmbySyncPanel', () => {
     const selectAllBtn = screen.getByText('Select Missing Episodes in Season');
     fireEvent.click(selectAllBtn);
 
-    // Only Episode 1 is missing, so submit button should show 1 selected item
-    expect(screen.getByText(/Transcribe \(1\)/)).toBeDefined();
+    // Only Episode 1 is missing, so selection counter should show 1 selected item
+    expect(screen.getByText('1 selected')).toBeDefined();
   });
 
   it('submits selected items to batchQueueStore with complete embyContext and navigates to batch queue', async () => {
@@ -323,10 +323,10 @@ describe('ToolEmbySyncPanel', () => {
     });
     fireEvent.click(inceptionCheckbox);
 
-    expect(screen.getByText(/Transcribe \(1\)/)).toBeDefined();
+    expect(screen.getByText('1 selected')).toBeDefined();
 
     // Click submit
-    const submitBtn = screen.getByRole('button', { name: /Transcribe \(1\)/ });
+    const submitBtn = screen.getByRole('button', { name: 'Transcribe' });
     fireEvent.click(submitBtn);
     // Verify batchQueueStore contains the enqueued item
     const queue = useBatchQueueStore.getState().queueItems;
@@ -390,7 +390,7 @@ describe('ToolEmbySyncPanel', () => {
     fireEvent.click(selectAllBtn);
 
     // No new items selected
-    expect(screen.queryByText(/Transcribe \(1\)/)).toBeNull();
+    expect(screen.getByText('0 selected')).toBeDefined();
   });
 
   it('renders refresh button without native title tooltip attribute', async () => {
@@ -412,33 +412,30 @@ describe('ToolEmbySyncPanel', () => {
       expect(screen.getByText('盗梦空间 Inception')).toBeDefined();
     });
 
-    const masterCheckbox = screen.getByRole('checkbox', {
+    const selectAllBtn = screen.getByRole('button', {
       name: /Select All/i,
-    }) as HTMLInputElement;
-    expect(masterCheckbox).toBeDefined();
-    expect(masterCheckbox.checked).toBe(false);
-    expect(masterCheckbox.indeterminate).toBe(false);
+    });
+    expect(selectAllBtn).toBeDefined();
+    expect(selectAllBtn.getAttribute('aria-pressed')).toBe('false');
 
-    // Select one item individually -> master checkbox should become indeterminate
+    // Select one item individually -> select all stays inactive until all are selected
     const inceptionCheckbox = screen.getByRole('checkbox', {
       name: /Select 盗梦空间 Inception/i,
     });
     fireEvent.click(inceptionCheckbox);
-    expect(masterCheckbox.indeterminate).toBe(true);
-    expect(screen.getByText(/Transcribe \(1\)/)).toBeDefined();
+    expect(selectAllBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('1 selected')).toBeDefined();
 
-    // Clicking indeterminate master checkbox selects all selectable filtered items (3 total in mock)
-    fireEvent.click(masterCheckbox);
-    expect(masterCheckbox.checked).toBe(true);
-    expect(masterCheckbox.indeterminate).toBe(false);
-    expect(screen.getByText(/Transcribe \(3\)/)).toBeDefined();
+    // Clicking select-all selects all selectable filtered items (3 total in mock)
+    fireEvent.click(selectAllBtn);
+    expect(selectAllBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('3 selected')).toBeDefined();
 
-    // Clicking checked master checkbox clears selection
-    fireEvent.click(masterCheckbox);
-    expect(masterCheckbox.checked).toBe(false);
-    expect(masterCheckbox.indeterminate).toBe(false);
-    expect(screen.queryByText(/Transcribe \(3\)/)).toBeNull();
-    const submitBtn = screen.getByRole('button', { name: /Transcribe \(0\)/ });
+    // Clicking active select-all clears selection
+    fireEvent.click(selectAllBtn);
+    expect(selectAllBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('0 selected')).toBeDefined();
+    const submitBtn = screen.getByRole('button', { name: 'Transcribe' });
     expect(submitBtn.hasAttribute('disabled')).toBe(true);
   });
 
@@ -511,7 +508,7 @@ describe('ToolEmbySyncPanel', () => {
     });
     fireEvent.click(inceptionCheckbox);
 
-    const submitBtn = screen.getByRole('button', { name: /Transcribe \(1\)/ });
+    const submitBtn = screen.getByRole('button', { name: 'Transcribe' });
     fireEvent.click(submitBtn);
 
     const queue = useBatchQueueStore.getState().queueItems;
