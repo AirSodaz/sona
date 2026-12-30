@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  buildRangeChangelogGroups,
+  extractAddedChangelogEntries,
   extractVersionSection,
   filterAndGroupCommits,
   findFirstVersionHeading,
@@ -57,6 +59,55 @@ test('parseConventionalCommit parses scopes, breaking markers, and footers', () 
   );
 
   assert.equal(parseConventionalCommit('Merge branch main'), null);
+});
+
+test('buildRangeChangelogGroups preserves multiple CHANGELOG entries sharing a PR tag', () => {
+  const fromChangelog = `# Changelog
+
+## [0.10.14]
+
+### Features
+
+- **desktop:** existing item (#643)
+`;
+  const toChangelog = `# Changelog
+
+## [0.10.14]
+
+### Features
+
+- **desktop:** feature one (#645)
+- **desktop:** feature two (#645)
+- **desktop:** existing item (#643)
+
+### Fixes
+
+- **media-server:** fix bug (#645)
+
+### Performance
+
+- **media-server:** cache admin id (#645)
+`;
+  const commits = [
+    { subject: 'feat(desktop): squash title only (#645)', body: '' },
+    { subject: 'fix(other): commit without changelog entry (#646)', body: '' },
+  ];
+
+  const added = extractAddedChangelogEntries(fromChangelog, toChangelog);
+  assert.equal(added.length, 4);
+
+  const grouped = buildRangeChangelogGroups(fromChangelog, toChangelog, commits);
+  assert.deepEqual(grouped.groups.Features, [
+    '- **desktop:** feature one (#645)',
+    '- **desktop:** feature two (#645)',
+  ]);
+  assert.deepEqual(grouped.groups.Fixes, [
+    '- **media-server:** fix bug (#645)',
+    '- **other:** commit without changelog entry (#646)',
+  ]);
+  assert.deepEqual(grouped.groups.Performance, [
+    '- **media-server:** cache admin id (#645)',
+  ]);
 });
 
 test('filterAndGroupCommits includes only user-facing or breaking entries', () => {

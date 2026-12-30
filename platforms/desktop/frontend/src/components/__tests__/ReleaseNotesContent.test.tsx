@@ -192,4 +192,29 @@ describe('ReleaseNotesContent', () => {
     expect(screen.getByText('onnx-nmt').className).toContain('release-notes-scope-badge');
     expect(screen.getByText('KV-cache').tagName).toBe('STRONG');
   });
+
+  it('links every PR number in multi-PR groups and keeps all entries sharing the same PR tag', () => {
+    const markdown = [
+      '### Features',
+      '',
+      '- **desktop:** refined animations (#640, #641)',
+      '- **desktop:** media server pagination (#645)',
+      '',
+      '### Fixes',
+      '',
+      '- **media-server:** unify legacy Emby client (#645)',
+    ].join('\n');
+
+    render(<ReleaseNotesContent body={markdown} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '#640' }));
+    expect(openUrlMock).toHaveBeenCalledWith('https://github.com/AirSodaz/sona/pull/640');
+    fireEvent.click(screen.getByRole('button', { name: '#641' }));
+    expect(openUrlMock).toHaveBeenCalledWith('https://github.com/AirSodaz/sona/pull/641');
+
+    const pr645Buttons = screen.getAllByRole('button', { name: '(#645)' });
+    expect(pr645Buttons).toHaveLength(2);
+    expect(screen.getByText(/media server pagination/)).toBeDefined();
+    expect(screen.getByText(/unify legacy Emby client/)).toBeDefined();
+  });
 });

@@ -170,6 +170,148 @@ export function filterAndGroupCommits(commits, options = {}) {
   };
 }
 
+function normalizeSectionHeading(heading) {
+  const lower = String(heading ?? '').trim().toLowerCase();
+  if (/^breaking(?:\s+changes?)?$/u.test(lower)) return 'Breaking Changes';
+  if (/^features?$/u.test(lower)) return 'Features';
+  if (/^(?:bug\s+)?fix(?:es|ed)?$/u.test(lower)) return 'Fixes';
+  if (/^perf(?:ormance)?(?:\s+improvements?)?$/u.test(lower)) return 'Performance';
+  return null;
+}
+
+function parseChangelogBulletsBySection(changelogContent) {
+  const entries = [];
+  if (typeof changelogContent !== 'string' || !changelogContent.trim()) {
+    return entries;
+  }
+  const lines = changelogContent.split(/\r?\n/u);
+  const tracker = createFenceTracker();
+  let currentSection = null;
+  for (const rawLine of lines) {
+    if (tracker.consume(rawLine)) {
+      continue;
+    }
+    const line = rawLine.trim();
+    if (/^##\s+/u.test(line)) {
+      currentSection = null;
+      continue;
+    }
+    const h3Match = /^###\s+(.+)$/u.exec(line);
+    if (h3Match) {
+      currentSection = normalizeSectionHeading(h3Match[1]);
+      continue;
+    }
+    if (!currentSection) {
+      continue;
+    }
+    const bulletMatch = /^[-*+]\s+(.+)$/u.exec(line);
+    if (bulletMatch) {
+      entries.push({
+        section: currentSection,
+        bullet: `- ${bulletMatch[1].trim()}`,
+      });
+    }
+  }
+  return entries;
+}
+
+function extractPrNumbersFromText(text) {
+  const numbers = new Set();
+  for (const groupMatch of String(text ?? '').matchAll(/\(([^)]*#\d+[^)]*)\)/gu)) {
+    for (const numMatch of groupMatch[1].matchAll(/#(\d+)/gu)) {
+      numbers.add(numMatch[1]);
+    }
+  }
+  return numbers;
+}
+
+/**
+ * Extracts user-facing bullet entries added in `toChangelog` compared to `fromChangelog`,
+ * preserving multiple entries that share the same PR `#NNN` tag across or within sections.
+ */
+export function extractAddedChangelogEntries(fromChangelog, toChangelog) {
+  const existing = new Set(
+    parseChangelogBulletsBySection(fromChangelog).map(
+      (entry) => `${entry.section}::${entry.bullet.toLowerCase()}`,
+    ),
+  );
+  const added = [];
+  const seen = new Set();
+  for (const entry of parseChangelogBulletsBySection(toChangelog)) {
+    const key = `${entry.section}::${entry.bullet.toLowerCase()}`;
+    if (existing.has(key) || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    added.push(entry);
+  }
+  return added;
+}
+
+/**
+ * Builds changelog groups for a commit range, preferring curated CHANGELOG.md entries added
+ * between `fromRef` and `toRef` (preserving multiple entries per PR) and falling back to
+ * Conventional Commit subjects for PRs/commits without CHANGELOG.md additions.
+ */
+export function buildRangeChangelogGroups(fromChangelog, toChangelog, commits, options = {}) {
+  const { fallbackRaw = false, rawLimit = DEFAULT_RAW_FALLBACK_LIMIT } = options;
+  if (typeof fromChangelog !== 'string' || typeof toChangelog !== 'string') {
+    return filterAndGroupCommits(commits, { fallbackRaw, rawLimit });
+  }
+
+  const groups = {
+    'Breaking Changes': [],
+    Features: [],
+    Fixes: [],
+    Performance: [],
+  };
+  const seen = new Set();
+  const coveredPrs = new Set();
+
+  for (const { section, bullet } of extractAddedChangelogEntries(fromChangelog, toChangelog)) {
+    const key = `${section}::${bullet.toLowerCase()}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    groups[section].push(bullet);
+    for (const pr of extractPrNumbersFromText(bullet)) {
+      coveredPrs.add(pr);
+    }
+  }
+
+  const fromCommits = filterAndGroupCommits(commits, { fallbackRaw: false, rawLimit });
+  for (const section of SECTION_ORDER) {
+    for (const bullet of fromCommits.groups[section]) {
+      const prs = extractPrNumbersFromText(bullet);
+      if (prs.size > 0 && [...prs].some((pr) => coveredPrs.has(pr))) {
+        continue;
+      }
+      const key = `${section}::${bullet.toLowerCase()}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      groups[section].push(bullet);
+    }
+  }
+
+  const hasUserFacing = SECTION_ORDER.some((section) => groups[section].length > 0);
+  if (!hasUserFacing && fallbackRaw) {
+    return filterAndGroupCommits(commits, { fallbackRaw: true, rawLimit });
+  }
+  return {
+    groups,
+    rawBullets: [],
+  };
+}
+
+function readGitFileAtRef(repoRoot, ref, relativePath) {
+  const normalizedPath = relativePath.replace(/\\/gu, '/');
+  const res = runGit(['show', `${ref}:${normalizedPath}`], repoRoot);
+  return res.ok ? res.stdout : null;
+}
+
 /**
  * Renders grouped changelog entries as clean Markdown passing markdown-rules.js.
  */
@@ -830,7 +972,18 @@ function runCli(argv = process.argv.slice(2)) {
       throw new Error('range requires --from <ref>');
     }
     const commits = readCommitsInRange(repoRoot, fromRef, toRef);
-    const grouped = filterAndGroupCommits(commits, { fallbackRaw });
+    const relChangelog = path.relative(repoRoot, changelogFile);
+    const canReadChangelogDiff =
+      relChangelog && !relChangelog.startsWith('..') && !path.isAbsolute(relChangelog);
+    const fromChangelog = canReadChangelogDiff
+      ? readGitFileAtRef(repoRoot, fromRef, relChangelog)
+      : null;
+    const toChangelog = canReadChangelogDiff
+      ? readGitFileAtRef(repoRoot, toRef, relChangelog)
+      : null;
+    const grouped = buildRangeChangelogGroups(fromChangelog, toChangelog, commits, {
+      fallbackRaw,
+    });
     const markdown = renderChangelogSectionMarkdown(grouped);
     writeOutput(outputPath, truncateNotes(markdown, maxLength));
     return;

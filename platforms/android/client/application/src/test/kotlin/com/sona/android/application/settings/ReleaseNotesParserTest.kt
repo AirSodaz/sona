@@ -236,4 +236,28 @@ class ReleaseNotesParserTest {
         assertFalse(ReleaseNotesParser.isCanonicalSectionHeading("Other Platforms Support", ReleaseNotesSectionKind.OTHER))
         assertFalse(ReleaseNotesParser.isCanonicalSectionHeading("Custom Section", ReleaseNotesSectionKind.DEFAULT))
     }
+
+    @Test
+    fun `parses grouped PR links and preserves duplicate PR entries`() {
+        val tokens = ReleaseNotesParser.parseInlineTokens("Refined UI (#640, #641)")
+        assertEquals(
+            listOf(
+                ReleaseNotesInline.Text("Refined UI "),
+                ReleaseNotesInline.Text("("),
+                ReleaseNotesInline.PrLink(
+                    number = "640",
+                    url = "https://github.com/AirSodaz/sona/pull/640",
+                    displayText = "#640",
+                ),
+                ReleaseNotesInline.Text(", "),
+                ReleaseNotesInline.PrLink(
+                    number = "641",
+                    url = "https://github.com/AirSodaz/sona/pull/641",
+                    displayText = "#641",
+                ),
+                ReleaseNotesInline.Text(")"),
+            ),
+            tokens,
+        )
+    }
 }
