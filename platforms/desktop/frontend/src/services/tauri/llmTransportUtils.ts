@@ -223,5 +223,6 @@ export function normalizeTranscriptJobRequest(
       ? { postProcessReplacements: request.postProcessReplacements }
       : {}),
     ...(request.snapshotLabel?.trim() ? { snapshotLabel: request.snapshotLabel.trim() } : {}),
+    ...(request.projectId?.trim() ? { projectId: request.projectId.trim() } : {}),
   };
 }

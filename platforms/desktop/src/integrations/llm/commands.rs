@@ -51,12 +51,19 @@ impl CommandEventEmitter {
     }
 }
 
+fn normalize_project_id(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 #[derive(Clone)]
 struct UsageRecorder {
     emitter: Arc<dyn EventEmitterPort>,
     database: Option<Arc<Database>>,
     config: LlmConfig,
     category: LlmUsageCategory,
+    project_id: Option<String>,
 }
 
 impl UsageRecorder {
@@ -65,12 +72,14 @@ impl UsageRecorder {
         database: Option<Arc<Database>>,
         config: LlmConfig,
         category: LlmUsageCategory,
+        project_id: Option<String>,
     ) -> Self {
         Self {
             emitter,
             database,
             config,
             category,
+            project_id: normalize_project_id(project_id.as_deref()),
         }
     }
 
@@ -88,6 +97,7 @@ impl UsageRecorder {
                     provider: self.config.provider.as_str(),
                     category: self.category,
                     usage: usage.clone(),
+                    project_id: self.project_id.clone(),
                 },
             )
         {
@@ -120,13 +130,14 @@ impl DesktopTaskRuntime {
         services: &crate::services::DesktopServices,
         config: LlmConfig,
         category: LlmUsageCategory,
+        project_id: Option<String>,
     ) -> Self {
         let models_dir = Some(services.active_models_dir());
         let cache_dir = Some(services.active_data_dir().join("cache"));
         let db = services.sqlite.current_database().ok();
         Self {
             inner: DesktopLlmAdapter::with_services(models_dir, cache_dir, Some(services)),
-            usage: UsageRecorder::new(services.emitter.clone(), db, config, category),
+            usage: UsageRecorder::new(services.emitter.clone(), db, config, category, project_id),
         }
     }
 }
@@ -271,6 +282,14 @@ pub(crate) async fn complete_llm_command(
     services: &crate::services::DesktopServices,
     request: LlmCompletionRequest,
 ) -> Result<LlmCompletionResponse, String> {
+    complete_llm_command_with_project(services, request, None).await
+}
+
+pub(crate) async fn complete_llm_command_with_project(
+    services: &crate::services::DesktopServices,
+    request: LlmCompletionRequest,
+    project_id: Option<String>,
+) -> Result<LlmCompletionResponse, String> {
     let category = request.source.unwrap_or(LlmGenerateSource::Generic).into();
     let db = services.sqlite.current_database().ok();
     let usage = UsageRecorder::new(
@@ -278,6 +297,7 @@ pub(crate) async fn complete_llm_command(
         db,
         request.config.clone(),
         category,
+        project_id,
     );
     let models_dir = Some(services.active_models_dir());
     let cache_dir = Some(services.active_data_dir().join("cache"));
@@ -291,26 +311,36 @@ pub(crate) async fn generate_llm_text_command(
     services: &crate::services::DesktopServices,
     request: LlmGenerateRequest,
 ) -> Result<String, String> {
-    Ok(complete_llm_command(services, request.into()).await?.text)
+    let project_id = request.project_id.clone();
+    Ok(
+        complete_llm_command_with_project(services, request.into(), project_id)
+            .await?
+            .text,
+    )
 }
 
 pub(crate) async fn polish_transcript_segments_command(
     services: &crate::services::DesktopServices,
     request: PolishSegmentsRequest,
 ) -> Result<Vec<PolishedSegment>, String> {
-    polish_transcript_segments_with_observer(services, request, |_| Ok(())).await
+    polish_transcript_segments_with_observer(services, request, None, |_| Ok(())).await
 }
 
 pub(super) async fn polish_transcript_segments_with_observer<F>(
     services: &crate::services::DesktopServices,
     request: PolishSegmentsRequest,
+    project_id: Option<String>,
     on_chunk_items: F,
 ) -> Result<Vec<PolishedSegment>, String>
 where
     F: FnMut(&[PolishedSegment]) -> Result<(), String> + Send,
 {
-    let runtime =
-        DesktopTaskRuntime::new(services, request.config.clone(), LlmUsageCategory::Polish);
+    let runtime = DesktopTaskRuntime::new(
+        services,
+        request.config.clone(),
+        LlmUsageCategory::Polish,
+        project_id,
+    );
     let observer = CommandTaskObserver::polish(services.emitter.clone(), on_chunk_items);
     LlmTaskService::new(runtime)
         .polish(request, &observer)
@@ -322,12 +352,13 @@ pub(crate) async fn translate_transcript_segments_command(
     services: &crate::services::DesktopServices,
     request: TranslateSegmentsRequest,
 ) -> Result<Vec<TranslatedSegment>, String> {
-    translate_transcript_segments_with_observer(services, request, |_| Ok(())).await
+    translate_transcript_segments_with_observer(services, request, None, |_| Ok(())).await
 }
 
 pub(super) async fn translate_transcript_segments_with_observer<F>(
     services: &crate::services::DesktopServices,
     request: TranslateSegmentsRequest,
+    project_id: Option<String>,
     on_chunk_items: F,
 ) -> Result<Vec<TranslatedSegment>, String>
 where
@@ -337,6 +368,7 @@ where
         services,
         request.config.clone(),
         LlmUsageCategory::Translation,
+        project_id,
     );
     let observer = CommandTaskObserver::translate(services.emitter.clone(), on_chunk_items);
     LlmTaskService::new(runtime)
@@ -349,8 +381,20 @@ pub(crate) async fn summarize_transcript_command(
     services: &crate::services::DesktopServices,
     request: SummarizeTranscriptRequest,
 ) -> Result<TranscriptSummaryResult, String> {
-    let runtime =
-        DesktopTaskRuntime::new(services, request.config.clone(), LlmUsageCategory::Summary);
+    summarize_transcript_with_project(services, request, None).await
+}
+
+pub(super) async fn summarize_transcript_with_project(
+    services: &crate::services::DesktopServices,
+    request: SummarizeTranscriptRequest,
+    project_id: Option<String>,
+) -> Result<TranscriptSummaryResult, String> {
+    let runtime = DesktopTaskRuntime::new(
+        services,
+        request.config.clone(),
+        LlmUsageCategory::Summary,
+        project_id,
+    );
     let observer = CommandTaskObserver::summary(services.emitter.clone());
     LlmTaskService::new(runtime)
         .summarize(request, &observer)

@@ -223,6 +223,7 @@ export class PolishService {
                 taskId,
                 taskType: 'polish',
                 jobHistoryId: sentJobHistoryId,
+                ...(projectId?.trim() ? { projectId: projectId.trim() } : {}),
                 config: llm,
                 segments: latestSegments,
                 context: preset.context || undefined,

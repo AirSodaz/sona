@@ -1,9 +1,15 @@
-import type { DashboardSnapshot } from '../../types/dashboard';
+import type {
+  DashboardProjectScope,
+  DashboardSnapshot,
+  DashboardTimeRange,
+} from '../../types/dashboard';
 import { TauriCommand } from './commands';
 import { invokeTauri } from './invoke';
 
 export type DashboardSnapshotRequest = {
   deep: boolean;
+  range?: DashboardTimeRange;
+  scope?: DashboardProjectScope;
 };
 
 export async function getDashboardSnapshot(

@@ -349,6 +349,7 @@ export class TranslationService {
                 taskId,
                 taskType: 'translate',
                 jobHistoryId: sentJobHistoryId,
+                ...(projectId?.trim() ? { projectId: projectId.trim() } : {}),
                 config: llm,
                 segments: latestSegments,
                 targetLanguage: effectiveTargetLanguage,

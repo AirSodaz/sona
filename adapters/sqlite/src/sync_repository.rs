@@ -4140,7 +4140,8 @@ fn apply_domain_delete(
                 "DELETE FROM project_pipelines WHERE project_id = ?1",
                 [entity_id],
             )?;
-            execute_delete(transaction, "projects", "id", entity_id)
+            execute_delete(transaction, "projects", "id", entity_id)?;
+            crate::llm_usage::clear_llm_usage_project_id_in_transaction(transaction, entity_id)
         }
         SyncEntityKind::HistoryItem => {
             execute_delete(transaction, "history_items", "id", entity_id)
@@ -5795,6 +5796,35 @@ mod tests {
                 plan.contains("entity_id>?") && plan.contains("entity_id<?"),
                 "{plan}"
             );
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn apply_domain_delete_project_clears_matching_llm_usage_project_id() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_rw_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('proj-rm', 'Remove', 0, 0), ('proj-keep', 'Keep', 0, 0)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO analytics.llm_usage (occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens, project_id)
+                 VALUES
+                   ('2026-07-01T00:00:00Z', 'open_ai', 'summary', 10, 5, 15, 'proj-rm'),
+                   ('2026-07-02T00:00:00Z', 'open_ai', 'summary', 10, 5, 15, 'proj-keep')",
+                [],
+            )?;
+            apply_domain_delete(tx, SyncEntityKind::Project, "proj-rm")?;
+            let ids: Vec<Option<String>> = {
+                let mut stmt = tx.prepare(
+                    "SELECT project_id FROM analytics.llm_usage ORDER BY occurred_at",
+                )?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            assert_eq!(ids, vec![None, Some("proj-keep".to_string())]);
             Ok(())
         })
         .unwrap();

@@ -1,5 +1,14 @@
 import type React from 'react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { DEFAULT_PROJECT_COLOR } from '../constants/colors';
 import { TranscriptSessionProvider } from '../contexts/TranscriptSessionContext';
@@ -39,6 +48,7 @@ import { useContextMenu } from './context-menu/useContextMenu';
 import { getMediaServerIconId, getMediaServerIconMeta, getMediaServerLabel } from './IconPicker';
 import { useHistoryItemContextMenu } from './projects/context-menu/useHistoryItemContextMenu';
 import { useProjectRailContextMenu } from './projects/context-menu/useProjectRailContextMenu';
+import type { DashboardSectionTab } from './projects/dashboard/DashboardModal';
 import { useProjectSettingsDraft } from './projects/hooks/useProjectSettingsDraft';
 import { useWorkspaceBrowseState } from './projects/hooks/useWorkspaceBrowseState';
 import {
@@ -56,6 +66,11 @@ import { ProjectsToolbar } from './projects/ProjectsToolbar';
 import type { RenameTarget } from './projects/types';
 import { RetranscribeModal } from './retranscribe/RetranscribeModal';
 import { TranscriptWorkbench } from './transcript/TranscriptWorkbench';
+
+const DashboardModal = lazy(async () => {
+  const module = await import('./projects/dashboard/DashboardModal');
+  return { default: module.DashboardModal };
+});
 
 interface ProjectsViewProps {
   isActive?: boolean;
@@ -139,6 +154,9 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
   const viewMode = globalConfig.projectsViewMode || 'list';
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isStatsOpen, setIsStatsOpen] = useState(false);
+  const [statsInitialTab, setStatsInitialTab] = useState<DashboardSectionTab>('overview');
+  const [statsInitialScope, setStatsInitialScope] = useState<string>('all');
   const [newProjectName, setNewProjectName] = useState('');
   const [newProjectDescription, setNewProjectDescription] = useState('');
   const [newProjectColor, setNewProjectColor] = useState<string>(DEFAULT_PROJECT_COLOR);
@@ -187,6 +205,19 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
   useEffect(() => {
     void loadHistoryItems();
   }, [loadHistoryItems]);
+
+  useEffect(() => {
+    const handleOpenStats = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: DashboardSectionTab; scope?: string }>).detail;
+      const nextTab = detail?.tab === 'speakers' || detail?.tab === 'llm' ? detail.tab : 'overview';
+      const nextScope = detail?.scope && detail.scope !== 'trash' ? detail.scope : 'all';
+      setStatsInitialTab(nextTab);
+      setStatsInitialScope(nextScope);
+      setIsStatsOpen(true);
+    };
+    window.addEventListener('sona:open-dashboard', handleOpenStats);
+    return () => window.removeEventListener('sona:open-dashboard', handleOpenStats);
+  }, []);
 
   const clearOpenedItem = useCallback(() => {
     const closingHistoryId = selectedHistoryId;
@@ -610,39 +641,18 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
     if (!hiddenDraftInBackendSnapshot || !hiddenRecordingDraft) {
       return browseState.summaryChips;
     }
-    const nextRecordingCount =
-      hiddenRecordingDraft.type === 'batch'
-        ? browseState.scopeSummary.recordingCount
-        : Math.max(0, browseState.scopeSummary.recordingCount - 1);
-    const nextBatchCount =
-      hiddenRecordingDraft.type === 'batch'
-        ? Math.max(0, browseState.scopeSummary.batchCount - 1)
-        : browseState.scopeSummary.batchCount;
 
     return browseState.summaryChips.map((chip) => {
       if (chip.key === 'items') {
         return { ...chip, value: String(adjustedScopeItemCount) };
       }
-      if (chip.key === 'type-split') {
-        return {
-          ...chip,
-          value: t('projects.summary_type_split_value', {
-            recordings: nextRecordingCount,
-            imports: nextBatchCount,
-            defaultValue: `${nextRecordingCount} recordings / ${nextBatchCount} imports`,
-          }),
-        };
-      }
       return chip;
     });
   }, [
     adjustedScopeItemCount,
-    browseState.scopeSummary.batchCount,
-    browseState.scopeSummary.recordingCount,
     browseState.summaryChips,
     hiddenDraftInBackendSnapshot,
     hiddenRecordingDraft,
-    t,
   ]);
 
   const selectedSessionHasContent = useTranscriptStore((state) => {
@@ -1125,6 +1135,15 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
             isScrolled={browseState.isScrolled}
             isTrashScope={browseState.isTrashScope}
             onEmptyTrash={() => void handleEmptyTrash()}
+            onOpenStats={
+              browseState.isTrashScope
+                ? undefined
+                : () => {
+                    setStatsInitialTab('overview');
+                    setStatsInitialScope(browseState.browseScope);
+                    setIsStatsOpen(true);
+                  }
+            }
             trashItemCount={browseState.itemCounts.get('trash') || 0}
             summaryChips={adjustedSummaryChips}
             t={t}
@@ -1418,6 +1437,27 @@ export function ProjectsView({ isActive = true }: ProjectsViewProps): React.JSX.
           selectionState.clearSelection();
         }}
       />
+      {isStatsOpen && (
+        <Suspense fallback={null}>
+          <DashboardModal
+            isOpen={isStatsOpen}
+            initialTab={statsInitialTab}
+            initialScope={statsInitialScope}
+            projects={projects}
+            onClose={() => setIsStatsOpen(false)}
+            onNavigateToScope={(scope) => {
+              setIsStatsOpen(false);
+              void handleSwitchBrowseScope(scope);
+            }}
+            onOpenLlmSettings={() => {
+              setIsStatsOpen(false);
+              window.dispatchEvent(
+                new CustomEvent('sona:open-settings-tab', { detail: { tab: 'llm_service' } })
+              );
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

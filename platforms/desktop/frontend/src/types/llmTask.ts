@@ -76,6 +76,7 @@ interface TranscriptLlmJobRequestBase {
   taskId: string;
   taskType: LlmTaskType;
   jobHistoryId?: string | null;
+  projectId?: string | null;
   config: LlmConfig;
   segments: TranscriptSegment[];
   snapshotLabel?: string;

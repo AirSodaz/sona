@@ -32,6 +32,12 @@
   --color-info-text: #ffffff;
   --color-channel-ci: #2563eb;
   --color-channel-dev: #d97706;
+  --color-chart-primary: #7c6352;
+  --color-chart-secondary: #3e7b7e;
+  --color-chart-tertiary: #b78137;
+  --color-chart-quaternary: #5c6f89;
+  --color-chart-grid: rgba(55, 53, 47, 0.08);
+  --color-chart-track: rgba(55, 53, 47, 0.07);
   --button-primary-bg: var(--color-accent-gradient);
   --button-primary-bg-hover: linear-gradient(135deg, #242424 0%, #4d4d4d 100%);
   --button-primary-bg-pressed: var(--color-accent-primary);
@@ -195,6 +201,12 @@
   --color-info-text: #191919;
   --color-channel-ci: #60a5fa;
   --color-channel-dev: #fbbf24;
+  --color-chart-primary: #c4a992;
+  --color-chart-secondary: #68aba9;
+  --color-chart-tertiary: #d4a259;
+  --color-chart-quaternary: #8a9db8;
+  --color-chart-grid: rgba(255, 255, 255, 0.08);
+  --color-chart-track: rgba(255, 255, 255, 0.07);
   --button-primary-bg: #d4d4d4;
   --button-primary-bg-hover: #eeeeee;
   --button-primary-bg-pressed: #bdbdbd;

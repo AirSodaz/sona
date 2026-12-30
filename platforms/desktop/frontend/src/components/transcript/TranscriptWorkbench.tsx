@@ -653,7 +653,7 @@ export function TranscriptWorkbench({
         defaultType={displayIconType === 'batch' ? 'batch' : 'recording'}
         onRename={handlePerformRename}
         onAiAction={async () => {
-          return await generateAiTitle(segments);
+          return await generateAiTitle(segments, currentHistoryItem?.projectId ?? null);
         }}
       />
     </>

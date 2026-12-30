@@ -58,9 +58,6 @@ vi.mock('../../hooks/useLlmConfig', () => ({
 vi.mock('../settings/SettingsGeneralTab', () => ({
   SettingsGeneralTab: () => <button>General Tab Input</button>,
 }));
-vi.mock('../settings/SettingsDashboardTab', () => ({
-  SettingsDashboardTab: () => <div>Dashboard Tab</div>,
-}));
 vi.mock('../settings/SettingsMicrophoneTab', () => ({
   SettingsMicrophoneTab: () => <div>Microphone Tab</div>,
 }));
@@ -170,9 +167,9 @@ describe('Settings Focus Trap & Navigation', () => {
     // Focus the first tab
     generalTab.focus();
 
-    // Arrow Down -> Should switch to 'dashboard'
+    // Arrow Down -> Should switch to 'shortcuts'
     fireEvent.keyDown(tablist, { key: 'ArrowDown' });
-    expect(setActiveTabMock).toHaveBeenCalledWith('dashboard');
+    expect(setActiveTabMock).toHaveBeenCalledWith('shortcuts');
 
     // Reset mock
     setActiveTabMock.mockClear();
@@ -206,7 +203,6 @@ describe('Settings Focus Trap & Navigation', () => {
 
     expect(tabLabels).toEqual([
       'settings.general',
-      'settings.dashboard.title',
       'shortcuts.title',
       'settings.about',
       'settings.input_device',
@@ -274,7 +270,7 @@ describe('Settings Focus Trap & Navigation', () => {
     render(<Settings isOpen={true} onClose={onClose} />);
 
     fireEvent.keyDown(window, { key: 'Tab', ctrlKey: true });
-    expect(setActiveTabMock).toHaveBeenCalledWith('dashboard');
+    expect(setActiveTabMock).toHaveBeenCalledWith('shortcuts');
 
     setActiveTabMock.mockClear();
 
@@ -336,7 +332,7 @@ describe('Settings Focus Trap & Navigation', () => {
 
     // Change active tab and rerender within act
     await act(async () => {
-      mockActiveTab = 'dashboard';
+      mockActiveTab = 'shortcuts';
       rerender(<Settings isOpen={true} onClose={onClose} />);
     });
 

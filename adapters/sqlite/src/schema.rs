@@ -1,7 +1,7 @@
 use super::{Database, DatabaseError};
 use rusqlite::OptionalExtension;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 20;
+pub const CURRENT_SCHEMA_VERSION: i64 = 21;
 const MIN_SUPPORTED_SCHEMA_VERSION: i64 = 11;
 
 /// Initializes a new database at the current schema baseline or upgrades supported legacy databases.
@@ -66,6 +66,10 @@ pub fn run_migrations(db: &Database) -> Result<(), DatabaseError> {
             if applied_version < 20 {
                 migrate_v20(tx)?;
                 tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [20])?;
+            }
+            if applied_version < 21 {
+                migrate_v21(tx)?;
+                tx.execute("INSERT INTO schema_version (version) VALUES (?1)", [21])?;
             }
         }
         // This optional access path does not change the storage contract. Add it
@@ -142,7 +146,52 @@ fn initialize_current_schema(tx: &rusqlite::Transaction) -> Result<(), rusqlite:
     migrate_v17(tx)?;
     migrate_v18(tx)?;
     migrate_v19(tx)?;
-    migrate_v20(tx)
+    migrate_v20(tx)?;
+    migrate_v21(tx)
+}
+
+fn migrate_v21(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    let mut has_llm_usage_table = false;
+    let mut has_project_id = false;
+    {
+        let mut stmt = tx.prepare("PRAGMA analytics.table_info(llm_usage)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            has_llm_usage_table = true;
+            let name: String = row.get(1)?;
+            if name == "project_id" {
+                has_project_id = true;
+                break;
+            }
+        }
+    }
+    if !has_llm_usage_table {
+        return Ok(());
+    }
+    if !has_project_id {
+        tx.execute(
+            "ALTER TABLE analytics.llm_usage ADD COLUMN project_id TEXT",
+            [],
+        )?;
+    }
+    tx.execute(
+        "UPDATE analytics.llm_usage
+         SET project_id = NULLIF(TRIM(project_id, char(9, 10, 13, 32)), '')
+         WHERE project_id IS NOT NULL
+           AND (project_id = '' OR project_id != TRIM(project_id, char(9, 10, 13, 32)))",
+        [],
+    )?;
+    // Rebuild the index in place so early dev databases from this branch replace the plain column index.
+    tx.execute(
+        "DROP INDEX IF EXISTS analytics.idx_llm_usage_project_id",
+        [],
+    )?;
+    tx.execute(
+        "CREATE INDEX analytics.idx_llm_usage_project_id
+         ON llm_usage(NULLIF(TRIM(project_id, char(9, 10, 13, 32)), ''))",
+        [],
+    )?;
+    Ok(())
 }
 
 fn migrate_v20(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
@@ -3520,5 +3569,89 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn schema_v21_upgrades_from_v20_adds_project_id_and_is_idempotent() {
+        let mut connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("ATTACH DATABASE ':memory:' AS analytics; PRAGMA foreign_keys = ON;")
+            .unwrap();
+        let tx = connection.transaction().unwrap();
+        migrate_v1(&tx).unwrap();
+        migrate_v2(&tx).unwrap();
+        migrate_v3(&tx).unwrap();
+        migrate_v4(&tx).unwrap();
+        migrate_v5(&tx).unwrap();
+        migrate_v6(&tx).unwrap();
+        migrate_v7(&tx).unwrap();
+        migrate_v8(&tx).unwrap();
+        migrate_v9(&tx).unwrap();
+        migrate_v10(&tx).unwrap();
+        migrate_v11(&tx).unwrap();
+        migrate_v12(&tx).unwrap();
+        migrate_v13(&tx).unwrap();
+        migrate_v14(&tx).unwrap();
+        migrate_v15(&tx).unwrap();
+        migrate_v16(&tx).unwrap();
+        migrate_v17(&tx).unwrap();
+        migrate_v18(&tx).unwrap();
+        migrate_v19(&tx).unwrap();
+        migrate_v20(&tx).unwrap();
+        bootstrap_schema_version(&tx).unwrap();
+        tx.execute("INSERT INTO schema_version (version) VALUES (20)", [])
+            .unwrap();
+        tx.execute(
+            "INSERT INTO analytics.llm_usage (occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens)
+             VALUES ('2026-07-01T10:00:00Z', 'open_ai', 'summary', 10, 5, 15)",
+            [],
+        )
+        .unwrap();
+
+        migrate_v21(&tx).unwrap();
+        // Seed non-canonical rows (including tabs/newlines) after column creation and re-running must normalize them and stay idempotent.
+        tx.execute(
+            "INSERT INTO analytics.llm_usage (occurred_at, provider, category, prompt_tokens, completion_tokens, total_tokens, project_id)
+             VALUES
+               ('2026-07-02T10:00:00Z', 'open_ai', 'summary', 1, 1, 2, ''),
+               ('2026-07-03T10:00:00Z', 'open_ai', 'summary', 1, 1, 2, '   '),
+               ('2026-07-04T10:00:00Z', 'open_ai', 'summary', 1, 1, 2, char(9) || 'proj-a' || char(10))",
+            [],
+        )
+        .unwrap();
+        migrate_v21(&tx).unwrap();
+
+        let normalized_ids: Vec<Option<String>> = {
+            let mut stmt = tx
+                .prepare("SELECT project_id FROM analytics.llm_usage ORDER BY occurred_at")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            normalized_ids,
+            vec![None, None, None, Some("proj-a".to_string())]
+        );
+
+        let has_index: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM analytics.sqlite_master WHERE type = 'index' AND name = 'idx_llm_usage_project_id'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_index, 1);
+        tx.commit().unwrap();
+
+        // Missing analytics.llm_usage table must succeed as a no-op.
+        let mut empty_analytics = rusqlite::Connection::open_in_memory().unwrap();
+        empty_analytics
+            .execute_batch("ATTACH DATABASE ':memory:' AS analytics;")
+            .unwrap();
+        let tx = empty_analytics.transaction().unwrap();
+        migrate_v21(&tx).unwrap();
+        tx.commit().unwrap();
     }
 }

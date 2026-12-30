@@ -1,4 +1,4 @@
-import { BarChart3, Bot, Cloud, Globe, HardDrive, Server } from 'lucide-react';
+import { Bot, ChartPie, Cloud, Globe, HardDrive, Server } from 'lucide-react';
 import type React from 'react';
 import type { SettingsTab } from '../../types/settings';
 import {
@@ -23,8 +23,8 @@ export const SETTINGS_TAB_META: Record<SettingsTab, SettingsTabMetaItem> = {
   general: { labelKey: 'settings.general', defaultValue: 'General', Icon: GeneralIcon },
   dashboard: {
     labelKey: 'settings.dashboard.title',
-    defaultValue: 'Dashboard',
-    Icon: () => <BarChart3 size={18} />,
+    defaultValue: 'Statistics',
+    Icon: () => <ChartPie size={18} />,
   },
   shortcuts: { labelKey: 'shortcuts.title', defaultValue: 'Shortcuts', Icon: KeyboardIcon },
   about: { labelKey: 'settings.about', defaultValue: 'About', Icon: InfoIcon },

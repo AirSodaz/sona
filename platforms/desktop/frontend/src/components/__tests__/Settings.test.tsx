@@ -433,7 +433,7 @@ describe('Settings', () => {
         { timeout: MODEL_TAB_LOAD_TIMEOUT_MS }
       );
 
-      expect(container.querySelector('[data-settings-tab-pane="dashboard"]')).not.toBeNull();
+      expect(container.querySelector('[data-settings-tab-pane="dashboard"]')).toBeNull();
       expect(container.querySelector('[data-settings-tab-pane="microphone"]')).not.toBeNull();
       expect(container.querySelector('[data-settings-tab-pane="models"]')).not.toBeNull();
       expect(container.querySelector('[data-settings-tab-pane="llm_service"]')).not.toBeNull();
@@ -674,6 +674,24 @@ describe('Settings', () => {
       });
     } finally {
       window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('redirects direct initialTab="dashboard" mounts to the Projects statistics modal', async () => {
+    const closeSpy = vi.fn();
+    const openDashboardSpy = vi.fn();
+    window.addEventListener('sona:open-dashboard', openDashboardSpy);
+    try {
+      render(<Settings isOpen={true} onClose={closeSpy} initialTab="dashboard" />);
+
+      await waitFor(() => {
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+        expect(openDashboardSpy).toHaveBeenCalledTimes(1);
+      });
+      const event = openDashboardSpy.mock.calls[0]?.[0] as CustomEvent<{ tab: string }>;
+      expect(event.detail).toEqual({ tab: 'overview' });
+    } finally {
+      window.removeEventListener('sona:open-dashboard', openDashboardSpy);
     }
   });
 });

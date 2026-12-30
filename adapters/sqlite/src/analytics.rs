@@ -26,6 +26,80 @@ impl AnalyticsRepository for SqliteAnalyticsRepository {
     async fn read_dashboard_stats(&self) -> Result<LlmUsageDashboardStats, DashboardError> {
         self.read_dashboard_stats_sync()
     }
+
+    async fn read_dashboard_usage_for_range(
+        &self,
+        range: sona_core::dashboard::models::DashboardTimeRange,
+        today: chrono::NaiveDate,
+        local_utc_offset_seconds: i32,
+    ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DashboardError> {
+        crate::llm_usage::read_dashboard_stats_for_range(
+            self.db.as_ref(),
+            range,
+            today,
+            local_utc_offset_seconds,
+        )
+        .map_err(|error| DashboardError::AnalyticsRepository(error.to_string()))
+    }
+
+    async fn read_dashboard_usage_for_range_and_scope(
+        &self,
+        range: sona_core::dashboard::models::DashboardTimeRange,
+        scope: &sona_core::dashboard::models::DashboardProjectScope,
+        today: chrono::NaiveDate,
+        local_utc_offset_seconds: i32,
+    ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DashboardError> {
+        crate::llm_usage::read_dashboard_stats_for_range_and_scope(
+            self.db.as_ref(),
+            range,
+            scope,
+            today,
+            local_utc_offset_seconds,
+        )
+        .map_err(|error| DashboardError::AnalyticsRepository(error.to_string()))
+    }
+
+    async fn read_earliest_usage_date(
+        &self,
+        local_utc_offset_seconds: i32,
+    ) -> Result<Option<chrono::NaiveDate>, DashboardError> {
+        crate::llm_usage::read_earliest_usage_date(self.db.as_ref(), local_utc_offset_seconds)
+            .map_err(|error| DashboardError::AnalyticsRepository(error.to_string()))
+    }
+
+    async fn read_earliest_usage_date_for_scope(
+        &self,
+        scope: &sona_core::dashboard::models::DashboardProjectScope,
+        today: chrono::NaiveDate,
+        local_utc_offset_seconds: i32,
+    ) -> Result<Option<chrono::NaiveDate>, DashboardError> {
+        crate::llm_usage::read_earliest_usage_date_for_scope(
+            self.db.as_ref(),
+            scope,
+            Some(today),
+            local_utc_offset_seconds,
+        )
+        .map_err(|error| DashboardError::AnalyticsRepository(error.to_string()))
+    }
+
+    async fn read_dashboard_usage_with_buckets(
+        &self,
+        range: sona_core::dashboard::models::DashboardTimeRange,
+        scope: &sona_core::dashboard::models::DashboardProjectScope,
+        today: chrono::NaiveDate,
+        local_utc_offset_seconds: i32,
+        bucket_plan: Option<&sona_core::dashboard::models::DashboardTrendBucketPlan>,
+    ) -> Result<sona_core::dashboard::models::DashboardRangeUsageResult, DashboardError> {
+        crate::llm_usage::read_dashboard_stats_with_buckets(
+            self.db.as_ref(),
+            range,
+            scope,
+            today,
+            local_utc_offset_seconds,
+            bucket_plan,
+        )
+        .map_err(|error| DashboardError::AnalyticsRepository(error.to_string()))
+    }
 }
 
 #[cfg(test)]

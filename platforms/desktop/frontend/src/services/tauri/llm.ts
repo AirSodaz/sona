@@ -214,6 +214,7 @@ function normalizeGenerateRequest(request: LlmGenerateCommandRequest): CoreLlmGe
     config: normalizeConfig(request.config, 'request.config'),
     input: request.input,
     source: request.source ?? null,
+    ...(request.projectId?.trim() ? { projectId: request.projectId.trim() } : {}),
   };
 }
 

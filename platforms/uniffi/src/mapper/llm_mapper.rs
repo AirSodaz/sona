@@ -670,6 +670,7 @@ pub(crate) fn llm_generate_request_from_ffi(
         config: llm_config_from_ffi(request.config),
         input: request.input,
         source: request.source.map(Into::into),
+        project_id: None,
     }
 }
 
