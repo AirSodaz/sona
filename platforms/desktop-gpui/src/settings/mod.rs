@@ -1,3 +1,5 @@
+pub mod diagnostics;
+pub mod release_notes;
 pub mod search;
 pub mod view;
 
@@ -6,6 +8,8 @@ use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window, px};
 
 use crate::i18n::tr;
 use crate::runtime::AppState;
+pub use diagnostics::{DiagnosticsModalView, open_diagnostics_dialog};
+pub use release_notes::open_release_notes_dialog;
 pub use search::SettingsTab;
 pub use view::SettingsView;
 

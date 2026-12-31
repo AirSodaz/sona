@@ -1,8 +1,69 @@
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 const WINDOW_STATE_FILE: &str = "gpui-window-state.json";
+const INSTANCE_LOCK_FILE: &str = "sona-gpui.lock";
+
+/// Cross-platform single-instance file lock guard (Windows, macOS, Linux).
+/// Keeps an exclusive OS file lock open for the lifetime of the app process.
+pub struct SingleInstanceGuard {
+    _file: File,
+    path: PathBuf,
+}
+
+impl SingleInstanceGuard {
+    pub fn try_acquire(data_dir: &Path) -> Result<Self, std::io::Error> {
+        std::fs::create_dir_all(data_dir)?;
+        let path = data_dir.join(INSTANCE_LOCK_FILE);
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)?;
+        file.try_lock().map_err(|err| {
+            std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                format!("Another Sona GPUI instance is already running: {err}"),
+            )
+        })?;
+        Ok(Self { _file: file, path })
+    }
+
+    pub fn lock_path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Identifies the current OS desktop display backend (Windows, macOS, Linux Wayland/X11).
+pub fn platform_display_backend() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "windows-directx"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macos-metal"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var("XDG_SESSION_TYPE")
+                .map(|v| v.eq_ignore_ascii_case("wayland"))
+                .unwrap_or(false)
+        {
+            "linux-wayland"
+        } else {
+            "linux-x11"
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        "other"
+    }
+}
 
 /// Persisted main window geometry saved inside Sona's default config directory.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -147,5 +208,15 @@ mod tests {
         let loaded = load_window_geometry(temp.path());
         assert_eq!(loaded.width, 920.0);
         assert_eq!(loaded.height, 2160.0);
+    }
+
+    #[test]
+    fn single_instance_guard_prevents_duplicate_locks_and_releases_on_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = SingleInstanceGuard::try_acquire(temp.path()).unwrap();
+        assert!(SingleInstanceGuard::try_acquire(temp.path()).is_err());
+        drop(first);
+        let second = SingleInstanceGuard::try_acquire(temp.path()).unwrap();
+        assert!(second.lock_path().exists());
     }
 }

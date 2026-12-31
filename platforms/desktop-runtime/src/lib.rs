@@ -8,6 +8,7 @@
 pub mod batch;
 pub mod capture;
 pub mod database;
+pub mod diagnostics;
 pub mod error;
 pub mod logging;
 pub mod network;
@@ -28,6 +29,7 @@ pub use database::{
     DATABASE_FILE_NAMES, DesktopSqliteState, LegacyDatabaseAction, backup_and_reset_database,
     open_and_migrate_sqlite_for_path_with_prompt,
 };
+pub use diagnostics::{DesktopDiagnosticsReport, DiagnosticCheckItem, DiagnosticSeverity};
 pub use error::{DesktopRuntimeError, NetworkClientError};
 pub use paths::{
     DEFAULT_APP_IDENTIFIER, DesktopPaths, StorageDirectoriesInfo,

@@ -724,6 +724,12 @@ impl DesktopRuntime {
         llm_providers()
     }
 
+    /// Runs desktop environment health diagnostics (SQLite, directories,
+    /// models, audio devices, network/proxy).
+    pub fn collect_diagnostics(&self) -> crate::diagnostics::DesktopDiagnosticsReport {
+        crate::diagnostics::DesktopDiagnosticsReport::collect(self)
+    }
+
     /// Enumerates microphone input devices and system output devices for
     /// loopback recording.
     pub fn list_audio_devices(&self) -> AudioDevicesSnapshot {

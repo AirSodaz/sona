@@ -47,6 +47,10 @@ pub fn run() {
         .map(|rt| load_window_geometry(rt.paths().default_data_dir()))
         .unwrap_or_default();
 
+    let _single_instance_guard = runtime.as_deref().and_then(|rt| {
+        crate::platform::SingleInstanceGuard::try_acquire(rt.paths().default_data_dir()).ok()
+    });
+
     gpui_kit::application()
         .with_assets(SonaAssets)
         .run(move |cx| {
@@ -583,5 +587,77 @@ mod tests {
         let vt_win = cx.add_window(|_window, cx| VoiceTypingOverlayView::new(vt_state.clone(), cx));
         let vt_cx = VisualTestContext::from_window(vt_win.into(), cx);
         vt_cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn settings_all_ten_tabs_and_diagnostics_modal_render_headlessly(
+        cx: &mut TestAppContext,
+    ) {
+        use std::sync::Arc;
+
+        use sona_desktop_runtime::{DesktopPaths, DesktopRuntime};
+
+        use crate::runtime::{GpuiEventBus, RuntimeGlobal};
+        use crate::settings::{DiagnosticsModalView, SettingsTab, SettingsView};
+
+        let temp = tempfile::tempdir().unwrap();
+        let event_bus = GpuiEventBus::new();
+        let runtime = Arc::new(
+            DesktopRuntime::builder()
+                .with_paths(DesktopPaths::from_root(temp.path().to_path_buf()))
+                .with_emitter(Arc::new(event_bus.clone()))
+                .build()
+                .unwrap(),
+        );
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(RuntimeGlobal {
+                runtime: Arc::clone(&runtime),
+                events: event_bus,
+            });
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+        });
+
+        let app_state = cx.update(|cx| cx.new(|_| AppState::from_runtime(Some(&runtime))));
+        let win = cx.add_window(|window, cx| {
+            SettingsView::new(app_state.clone(), SettingsTab::General, window, cx)
+        });
+        let settings = win.entity(cx).unwrap();
+        let mut visual_cx = VisualTestContext::from_window(win.into(), cx);
+
+        for tab in [
+            SettingsTab::General,
+            SettingsTab::Shortcuts,
+            SettingsTab::About,
+            SettingsTab::Microphone,
+            SettingsTab::Models,
+            SettingsTab::Vocabulary,
+            SettingsTab::LlmService,
+            SettingsTab::Storage,
+            SettingsTab::Sync,
+            SettingsTab::Network,
+        ] {
+            visual_cx.update(|_window, cx| {
+                settings.update(cx, |v, cx| v.set_active_tab(tab, cx));
+            });
+            visual_cx.run_until_parked();
+        }
+
+        let diag_win =
+            cx.add_window(|_window, cx| DiagnosticsModalView::new(app_state.clone(), cx));
+        let diag = diag_win.entity(cx).unwrap();
+        let diag_cx = VisualTestContext::from_window(diag_win.into(), cx);
+        diag_cx.run_until_parked();
+
+        assert_eq!(
+            diag_cx.read(|cx| diag.read(cx).report().map(|r| r.checks.len())),
+            Some(5)
+        );
     }
 }
