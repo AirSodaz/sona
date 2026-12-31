@@ -1,0 +1,413 @@
+// Auto-generated from platforms/desktop/frontend/src/styles/tokens.json
+// by platforms/desktop/frontend/scripts/build-tokens.mjs.
+// Do not edit directly.
+
+#![allow(dead_code)]
+
+use gpui_kit::{BoxShadow, Hsla, point, px, rgba};
+
+#[derive(Debug, Clone, Copy)]
+pub struct ShadowSpec {
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub inset: bool,
+    pub color_rgba: u32,
+}
+
+impl ShadowSpec {
+    pub fn to_box_shadow(self) -> BoxShadow {
+        BoxShadow {
+            color: rgba(self.color_rgba).into(),
+            offset: point(px(self.offset_x), px(self.offset_y)),
+            blur_radius: px(self.blur),
+            spread_radius: px(self.spread),
+            inset: self.inset,
+        }
+    }
+}
+
+pub fn box_shadows(specs: &[ShadowSpec]) -> Vec<BoxShadow> {
+    specs.iter().map(|spec| spec.to_box_shadow()).collect()
+}
+
+pub fn hsla_from_rgba(color_rgba: u32) -> Hsla {
+    rgba(color_rgba).into()
+}
+
+pub const RADIUS_XS: f32 = 6.0;
+pub const RADIUS_SM: f32 = 10.0;
+pub const RADIUS_MD: f32 = 12.0;
+pub const RADIUS_LG: f32 = 16.0;
+pub const RADIUS_XL: f32 = 20.0;
+pub const RADIUS_FULL: f32 = 9999.0;
+
+pub const SPACING_XS: f32 = 4.0;
+pub const SPACING_SM: f32 = 8.0;
+pub const SPACING_MD: f32 = 16.0;
+pub const SPACING_LG: f32 = 24.0;
+pub const SPACING_XL: f32 = 32.0;
+pub const SPACING_2XL: f32 = 48.0;
+
+pub const FONT_SIZE_2XS: f32 = 11.0;
+pub const FONT_SIZE_XS: f32 = 12.0;
+pub const FONT_SIZE_SM: f32 = 13.0;
+pub const FONT_SIZE_MD: f32 = 14.0;
+pub const FONT_SIZE_BASE: f32 = 15.0;
+pub const FONT_SIZE_LG: f32 = 16.0;
+pub const FONT_SIZE_XL: f32 = 18.0;
+pub const FONT_SIZE_2XL: f32 = 20.0;
+pub const FONT_SIZE_3XL: f32 = 24.0;
+
+pub const SHADOW_XS: &[ShadowSpec] = &[
+            ShadowSpec { offset_x: 0.0, offset_y: 1.0, blur: 2.0, spread: 0.0, inset: false, color_rgba: 0x0000000a },
+        ];
+pub const SHADOW_SM: &[ShadowSpec] = &[
+            ShadowSpec { offset_x: 0.0, offset_y: 1.0, blur: 2.0, spread: 0.0, inset: false, color_rgba: 0x0000000a },
+        ];
+pub const SHADOW_MD: &[ShadowSpec] = &[
+            ShadowSpec { offset_x: 0.0, offset_y: 4.0, blur: 8.0, spread: 0.0, inset: false, color_rgba: 0x0000000a },
+        ];
+pub const SHADOW_LG: &[ShadowSpec] = &[
+            ShadowSpec { offset_x: 0.0, offset_y: 8.0, blur: 16.0, spread: 0.0, inset: false, color_rgba: 0x0000000f },
+        ];
+pub const SHADOW_GLOW: &[ShadowSpec] = &[
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 10.0, spread: 0.0, inset: false, color_rgba: 0x0000000d },
+        ];
+pub const SHADOW_XL: &[ShadowSpec] = &[
+            ShadowSpec { offset_x: 0.0, offset_y: 20.0, blur: 25.0, spread: -5.0, inset: false, color_rgba: 0x0000001a },
+            ShadowSpec { offset_x: 0.0, offset_y: 10.0, blur: 10.0, spread: -5.0, inset: false, color_rgba: 0x0000000a },
+        ];
+
+#[derive(Debug, Clone, Copy)]
+pub struct GeneratedThemePalette {
+    pub bg_primary: u32,
+    pub bg_secondary: u32,
+    pub bg_tertiary: u32,
+    pub bg_elevated: u32,
+    pub bg_hover: u32,
+    pub bg_active: u32,
+    pub bg_subtle: u32,
+    pub bg_secondary_soft: u32,
+    pub bg_input: u32,
+    pub accent_primary: u32,
+    pub accent_secondary: u32,
+    pub accent_glow: u32,
+    pub accent_purple: u32,
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_tertiary: u32,
+    pub text_muted: u32,
+    pub text_disabled: u32,
+    pub switch_checked: u32,
+    pub border: u32,
+    pub border_hover: u32,
+    pub border_subtle: u32,
+    pub brand: u32,
+    pub brand_light: u32,
+    pub brand_glow: u32,
+    pub recording_glow: u32,
+    pub info: u32,
+    pub info_text: u32,
+    pub channel_ci: u32,
+    pub channel_dev: u32,
+    pub chart_primary: u32,
+    pub chart_secondary: u32,
+    pub chart_tertiary: u32,
+    pub chart_quaternary: u32,
+    pub chart_grid: u32,
+    pub chart_track: u32,
+    pub success: u32,
+    pub warning: u32,
+    pub error: u32,
+    pub danger: u32,
+    pub recording: u32,
+    pub danger_bg: u32,
+    pub danger_border: u32,
+    pub success_bg: u32,
+    pub success_border: u32,
+    pub warning_bg: u32,
+    pub warning_border: u32,
+    pub button_primary_bg: u32,
+    pub button_primary_bg_hover: u32,
+    pub button_primary_bg_pressed: u32,
+    pub button_primary_border: u32,
+    pub button_primary_text: u32,
+    pub button_secondary_bg: u32,
+    pub button_secondary_bg_hover: u32,
+    pub button_secondary_bg_pressed: u32,
+    pub button_secondary_border: u32,
+    pub button_secondary_border_hover: u32,
+    pub button_secondary_text: u32,
+    pub button_ghost_bg: u32,
+    pub button_ghost_bg_hover: u32,
+    pub button_ghost_bg_pressed: u32,
+    pub button_ghost_text: u32,
+    pub button_ghost_text_hover: u32,
+    pub button_danger_bg: u32,
+    pub button_danger_bg_hover: u32,
+    pub button_danger_bg_pressed: u32,
+    pub button_danger_border: u32,
+    pub button_danger_text: u32,
+    pub button_danger_soft_bg: u32,
+    pub button_danger_soft_bg_hover: u32,
+    pub button_danger_soft_bg_pressed: u32,
+    pub button_danger_soft_border: u32,
+    pub button_danger_soft_border_hover: u32,
+    pub button_danger_soft_text: u32,
+    pub button_danger_ghost_bg_hover: u32,
+    pub button_danger_ghost_bg_pressed: u32,
+    pub button_danger_ghost_text: u32,
+    pub button_danger_ghost_text_hover: u32,
+    pub apple_control_surface: u32,
+    pub apple_control_surface_hover: u32,
+    pub apple_control_surface_pressed: u32,
+    pub apple_control_ghost_hover: u32,
+    pub apple_control_ghost_pressed: u32,
+    pub apple_control_border_subtle: u32,
+    pub apple_control_border_strong: u32,
+    pub apple_control_topline: u32,
+    pub apple_field_focus_surface: u32,
+    pub apple_field_focus_border: u32,
+    pub apple_field_focus_halo: u32,
+    pub modal_backdrop_bg: u32,
+    pub apple_control_shadow_rest: &'static [ShadowSpec],
+    pub apple_control_shadow_hover: &'static [ShadowSpec],
+    pub modal_shadow: &'static [ShadowSpec],
+    pub modal_shadow_panel: &'static [ShadowSpec],
+}
+
+pub const LIGHT_PALETTE: GeneratedThemePalette = GeneratedThemePalette {
+        bg_primary: 0xfaf9f7ff,
+        bg_secondary: 0xf3f3f2ff,
+        bg_tertiary: 0xe5e5e5ff,
+        bg_elevated: 0xffffffff,
+        bg_hover: 0xebebebff,
+        bg_active: 0xe0e0e0ff,
+        bg_subtle: 0xf7f6f3ff,
+        bg_secondary_soft: 0xeeedeaff,
+        bg_input: 0xffffffff,
+        accent_primary: 0x2f2f2fff,
+        accent_secondary: 0xe6e6e6ff,
+        accent_glow: 0x0000000d,
+        accent_purple: 0x7c3aedff,
+        text_primary: 0x37352fff,
+        text_secondary: 0x787774ff,
+        text_tertiary: 0x8c8b87ff,
+        text_muted: 0x9b9a97ff,
+        text_disabled: 0xd3d1cbff,
+        switch_checked: 0x4a4a4aff,
+        border: 0x37352f17,
+        border_hover: 0x37352f29,
+        border_subtle: 0x37352f0d,
+        brand: 0x5c4d43ff,
+        brand_light: 0x5c4d4314,
+        brand_glow: 0x5c4d4324,
+        recording_glow: 0xe03e3e33,
+        info: 0x0b6e99ff,
+        info_text: 0xffffffff,
+        channel_ci: 0x2563ebff,
+        channel_dev: 0xd97706ff,
+        chart_primary: 0x7c6352ff,
+        chart_secondary: 0x3e7b7eff,
+        chart_tertiary: 0xb78137ff,
+        chart_quaternary: 0x5c6f89ff,
+        chart_grid: 0x37352f14,
+        chart_track: 0x37352f12,
+        success: 0x4ea067ff,
+        warning: 0xdfab01ff,
+        error: 0xe03e3eff,
+        danger: 0xe03e3eff,
+        recording: 0xe03e3eff,
+        danger_bg: 0xe03e3e1f,
+        danger_border: 0xe03e3e40,
+        success_bg: 0x4ea0671f,
+        success_border: 0x4ea06740,
+        warning_bg: 0xdfab011f,
+        warning_border: 0xdfab0140,
+        button_primary_bg: 0x2f2f2fff,
+        button_primary_bg_hover: 0x242424ff,
+        button_primary_bg_pressed: 0x2f2f2fff,
+        button_primary_border: 0xffffff73,
+        button_primary_text: 0xffffffff,
+        button_secondary_bg: 0xffffffff,
+        button_secondary_bg_hover: 0xf7f6f3ff,
+        button_secondary_bg_pressed: 0xebebebff,
+        button_secondary_border: 0x37352f29,
+        button_secondary_border_hover: 0x37352f42,
+        button_secondary_text: 0x37352fff,
+        button_ghost_bg: 0x00000000,
+        button_ghost_bg_hover: 0xebebebff,
+        button_ghost_bg_pressed: 0xe0e0e0ff,
+        button_ghost_text: 0x787774ff,
+        button_ghost_text_hover: 0x37352fff,
+        button_danger_bg: 0xe45555ff,
+        button_danger_bg_hover: 0xe55d5dff,
+        button_danger_bg_pressed: 0xe03e3eff,
+        button_danger_border: 0xffffff38,
+        button_danger_text: 0xffffffff,
+        button_danger_soft_bg: 0xfdf0f0ff,
+        button_danger_soft_bg_hover: 0xfbe6e6ff,
+        button_danger_soft_bg_pressed: 0xf9dcdcff,
+        button_danger_soft_border: 0xe03e3e3d,
+        button_danger_soft_border_hover: 0xe03e3e5c,
+        button_danger_soft_text: 0xcc3d3cff,
+        button_danger_ghost_bg_hover: 0xe03e3e1a,
+        button_danger_ghost_bg_pressed: 0xe03e3e29,
+        button_danger_ghost_text: 0x787774ff,
+        button_danger_ghost_text_hover: 0xe03e3eff,
+        apple_control_surface: 0xffffffff,
+        apple_control_surface_hover: 0xebebebff,
+        apple_control_surface_pressed: 0xe5e5e5ff,
+        apple_control_ghost_hover: 0xebebebff,
+        apple_control_ghost_pressed: 0xe5e5e5ff,
+        apple_control_border_subtle: 0x37352f17,
+        apple_control_border_strong: 0x37352f29,
+        apple_control_topline: 0xffffffb8,
+        apple_field_focus_surface: 0xfaf9f7ff,
+        apple_field_focus_border: 0x31312f65,
+        apple_field_focus_halo: 0x2f2f2f1a,
+        modal_backdrop_bg: 0x00000038,
+        apple_control_shadow_rest: &[
+            ShadowSpec { offset_x: 0.0, offset_y: 1.0, blur: 2.0, spread: 0.0, inset: false, color_rgba: 0x0000000f },
+            ShadowSpec { offset_x: 0.0, offset_y: 1.0, blur: 0.0, spread: 0.0, inset: true, color_rgba: 0xffffffb8 },
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 0.5, inset: true, color_rgba: 0xffffff66 },
+        ],
+        apple_control_shadow_hover: &[
+            ShadowSpec { offset_x: 0.0, offset_y: 2.0, blur: 6.0, spread: 0.0, inset: false, color_rgba: 0x0000000f },
+            ShadowSpec { offset_x: 0.0, offset_y: 1.0, blur: 0.0, spread: 0.0, inset: true, color_rgba: 0xffffffc7 },
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 0.5, inset: true, color_rgba: 0xffffff70 },
+        ],
+        modal_shadow: &[
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 1.0, inset: false, color_rgba: 0x0000000f },
+            ShadowSpec { offset_x: 0.0, offset_y: 4.0, blur: 8.0, spread: -2.0, inset: false, color_rgba: 0x0000000f },
+            ShadowSpec { offset_x: 0.0, offset_y: 12.0, blur: 24.0, spread: -4.0, inset: false, color_rgba: 0x0000001a },
+            ShadowSpec { offset_x: 0.0, offset_y: 24.0, blur: 48.0, spread: -8.0, inset: false, color_rgba: 0x00000024 },
+            ShadowSpec { offset_x: 0.0, offset_y: 40.0, blur: 80.0, spread: -16.0, inset: false, color_rgba: 0x00000029 },
+        ],
+        modal_shadow_panel: &[
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 1.0, inset: false, color_rgba: 0x0000000f },
+            ShadowSpec { offset_x: 0.0, offset_y: 6.0, blur: 12.0, spread: -2.0, inset: false, color_rgba: 0x00000014 },
+            ShadowSpec { offset_x: 0.0, offset_y: 16.0, blur: 32.0, spread: -4.0, inset: false, color_rgba: 0x0000001f },
+            ShadowSpec { offset_x: 0.0, offset_y: 32.0, blur: 64.0, spread: -8.0, inset: false, color_rgba: 0x00000029 },
+            ShadowSpec { offset_x: 0.0, offset_y: 48.0, blur: 96.0, spread: -16.0, inset: false, color_rgba: 0x00000033 },
+        ],
+};
+
+pub const DARK_PALETTE: GeneratedThemePalette = GeneratedThemePalette {
+        bg_primary: 0x191919ff,
+        bg_secondary: 0x202020ff,
+        bg_tertiary: 0x2c2c2cff,
+        bg_elevated: 0x2f2f2fff,
+        bg_hover: 0x373737ff,
+        bg_active: 0x3f3f3fff,
+        bg_subtle: 0x232323ff,
+        bg_secondary_soft: 0x262626ff,
+        bg_input: 0x252525ff,
+        accent_primary: 0xe0e0e0ff,
+        accent_secondary: 0x474747ff,
+        accent_glow: 0xffffff0d,
+        accent_purple: 0x8b5cf6ff,
+        text_primary: 0xd4d4d4ff,
+        text_secondary: 0x9b9a97ff,
+        text_tertiary: 0x808080ff,
+        text_muted: 0x707070ff,
+        text_disabled: 0x4a4a4aff,
+        switch_checked: 0x4a4a4aff,
+        border: 0xffffff14,
+        border_hover: 0xffffff24,
+        border_subtle: 0xffffff0d,
+        brand: 0xc4b5a8ff,
+        brand_light: 0xc4b5a81a,
+        brand_glow: 0xc4b5a82e,
+        recording_glow: 0xe03e3e52,
+        info: 0x4da3d4ff,
+        info_text: 0x191919ff,
+        channel_ci: 0x60a5faff,
+        channel_dev: 0xfbbf24ff,
+        chart_primary: 0xc4a992ff,
+        chart_secondary: 0x68aba9ff,
+        chart_tertiary: 0xd4a259ff,
+        chart_quaternary: 0x8a9db8ff,
+        chart_grid: 0xffffff14,
+        chart_track: 0xffffff12,
+        success: 0x4ea067ff,
+        warning: 0xdfab01ff,
+        error: 0xe03e3eff,
+        danger: 0xe03e3eff,
+        recording: 0xe03e3eff,
+        danger_bg: 0xe03e3e1f,
+        danger_border: 0xe03e3e40,
+        success_bg: 0x4ea0671f,
+        success_border: 0x4ea06740,
+        warning_bg: 0xdfab011f,
+        warning_border: 0xdfab0140,
+        button_primary_bg: 0xd4d4d4ff,
+        button_primary_bg_hover: 0xeeeeeeff,
+        button_primary_bg_pressed: 0xbdbdbdff,
+        button_primary_border: 0x00000033,
+        button_primary_text: 0x191919ff,
+        button_secondary_bg: 0x282828ff,
+        button_secondary_bg_hover: 0x323232ff,
+        button_secondary_bg_pressed: 0x222222ff,
+        button_secondary_border: 0xffffff29,
+        button_secondary_border_hover: 0xffffff42,
+        button_secondary_text: 0xd4d4d4ff,
+        button_ghost_bg: 0x00000000,
+        button_ghost_bg_hover: 0x373737ff,
+        button_ghost_bg_pressed: 0x3f3f3fff,
+        button_ghost_text: 0x9b9a97ff,
+        button_ghost_text_hover: 0xd4d4d4ff,
+        button_danger_bg: 0x8b2d2dff,
+        button_danger_bg_hover: 0xa13535ff,
+        button_danger_bg_pressed: 0x732424ff,
+        button_danger_border: 0xffffff24,
+        button_danger_text: 0xffe4e1ff,
+        button_danger_soft_bg: 0x443131ff,
+        button_danger_soft_bg_hover: 0x4f3232ff,
+        button_danger_soft_bg_pressed: 0x593333ff,
+        button_danger_soft_border: 0xe03e3e47,
+        button_danger_soft_border_hover: 0xe03e3e66,
+        button_danger_soft_text: 0xfca5a5ff,
+        button_danger_ghost_bg_hover: 0xe03e3e24,
+        button_danger_ghost_bg_pressed: 0xe03e3e33,
+        button_danger_ghost_text: 0x9b9a97ff,
+        button_danger_ghost_text_hover: 0xf87171ff,
+        apple_control_surface: 0x2f2f2fff,
+        apple_control_surface_hover: 0x373737ff,
+        apple_control_surface_pressed: 0x2c2c2cff,
+        apple_control_ghost_hover: 0x373737ff,
+        apple_control_ghost_pressed: 0x2c2c2cff,
+        apple_control_border_subtle: 0xffffff14,
+        apple_control_border_strong: 0xffffff24,
+        apple_control_topline: 0xffffff14,
+        apple_field_focus_surface: 0x191919ff,
+        apple_field_focus_border: 0xe6e6e673,
+        apple_field_focus_halo: 0xe0e0e024,
+        modal_backdrop_bg: 0x00000066,
+        apple_control_shadow_rest: &[
+            ShadowSpec { offset_x: 0.0, offset_y: 1.0, blur: 2.0, spread: 0.0, inset: false, color_rgba: 0x0000003d },
+            ShadowSpec { offset_x: 0.0, offset_y: 1.0, blur: 0.0, spread: 0.0, inset: true, color_rgba: 0xffffff14 },
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 0.5, inset: true, color_rgba: 0xffffff08 },
+        ],
+        apple_control_shadow_hover: &[
+            ShadowSpec { offset_x: 0.0, offset_y: 2.0, blur: 8.0, spread: 0.0, inset: false, color_rgba: 0x00000047 },
+            ShadowSpec { offset_x: 0.0, offset_y: 1.0, blur: 0.0, spread: 0.0, inset: true, color_rgba: 0xffffff1a },
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 0.5, inset: true, color_rgba: 0xffffff0a },
+        ],
+        modal_shadow: &[
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 1.0, inset: false, color_rgba: 0xffffff14 },
+            ShadowSpec { offset_x: 0.0, offset_y: 4.0, blur: 8.0, spread: -2.0, inset: false, color_rgba: 0x00000066 },
+            ShadowSpec { offset_x: 0.0, offset_y: 12.0, blur: 24.0, spread: -4.0, inset: false, color_rgba: 0x00000080 },
+            ShadowSpec { offset_x: 0.0, offset_y: 24.0, blur: 48.0, spread: -8.0, inset: false, color_rgba: 0x00000099 },
+            ShadowSpec { offset_x: 0.0, offset_y: 40.0, blur: 80.0, spread: -16.0, inset: false, color_rgba: 0x000000b8 },
+        ],
+        modal_shadow_panel: &[
+            ShadowSpec { offset_x: 0.0, offset_y: 0.0, blur: 0.0, spread: 1.0, inset: false, color_rgba: 0xffffff14 },
+            ShadowSpec { offset_x: 0.0, offset_y: 6.0, blur: 12.0, spread: -2.0, inset: false, color_rgba: 0x00000073 },
+            ShadowSpec { offset_x: 0.0, offset_y: 16.0, blur: 32.0, spread: -4.0, inset: false, color_rgba: 0x0000008c },
+            ShadowSpec { offset_x: 0.0, offset_y: 32.0, blur: 64.0, spread: -8.0, inset: false, color_rgba: 0x000000a6 },
+            ShadowSpec { offset_x: 0.0, offset_y: 48.0, blur: 96.0, spread: -16.0, inset: false, color_rgba: 0x000000c7 },
+        ],
+};

@@ -1,0 +1,268 @@
+{
+  "fixedNowIso": "2026-10-15T14:30:00.000Z",
+  "fixedNowMs": 1792074600000,
+  "projects": [
+    {
+      "id": "proj-product",
+      "name": "Product Design",
+      "description": "Weekly design critiques, roadmap reviews, and user interviews.",
+      "color": "#5c4d43",
+      "icon": "folder",
+      "sortOrder": 0,
+      "createdAt": 1791500000000,
+      "updatedAt": 1792070000000
+    },
+    {
+      "id": "proj-research",
+      "name": "ASR Research",
+      "description": "Streaming inference benchmarks and model evaluations.",
+      "color": "#3e7b7e",
+      "icon": "sparkles",
+      "sortOrder": 1,
+      "createdAt": 1791600000000,
+      "updatedAt": 1792060000000
+    },
+    {
+      "id": "proj-podcast",
+      "name": "Tech Podcast",
+      "description": "Long-form interviews and show notes drafts.",
+      "color": "#b78137",
+      "icon": "mic",
+      "sortOrder": 2,
+      "createdAt": 1791700000000,
+      "updatedAt": 1792050000000
+    },
+    {
+      "id": "proj-personal",
+      "name": "Daily Notes",
+      "description": "Quick voice memos and personal reflections.",
+      "color": "#5c6f89",
+      "icon": "book",
+      "sortOrder": 3,
+      "createdAt": 1791800000000,
+      "updatedAt": 1792040000000
+    }
+  ],
+  "historyItems": [
+    {
+      "id": "hist-01",
+      "title": "Q4 Architecture Review & GPUI Migration",
+      "projectId": "proj-product",
+      "kind": "recording",
+      "timestamp": 1792071000000,
+      "duration": 222.4,
+      "wordCount": 148,
+      "preview": "Let's align on the native GPUI rendering architecture and lock down our visual parity targets for Q4.",
+      "language": "en",
+      "hasAudio": true,
+      "hasSummary": true
+    },
+    {
+      "id": "hist-02",
+      "title": "SenseVoice Streaming Latency Benchmark",
+      "projectId": "proj-research",
+      "kind": "file",
+      "timestamp": 1792050000000,
+      "duration": 645.0,
+      "wordCount": 892,
+      "preview": "On CPU inference we measured 42ms real-time factor with 16kHz PCM framing and VAD segmentation enabled.",
+      "language": "en",
+      "hasAudio": true,
+      "hasSummary": false
+    },
+    {
+      "id": "hist-03",
+      "title": "Episode 42 — Building Local-First AI Tools",
+      "projectId": "proj-podcast",
+      "kind": "file",
+      "timestamp": 1791980000000,
+      "duration": 1840.5,
+      "wordCount": 3120,
+      "preview": "Welcome back everyone. Today we are diving into privacy-first desktop speech recognition and local ONNX translation.",
+      "language": "en",
+      "hasAudio": true,
+      "hasSummary": true
+    },
+    {
+      "id": "hist-04",
+      "title": "Design Critique — Settings Modal Polish",
+      "projectId": "proj-product",
+      "kind": "recording",
+      "timestamp": 1791920000000,
+      "duration": 418.0,
+      "wordCount": 524,
+      "preview": "Notice how the settings dialog sits directly on the backdrop with a 240px warm gray navigation rail.",
+      "language": "en",
+      "hasAudio": false,
+      "hasSummary": false
+    },
+    {
+      "id": "hist-05",
+      "title": "Morning Walk Voice Memo",
+      "projectId": null,
+      "kind": "recording",
+      "timestamp": 1791860000000,
+      "duration": 94.2,
+      "wordCount": 112,
+      "preview": "Remember to test Japanese and Chinese text wrapping across the compact tool cards before tagging release.",
+      "language": "en",
+      "hasAudio": true,
+      "hasSummary": false
+    },
+    {
+      "id": "hist-06",
+      "title": "Customer Discovery Call — Studio Workflow",
+      "projectId": null,
+      "kind": "file",
+      "timestamp": 1791790000000,
+      "duration": 1290.0,
+      "wordCount": 1940,
+      "preview": "Our editors export SRT captions straight from batch folders and review speaker labels inline.",
+      "language": "en",
+      "hasAudio": true,
+      "hasSummary": true
+    }
+  ],
+  "transcript": {
+    "itemId": "hist-01",
+    "title": "Q4 Architecture Review & GPUI Migration",
+    "durationSeconds": 222.4,
+    "playbackPositionSeconds": 58.2,
+    "segments": [
+      {
+        "id": "seg-1",
+        "start": 0.0,
+        "end": 18.4,
+        "speaker": "Speaker 1",
+        "text": "Let's align on the native GPUI rendering architecture and lock down our visual parity targets for Q4.",
+        "translation": "我们先对齐原生 GPUI 渲染架构，并锁定 Q4 的像素级视觉对齐目标。"
+      },
+      {
+        "id": "seg-2",
+        "start": 18.4,
+        "end": 44.8,
+        "speaker": "Speaker 2",
+        "text": "Generating design tokens directly from tokens.json guarantees our light and dark surfaces, borders, and multi-layer shadows never drift.",
+        "translation": "直接从 tokens.json 生成设计 Token 可以保证浅色与深色表面、边框和多层阴影永不漂移。"
+      },
+      {
+        "id": "seg-3",
+        "start": 44.8,
+        "end": 78.2,
+        "speaker": "Speaker 1",
+        "text": "Agreed. For the transcript workbench we want the centered floating toolbar, 60px timestamp gutter, and borderless 860px reading column.",
+        "translation": "同意。转写工作台需要保留居中悬浮工具栏、60px 时间戳栏和无边框 860px 阅读列。"
+      },
+      {
+        "id": "seg-4",
+        "start": 78.2,
+        "end": 115.6,
+        "speaker": "Speaker 3",
+        "text": "Audio playback should stay pinned at the bottom with scrubbable timeline seeking, speed controls, and synchronized segment highlighting.",
+        "translation": "音频播放器固定在底部，支持进度条拖拽定位、倍速调节以及段落高亮同步。"
+      },
+      {
+        "id": "seg-5",
+        "start": 115.6,
+        "end": 168.0,
+        "speaker": "Speaker 2",
+        "text": "Our automated visual parity harness captures Playwright reference screenshots alongside GPUI client captures and flags any pixel diff above two percent.",
+        "translation": "自动化视觉对齐套件会并排采集 Playwright 基准截图与 GPUI 客户区实拍，并标出超过 2% 的像素差异。"
+      },
+      {
+        "id": "seg-6",
+        "start": 168.0,
+        "end": 222.4,
+        "speaker": "Speaker 1",
+        "text": "Once every wave clears the geometry and pixel diff gates across Light, Dark, and all five locales, we are ready to cut over.",
+        "translation": "等每个波次都在浅色、深色和五种语言下通过几何与像素 Diff 门禁后，我们就具备切换条件了。"
+      }
+    ],
+    "summaryMarkdown": "### Key Decisions\n- Share `tokens.json` as the single source of truth for both Tauri and GPUI.\n- Enforce `<= 2px` layout geometry tolerance and `< 2%` AA-tolerant pixel diff.\n- Keep audio playback synchronized with segment selection and inline editing.\n\n### Action Items\n1. Finish Wave 0 visual parity tooling and baseline report.\n2. Align header, workspace, projects, tools, and all 10 settings tabs wave by wave.",
+    "snapshots": [
+      {
+        "id": "snap-1",
+        "label": "Initial raw ASR transcript",
+        "createdAt": 1792071500000,
+        "source": "auto",
+        "segmentCount": 6
+      },
+      {
+        "id": "snap-2",
+        "label": "Post-polish speaker review",
+        "createdAt": 1792073200000,
+        "source": "manual",
+        "segmentCount": 6
+      }
+    ]
+  },
+  "batchQueue": [
+    {
+      "id": "batch-1",
+      "fileName": "keynote-2026-audio.wav",
+      "path": "C:\\Users\\asoda\\Recordings\\keynote-2026-audio.wav",
+      "status": "processing",
+      "progress": 64,
+      "duration": 842.0,
+      "error": null
+    },
+    {
+      "id": "batch-2",
+      "fileName": "design-sync-oct14.m4a",
+      "path": "C:\\Users\\asoda\\Recordings\\design-sync-oct14.m4a",
+      "status": "completed",
+      "progress": 100,
+      "duration": 312.5,
+      "error": null
+    },
+    {
+      "id": "batch-3",
+      "fileName": "corrupted-stream-clip.mp3",
+      "path": "C:\\Users\\asoda\\Recordings\\corrupted-stream-clip.mp3",
+      "status": "error",
+      "progress": 18,
+      "duration": 0,
+      "error": "Unsupported codec header in audio stream"
+    }
+  ],
+  "liveRecording": {
+    "elapsedSeconds": 84,
+    "waveformBars": [
+      0.14, 0.22, 0.35, 0.58, 0.44, 0.72, 0.85, 0.62,
+      0.38, 0.26, 0.48, 0.76, 0.92, 0.68, 0.51, 0.33,
+      0.28, 0.55, 0.81, 0.64, 0.42, 0.25, 0.31, 0.60,
+      0.77, 0.88, 0.53, 0.37, 0.29, 0.46, 0.34, 0.19
+    ],
+    "livePartialText": "Testing deterministic live waveform rendering and streaming caption output..."
+  },
+  "captionOverlay": {
+    "primaryText": "Generating design tokens directly from tokens.json guarantees zero visual drift.",
+    "secondaryText": "直接从 tokens.json 生成设计 Token 可以保证零视觉漂移。"
+  },
+  "notifications": [
+    {
+      "id": "notif-1",
+      "title": "Transcribing keynote-2026-audio.wav",
+      "message": "64% complete · Local SenseVoice Small",
+      "kind": "progress",
+      "progress": 64,
+      "timestamp": 1792074540000
+    },
+    {
+      "id": "notif-2",
+      "title": "Export completed",
+      "message": "Saved Q4 Architecture Review.srt to Downloads",
+      "kind": "success",
+      "progress": null,
+      "timestamp": 1792073900000
+    },
+    {
+      "id": "notif-3",
+      "title": "Batch file failed",
+      "message": "corrupted-stream-clip.mp3: Unsupported codec header",
+      "kind": "error",
+      "progress": null,
+      "timestamp": 1792073400000
+    }
+  ]
+}

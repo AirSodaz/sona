@@ -1,6 +1,16 @@
+pub mod generated_tokens;
+
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
-    App, Global, Hsla, Pixels, WindowAppearance, hsla, px, rgb, rgba, transparent_black,
+    App, BoxShadow, Global, Hsla, Pixels, WindowAppearance, hsla, px, rgb, rgba, transparent_black,
+};
+
+pub use generated_tokens::{
+    DARK_PALETTE, FONT_SIZE_2XL, FONT_SIZE_2XS, FONT_SIZE_3XL, FONT_SIZE_BASE, FONT_SIZE_LG,
+    FONT_SIZE_MD, FONT_SIZE_SM, FONT_SIZE_XL, FONT_SIZE_XS, GeneratedThemePalette, LIGHT_PALETTE,
+    RADIUS_FULL, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, RADIUS_XS, SHADOW_GLOW, SHADOW_LG,
+    SHADOW_MD, SHADOW_SM, SHADOW_XL, SHADOW_XS, SPACING_2XL, SPACING_LG, SPACING_MD, SPACING_SM,
+    SPACING_XL, SPACING_XS, ShadowSpec, box_shadows, hsla_from_rgba,
 };
 
 /// User-selected theme preference persisted in app config.
@@ -47,12 +57,14 @@ pub enum ResolvedTheme {
     Dark,
 }
 
-/// Sona semantic visual tokens ported 1:1 from `tokens.json` so views never
-/// hardcode hex literals while preserving Sona's warm Notion-like palette and
-/// floating-island visual hierarchy.
+/// Sona semantic visual tokens auto-generated 1:1 from
+/// `platforms/desktop/frontend/src/styles/tokens.json` so views never hardcode
+/// hex literals while preserving Sona's exact warm palette, control surfaces,
+/// and multi-layer elevation shadows.
 #[derive(Debug, Clone, Copy)]
 pub struct SonaThemeTokens {
     pub resolved: ResolvedTheme,
+    pub palette: &'static GeneratedThemePalette,
     pub bg_primary: Hsla,
     pub bg_secondary: Hsla,
     pub bg_tertiary: Hsla,
@@ -64,6 +76,7 @@ pub struct SonaThemeTokens {
     pub bg_input: Hsla,
     pub accent_primary: Hsla,
     pub accent_secondary: Hsla,
+    pub accent_purple: Hsla,
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_tertiary: Hsla,
@@ -96,6 +109,8 @@ pub struct SonaThemeTokens {
     pub chart_3: Hsla,
     pub chart_4: Hsla,
     pub chart_grid: Hsla,
+    pub chart_track: Hsla,
+    pub modal_backdrop: Hsla,
     pub radius_xs: Pixels,
     pub radius_sm: Pixels,
     pub radius_md: Pixels,
@@ -104,112 +119,75 @@ pub struct SonaThemeTokens {
 }
 
 impl SonaThemeTokens {
-    pub fn light() -> Self {
+    fn from_palette(resolved: ResolvedTheme, p: &'static GeneratedThemePalette) -> Self {
+        let info_bg = hsla_from_rgba((p.info & 0xffff_ff00) | 0x20);
+        let search_highlight = match resolved {
+            ResolvedTheme::Light => hsla_from_rgba((p.warning & 0xffff_ff00) | 0x40),
+            ResolvedTheme::Dark => hsla_from_rgba((p.warning & 0xffff_ff00) | 0x66),
+        };
         Self {
-            resolved: ResolvedTheme::Light,
-            bg_primary: rgb(0xfaf9f7).into(),
-            bg_secondary: rgb(0xf3f3f2).into(),
-            bg_tertiary: rgb(0xe5e5e5).into(),
-            bg_elevated: rgb(0xffffff).into(),
-            bg_hover: rgb(0xebebeb).into(),
-            bg_active: rgb(0xe0e0e0).into(),
-            bg_subtle: rgb(0xf7f6f3).into(),
-            bg_secondary_soft: rgb(0xeeedea).into(),
-            bg_input: rgb(0xffffff).into(),
-            accent_primary: rgb(0x2f2f2f).into(),
-            accent_secondary: rgb(0xe6e6e6).into(),
-            text_primary: rgb(0x37352f).into(),
-            text_secondary: rgb(0x787774).into(),
-            text_tertiary: rgb(0x8c8b87).into(),
-            text_muted: rgb(0x9b9a97).into(),
-            text_disabled: rgb(0xd3d1cb).into(),
-            border: rgba(0x37352f17).into(),
-            border_hover: rgba(0x37352f29).into(),
-            border_subtle: rgba(0x37352f0d).into(),
-            brand: rgb(0x5c4d43).into(),
-            brand_light: rgba(0x5c4d4314).into(),
-            brand_glow: rgba(0x5c4d4324).into(),
-            recording: rgb(0xe03e3e).into(),
-            recording_glow: rgba(0xe03e3e33).into(),
-            success: rgb(0x4ea067).into(),
-            success_bg: rgba(0x4ea0671f).into(),
-            success_border: rgba(0x4ea06740).into(),
-            warning: rgb(0xdfab01).into(),
-            warning_bg: rgba(0xdfab011f).into(),
-            warning_border: rgba(0xdfab0140).into(),
-            danger: rgb(0xe03e3e).into(),
-            danger_bg: rgba(0xe03e3e1f).into(),
-            danger_border: rgba(0xe03e3e40).into(),
-            info: rgb(0x0b6e99).into(),
-            info_bg: rgba(0x0b6e9920).into(),
-            info_text: rgb(0xffffff).into(),
-            search_highlight: rgba(0xdfab0140).into(),
-            switch_checked: rgb(0x4a4a4a).into(),
-            chart_1: rgb(0x7c6352).into(),
-            chart_2: rgb(0x3e7b7e).into(),
-            chart_3: rgb(0xb78137).into(),
-            chart_4: rgb(0x5c6f89).into(),
-            chart_grid: rgba(0x37352f14).into(),
-            radius_xs: px(6.),
-            radius_sm: px(10.),
-            radius_md: px(12.),
-            radius_lg: px(16.),
-            radius_xl: px(20.),
+            resolved,
+            palette: p,
+            bg_primary: hsla_from_rgba(p.bg_primary),
+            bg_secondary: hsla_from_rgba(p.bg_secondary),
+            bg_tertiary: hsla_from_rgba(p.bg_tertiary),
+            bg_elevated: hsla_from_rgba(p.bg_elevated),
+            bg_hover: hsla_from_rgba(p.bg_hover),
+            bg_active: hsla_from_rgba(p.bg_active),
+            bg_subtle: hsla_from_rgba(p.bg_subtle),
+            bg_secondary_soft: hsla_from_rgba(p.bg_secondary_soft),
+            bg_input: hsla_from_rgba(p.bg_input),
+            accent_primary: hsla_from_rgba(p.accent_primary),
+            accent_secondary: hsla_from_rgba(p.accent_secondary),
+            accent_purple: hsla_from_rgba(p.accent_purple),
+            text_primary: hsla_from_rgba(p.text_primary),
+            text_secondary: hsla_from_rgba(p.text_secondary),
+            text_tertiary: hsla_from_rgba(p.text_tertiary),
+            text_muted: hsla_from_rgba(p.text_muted),
+            text_disabled: hsla_from_rgba(p.text_disabled),
+            border: hsla_from_rgba(p.border),
+            border_hover: hsla_from_rgba(p.border_hover),
+            border_subtle: hsla_from_rgba(p.border_subtle),
+            brand: hsla_from_rgba(p.brand),
+            brand_light: hsla_from_rgba(p.brand_light),
+            brand_glow: hsla_from_rgba(p.brand_glow),
+            recording: hsla_from_rgba(p.recording),
+            recording_glow: hsla_from_rgba(p.recording_glow),
+            success: hsla_from_rgba(p.success),
+            success_bg: hsla_from_rgba(p.success_bg),
+            success_border: hsla_from_rgba(p.success_border),
+            warning: hsla_from_rgba(p.warning),
+            warning_bg: hsla_from_rgba(p.warning_bg),
+            warning_border: hsla_from_rgba(p.warning_border),
+            danger: hsla_from_rgba(p.danger),
+            danger_bg: hsla_from_rgba(p.danger_bg),
+            danger_border: hsla_from_rgba(p.danger_border),
+            info: hsla_from_rgba(p.info),
+            info_bg,
+            info_text: hsla_from_rgba(p.info_text),
+            search_highlight,
+            switch_checked: hsla_from_rgba(p.switch_checked),
+            chart_1: hsla_from_rgba(p.chart_primary),
+            chart_2: hsla_from_rgba(p.chart_secondary),
+            chart_3: hsla_from_rgba(p.chart_tertiary),
+            chart_4: hsla_from_rgba(p.chart_quaternary),
+            chart_grid: hsla_from_rgba(p.chart_grid),
+            chart_track: hsla_from_rgba(p.chart_track),
+            modal_backdrop: hsla_from_rgba(p.modal_backdrop_bg),
+            radius_xs: px(RADIUS_XS),
+            radius_sm: px(RADIUS_SM),
+            radius_md: px(RADIUS_MD),
+            radius_lg: px(RADIUS_LG),
+            radius_xl: px(RADIUS_XL),
         }
     }
 
+    pub fn light() -> Self {
+        Self::from_palette(ResolvedTheme::Light, &LIGHT_PALETTE)
+    }
+
     pub fn dark() -> Self {
-        Self {
-            resolved: ResolvedTheme::Dark,
-            bg_primary: rgb(0x191919).into(),
-            bg_secondary: rgb(0x202020).into(),
-            bg_tertiary: rgb(0x2c2c2c).into(),
-            bg_elevated: rgb(0x2f2f2f).into(),
-            bg_hover: rgb(0x373737).into(),
-            bg_active: rgb(0x3f3f3f).into(),
-            bg_subtle: rgb(0x232323).into(),
-            bg_secondary_soft: rgb(0x262626).into(),
-            bg_input: rgb(0x252525).into(),
-            accent_primary: rgb(0xe0e0e0).into(),
-            accent_secondary: rgb(0x474747).into(),
-            text_primary: rgb(0xd4d4d4).into(),
-            text_secondary: rgb(0x9b9a97).into(),
-            text_tertiary: rgb(0x808080).into(),
-            text_muted: rgb(0x707070).into(),
-            text_disabled: rgb(0x4a4a4a).into(),
-            border: rgba(0xffffff14).into(),
-            border_hover: rgba(0xffffff24).into(),
-            border_subtle: rgba(0xffffff0d).into(),
-            brand: rgb(0xc4b5a8).into(),
-            brand_light: rgba(0xc4b5a81a).into(),
-            brand_glow: rgba(0xc4b5a82e).into(),
-            recording: rgb(0xe03e3e).into(),
-            recording_glow: rgba(0xe03e3e52).into(),
-            success: rgb(0x4ea067).into(),
-            success_bg: rgba(0x4ea06728).into(),
-            success_border: rgba(0x4ea06745).into(),
-            warning: rgb(0xdfab01).into(),
-            warning_bg: rgba(0xdfab0128).into(),
-            warning_border: rgba(0xdfab0145).into(),
-            danger: rgb(0xe03e3e).into(),
-            danger_bg: rgba(0xe03e3e28).into(),
-            danger_border: rgba(0xe03e3e45).into(),
-            info: rgb(0x4da3d4).into(),
-            info_bg: rgba(0x4da3d428).into(),
-            info_text: rgb(0x191919).into(),
-            search_highlight: rgba(0xdfab0166).into(),
-            switch_checked: rgb(0x4a4a4a).into(),
-            chart_1: rgb(0xc4a992).into(),
-            chart_2: rgb(0x68aba9).into(),
-            chart_3: rgb(0xd4a259).into(),
-            chart_4: rgb(0x8a9db8).into(),
-            chart_grid: rgba(0xffffff14).into(),
-            radius_xs: px(6.),
-            radius_sm: px(10.),
-            radius_md: px(12.),
-            radius_lg: px(16.),
-            radius_xl: px(20.),
-        }
+        Self::from_palette(ResolvedTheme::Dark, &DARK_PALETTE)
     }
 
     pub fn for_resolved(resolved: ResolvedTheme) -> Self {
@@ -217,6 +195,38 @@ impl SonaThemeTokens {
             ResolvedTheme::Light => Self::light(),
             ResolvedTheme::Dark => Self::dark(),
         }
+    }
+
+    pub fn apple_control_shadow_rest(&self) -> Vec<BoxShadow> {
+        box_shadows(self.palette.apple_control_shadow_rest)
+    }
+
+    pub fn apple_control_shadow_hover(&self) -> Vec<BoxShadow> {
+        box_shadows(self.palette.apple_control_shadow_hover)
+    }
+
+    pub fn modal_shadow(&self) -> Vec<BoxShadow> {
+        box_shadows(self.palette.modal_shadow)
+    }
+
+    pub fn modal_shadow_panel(&self) -> Vec<BoxShadow> {
+        box_shadows(self.palette.modal_shadow_panel)
+    }
+
+    pub fn shadow_xs(&self) -> Vec<BoxShadow> {
+        box_shadows(SHADOW_XS)
+    }
+
+    pub fn shadow_sm(&self) -> Vec<BoxShadow> {
+        box_shadows(SHADOW_SM)
+    }
+
+    pub fn shadow_md(&self) -> Vec<BoxShadow> {
+        box_shadows(SHADOW_MD)
+    }
+
+    pub fn shadow_lg(&self) -> Vec<BoxShadow> {
+        box_shadows(SHADOW_LG)
     }
 }
 
@@ -250,6 +260,7 @@ impl SonaTheme {
 pub fn apply_sona_theme(preference: ThemePreference, appearance: WindowAppearance, cx: &mut App) {
     let resolved = preference.resolve(appearance);
     let tokens = SonaThemeTokens::for_resolved(resolved);
+    let p = tokens.palette;
     let mode = match resolved {
         ResolvedTheme::Light => ThemeMode::Light,
         ResolvedTheme::Dark => ThemeMode::Dark,
@@ -263,30 +274,21 @@ pub fn apply_sona_theme(preference: ThemePreference, appearance: WindowAppearanc
         let c = &mut theme.colors;
         c.background = tokens.bg_primary;
         c.foreground = tokens.text_primary;
-        c.secondary = tokens.bg_elevated;
-        c.secondary_hover = tokens.bg_hover;
-        c.secondary_active = tokens.bg_active;
-        c.secondary_foreground = tokens.text_primary;
+        c.secondary = hsla_from_rgba(p.button_secondary_bg);
+        c.secondary_hover = hsla_from_rgba(p.button_secondary_bg_hover);
+        c.secondary_active = hsla_from_rgba(p.button_secondary_bg_pressed);
+        c.secondary_foreground = hsla_from_rgba(p.button_secondary_text);
         c.muted = tokens.bg_secondary;
         c.muted_foreground = tokens.text_secondary;
         c.accent = tokens.bg_hover;
         c.accent_foreground = tokens.text_primary;
         c.border = tokens.border;
         c.input = tokens.border_hover;
-        c.ring = tokens.brand;
-        c.primary = tokens.accent_primary;
-        c.primary_hover = match resolved {
-            ResolvedTheme::Light => rgb(0x242424).into(),
-            ResolvedTheme::Dark => rgb(0xeeeeee).into(),
-        };
-        c.primary_active = match resolved {
-            ResolvedTheme::Light => rgb(0x1f1f1f).into(),
-            ResolvedTheme::Dark => rgb(0xbdbdbd).into(),
-        };
-        c.primary_foreground = match resolved {
-            ResolvedTheme::Light => hsla(0., 0., 1., 1.),
-            ResolvedTheme::Dark => rgb(0x191919).into(),
-        };
+        c.ring = hsla_from_rgba(p.apple_field_focus_border);
+        c.primary = hsla_from_rgba(p.button_primary_bg);
+        c.primary_hover = hsla_from_rgba(p.button_primary_bg_hover);
+        c.primary_active = hsla_from_rgba(p.button_primary_bg_pressed);
+        c.primary_foreground = hsla_from_rgba(p.button_primary_text);
         c.popover = tokens.bg_elevated;
         c.popover_foreground = tokens.text_primary;
         c.sidebar = tokens.bg_secondary;
@@ -306,7 +308,7 @@ pub fn apply_sona_theme(preference: ThemePreference, appearance: WindowAppearanc
         c.list_hover = tokens.bg_hover;
         c.list_active = tokens.brand_light;
         c.list_active_border = tokens.brand;
-        c.danger = tokens.danger;
+        c.danger = hsla_from_rgba(p.button_danger_bg);
         c.warning = tokens.warning;
         c.success = tokens.success;
         c.info = tokens.info;
@@ -315,8 +317,25 @@ pub fn apply_sona_theme(preference: ThemePreference, appearance: WindowAppearanc
         c.chart_3 = tokens.chart_3;
         c.chart_4 = tokens.chart_4;
         c.chart_grid = tokens.chart_grid;
+        let _ = (hsla(0., 0., 0., 0.), rgba(0));
     });
 
     cx.set_global(SonaTheme { preference, tokens });
     cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_tokens_cover_light_dark_and_shadows() {
+        let light = SonaThemeTokens::light();
+        let dark = SonaThemeTokens::dark();
+        assert_eq!(light.palette.bg_primary, 0xfaf9_f7ff);
+        assert_eq!(dark.palette.bg_primary, 0x1919_19ff);
+        assert_eq!(light.modal_shadow().len(), 5);
+        assert_eq!(dark.modal_shadow_panel().len(), 5);
+        assert!(light.apple_control_shadow_rest().len() >= 2);
+    }
 }

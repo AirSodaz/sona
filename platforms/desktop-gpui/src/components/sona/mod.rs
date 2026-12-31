@@ -1,0 +1,697 @@
+//! Sona-styled presentation primitives matching Tauri's exact CSS design
+//! language (`tokens.json`, `controls.css`, `shared-ui.css`, `Settings.css`,
+//! `context-menu.css`) while keeping `gpui-kit` for underlying interactions.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
+};
+
+use crate::theme::{
+    FONT_SIZE_MD, FONT_SIZE_SM, FONT_SIZE_XS, RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL,
+    SHADOW_XL, SonaTheme, box_shadows, hsla_from_rgba,
+};
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// Visual tone for [`SonaButton`] matching Tauri's 3-tier × 2-tone system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SonaButtonVariant {
+    Primary,
+    #[default]
+    Secondary,
+    Ghost,
+    Danger,
+    DangerSoft,
+    DangerGhost,
+}
+
+/// Height & density tier for [`SonaButton`] (`xs: 24px | sm: 28px | md: 36px`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SonaButtonSize {
+    Xs,
+    Sm,
+    #[default]
+    Md,
+}
+
+/// Stateless button styled 1:1 with Tauri's `controls.css` `.btn` tokens.
+#[derive(IntoElement)]
+pub struct SonaButton {
+    id: ElementId,
+    label: Option<SharedString>,
+    icon: Option<IconName>,
+    trailing_icon: Option<IconName>,
+    variant: SonaButtonVariant,
+    size: SonaButtonSize,
+    disabled: bool,
+    full_width: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl SonaButton {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            label: None,
+            icon: None,
+            trailing_icon: None,
+            variant: SonaButtonVariant::Secondary,
+            size: SonaButtonSize::Md,
+            disabled: false,
+            full_width: false,
+            on_click: None,
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn trailing_icon(mut self, icon: IconName) -> Self {
+        self.trailing_icon = Some(icon);
+        self
+    }
+
+    pub fn variant(mut self, variant: SonaButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn primary(self) -> Self {
+        self.variant(SonaButtonVariant::Primary)
+    }
+
+    pub fn secondary(self) -> Self {
+        self.variant(SonaButtonVariant::Secondary)
+    }
+
+    pub fn ghost(self) -> Self {
+        self.variant(SonaButtonVariant::Ghost)
+    }
+
+    pub fn danger(self) -> Self {
+        self.variant(SonaButtonVariant::Danger)
+    }
+
+    pub fn danger_soft(self) -> Self {
+        self.variant(SonaButtonVariant::DangerSoft)
+    }
+
+    pub fn size(mut self, size: SonaButtonSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn xs(self) -> Self {
+        self.size(SonaButtonSize::Xs)
+    }
+
+    pub fn sm(self) -> Self {
+        self.size(SonaButtonSize::Sm)
+    }
+
+    pub fn md(self) -> Self {
+        self.size(SonaButtonSize::Md)
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn w_full(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SonaButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        let p = tokens.palette;
+
+        let (bg, hover_bg, border, hover_border, text, hover_text, use_rest_shadow) =
+            match self.variant {
+                SonaButtonVariant::Primary => (
+                    hsla_from_rgba(p.button_primary_bg),
+                    hsla_from_rgba(p.button_primary_bg_hover),
+                    hsla_from_rgba(p.button_primary_border),
+                    hsla_from_rgba(p.button_primary_border),
+                    hsla_from_rgba(p.button_primary_text),
+                    hsla_from_rgba(p.button_primary_text),
+                    false,
+                ),
+                SonaButtonVariant::Secondary => (
+                    hsla_from_rgba(p.button_secondary_bg),
+                    hsla_from_rgba(p.button_secondary_bg_hover),
+                    hsla_from_rgba(p.button_secondary_border),
+                    hsla_from_rgba(p.button_secondary_border_hover),
+                    hsla_from_rgba(p.button_secondary_text),
+                    hsla_from_rgba(p.button_secondary_text),
+                    true,
+                ),
+                SonaButtonVariant::Ghost => (
+                    hsla_from_rgba(p.button_ghost_bg),
+                    hsla_from_rgba(p.button_ghost_bg_hover),
+                    gpui_kit::transparent_black(),
+                    gpui_kit::transparent_black(),
+                    hsla_from_rgba(p.button_ghost_text),
+                    hsla_from_rgba(p.button_ghost_text_hover),
+                    false,
+                ),
+                SonaButtonVariant::Danger => (
+                    hsla_from_rgba(p.button_danger_bg),
+                    hsla_from_rgba(p.button_danger_bg_hover),
+                    hsla_from_rgba(p.button_danger_border),
+                    hsla_from_rgba(p.button_danger_border),
+                    hsla_from_rgba(p.button_danger_text),
+                    hsla_from_rgba(p.button_danger_text),
+                    false,
+                ),
+                SonaButtonVariant::DangerSoft => (
+                    hsla_from_rgba(p.button_danger_soft_bg),
+                    hsla_from_rgba(p.button_danger_soft_bg_hover),
+                    hsla_from_rgba(p.button_danger_soft_border),
+                    hsla_from_rgba(p.button_danger_soft_border_hover),
+                    hsla_from_rgba(p.button_danger_soft_text),
+                    hsla_from_rgba(p.button_danger_soft_text),
+                    false,
+                ),
+                SonaButtonVariant::DangerGhost => (
+                    gpui_kit::transparent_black(),
+                    hsla_from_rgba(p.button_danger_ghost_bg_hover),
+                    gpui_kit::transparent_black(),
+                    gpui_kit::transparent_black(),
+                    hsla_from_rgba(p.button_danger_ghost_text),
+                    hsla_from_rgba(p.button_danger_ghost_text_hover),
+                    false,
+                ),
+            };
+
+        let (height, pad_x, font_size, radius, gap, icon_px) = match self.size {
+            SonaButtonSize::Xs => (24.0, 8.0, FONT_SIZE_XS, 8.0, 4.0, 13.0),
+            SonaButtonSize::Sm => (28.0, 10.0, FONT_SIZE_XS, RADIUS_SM, 6.0, 14.0),
+            SonaButtonSize::Md => (36.0, 14.0, FONT_SIZE_MD, RADIUS_MD, 8.0, 16.0),
+        };
+
+        let is_icon_only = self.label.is_none() && self.icon.is_some();
+        let rest_shadows = if use_rest_shadow {
+            tokens.apple_control_shadow_rest()
+        } else {
+            Vec::new()
+        };
+
+        h_flex()
+            .id(self.id)
+            .items_center()
+            .justify_center()
+            .h(px(height))
+            .when(is_icon_only, |this| this.w(px(height)))
+            .when(!is_icon_only, |this| this.px(px(pad_x)).gap(px(gap)))
+            .when(self.full_width, |this| this.w_full())
+            .rounded(px(radius))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .text_size(px(font_size))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text)
+            .whitespace_nowrap()
+            .when(!rest_shadows.is_empty(), |this| this.shadow(rest_shadows))
+            .when(self.disabled, |this| this.opacity(0.45))
+            .when(!self.disabled, |this| {
+                this.cursor_pointer().hover(move |s| {
+                    s.bg(hover_bg)
+                        .border_color(hover_border)
+                        .text_color(hover_text)
+                })
+            })
+            .when_some(self.on_click.filter(|_| !self.disabled), |this, handler| {
+                this.on_click(move |ev, window, cx| handler(ev, window, cx))
+            })
+            .when_some(self.icon, |this, icon| {
+                this.child(Icon::new(icon).size(px(icon_px)))
+            })
+            .when_some(self.label, |this, label| this.child(label))
+            .when_some(self.trailing_icon, |this, icon| {
+                this.child(Icon::new(icon).size(px(icon_px)))
+            })
+    }
+}
+
+/// Flush, border-highlighted modal shell matching Tauri's `.shared-modal-shell`
+/// (`panel = false`, 16px radius) and `.settings-modal` (`panel = true`, 20px
+/// radius, 5-layer panel shadow, no outer dialog chrome).
+#[derive(IntoElement)]
+pub struct SonaModalShell {
+    width: f32,
+    height: Option<f32>,
+    panel: bool,
+    children: Vec<AnyElement>,
+}
+
+impl SonaModalShell {
+    pub fn new(width: f32) -> Self {
+        Self {
+            width,
+            height: None,
+            panel: false,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn panel(mut self, is_panel: bool) -> Self {
+        self.panel = is_panel;
+        self
+    }
+
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for SonaModalShell {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        let bg = if self.panel {
+            tokens.bg_primary
+        } else {
+            tokens.bg_elevated
+        };
+        let radius = if self.panel { RADIUS_XL } else { RADIUS_LG };
+        let shadows = if self.panel {
+            tokens.modal_shadow_panel()
+        } else {
+            tokens.modal_shadow()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .w(px(self.width))
+            .when_some(self.height, |this, h| this.h(px(h)))
+            .bg(bg)
+            .border_1()
+            .border_color(tokens.border)
+            .rounded(px(radius))
+            .shadow(shadows)
+            .overflow_hidden()
+            .children(self.children)
+    }
+}
+
+/// Elevated Apple-style popover container matching Tauri's floating menus &
+/// parameter popovers.
+#[derive(IntoElement)]
+pub struct SonaPopoverSurface {
+    min_width: f32,
+    padding: f32,
+    children: Vec<AnyElement>,
+}
+
+impl SonaPopoverSurface {
+    pub fn new(min_width: f32) -> Self {
+        Self {
+            min_width,
+            padding: 8.0,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn padding(mut self, px_val: f32) -> Self {
+        self.padding = px_val;
+        self
+    }
+
+    pub fn child(mut self, child: impl IntoElement) -> Self {
+        self.children.push(child.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for SonaPopoverSurface {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        v_flex()
+            .min_w(px(self.min_width))
+            .p(px(self.padding))
+            .bg(tokens.bg_elevated)
+            .border_1()
+            .border_color(tokens.border)
+            .rounded(px(RADIUS_MD))
+            .shadow(box_shadows(SHADOW_XL))
+            .children(self.children)
+    }
+}
+
+/// Context menu surface & item primitives matching `context-menu.css`.
+#[derive(IntoElement)]
+pub struct SonaContextMenu {
+    children: Vec<AnyElement>,
+}
+
+impl SonaContextMenu {
+    pub fn new() -> Self {
+        Self {
+            children: Vec::new(),
+        }
+    }
+
+    pub fn item(mut self, item: SonaContextMenuItem) -> Self {
+        self.children.push(item.into_any_element());
+        self
+    }
+}
+
+impl Default for SonaContextMenu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RenderOnce for SonaContextMenu {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        v_flex()
+            .min_w(px(192.0))
+            .max_w(px(256.0))
+            .p(px(6.0))
+            .gap(px(2.0))
+            .bg(tokens.bg_elevated)
+            .border_1()
+            .border_color(tokens.border)
+            .rounded(px(RADIUS_MD))
+            .shadow(box_shadows(SHADOW_XL))
+            .children(self.children)
+    }
+}
+
+#[derive(IntoElement)]
+pub struct SonaContextMenuItem {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<IconName>,
+    shortcut: Option<SharedString>,
+    danger: bool,
+    with_divider: bool,
+    disabled: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl SonaContextMenuItem {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            shortcut: None,
+            danger: false,
+            with_divider: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
+
+    pub fn with_divider(mut self, divider: bool) -> Self {
+        self.with_divider = divider;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SonaContextMenuItem {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        let text_color = if self.disabled {
+            tokens.text_muted
+        } else if self.danger {
+            tokens.danger
+        } else {
+            tokens.text_primary
+        };
+        let hover_bg = if self.danger {
+            tokens.danger_bg
+        } else {
+            tokens.bg_secondary
+        };
+
+        v_flex()
+            .w_full()
+            .when(self.with_divider, |this| {
+                this.mt(px(4.0))
+                    .pt(px(4.0))
+                    .border_t_1()
+                    .border_color(tokens.border)
+            })
+            .child(
+                h_flex()
+                    .id(self.id)
+                    .w_full()
+                    .min_h(px(32.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .gap(px(10.0))
+                    .items_center()
+                    .rounded(px(8.0))
+                    .text_size(px(FONT_SIZE_SM))
+                    .text_color(text_color)
+                    .when(self.disabled, |this| this.opacity(0.48))
+                    .when(!self.disabled, |this| {
+                        this.hover(move |s| s.bg(hover_bg).text_color(text_color))
+                    })
+                    .when_some(self.on_click.filter(|_| !self.disabled), |this, handler| {
+                        this.on_click(move |ev, window, cx| handler(ev, window, cx))
+                    })
+                    .child(
+                        div()
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .when_some(self.icon, |this, icon| {
+                                this.child(Icon::new(icon).size(px(15.0)).text_color(text_color))
+                            }),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.label))
+                    .when_some(self.shortcut, |this, sc| {
+                        this.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(tokens.text_tertiary)
+                                .child(sc),
+                        )
+                    }),
+            )
+    }
+}
+
+/// Compact Apple-style toggle switch matching Tauri's `Switch.tsx`.
+#[derive(IntoElement)]
+pub struct SonaSwitch {
+    id: ElementId,
+    checked: bool,
+    disabled: bool,
+    on_toggle: Option<ToggleHandler>,
+}
+
+impl SonaSwitch {
+    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+        Self {
+            id: id.into(),
+            checked,
+            disabled: false,
+            on_toggle: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SonaSwitch {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        let checked = self.checked;
+        let track_bg = if checked {
+            tokens.switch_checked
+        } else {
+            tokens.bg_tertiary
+        };
+        let thumb_bg: Hsla = gpui_kit::white();
+
+        h_flex()
+            .id(self.id)
+            .w(px(38.0))
+            .h(px(22.0))
+            .p(px(2.0))
+            .rounded_full()
+            .items_center()
+            .when(checked, |this| this.justify_end())
+            .when(!checked, |this| this.justify_start())
+            .bg(track_bg)
+            .when(self.disabled, |this| this.opacity(0.45))
+            .when(!self.disabled, |this| this.cursor_pointer())
+            .when_some(self.on_toggle.filter(|_| !self.disabled), |this, handler| {
+                this.on_click(move |_, window, cx| handler(!checked, window, cx))
+            })
+            .child(
+                div()
+                    .size(px(18.0))
+                    .rounded_full()
+                    .bg(thumb_bg)
+                    .shadow(tokens.shadow_xs()),
+            )
+    }
+}
+
+/// Apple-style dropdown trigger matching Tauri's `Dropdown.tsx` trigger button.
+#[derive(IntoElement)]
+pub struct SonaSelectTrigger {
+    id: ElementId,
+    label: SharedString,
+    width: Option<f32>,
+    open: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl SonaSelectTrigger {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            width: None,
+            open: false,
+            on_click: None,
+        }
+    }
+
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
+        self
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SonaSelectTrigger {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        h_flex()
+            .id(self.id)
+            .h(px(34.0))
+            .when_some(self.width, |this, w| this.w(px(w)))
+            .px(px(12.0))
+            .gap(px(8.0))
+            .items_center()
+            .justify_between()
+            .rounded(px(RADIUS_SM))
+            .bg(tokens.bg_elevated)
+            .border_1()
+            .border_color(if self.open {
+                tokens.border_hover
+            } else {
+                tokens.border
+            })
+            .shadow(tokens.apple_control_shadow_rest())
+            .text_size(px(FONT_SIZE_SM))
+            .text_color(tokens.text_primary)
+            .cursor_pointer()
+            .hover(move |s| s.bg(tokens.bg_subtle).border_color(tokens.border_hover))
+            .when_some(self.on_click, |this, handler| {
+                this.on_click(move |ev, window, cx| handler(ev, window, cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(self.label),
+            )
+            .child(
+                Icon::new(if self.open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(px(14.0))
+                .text_color(tokens.text_tertiary),
+            )
+    }
+}

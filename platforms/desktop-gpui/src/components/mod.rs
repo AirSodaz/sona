@@ -1,5 +1,6 @@
 pub mod audio_player;
 pub mod export_modal;
+pub mod sona;
 
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px,

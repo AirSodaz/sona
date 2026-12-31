@@ -35,6 +35,8 @@ pub struct SonaShell {
     project_menu_open: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
+    #[cfg(feature = "driver")]
+    _visual_scene_task: Option<gpui_kit::Task<()>>,
 }
 
 impl SonaShell {
@@ -59,6 +61,9 @@ impl SonaShell {
             }
         });
 
+        #[cfg(feature = "driver")]
+        let visual_scene_task = crate::app::visual_scenes::attach_visual_scene_driver(window, cx);
+
         Self {
             app_state,
             workbench,
@@ -68,6 +73,8 @@ impl SonaShell {
             project_menu_open: false,
             focus_handle,
             _subscriptions: vec![state_observer, appearance_observer],
+            #[cfg(feature = "driver")]
+            _visual_scene_task: visual_scene_task,
         }
     }
 
@@ -77,6 +84,21 @@ impl SonaShell {
 
     pub fn workbench(&self) -> &Entity<TranscriptWorkbench> {
         &self.workbench
+    }
+
+    #[cfg(feature = "driver")]
+    pub fn create_workspace(&self) -> &Entity<CreateWorkspaceView> {
+        &self.create_workspace
+    }
+
+    #[cfg(feature = "driver")]
+    pub fn projects_view(&self) -> &Entity<ProjectsView> {
+        &self.projects_view
+    }
+
+    #[cfg(feature = "driver")]
+    pub fn set_project_menu_open(&mut self, open: bool) {
+        self.project_menu_open = open;
     }
 
     fn set_mode(&mut self, mode: AppMode, cx: &mut Context<Self>) {

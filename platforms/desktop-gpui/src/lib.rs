@@ -36,11 +36,16 @@ pub fn run() {
         TokioRuntimeGlobal::new().expect("Failed to initialize shared Tokio runtime");
     let event_bus = GpuiEventBus::new();
 
-    let runtime = DesktopRuntime::builder()
-        .with_emitter(Arc::new(event_bus.clone()))
-        .build()
-        .ok()
-        .map(Arc::new);
+    let mut builder = DesktopRuntime::builder().with_emitter(Arc::new(event_bus.clone()));
+    if let Ok(data_dir) = std::env::var("SONA_DATA_DIR") {
+        let trimmed = data_dir.trim();
+        if !trimmed.is_empty() {
+            builder = builder.with_paths(sona_desktop_runtime::DesktopPaths::from_root(
+                std::path::PathBuf::from(trimmed),
+            ));
+        }
+    }
+    let runtime = builder.build().ok().map(Arc::new);
 
     let initial_geometry = runtime
         .as_deref()

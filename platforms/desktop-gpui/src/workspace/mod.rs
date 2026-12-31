@@ -129,6 +129,23 @@ impl CreateWorkspaceView {
         self.options_popover_open
     }
 
+    #[cfg(feature = "driver")]
+    pub fn apply_driver_state(
+        &mut self,
+        section: CreateSection,
+        capture_snapshot: LiveCaptureSnapshot,
+        queue_items: Vec<BatchQueueItem>,
+        options_popover_open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_section = section;
+        self.capture_snapshot = capture_snapshot;
+        self.queue_items = queue_items;
+        self.options_popover_open = options_popover_open;
+        self.capture_error = None;
+        cx.notify();
+    }
+
     pub fn toggle_options_popover(&mut self, cx: &mut Context<Self>) {
         self.options_popover_open = !self.options_popover_open;
         cx.notify();

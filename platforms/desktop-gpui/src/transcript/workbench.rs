@@ -92,6 +92,37 @@ impl TranscriptWorkbench {
         self.active_editor.as_ref()
     }
 
+    #[cfg(feature = "driver")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_driver_state(
+        &mut self,
+        history_id: Option<String>,
+        title: SharedString,
+        segments: Vec<TranscriptSegment>,
+        show_search: bool,
+        search_query: String,
+        show_summary: bool,
+        summary_markdown: Option<SharedString>,
+        show_versions: bool,
+        snapshots: Vec<TranscriptSnapshotMetadata>,
+        cx: &mut Context<Self>,
+    ) {
+        self.history_id = history_id;
+        self.title = title;
+        self.segments = segments;
+        self.show_search = show_search;
+        self.search_query = search_query;
+        self.show_summary = show_summary;
+        self.summary_markdown = summary_markdown;
+        self.show_versions = show_versions;
+        self.snapshots = snapshots;
+        self.editing_segment_id = None;
+        self.active_editor = None;
+        self.editor_subscription = None;
+        self.is_dirty = false;
+        cx.notify();
+    }
+
     pub fn load_segments(
         &mut self,
         history_id: Option<String>,

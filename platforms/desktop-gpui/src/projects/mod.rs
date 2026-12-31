@@ -156,6 +156,35 @@ impl ProjectsView {
         &self.selected_ids
     }
 
+    #[cfg(feature = "driver")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_driver_state(
+        &mut self,
+        scope: HistoryWorkspaceScope,
+        view_mode: ProjectsViewMode,
+        items: Vec<HistoryItemRecord>,
+        counts: HistoryWorkspaceItemCounts,
+        selected_ids: HashSet<String>,
+        opened_history: Option<(String, SharedString)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.scope = scope;
+        self.view_mode = view_mode;
+        self.total_count = items.len();
+        self.items = items;
+        self.counts = counts;
+        self.selected_ids = selected_ids;
+        self.has_more = false;
+        if let Some((id, title)) = opened_history {
+            self.opened_history_id = Some(id);
+            self.opened_history_title = Some(title);
+        } else {
+            self.opened_history_id = None;
+            self.opened_history_title = None;
+        }
+        cx.notify();
+    }
+
     pub fn set_scope(&mut self, scope: HistoryWorkspaceScope, cx: &mut Context<Self>) {
         self.scope = scope.clone();
         self.opened_history_id = None;
