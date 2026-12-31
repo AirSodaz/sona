@@ -5,6 +5,8 @@
 //! and native audio playback without depending on any UI framework (`tauri` or
 //! `gpui-kit`).
 
+pub mod batch;
+pub mod capture;
 pub mod database;
 pub mod error;
 pub mod logging;
@@ -14,6 +16,14 @@ pub mod playback;
 pub mod runtime;
 pub mod time;
 
+pub use batch::{
+    BatchQueueError, BatchQueueItem, BatchQueueManager, BatchQueueStatus, BatchQueueSummary,
+    BatchSourceKind, TranscriptionOptionsSnapshot, validate_media_file_sync,
+};
+pub use capture::{
+    CaptureError, CaptureSourceKind, LiveCaptureManager, LiveCaptureSnapshot, Pcm16WavWriter,
+    RecordedAudioArtifact,
+};
 pub use database::{
     DATABASE_FILE_NAMES, DesktopSqliteState, LegacyDatabaseAction, backup_and_reset_database,
     open_and_migrate_sqlite_for_path_with_prompt,

@@ -19,6 +19,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sona-audio-capture = { workspace = true }
 sona-core = { workspace = true }
+sona-export = { workspace = true }
 sona-media-server = { workspace = true }
 sona-model-downloads = { workspace = true }
 sona-runtime-fs = { workspace = true }

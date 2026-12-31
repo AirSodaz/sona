@@ -18,7 +18,7 @@ use crate::settings::{SettingsTab, open_settings_dialog, open_settings_dialog_on
 use crate::theme::{ResolvedTheme, SonaTheme, ThemePreference, apply_sona_theme};
 use crate::tools::render_tools_view;
 use crate::transcript::TranscriptWorkbench;
-use crate::workspace::render_create_workspace;
+use crate::workspace::CreateWorkspaceView;
 
 /// Main Sona GPUI application shell reproducing the Tauri client's top-bar
 /// 3-mode navigation (`Create` / `Projects` / `Tools`), header pills, and
@@ -26,6 +26,7 @@ use crate::workspace::render_create_workspace;
 pub struct SonaShell {
     app_state: Entity<AppState>,
     workbench: Entity<TranscriptWorkbench>,
+    create_workspace: Entity<CreateWorkspaceView>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -35,6 +36,8 @@ impl SonaShell {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let workbench = cx.new(|cx| TranscriptWorkbench::new(window, cx));
+        let create_workspace =
+            cx.new(|cx| CreateWorkspaceView::new(app_state.clone(), workbench.clone(), cx));
 
         let state_observer = cx.observe(&app_state, |_this, _entity, cx| {
             cx.notify();
@@ -50,6 +53,7 @@ impl SonaShell {
         Self {
             app_state,
             workbench,
+            create_workspace,
             focus_handle,
             _subscriptions: vec![state_observer, appearance_observer],
         }
@@ -226,9 +230,7 @@ impl Render for SonaShell {
         let mode = self.app_state.read(cx).mode;
 
         let body = match mode {
-            AppMode::Create => {
-                render_create_workspace(&self.workbench, window, cx).into_any_element()
-            }
+            AppMode::Create => self.create_workspace.clone().into_any_element(),
             AppMode::Projects => render_projects_view(&self.app_state, &self.workbench, window, cx)
                 .into_any_element(),
             AppMode::Tools => render_tools_view(&self.app_state, window, cx).into_any_element(),

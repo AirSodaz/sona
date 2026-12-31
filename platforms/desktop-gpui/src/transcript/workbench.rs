@@ -18,7 +18,7 @@ use super::rich_editor::{
     EditorToolbar, InlineFormatFlags, SegmentEditor, SegmentEditorEvent, parse_lexical_html,
     serialize_lexical_html,
 };
-use crate::components::{AudioPlayerBar, FloatingIsland};
+use crate::components::{AudioPlayerBar, FloatingIsland, open_export_dialog};
 use crate::i18n::tr;
 use crate::runtime::RuntimeGlobal;
 use crate::theme::SonaTheme;
@@ -393,6 +393,21 @@ impl TranscriptWorkbench {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_summary = !this.show_summary;
                                 cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("workbench-export")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Download)
+                            .label(tr("common.export", "Export"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                open_export_dialog(
+                                    this.title.to_string(),
+                                    this.segments.clone(),
+                                    window,
+                                    cx,
+                                );
                             })),
                     )
                     .child(

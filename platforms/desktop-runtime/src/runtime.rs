@@ -4,22 +4,35 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sona_audio_capture::AudioDevice;
+use sona_core::export::{ExportTranscriptFileRequest, ExportTranscriptFileResult};
 use sona_core::history::mutation_repository::{
-    HistoryMutationRepository, HistoryUpdateTranscriptRequest,
+    HistoryCreateTranscriptSnapshotRequest, HistoryItemMetaPatch, HistoryMutationRepository,
+    HistoryPurgeItemsRequest, HistoryRestoreItemsRequest, HistoryTrashItemsRequest,
+    HistoryUpdateItemMetaRequest, HistoryUpdateProjectAssignmentsRequest,
+    HistoryUpdateTranscriptRequest,
 };
 use sona_core::history::query_repository::HistoryQueryRepository;
-use sona_core::history::{HistoryIdGenerator, HistoryItemRecord, TranscriptSnapshotMetadata};
+use sona_core::history::{
+    HistoryIdGenerator, HistoryItemRecord, HistorySaveImportedFileRequest,
+    HistorySaveRecordingRequest, HistoryWorkspaceQueryRequest, HistoryWorkspaceQueryResult,
+    TranscriptSnapshotMetadata, TranscriptSnapshotReason,
+};
 use sona_core::llm::providers::{LlmProvider, llm_providers};
 use sona_core::models::catalog::{ModelSummary, list_models_with_installed_ids};
 use sona_core::models::preset_models::preset_models;
 use sona_core::ports::event::{EventEmitterPort, EventError};
 use sona_core::ports::time::ClockPort;
+use sona_core::project::{
+    ProjectCascadeAction, ProjectCreateInput, ProjectRecord, ProjectUpdateInput,
+};
 use sona_core::transcription::transcript::TranscriptSegment;
 use sona_media_server::MediaServerRegistry;
 use sona_runtime_fs::SystemClock;
 use sona_sqlite::SqliteApplicationContext;
 use walkdir::WalkDir;
 
+use crate::batch::BatchQueueManager;
+use crate::capture::LiveCaptureManager;
 use crate::database::{
     DATABASE_FILE_NAMES, DesktopSqliteState, LegacyDatabaseAction,
     open_and_migrate_sqlite_for_path_with_prompt,
@@ -80,6 +93,8 @@ pub struct DesktopRuntime {
     media_servers: MediaServerRegistry,
     clock: Arc<dyn ClockPort>,
     player: NativeAudioPlayer,
+    capture: LiveCaptureManager,
+    batch: BatchQueueManager,
 }
 
 #[derive(Default)]
@@ -142,6 +157,9 @@ impl DesktopRuntimeBuilder {
         let emitter = self.emitter.unwrap_or_else(|| Arc::new(NoopEventEmitter));
         let media_servers = self.media_servers.unwrap_or_default();
         let player = NativeAudioPlayer::new();
+        let capture =
+            LiveCaptureManager::new(active_data_dir.join("recordings"), Arc::clone(&emitter));
+        let batch = BatchQueueManager::new();
 
         Ok(DesktopRuntime {
             paths,
@@ -150,6 +168,8 @@ impl DesktopRuntimeBuilder {
             media_servers,
             clock,
             player,
+            capture,
+            batch,
         })
     }
 
@@ -185,6 +205,14 @@ impl DesktopRuntime {
 
     pub fn player(&self) -> &NativeAudioPlayer {
         &self.player
+    }
+
+    pub fn capture(&self) -> &LiveCaptureManager {
+        &self.capture
+    }
+
+    pub fn batch(&self) -> &BatchQueueManager {
+        &self.batch
     }
 
     /// Loads the persisted raw app configuration JSON from SQLite, if present.
@@ -246,13 +274,239 @@ impl DesktopRuntime {
     }
 
     /// Lists all projects currently persisted in SQLite.
-    pub fn list_projects(
-        &self,
-    ) -> Result<Vec<sona_core::project::ProjectRecord>, DesktopRuntimeError> {
+    pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, DesktopRuntimeError> {
         let ctx = self.sqlite.current_context()?;
         let adapter = ctx.project_adapter(Arc::new(UuidProjectIdGenerator), self.clock());
         sona_core::project::ProjectRepository::list_projects(&adapter)
             .map_err(DesktopRuntimeError::Project)
+    }
+
+    /// Creates a new project in SQLite.
+    pub fn create_project(
+        &self,
+        input: ProjectCreateInput,
+    ) -> Result<ProjectRecord, DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let adapter = ctx.project_adapter(Arc::new(UuidProjectIdGenerator), self.clock());
+        let created = sona_core::project::ProjectRepository::create_project(&adapter, input)
+            .map_err(DesktopRuntimeError::Project)?;
+        let _ = self
+            .emitter
+            .emit("project-updated", json!({ "id": created.id }));
+        Ok(created)
+    }
+
+    /// Updates an existing project in SQLite.
+    pub fn update_project(
+        &self,
+        project_id: &str,
+        updates: ProjectUpdateInput,
+    ) -> Result<Option<ProjectRecord>, DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let adapter = ctx.project_adapter(Arc::new(UuidProjectIdGenerator), self.clock());
+        let updated =
+            sona_core::project::ProjectRepository::update_project(&adapter, project_id, updates)
+                .map_err(DesktopRuntimeError::Project)?;
+        let _ = self
+            .emitter
+            .emit("project-updated", json!({ "id": project_id }));
+        Ok(updated)
+    }
+
+    /// Deletes a project with the specified cascade strategy for assigned items.
+    pub fn delete_project(
+        &self,
+        project_id: &str,
+        cascade_action: ProjectCascadeAction,
+    ) -> Result<(), DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let adapter = ctx.project_adapter(Arc::new(UuidProjectIdGenerator), self.clock());
+        sona_core::project::ProjectRepository::delete_project_with_cascade(
+            &adapter,
+            project_id,
+            cascade_action,
+        )
+        .map_err(DesktopRuntimeError::Project)?;
+        let _ = self
+            .emitter
+            .emit("project-updated", json!({ "id": project_id }));
+        Ok(())
+    }
+
+    /// Reorders projects to match the given ordered project ID list.
+    pub fn reorder_projects(
+        &self,
+        project_ids: Vec<String>,
+    ) -> Result<Vec<ProjectRecord>, DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let adapter = ctx.project_adapter(Arc::new(UuidProjectIdGenerator), self.clock());
+        let reordered =
+            sona_core::project::ProjectRepository::reorder_projects(&adapter, project_ids)
+                .map_err(DesktopRuntimeError::Project)?;
+        let _ = self.emitter.emit("project-updated", json!({}));
+        Ok(reordered)
+    }
+
+    /// Queries paginated history items with search highlights, scope counts,
+    /// and workspace summary directly from SQLite.
+    pub fn query_workspace(
+        &self,
+        request: HistoryWorkspaceQueryRequest,
+    ) -> Result<HistoryWorkspaceQueryResult, DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        store
+            .query_workspace(request)
+            .map_err(DesktopRuntimeError::HistoryQuery)
+    }
+
+    /// Saves a completed live recording into SQLite history and emits
+    /// `history-item-updated`.
+    pub fn save_recording_history(
+        &self,
+        request: HistorySaveRecordingRequest,
+    ) -> Result<HistoryItemRecord, DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        let item = store
+            .save_recording(request)
+            .map_err(DesktopRuntimeError::HistoryMutation)?;
+        let _ = self
+            .emitter
+            .emit("history-item-updated", json!({ "id": item.id }));
+        Ok(item)
+    }
+
+    /// Saves a completed batch/imported media file into SQLite history.
+    pub fn save_imported_history(
+        &self,
+        request: HistorySaveImportedFileRequest,
+    ) -> Result<HistoryItemRecord, DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        let item = store
+            .save_imported_file(request)
+            .map_err(DesktopRuntimeError::HistoryMutation)?;
+        let _ = self
+            .emitter
+            .emit("history-item-updated", json!({ "id": item.id }));
+        Ok(item)
+    }
+
+    /// Moves the specified history items to Trash.
+    pub fn trash_history_items(&self, ids: Vec<String>) -> Result<(), DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        store
+            .trash_items(HistoryTrashItemsRequest {
+                ids: ids.clone(),
+                deleted_at: crate::time::unix_timestamp_millis(),
+            })
+            .map_err(DesktopRuntimeError::HistoryMutation)?;
+        let _ = self
+            .emitter
+            .emit("history-item-deleted", json!({ "ids": ids }));
+        Ok(())
+    }
+
+    /// Restores trashed history items back to their project/inbox.
+    pub fn restore_history_items(&self, ids: Vec<String>) -> Result<(), DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        store
+            .restore_items(HistoryRestoreItemsRequest { ids: ids.clone() })
+            .map_err(DesktopRuntimeError::HistoryMutation)?;
+        let _ = self
+            .emitter
+            .emit("history-item-restored", json!({ "ids": ids }));
+        Ok(())
+    }
+
+    /// Permanently purges history items from SQLite and disk.
+    pub fn purge_history_items(&self, ids: Vec<String>) -> Result<(), DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        store
+            .purge_items(HistoryPurgeItemsRequest { ids: ids.clone() })
+            .map_err(DesktopRuntimeError::HistoryMutation)?;
+        let _ = self.emitter.emit(
+            "history-item-deleted",
+            json!({ "ids": ids, "purged": true }),
+        );
+        Ok(())
+    }
+
+    /// Reassigns multiple history items to a target project (or Inbox when `None`).
+    pub fn move_history_items_to_project(
+        &self,
+        ids: Vec<String>,
+        project_id: Option<String>,
+    ) -> Result<(), DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        store
+            .update_project_assignments(HistoryUpdateProjectAssignmentsRequest {
+                ids: ids.clone(),
+                project_id,
+            })
+            .map_err(DesktopRuntimeError::HistoryMutation)?;
+        let _ = self
+            .emitter
+            .emit("history-item-updated", json!({ "ids": ids }));
+        Ok(())
+    }
+
+    /// Renames a history item's title in SQLite.
+    pub fn rename_history_item(
+        &self,
+        history_id: impl Into<String>,
+        title: impl Into<String>,
+    ) -> Result<(), DesktopRuntimeError> {
+        let history_id = history_id.into();
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        store
+            .update_item_meta(HistoryUpdateItemMetaRequest {
+                history_id: history_id.clone(),
+                updates: HistoryItemMetaPatch {
+                    title: Some(title.into()),
+                    ..HistoryItemMetaPatch::default()
+                },
+            })
+            .map_err(DesktopRuntimeError::HistoryMutation)?;
+        let _ = self
+            .emitter
+            .emit("history-item-updated", json!({ "id": history_id }));
+        Ok(())
+    }
+
+    /// Creates a manual named transcript snapshot for version history.
+    pub fn create_transcript_snapshot(
+        &self,
+        history_id: impl Into<String>,
+        label: Option<String>,
+        segments: Vec<TranscriptSegment>,
+    ) -> Result<TranscriptSnapshotMetadata, DesktopRuntimeError> {
+        let ctx = self.sqlite.current_context()?;
+        let store = ctx.history_store(self.clock(), Arc::new(UuidHistoryIdGenerator));
+        store
+            .create_transcript_snapshot(HistoryCreateTranscriptSnapshotRequest {
+                history_id: history_id.into(),
+                reason: TranscriptSnapshotReason::ManualCheckpoint,
+                segments,
+                label,
+                pinned: false,
+                allow_duplicate: true,
+            })
+            .map_err(DesktopRuntimeError::HistoryMutation)
+    }
+
+    /// Exports transcript segments to disk in SRT, VTT, TXT, Markdown, or JSON.
+    pub fn export_transcript(
+        &self,
+        request: ExportTranscriptFileRequest,
+    ) -> Result<ExportTranscriptFileResult, DesktopRuntimeError> {
+        sona_export::export_transcript_file(request).map_err(DesktopRuntimeError::Export)
     }
 
     /// Lists all history items from SQLite (newest first).

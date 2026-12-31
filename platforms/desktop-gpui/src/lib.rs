@@ -287,4 +287,96 @@ mod tests {
             SettingsTab::Models
         );
     }
+
+    #[gpui_kit::test]
+    async fn create_workspace_enqueues_media_and_exports_transcript(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        use sona_core::export::{ExportFormat, ExportMode, ExportTranscriptFileRequest};
+        use sona_core::transcription::transcript::TranscriptSegment;
+        use sona_desktop_runtime::{DesktopPaths, DesktopRuntime};
+
+        use crate::runtime::{GpuiEventBus, RuntimeGlobal};
+        use crate::transcript::TranscriptWorkbench;
+        use crate::workspace::{CreateSection, CreateWorkspaceView};
+
+        let temp = tempfile::tempdir().unwrap();
+        let event_bus = GpuiEventBus::new();
+        let runtime = Arc::new(
+            DesktopRuntime::builder()
+                .with_paths(DesktopPaths::from_root(temp.path().to_path_buf()))
+                .with_emitter(Arc::new(event_bus.clone()))
+                .build()
+                .unwrap(),
+        );
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(RuntimeGlobal {
+                runtime: Arc::clone(&runtime),
+                events: event_bus,
+            });
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+        });
+
+        let app_state = cx.update(|cx| cx.new(|_| AppState::from_runtime(Some(&runtime))));
+        let win = cx.add_window(|window, cx| {
+            let wb = cx.new(|cx| TranscriptWorkbench::new(window, cx));
+            CreateWorkspaceView::new(app_state.clone(), wb, cx)
+        });
+        let create_entity = win.entity(cx).unwrap();
+        let mut visual_cx = VisualTestContext::from_window(win.into(), cx);
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|_window, cx| {
+            create_entity.update(cx, |view, cx| {
+                view.enqueue_paths(vec![PathBuf::from("podcast.mp3")], cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.read(|cx| {
+            let view = create_entity.read(cx);
+            assert_eq!(view.active_section(), CreateSection::BatchImport);
+            assert_eq!(view.queue_items().len(), 1);
+            assert_eq!(view.queue_items()[0].title, "podcast.mp3");
+        });
+
+        let export_path = temp.path().join("out.srt");
+        let export_res = runtime
+            .export_transcript(ExportTranscriptFileRequest {
+                segments: vec![TranscriptSegment {
+                    id: "s1".into(),
+                    text: "Hello Sona".into(),
+                    start: 0.0,
+                    end: 2.0,
+                    is_final: true,
+                    timing: None,
+                    tokens: None,
+                    timestamps: None,
+                    durations: None,
+                    translation: None,
+                    draft_translation: None,
+                    speaker: None,
+                    speaker_attribution: None,
+                }],
+                format: ExportFormat::Srt,
+                mode: ExportMode::Original,
+                output_path: export_path.to_string_lossy().to_string(),
+                bilingual_order: None,
+            })
+            .unwrap();
+        assert!(export_res.bytes_written > 0);
+        assert!(
+            std::fs::read_to_string(&export_path)
+                .unwrap()
+                .contains("Hello Sona")
+        );
+    }
 }

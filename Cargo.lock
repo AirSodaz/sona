@@ -10352,6 +10352,7 @@ dependencies = [
  "serde_json",
  "sona-audio-capture",
  "sona-core",
+ "sona-export",
  "sona-media-server",
  "sona-model-downloads",
  "sona-runtime-fs",

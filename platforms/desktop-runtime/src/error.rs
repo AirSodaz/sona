@@ -21,6 +21,15 @@ pub enum DesktopRuntimeError {
     #[error("Audio capture/device error: {0}")]
     AudioCapture(#[from] sona_audio_capture::AudioCaptureError),
 
+    #[error("Live capture error: {0}")]
+    Capture(#[from] crate::capture::CaptureError),
+
+    #[error("Batch queue error: {0}")]
+    BatchQueue(#[from] crate::batch::BatchQueueError),
+
+    #[error("Export error: {0}")]
+    Export(#[from] sona_core::export::ExportError),
+
     #[error("Audio playback error: {0}")]
     Playback(#[from] crate::playback::PlaybackError),
 
