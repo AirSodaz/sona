@@ -1,14 +1,16 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, h_flex};
-use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
 use super::document::InlineFormatFlags;
 use super::editor::SegmentEditor;
 use crate::i18n::tr;
 use crate::theme::SonaTheme;
 
-/// Formatting toolbar synced with the active inline `SegmentEditor`'s
-/// selection formats, undo/redo stacks, and segment split action.
+/// Floating pill formatting toolbar matching Tauri's `.editor-toolbar`:
+/// centered elevated capsule with crisp Lucide format icons, vertical hairline
+/// dividers, segment split, and undo/redo actions.
 #[derive(IntoElement)]
 pub struct EditorToolbar {
     editor: Entity<SegmentEditor>,
@@ -34,30 +36,35 @@ impl gpui_kit::RenderOnce for EditorToolbar {
         };
 
         let format_buttons = [
-            ("fmt-bold", "B", InlineFormatFlags::BOLD, "Bold"),
-            ("fmt-italic", "I", InlineFormatFlags::ITALIC, "Italic"),
+            ("fmt-bold", IconName::Bold, InlineFormatFlags::BOLD, "Bold (Ctrl+B)"),
+            (
+                "fmt-italic",
+                IconName::Italic,
+                InlineFormatFlags::ITALIC,
+                "Italic (Ctrl+I)",
+            ),
             (
                 "fmt-underline",
-                "U",
+                IconName::Underline,
                 InlineFormatFlags::UNDERLINE,
-                "Underline",
+                "Underline (Ctrl+U)",
             ),
             (
                 "fmt-strike",
-                "S",
+                IconName::Strikethrough,
                 InlineFormatFlags::STRIKETHROUGH,
                 "Strikethrough",
             ),
-            ("fmt-code", "</>", InlineFormatFlags::CODE, "Inline Code"),
+            ("fmt-code", IconName::Code, InlineFormatFlags::CODE, "Inline Code"),
         ]
         .into_iter()
-        .map(|(id, glyph, flag, tooltip)| {
+        .map(|(id, icon, flag, tooltip)| {
             let editor = self.editor.clone();
             Button::new(id)
                 .ghost()
                 .xsmall()
                 .selected(active_flags.contains(flag))
-                .label(glyph)
+                .icon(icon)
                 .tooltip(tooltip)
                 .on_click(move |_, _, cx| {
                     editor.update(cx, |ed, cx| ed.toggle_format(flag, cx));
@@ -70,16 +77,22 @@ impl gpui_kit::RenderOnce for EditorToolbar {
 
         h_flex()
             .w_full()
-            .justify_between()
-            .px_3()
-            .py_1()
-            .bg(tokens.bg_secondary)
-            .border_b_1()
-            .border_color(tokens.border_subtle)
-            .child(h_flex().gap_1().children(format_buttons))
+            .justify_center()
+            .pt(px(10.0))
+            .px(px(16.0))
             .child(
                 h_flex()
-                    .gap_1()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .rounded(tokens.radius_lg)
+                    .bg(tokens.bg_elevated)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .shadow_md()
+                    .children(format_buttons)
+                    .child(div().w(px(1.0)).h(px(16.0)).mx(px(3.0)).bg(tokens.border))
                     .child(
                         Button::new("fmt-split")
                             .ghost()
@@ -90,18 +103,14 @@ impl gpui_kit::RenderOnce for EditorToolbar {
                                 editor_split.update(cx, |ed, cx| ed.request_split(cx));
                             }),
                     )
-                    .child(
-                        div()
-                            .w(gpui_kit::px(1.0))
-                            .h(gpui_kit::px(14.0))
-                            .bg(tokens.border),
-                    )
+                    .child(div().w(px(1.0)).h(px(16.0)).mx(px(3.0)).bg(tokens.border))
                     .child(
                         Button::new("fmt-undo")
                             .ghost()
                             .xsmall()
                             .disabled(!can_undo)
-                            .label(tr("common.undo", "Undo"))
+                            .icon(IconName::Undo2)
+                            .tooltip(tr("common.undo", "Undo"))
                             .on_click(move |_, _, cx| {
                                 editor_undo.update(cx, |ed, cx| ed.undo(cx));
                             }),
@@ -111,7 +120,8 @@ impl gpui_kit::RenderOnce for EditorToolbar {
                             .ghost()
                             .xsmall()
                             .disabled(!can_redo)
-                            .label(tr("common.redo", "Redo"))
+                            .icon(IconName::Redo2)
+                            .tooltip(tr("common.redo", "Redo"))
                             .on_click(move |_, _, cx| {
                                 editor_redo.update(cx, |ed, cx| ed.redo(cx));
                             }),

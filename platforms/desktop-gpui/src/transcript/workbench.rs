@@ -5,6 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -18,18 +19,19 @@ use super::rich_editor::{
     EditorToolbar, InlineFormatFlags, SegmentEditor, SegmentEditorEvent, parse_lexical_html,
     serialize_lexical_html,
 };
-use crate::components::{AudioPlayerBar, FloatingIsland, open_export_dialog};
+use crate::components::{AudioPlayerBar, open_export_dialog};
 use crate::i18n::tr;
 use crate::runtime::RuntimeGlobal;
 use crate::theme::SonaTheme;
 
-/// Full stateful transcript editing workbench combining:
-/// - Virtualizable / scrollable segment list with clickable timestamps & inline
-///   rich-text rendering;
-/// - Click-to-edit custom GPUI `SegmentEditor` + synced `EditorToolbar`;
-/// - Enter splitting, Backspace merging, and direct SQLite persistence;
-/// - Native `AudioPlayerBar` (Symphonia 0.6 + cpal + WSOLA pitch-preserving speed);
-/// - In-document search highlighting, Markdown summary drawer, and version snapshots.
+/// Full stateful transcript editing workbench aligned 1:1 with Tauri's
+/// `TranscriptWorkbench` + `TranscriptEditor`:
+/// - Direct `bg_primary` reading surface (no nested outer card border);
+/// - 54px minimalist header with icon, title, autosave status, and icon actions;
+/// - Centered floating `EditorToolbar` when editing a segment;
+/// - Clean borderless 3-column reading layout (`64px` timestamp gutter | wide
+///   17px relaxed-line-height prose | speaker pill & translation);
+/// - Floating bottom-right word-count badge + native `AudioPlayerBar`.
 pub struct TranscriptWorkbench {
     history_id: Option<String>,
     title: SharedString,
@@ -53,7 +55,7 @@ impl TranscriptWorkbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(tr("common.search_placeholder", "Search transcript..."))
+                .placeholder(tr("common.search_placeholder", "Search transcript…"))
         });
         let search_sub = cx.subscribe_in(&search_input, window, |this, state, event, _, cx| {
             if matches!(event, InputEvent::Change) {
@@ -279,6 +281,16 @@ impl TranscriptWorkbench {
         }
     }
 
+    fn total_word_count(&self) -> usize {
+        self.segments
+            .iter()
+            .map(|seg| {
+                let plain = parse_lexical_html(&seg.text);
+                count_words_mixed(plain.plain_text())
+            })
+            .sum()
+    }
+
     fn render_readonly_rich_text(&self, html: &str, cx: &App) -> StyledText {
         let tokens = SonaTheme::global(cx).tokens;
         let doc = parse_lexical_html(html);
@@ -298,7 +310,7 @@ impl TranscriptWorkbench {
                     .then_some(FontStyle::Italic),
                 background_color: flags
                     .contains(InlineFormatFlags::CODE)
-                    .then_some(tokens.bg_secondary),
+                    .then_some(tokens.bg_subtle),
                 underline: flags
                     .contains(InlineFormatFlags::UNDERLINE)
                     .then_some(UnderlineStyle {
@@ -328,7 +340,7 @@ impl TranscriptWorkbench {
                     highlights.push((
                         abs..end,
                         HighlightStyle {
-                            background_color: Some(tokens.warning),
+                            background_color: Some(tokens.search_highlight),
                             ..Default::default()
                         },
                     ));
@@ -347,34 +359,51 @@ impl TranscriptWorkbench {
         let tokens = SonaTheme::global(cx).tokens;
         h_flex()
             .w_full()
+            .h(px(54.0))
             .justify_between()
-            .px_4()
-            .py_3()
+            .items_center()
+            .px(px(24.0))
             .border_b_1()
-            .border_color(tokens.border_subtle)
+            .border_color(tokens.border)
+            .flex_shrink_0()
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(Icon::new(IconName::Mic).small().text_color(tokens.brand))
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        Icon::new(IconName::FileText)
+                            .small()
+                            .text_color(tokens.text_secondary),
+                    )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tokens.text_primary)
                             .child(self.title.clone()),
                     )
-                    .children(
-                        self.is_dirty
-                            .then(|| div().text_xs().text_color(tokens.warning).child("●")),
-                    ),
+                    .children(self.is_dirty.then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(tokens.text_muted)
+                            .child(tr("editor.unsaved", "Unsaved"))
+                    })),
             )
             .child(
                 h_flex()
-                    .gap_1()
+                    .items_center()
+                    .gap(px(4.0))
                     .child(
                         Button::new("workbench-search-toggle")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .selected(self.show_search)
                             .icon(IconName::Search)
                             .tooltip(tr("common.search", "Search"))
@@ -386,21 +415,39 @@ impl TranscriptWorkbench {
                     .child(
                         Button::new("workbench-summary-toggle")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .selected(self.show_summary)
                             .icon(IconName::Sparkles)
                             .label(tr("summary.title", "Summary"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_summary = !this.show_summary;
+                                if this.show_summary {
+                                    this.show_versions = false;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("workbench-versions-toggle")
+                            .ghost()
+                            .small()
+                            .selected(self.show_versions)
+                            .icon(IconName::Clock)
+                            .tooltip(tr("versions.title", "Version History"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_versions = !this.show_versions;
+                                if this.show_versions {
+                                    this.show_summary = false;
+                                }
                                 cx.notify();
                             })),
                     )
                     .child(
                         Button::new("workbench-export")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::Download)
-                            .label(tr("common.export", "Export"))
+                            .label(tr("common.export", "Export…"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 open_export_dialog(
                                     this.title.to_string(),
@@ -410,22 +457,10 @@ impl TranscriptWorkbench {
                                 );
                             })),
                     )
-                    .child(
-                        Button::new("workbench-versions-toggle")
-                            .ghost()
-                            .xsmall()
-                            .selected(self.show_versions)
-                            .icon(IconName::Book)
-                            .label(tr("versions.title", "Versions"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_versions = !this.show_versions;
-                                cx.notify();
-                            })),
-                    )
                     .children(self.is_dirty.then(|| {
                         Button::new("workbench-save")
                             .primary()
-                            .xsmall()
+                            .small()
                             .label(tr("common.save", "Save"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.persist_if_backed(cx);
@@ -440,26 +475,50 @@ impl TranscriptWorkbench {
         if self.segments.is_empty() {
             return v_flex()
                 .flex_1()
+                .size_full()
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .p_6()
-                .child(
-                    Icon::new(IconName::Mic)
-                        .large()
-                        .text_color(tokens.text_muted),
-                )
+                .gap(px(14.0))
+                .p(px(32.0))
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens.text_secondary)
-                        .child(tr("transcript.empty_title", "Ready to transcribe")),
+                        .size(px(56.0))
+                        .rounded(tokens.radius_lg)
+                        .bg(tokens.bg_secondary)
+                        .border_1()
+                        .border_color(tokens.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::Mic)
+                                .large()
+                                .text_color(tokens.text_muted),
+                        ),
                 )
-                .child(div().text_xs().text_color(tokens.text_tertiary).child(tr(
-                    "transcript.empty_hint",
-                    "Start a live recording, import media files, or select a history item.",
-                )))
+                .child(
+                    v_flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .max_w(px(360.0))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(tokens.text_primary)
+                                .child(tr("transcript.empty_title", "Ready to transcribe")),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_center()
+                                .text_color(tokens.text_secondary)
+                                .child(tr(
+                                    "transcript.empty_hint",
+                                    "Start a live recording, drop media files, or open a transcript from Projects.",
+                                )),
+                        ),
+                )
                 .into_any_element();
         }
 
@@ -477,10 +536,13 @@ impl TranscriptWorkbench {
                 div()
                     .id(SharedString::from(format!("seg-body-{seg_id}")))
                     .w_full()
-                    .px_2()
-                    .py_1()
+                    .px(px(6.0))
+                    .py(px(2.0))
                     .rounded(tokens.radius_xs)
-                    .hover(|s| s.bg(tokens.bg_hover))
+                    .text_base()
+                    .line_height(px(29.0))
+                    .text_color(tokens.text_primary)
+                    .hover(|s| s.bg(tokens.bg_subtle))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_editing(&seg_id_click, window, cx);
                     }))
@@ -494,53 +556,103 @@ impl TranscriptWorkbench {
                 .filter(|t| !t.trim().is_empty())
                 .map(|t| {
                     div()
-                        .px_2()
-                        .text_xs()
+                        .px(px(6.0))
+                        .pt(px(2.0))
+                        .text_sm()
+                        .line_height(px(22.0))
                         .text_color(tokens.text_secondary)
                         .child(SharedString::from(t.clone()))
                 });
 
-            h_flex()
+            v_flex()
                 .id(SharedString::from(format!("seg-row-{seg_id}")))
                 .w_full()
-                .items_start()
-                .gap_3()
-                .px_4()
-                .py_2()
-                .border_b_1()
-                .border_color(tokens.border_subtle)
+                .max_w(px(860.0))
+                .mx_auto()
+                .px(px(16.0))
+                .py(px(6.0))
+                .rounded(tokens.radius_md)
+                .when(is_editing, |this| this.bg(tokens.bg_subtle))
+                .children(speaker.map(|sp| {
+                    h_flex().pl(px(76.0)).pb(px(6.0)).child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(2.0))
+                            .rounded_full()
+                            .bg(tokens.bg_secondary)
+                            .border_1()
+                            .border_color(tokens.border_subtle)
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text_secondary)
+                            .child(SharedString::from(sp)),
+                    )
+                }))
                 .child(
-                    Button::new(SharedString::from(format!("seg-ts-{seg_id}")))
-                        .ghost()
-                        .xsmall()
-                        .label(SharedString::from(timestamp))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.seek_to_seconds(start_sec, cx);
-                        })),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .gap_1()
-                        .children(speaker.map(|sp| {
-                            div()
-                                .px_2()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tokens.brand)
-                                .child(SharedString::from(sp))
-                        }))
-                        .child(content)
-                        .children(translation),
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap(px(16.0))
+                        .child(
+                            div().w(px(60.0)).flex_shrink_0().pt(px(4.0)).child(
+                                h_flex().justify_end().child(
+                                    Button::new(SharedString::from(format!("seg-ts-{seg_id}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(SharedString::from(timestamp))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.seek_to_seconds(start_sec, cx);
+                                        })),
+                                ),
+                            ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(content)
+                                .children(translation),
+                        ),
                 )
         });
 
-        v_flex()
-            .id("transcript-segments-scroll")
+        let word_count = self.total_word_count();
+
+        div()
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .children(rows)
+            .w_full()
+            .child(
+                v_flex()
+                    .id("transcript-segments-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px(px(16.0))
+                    .pt(px(20.0))
+                    .pb(px(72.0))
+                    .gap(px(4.0))
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(16.0))
+                    .right(px(24.0))
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded_full()
+                    .bg(tokens.bg_elevated)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .shadow_sm()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.text_secondary)
+                    .child(format!("{word_count} words")),
+            )
             .into_any_element()
     }
 }
@@ -548,6 +660,8 @@ impl TranscriptWorkbench {
 impl Render for TranscriptWorkbench {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
+        let has_content = !self.segments.is_empty() || self.history_id.is_some();
+
         let toolbar = self
             .active_editor
             .as_ref()
@@ -557,11 +671,11 @@ impl Render for TranscriptWorkbench {
             h_flex()
                 .w_full()
                 .gap_2()
-                .px_4()
-                .py_2()
+                .px(px(24.0))
+                .py(px(8.0))
                 .bg(tokens.bg_secondary)
                 .border_b_1()
-                .border_color(tokens.border_subtle)
+                .border_color(tokens.border)
                 .child(
                     Input::new(&self.search_input)
                         .small()
@@ -577,13 +691,13 @@ impl Render for TranscriptWorkbench {
                 .unwrap_or_else(|| tr("summary.empty", "_No summary generated yet._"));
             Some(
                 v_flex()
-                    .w(px(280.0))
+                    .w(px(300.0))
                     .flex_shrink_0()
                     .h_full()
-                    .p_4()
-                    .gap_2()
+                    .p(px(16.0))
+                    .gap(px(10.0))
                     .border_l_1()
-                    .border_color(tokens.border_subtle)
+                    .border_color(tokens.border)
                     .bg(tokens.bg_subtle)
                     .child(
                         div()
@@ -597,13 +711,13 @@ impl Render for TranscriptWorkbench {
         } else if self.show_versions {
             Some(
                 v_flex()
-                    .w(px(260.0))
+                    .w(px(280.0))
                     .flex_shrink_0()
                     .h_full()
-                    .p_4()
-                    .gap_2()
+                    .p(px(16.0))
+                    .gap(px(10.0))
                     .border_l_1()
-                    .border_color(tokens.border_subtle)
+                    .border_color(tokens.border)
                     .bg(tokens.bg_subtle)
                     .child(
                         div()
@@ -629,11 +743,11 @@ impl Render for TranscriptWorkbench {
                                     .clone()
                                     .unwrap_or_else(|| snap.reason.as_str().to_string());
                                 v_flex()
-                                    .p_2()
-                                    .rounded(tokens.radius_xs)
+                                    .p(px(10.0))
+                                    .rounded(tokens.radius_sm)
                                     .bg(tokens.bg_elevated)
                                     .border_1()
-                                    .border_color(tokens.border_subtle)
+                                    .border_color(tokens.border)
                                     .child(
                                         div()
                                             .text_xs()
@@ -656,25 +770,54 @@ impl Render for TranscriptWorkbench {
             None
         };
 
-        let player_bar = cx
-            .try_global::<RuntimeGlobal>()
-            .map(|rt| AudioPlayerBar::new(rt.runtime.player().clone(), self.audio_path.is_some()));
+        let player_bar = if self.audio_path.is_some() {
+            cx.try_global::<RuntimeGlobal>()
+                .map(|rt| AudioPlayerBar::new(rt.runtime.player().clone(), true))
+        } else {
+            None
+        };
 
-        FloatingIsland::new()
-            .with_padding(0.0)
-            .child(self.render_header(cx))
-            .child(v_flex().children(toolbar))
-            .child(v_flex().children(search_bar))
+        v_flex()
+            .size_full()
+            .bg(tokens.bg_primary)
+            .children(has_content.then(|| self.render_header(cx)))
+            .children(toolbar)
+            .children(search_bar)
             .child(
                 h_flex()
                     .flex_1()
-                    .min_h(px(320.0))
+                    .min_h_0()
+                    .w_full()
                     .items_stretch()
                     .child(self.render_segments(cx))
                     .children(side_drawer),
             )
-            .child(v_flex().children(player_bar))
+            .children(player_bar)
     }
+}
+
+fn count_words_mixed(text: &str) -> usize {
+    let mut words = 0usize;
+    let mut in_latin = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            in_latin = false;
+        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+            || ('\u{3040}'..='\u{30FF}').contains(&ch)
+            || ('\u{AC00}'..='\u{D7AF}').contains(&ch)
+        {
+            words += 1;
+            in_latin = false;
+        } else if ch.is_alphanumeric() {
+            if !in_latin {
+                words += 1;
+                in_latin = true;
+            }
+        } else {
+            in_latin = false;
+        }
+    }
+    words
 }
 
 fn format_timestamp(seconds: f64) -> String {

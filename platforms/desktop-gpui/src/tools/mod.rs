@@ -3,15 +3,17 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px, svg,
+    App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px, rgba, svg, transparent_black, white,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sona_core::automation::repository::AutomationRuleRecord;
 
-use crate::components::FloatingIsland;
+use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
 use crate::i18n::tr;
 use crate::overlays::{
     OverlayManagerGlobal, close_caption_window, close_voice_typing_overlay, ensure_overlay_globals,
@@ -34,11 +36,11 @@ fn tool_meta(tool: ToolId) -> (&'static str, IconName, SharedString, SharedStrin
     match tool {
         ToolId::Subtitles => (
             "tool-subtitles",
-            IconName::Tv,
+            IconName::Captions,
             tr("tools.subtitles.title", "Live Subtitles"),
             tr(
                 "tools.subtitles.subtitle",
-                "Always-on-top bilingual caption window with click-through locking.",
+                "Desktop floating bilingual subtitles with click-through locking.",
             ),
         ),
         ToolId::VoiceTyping => (
@@ -47,25 +49,25 @@ fn tool_meta(tool: ToolId) -> (&'static str, IconName, SharedString, SharedStrin
             tr("tools.voice_typing.title", "Voice Typing"),
             tr(
                 "tools.voice_typing.subtitle",
-                "Global hotkey dictation with non-activating overlay and automatic text injection.",
+                "System-wide dictation with non-activating overlay and text injection.",
             ),
         ),
         ToolId::ApiServer => (
             "tool-api-server",
             IconName::Server,
-            tr("tools.api_server.title", "HTTP API Server"),
+            tr("tools.api_server.title", "API Server"),
             tr(
                 "tools.api_server.subtitle",
-                "Local OpenAI-compatible HTTP transcription endpoint.",
+                "Local OpenAI-compatible HTTP audio transcription API.",
             ),
         ),
         ToolId::Automation => (
             "tool-automation",
-            IconName::Cpu,
+            IconName::FolderSync,
             tr("tools.automation.title", "Automation"),
             tr(
                 "tools.automation.subtitle",
-                "Folder watch rules and automatic project pipelines.",
+                "Watch folders and route recordings into projects or exports.",
             ),
         ),
         ToolId::Mcp => (
@@ -83,19 +85,25 @@ fn tool_meta(tool: ToolId) -> (&'static str, IconName, SharedString, SharedStrin
             tr("tools.cli.title", "Sona CLI"),
             tr(
                 "tools.cli.subtitle",
-                "PATH integration and shell completion management.",
+                "Standalone command line interface and shell completions.",
             ),
         ),
         ToolId::MediaServer => (
             "tool-media-server",
-            IconName::Film,
+            IconName::Tv,
             tr("tools.media_server.title", "Media Server Subtitles"),
             tr(
                 "tools.media_server.subtitle",
-                "Unified Emby & Jellyfin library browser, audio extraction, and subtitle upload.",
+                "Unified Emby & Jellyfin library browser and subtitle upload.",
             ),
         ),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolStatusTone {
+    Active,
+    Inactive,
 }
 
 /// Interactive `Tools` workbench covering all 7 Sona desktop tools:
@@ -280,17 +288,65 @@ impl ToolsView {
         let bilingual = snap.bilingual;
         let locked = snap.locked;
         let font_size = snap.font_size_px;
+        let preview_primary = if snap.primary_text.is_empty() {
+            SharedString::from("Sona live subtitles will appear here in real time.")
+        } else {
+            snap.primary_text.clone()
+        };
+        let preview_secondary = snap
+            .translation_text
+            .clone()
+            .unwrap_or_else(|| SharedString::from("Sona 实时双语字幕预览效果。"));
 
         v_flex()
-            .gap_4()
+            .gap(px(20.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_h(px(140.0))
+                    .p(px(28.0))
+                    .items_center()
+                    .justify_center()
+                    .rounded(tokens.radius_md)
+                    .bg(tokens.bg_secondary)
+                    .border_1()
+                    .border_dashed()
+                    .border_color(tokens.border_hover)
+                    .child(
+                        v_flex()
+                            .px(px(24.0))
+                            .py(px(16.0))
+                            .gap(px(6.0))
+                            .items_center()
+                            .rounded(px(18.0))
+                            .bg(rgba(0x141414d9))
+                            .border_1()
+                            .border_color(rgba(0xffffff24))
+                            .shadow_lg()
+                            .child(
+                                div()
+                                    .text_size(px(font_size))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(white())
+                                    .child(preview_primary),
+                            )
+                            .children(bilingual.then(|| {
+                                div()
+                                    .text_size(px((font_size * 0.82).max(12.0)))
+                                    .text_color(rgba(0xffffffc4))
+                                    .child(preview_secondary)
+                            })),
+                    ),
+            )
             .child(
                 h_flex()
                     .justify_between()
-                    .p_3()
-                    .rounded(tokens.radius_sm)
-                    .bg(tokens.bg_secondary)
+                    .p(px(16.0))
+                    .rounded(tokens.radius_md)
+                    .bg(tokens.bg_elevated)
                     .border_1()
-                    .border_color(tokens.border_subtle)
+                    .border_color(tokens.border)
+                    .shadow_2xs()
                     .child(
                         v_flex()
                             .gap_1()
@@ -357,12 +413,13 @@ impl ToolsView {
             )
             .child(
                 v_flex()
-                    .p_3()
-                    .gap_3()
-                    .rounded(tokens.radius_sm)
-                    .bg(tokens.bg_secondary)
+                    .p(px(16.0))
+                    .gap(px(14.0))
+                    .rounded(tokens.radius_md)
+                    .bg(tokens.bg_elevated)
                     .border_1()
-                    .border_color(tokens.border_subtle)
+                    .border_color(tokens.border)
+                    .shadow_2xs()
                     .child(
                         h_flex()
                             .justify_between()
@@ -839,11 +896,11 @@ impl ToolsView {
     fn render_mcp_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let clients = [
-            ("Antigravity", "clients/antigravity.svg"),
-            ("Cursor", "clients/cursor.svg"),
-            ("Devin", "clients/devin.svg"),
-            ("MCP", "clients/mcp.svg"),
-            ("Pi-OMP", "clients/pi-omp.svg"),
+            ("Antigravity", "sona/clients/antigravity.svg"),
+            ("Cursor", "sona/clients/cursor.svg"),
+            ("Devin", "sona/clients/devin.svg"),
+            ("MCP", "sona/clients/mcp.svg"),
+            ("Pi-OMP", "sona/clients/pi-omp.svg"),
         ];
         let mcp_json = r#"{"mcpServers":{"sona":{"command":"sona-mcp"}}}"#;
 
@@ -1095,6 +1152,99 @@ impl ToolsView {
                     .into_any_element()
             })
     }
+    fn tool_status(&self, tool: ToolId, cx: &App) -> (SharedString, ToolStatusTone) {
+        let cap_open = cx
+            .global::<OverlayManagerGlobal>()
+            .caption_state
+            .read(cx)
+            .is_open;
+        match tool {
+            ToolId::Subtitles => {
+                if cap_open {
+                    (SharedString::from("Running"), ToolStatusTone::Active)
+                } else {
+                    (SharedString::from("Stopped"), ToolStatusTone::Inactive)
+                }
+            }
+            ToolId::VoiceTyping => {
+                if self.voice_typing_enabled {
+                    (SharedString::from("Ready"), ToolStatusTone::Active)
+                } else {
+                    (SharedString::from("Disabled"), ToolStatusTone::Inactive)
+                }
+            }
+            ToolId::ApiServer => {
+                if self.api_server_enabled {
+                    (
+                        SharedString::from(format!(":{}", self.api_server_port)),
+                        ToolStatusTone::Active,
+                    )
+                } else {
+                    (SharedString::from("Disabled"), ToolStatusTone::Inactive)
+                }
+            }
+            ToolId::Automation => {
+                let enabled_count = self.automation_rules.iter().filter(|r| r.enabled).count();
+                if enabled_count > 0 {
+                    (
+                        SharedString::from(format!("Watching · {enabled_count}")),
+                        ToolStatusTone::Active,
+                    )
+                } else {
+                    (SharedString::from("Stopped"), ToolStatusTone::Inactive)
+                }
+            }
+            ToolId::Mcp => {
+                if self.mcp_enabled {
+                    (SharedString::from("Enabled"), ToolStatusTone::Active)
+                } else {
+                    (SharedString::from("Disabled"), ToolStatusTone::Inactive)
+                }
+            }
+            ToolId::Cli => (SharedString::from("Ready"), ToolStatusTone::Inactive),
+            ToolId::MediaServer => {
+                if let Some(first) = self.media_servers.first() {
+                    (
+                        SharedString::from(first.name.clone()),
+                        ToolStatusTone::Active,
+                    )
+                } else {
+                    (
+                        SharedString::from("Not Connected"),
+                        ToolStatusTone::Inactive,
+                    )
+                }
+            }
+        }
+    }
+
+    fn render_status_badge(
+        label: SharedString,
+        tone: ToolStatusTone,
+        cx: &App,
+    ) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        let (bg, fg) = match tone {
+            ToolStatusTone::Active => (tokens.success_bg, tokens.success),
+            ToolStatusTone::Inactive => (tokens.bg_tertiary, tokens.text_muted),
+        };
+        h_flex()
+            .px(px(7.0))
+            .py(px(2.0))
+            .gap(px(5.0))
+            .items_center()
+            .rounded_full()
+            .bg(bg)
+            .flex_shrink_0()
+            .child(div().size(px(6.0)).rounded_full().bg(fg).flex_shrink_0())
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(label),
+            )
+    }
 }
 
 impl Render for ToolsView {
@@ -1102,27 +1252,109 @@ impl Render for ToolsView {
         let tokens = SonaTheme::global(cx).tokens;
         let active_tool = self.app_state.read(cx).active_tool;
 
-        let sidebar_buttons: Vec<_> = ToolId::ALL
+        let sidebar_items: Vec<_> = ToolId::ALL
             .into_iter()
             .map(|tool| {
-                let (id, icon, title, _) = tool_meta(tool);
-                Button::new(id)
-                    .ghost()
-                    .small()
+                let (id, icon, title, desc) = tool_meta(tool);
+                let is_active = active_tool == tool;
+                let (status_label, status_tone) = self.tool_status(tool, cx);
+
+                h_flex()
+                    .id(id)
                     .w_full()
-                    .selected(active_tool == tool)
-                    .icon(icon)
-                    .label(title)
+                    .items_start()
+                    .gap(px(12.0))
+                    .p(px(10.0))
+                    .rounded(tokens.radius_md)
+                    .border_1()
+                    .border_color(if is_active {
+                        tokens.border
+                    } else {
+                        transparent_black()
+                    })
+                    .bg(if is_active {
+                        tokens.bg_elevated
+                    } else {
+                        transparent_black()
+                    })
+                    .when(is_active, |this| this.shadow_xs())
+                    .when(!is_active, |this| this.hover(|s| s.bg(tokens.bg_tertiary)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.app_state.update(cx, |s, cx| {
                             s.active_tool = tool;
                             cx.notify();
                         });
                     }))
+                    .child(
+                        div()
+                            .size(px(32.0))
+                            .rounded(tokens.radius_sm)
+                            .bg(if is_active {
+                                tokens.bg_active
+                            } else {
+                                tokens.bg_tertiary
+                            })
+                            .border_1()
+                            .border_color(if is_active {
+                                tokens.border_hover
+                            } else {
+                                transparent_black()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(Icon::new(icon).small().text_color(if is_active {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_secondary
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(3.0))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tokens.text_primary)
+                                            .child(title),
+                                    )
+                                    .child(Self::render_status_badge(
+                                        status_label,
+                                        status_tone,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_xs()
+                                    .text_color(tokens.text_muted)
+                                    .child(desc),
+                            ),
+                    )
             })
             .collect();
 
         let (_, active_icon, active_title, active_desc) = tool_meta(active_tool);
+        let (hero_status_label, hero_status_tone) = self.tool_status(active_tool, cx);
         let detail = match active_tool {
             ToolId::Subtitles => self.render_subtitles_panel(cx).into_any_element(),
             ToolId::VoiceTyping => self.render_voice_typing_panel(cx).into_any_element(),
@@ -1136,79 +1368,105 @@ impl Render for ToolsView {
         h_flex()
             .size_full()
             .items_stretch()
-            .gap_3()
-            .p_3()
-            .bg(tokens.bg_primary)
+            .bg(tokens.bg_secondary)
             .child(
-                FloatingIsland::new().with_padding(12.0).child(
-                    v_flex()
-                        .w(px(230.0))
-                        .h_full()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tokens.text_secondary)
-                                .px_2()
-                                .pb_2()
-                                .child(tr("nav.tools", "Tools")),
-                        )
-                        .children(sidebar_buttons),
-                ),
+                v_flex()
+                    .id("tools-sidebar-scroll")
+                    .w(px(LEFT_PANEL_WIDTH))
+                    .flex_shrink_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .p(px(12.0))
+                    .gap(px(4.0))
+                    .bg(tokens.bg_secondary)
+                    .children(sidebar_items),
             )
             .child(
-                v_flex().flex_1().h_full().child(
-                    FloatingIsland::new()
-                        .with_padding(20.0)
+                MainWorkspaceStage::new().child(
+                    v_flex()
+                        .id("tools-detail-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .px(px(44.0))
+                        .py(px(32.0))
                         .child(
-                            h_flex()
-                                .gap_3()
-                                .pb_4()
-                                .border_b_1()
-                                .border_color(tokens.border_subtle)
+                            v_flex()
+                                .w_full()
+                                .max_w(px(860.0))
+                                .mx_auto()
                                 .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_start()
+                                        .gap(px(16.0))
+                                        .pb(px(24.0))
+                                        .mb(px(24.0))
+                                        .border_b_1()
+                                        .border_color(tokens.border)
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap(px(16.0))
+                                                .child(
+                                                    div()
+                                                        .size(px(48.0))
+                                                        .rounded(tokens.radius_md)
+                                                        .bg(tokens.bg_secondary)
+                                                        .border_1()
+                                                        .border_color(tokens.border)
+                                                        .shadow_xs()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .flex_shrink_0()
+                                                        .child(
+                                                            Icon::new(active_icon)
+                                                                .size(px(22.0))
+                                                                .text_color(tokens.accent_primary),
+                                                        ),
+                                                )
+                                                .child(
+                                                    v_flex()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xl()
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(tokens.text_primary)
+                                                                .child(active_title),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_sm()
+                                                                .text_color(tokens.text_secondary)
+                                                                .child(active_desc),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(Self::render_status_badge(
+                                            hero_status_label,
+                                            hero_status_tone,
+                                            cx,
+                                        )),
+                                )
+                                .children(self.status_banner.clone().map(|msg| {
                                     div()
-                                        .size(px(36.0))
+                                        .mb(px(16.0))
+                                        .px(px(12.0))
+                                        .py(px(8.0))
                                         .rounded(tokens.radius_sm)
                                         .bg(tokens.brand_light)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            Icon::new(active_icon).small().text_color(tokens.brand),
-                                        ),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(tokens.text_primary)
-                                                .child(active_title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(tokens.text_secondary)
-                                                .child(active_desc),
-                                        ),
-                                ),
-                        )
-                        .child(v_flex().children(self.status_banner.clone().map(|msg| {
-                            div()
-                                .mt_3()
-                                .px_3()
-                                .py_2()
-                                .rounded(tokens.radius_xs)
-                                .bg(tokens.brand_light)
-                                .text_xs()
-                                .text_color(tokens.brand)
-                                .child(msg)
-                        })))
-                        .child(div().pt_4().flex_1().child(detail)),
+                                        .border_1()
+                                        .border_color(tokens.border)
+                                        .text_xs()
+                                        .text_color(tokens.brand)
+                                        .child(msg)
+                                }))
+                                .child(detail),
+                        ),
                 ),
             )
     }

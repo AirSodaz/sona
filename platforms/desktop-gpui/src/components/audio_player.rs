@@ -1,15 +1,19 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
-use gpui_kit::{App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui_kit::{
+    App, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
+};
 use sona_desktop_runtime::NativeAudioPlayer;
 
 use crate::theme::SonaTheme;
 
 const PLAYBACK_RATES: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 
-/// Native audio player bar bound directly to `sona-desktop-runtime`'s
-/// `NativeAudioPlayer` (Symphonia 0.6 + cpal 0.18 + WSOLA pitch-preserving speed).
+/// Native audio player footer bar matching Tauri's `.audio-player`:
+/// `bg_secondary` strip with top hairline, play/pause trigger, separated
+/// current/total monospace time labels flanking the seekable progress track,
+/// WSOLA pitch-preserving playback rate pill, and mute toggle.
 #[derive(IntoElement)]
 pub struct AudioPlayerBar {
     player: NativeAudioPlayer,
@@ -42,24 +46,23 @@ impl gpui_kit::RenderOnce for AudioPlayerBar {
         let is_muted = snap.is_muted;
 
         let rate_label = SharedString::from(format!("{:.2}x", snap.playback_rate));
-        let time_label = SharedString::from(format!(
-            "{} / {}",
-            format_ms(snap.position_ms),
-            format_ms(snap.duration_ms)
-        ));
+        let pos_label = SharedString::from(format_ms(snap.position_ms));
+        let dur_label = SharedString::from(format_ms(snap.duration_ms));
 
         h_flex()
             .w_full()
-            .gap_3()
-            .px_4()
-            .py_2()
+            .items_center()
+            .gap(px(14.0))
+            .px(px(24.0))
+            .py(px(12.0))
             .bg(tokens.bg_secondary)
             .border_t_1()
-            .border_color(tokens.border_subtle)
+            .border_color(tokens.border)
+            .flex_shrink_0()
             .child(
                 Button::new("audio-play-pause")
                     .primary()
-                    .xsmall()
+                    .small()
                     .disabled(!self.has_audio)
                     .icon(if is_playing {
                         IconName::Pause
@@ -75,47 +78,72 @@ impl gpui_kit::RenderOnce for AudioPlayerBar {
                     }),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(tokens.text_secondary)
-                    .w(px(92.0))
-                    .child(time_label),
-            )
-            .child(
-                div()
+                h_flex()
                     .flex_1()
-                    .h(px(6.0))
-                    .rounded_full()
-                    .bg(tokens.bg_tertiary)
-                    .overflow_hidden()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(12.0))
                     .child(
                         div()
-                            .h_full()
-                            .w(gpui_kit::relative(progress))
-                            .bg(tokens.brand),
+                            .w(px(44.0))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens.text_muted)
+                            .child(pos_label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(tokens.bg_tertiary)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui_kit::relative(progress))
+                                    .rounded_full()
+                                    .bg(tokens.accent_primary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(44.0))
+                            .text_xs()
+                            .text_color(tokens.text_muted)
+                            .child(dur_label),
                     ),
             )
             .child(
-                Button::new("audio-rate-cycle")
-                    .ghost()
-                    .xsmall()
-                    .disabled(!self.has_audio)
-                    .label(rate_label)
-                    .tooltip("Pitch-preserving playback speed (WSOLA)")
-                    .on_click(move |_, _, _| {
-                        player_rate.set_playback_rate(next_rate);
-                    }),
-            )
-            .child(
-                Button::new("audio-mute-toggle")
-                    .ghost()
-                    .xsmall()
-                    .disabled(!self.has_audio)
-                    .icon(IconName::Volume)
-                    .tooltip(if is_muted { "Unmute" } else { "Mute" })
-                    .on_click(move |_, _, _| {
-                        player_mute.set_muted(!is_muted);
-                    }),
+                h_flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        Button::new("audio-rate-cycle")
+                            .ghost()
+                            .xsmall()
+                            .disabled(!self.has_audio)
+                            .label(rate_label)
+                            .tooltip("Pitch-preserving playback speed (WSOLA)")
+                            .on_click(move |_, _, _| {
+                                player_rate.set_playback_rate(next_rate);
+                            }),
+                    )
+                    .child(
+                        Button::new("audio-mute-toggle")
+                            .ghost()
+                            .xsmall()
+                            .disabled(!self.has_audio)
+                            .icon(if is_muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            })
+                            .tooltip(if is_muted { "Unmute" } else { "Mute" })
+                            .on_click(move |_, _, _| {
+                                player_mute.set_muted(!is_muted);
+                            }),
+                    ),
             )
     }
 }

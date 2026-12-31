@@ -1,5 +1,7 @@
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Pixels, WindowAppearance, hsla, px, rgb, rgba};
+use gpui_kit::{
+    App, Global, Hsla, Pixels, WindowAppearance, hsla, px, rgb, rgba, transparent_black,
+};
 
 /// User-selected theme preference persisted in app config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,12 +74,23 @@ pub struct SonaThemeTokens {
     pub border_subtle: Hsla,
     pub brand: Hsla,
     pub brand_light: Hsla,
+    pub brand_glow: Hsla,
     pub recording: Hsla,
     pub recording_glow: Hsla,
     pub success: Hsla,
+    pub success_bg: Hsla,
+    pub success_border: Hsla,
     pub warning: Hsla,
+    pub warning_bg: Hsla,
+    pub warning_border: Hsla,
     pub danger: Hsla,
+    pub danger_bg: Hsla,
+    pub danger_border: Hsla,
     pub info: Hsla,
+    pub info_bg: Hsla,
+    pub info_text: Hsla,
+    pub search_highlight: Hsla,
+    pub switch_checked: Hsla,
     pub chart_1: Hsla,
     pub chart_2: Hsla,
     pub chart_3: Hsla,
@@ -115,12 +128,23 @@ impl SonaThemeTokens {
             border_subtle: rgba(0x37352f0d).into(),
             brand: rgb(0x5c4d43).into(),
             brand_light: rgba(0x5c4d4314).into(),
+            brand_glow: rgba(0x5c4d4324).into(),
             recording: rgb(0xe03e3e).into(),
             recording_glow: rgba(0xe03e3e33).into(),
             success: rgb(0x4ea067).into(),
+            success_bg: rgba(0x4ea0671f).into(),
+            success_border: rgba(0x4ea06740).into(),
             warning: rgb(0xdfab01).into(),
+            warning_bg: rgba(0xdfab011f).into(),
+            warning_border: rgba(0xdfab0140).into(),
             danger: rgb(0xe03e3e).into(),
+            danger_bg: rgba(0xe03e3e1f).into(),
+            danger_border: rgba(0xe03e3e40).into(),
             info: rgb(0x0b6e99).into(),
+            info_bg: rgba(0x0b6e9920).into(),
+            info_text: rgb(0xffffff).into(),
+            search_highlight: rgba(0xdfab0140).into(),
+            switch_checked: rgb(0x4a4a4a).into(),
             chart_1: rgb(0x7c6352).into(),
             chart_2: rgb(0x3e7b7e).into(),
             chart_3: rgb(0xb78137).into(),
@@ -158,12 +182,23 @@ impl SonaThemeTokens {
             border_subtle: rgba(0xffffff0d).into(),
             brand: rgb(0xc4b5a8).into(),
             brand_light: rgba(0xc4b5a81a).into(),
+            brand_glow: rgba(0xc4b5a82e).into(),
             recording: rgb(0xe03e3e).into(),
             recording_glow: rgba(0xe03e3e52).into(),
             success: rgb(0x4ea067).into(),
+            success_bg: rgba(0x4ea06728).into(),
+            success_border: rgba(0x4ea06745).into(),
             warning: rgb(0xdfab01).into(),
+            warning_bg: rgba(0xdfab0128).into(),
+            warning_border: rgba(0xdfab0145).into(),
             danger: rgb(0xe03e3e).into(),
+            danger_bg: rgba(0xe03e3e28).into(),
+            danger_border: rgba(0xe03e3e45).into(),
             info: rgb(0x4da3d4).into(),
+            info_bg: rgba(0x4da3d428).into(),
+            info_text: rgb(0x191919).into(),
+            search_highlight: rgba(0xdfab0166).into(),
+            switch_checked: rgb(0x4a4a4a).into(),
             chart_1: rgb(0xc4a992).into(),
             chart_2: rgb(0x68aba9).into(),
             chart_3: rgb(0xd4a259).into(),
@@ -183,6 +218,17 @@ impl SonaThemeTokens {
             ResolvedTheme::Dark => Self::dark(),
         }
     }
+}
+
+/// Parses a user-supplied `#RRGGBB` hex color (for persisted project colors)
+/// inside the theme layer so views never embed raw color parsing.
+pub fn parse_hex_color(raw: &str) -> Option<Hsla> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    if trimmed.len() != 6 {
+        return None;
+    }
+    let value = u32::from_str_radix(trimmed, 16).ok()?;
+    Some(rgb(value).into())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -249,12 +295,12 @@ pub fn apply_sona_theme(preference: ThemePreference, appearance: WindowAppearanc
         c.sidebar_accent = tokens.bg_hover;
         c.sidebar_accent_foreground = tokens.text_primary;
         c.title_bar = tokens.bg_secondary;
-        c.title_bar_border = tokens.border;
-        c.tab_bar = tokens.bg_secondary_soft;
-        c.tab_bar_segmented = tokens.bg_secondary_soft;
-        c.tab = tokens.bg_secondary_soft;
+        c.title_bar_border = transparent_black();
+        c.tab_bar = tokens.bg_tertiary;
+        c.tab_bar_segmented = tokens.bg_tertiary;
+        c.tab = tokens.bg_tertiary;
         c.tab_active = tokens.bg_elevated;
-        c.tab_foreground = tokens.text_secondary;
+        c.tab_foreground = tokens.text_muted;
         c.tab_active_foreground = tokens.text_primary;
         c.list = tokens.bg_elevated;
         c.list_hover = tokens.bg_hover;

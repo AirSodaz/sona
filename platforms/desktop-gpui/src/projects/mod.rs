@@ -1,17 +1,18 @@
 pub mod dashboard;
 pub mod modals;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Window, div, px, transparent_black,
 };
 use sona_core::history::{
     HistoryItemKind, HistoryItemRecord, HistoryWorkspaceDateFilter, HistoryWorkspaceFilterType,
@@ -20,13 +21,21 @@ use sona_core::history::{
 };
 use sona_core::project::ProjectRecord;
 
-use crate::components::FloatingIsland;
+use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
 use crate::i18n::tr;
 use crate::runtime::{AppState, RuntimeGlobal};
-use crate::theme::SonaTheme;
+use crate::theme::{SonaTheme, parse_hex_color};
 use crate::transcript::TranscriptWorkbench;
 use dashboard::open_dashboard_dialog;
 use modals::{open_create_project_dialog, open_delete_project_dialog, open_edit_project_dialog};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectsViewMode {
+    #[default]
+    List,
+    Grid,
+    Table,
+}
 
 #[derive(Clone)]
 struct DraggedProject(String);
@@ -42,19 +51,26 @@ impl Render for DragProjectPreview {
             .bg(tokens.bg_elevated)
             .border_1()
             .border_color(tokens.brand)
+            .shadow_md()
             .text_xs()
             .text_color(tokens.text_primary)
             .child(self.0.clone())
     }
 }
 
-/// Full 3-column `Projects` workspace backed by `DesktopRuntime::query_workspace`,
-/// project drag-and-drop reordering, CRUD modals, multi-select batch operations,
-/// and the 3-tab `DashboardModal`.
+/// 2-column `Projects` workbench aligned 1:1 with Tauri's `ProjectsView`:
+/// - Seamless 350px `bg_secondary` left rail (`All` / `Inbox` / `Trash` scopes,
+///   draggable project rows with color dots & item counts, Analytics button);
+/// - Rounded-top-left `bg_primary` main archive island featuring scope hero
+///   header, search/filter/sort + List/Grid/Table view switcher toolbar, rich
+///   elevated history cards, and on-demand full detail `TranscriptWorkbench`.
 pub struct ProjectsView {
     app_state: Entity<AppState>,
     workbench: Entity<TranscriptWorkbench>,
     scope: HistoryWorkspaceScope,
+    view_mode: ProjectsViewMode,
+    opened_history_id: Option<String>,
+    opened_history_title: Option<SharedString>,
     search_input: Entity<InputState>,
     search_query: String,
     filter_type: HistoryWorkspaceFilterType,
@@ -96,6 +112,9 @@ impl ProjectsView {
             app_state,
             workbench,
             scope: HistoryWorkspaceScope::All,
+            view_mode: ProjectsViewMode::List,
+            opened_history_id: None,
+            opened_history_title: None,
             search_input,
             search_query: String::new(),
             filter_type: HistoryWorkspaceFilterType::All,
@@ -120,6 +139,15 @@ impl ProjectsView {
         &self.scope
     }
 
+    pub fn view_mode(&self) -> ProjectsViewMode {
+        self.view_mode
+    }
+
+    pub fn set_view_mode(&mut self, mode: ProjectsViewMode, cx: &mut Context<Self>) {
+        self.view_mode = mode;
+        cx.notify();
+    }
+
     pub fn items(&self) -> &[HistoryItemRecord] {
         &self.items
     }
@@ -130,6 +158,8 @@ impl ProjectsView {
 
     pub fn set_scope(&mut self, scope: HistoryWorkspaceScope, cx: &mut Context<Self>) {
         self.scope = scope.clone();
+        self.opened_history_id = None;
+        self.opened_history_title = None;
         self.selected_ids.clear();
         self.page_limit = 50;
         self.app_state.update(cx, |s, cx| {
@@ -152,6 +182,25 @@ impl ProjectsView {
         if !self.selected_ids.remove(id) {
             self.selected_ids.insert(id.to_string());
         }
+        cx.notify();
+    }
+
+    pub fn open_item(&mut self, history_id: String, title: SharedString, cx: &mut Context<Self>) {
+        self.opened_history_id = Some(history_id.clone());
+        self.opened_history_title = Some(title.clone());
+        self.app_state.update(cx, |s, cx| {
+            s.active_history_id = Some(history_id.clone());
+            cx.notify();
+        });
+        self.workbench.update(cx, |wb, cx| {
+            wb.load_history_item(&history_id, title, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn close_opened_item(&mut self, cx: &mut Context<Self>) {
+        self.opened_history_id = None;
+        self.opened_history_title = None;
         cx.notify();
     }
 
@@ -282,12 +331,83 @@ impl ProjectsView {
         self.refresh_query(cx);
     }
 
+    fn render_rail_scope_row(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        label: SharedString,
+        count: Option<usize>,
+        scope: HistoryWorkspaceScope,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        let active = self.scope == scope;
+        h_flex()
+            .id(id)
+            .w_full()
+            .h(px(36.0))
+            .px(px(10.0))
+            .gap(px(9.0))
+            .items_center()
+            .rounded(tokens.radius_md)
+            .border_1()
+            .border_color(if active {
+                tokens.border
+            } else {
+                transparent_black()
+            })
+            .bg(if active {
+                tokens.bg_elevated
+            } else {
+                transparent_black()
+            })
+            .when(active, |this| this.shadow_xs())
+            .when(!active, |this| this.hover(|s| s.bg(tokens.bg_hover)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_scope(scope.clone(), cx);
+            }))
+            .child(Icon::new(icon).small().text_color(if active {
+                tokens.text_primary
+            } else {
+                tokens.text_secondary
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_sm()
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if active {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    })
+                    .child(label),
+            )
+            .children(count.map(|n| {
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tokens.text_muted)
+                    .child(n.to_string())
+            }))
+    }
+
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let projects: Vec<ProjectRecord> = self.app_state.read(cx).projects.clone();
+        let all_count = self.counts.inbox
+            + self.counts.by_project_id.values().copied().sum::<usize>();
         let entity_weak = cx.entity().downgrade();
-
         let weak_create = entity_weak.clone();
+
         let project_rows: Vec<_> = projects
             .into_iter()
             .map(|proj| {
@@ -308,14 +428,35 @@ impl ProjectsView {
                     &self.scope,
                     HistoryWorkspaceScope::Project { project_id } if project_id == &pid
                 );
+                let dot_color = proj
+                    .color
+                    .as_deref()
+                    .and_then(parse_hex_color)
+                    .unwrap_or(tokens.brand);
                 let weak_edit = entity_weak.clone();
                 let weak_del = entity_weak.clone();
 
                 h_flex()
                     .id(SharedString::from(format!("proj-row-{pid}")))
                     .w_full()
-                    .gap_1()
+                    .h(px(36.0))
+                    .px(px(10.0))
+                    .gap(px(8.0))
                     .items_center()
+                    .rounded(tokens.radius_md)
+                    .border_1()
+                    .border_color(if is_selected {
+                        tokens.border
+                    } else {
+                        transparent_black()
+                    })
+                    .bg(if is_selected {
+                        tokens.bg_elevated
+                    } else {
+                        transparent_black()
+                    })
+                    .when(is_selected, |this| this.shadow_xs())
+                    .when(!is_selected, |this| this.hover(|s| s.bg(tokens.bg_hover)))
                     .on_drag(DraggedProject(pid_drag), move |_, _, _, cx| {
                         let label = drag_label.clone();
                         cx.new(|_| DragProjectPreview(label))
@@ -324,17 +465,13 @@ impl ProjectsView {
                         this.reorder_project_before(&dragged.0, &pid_drop, cx);
                     }))
                     .child(
-                        Button::new(SharedString::from(format!("proj-nav-{pid}")))
-                            .ghost()
-                            .xsmall()
+                        h_flex()
+                            .id(SharedString::from(format!("proj-nav-{pid}")))
                             .flex_1()
-                            .selected(is_selected)
-                            .icon(IconName::Folder)
-                            .label(SharedString::from(if count > 0 {
-                                format!("{} ({count})", proj.name)
-                            } else {
-                                proj.name.clone()
-                            }))
+                            .min_w_0()
+                            .h_full()
+                            .gap(px(9.0))
+                            .items_center()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_scope(
                                     HistoryWorkspaceScope::Project {
@@ -342,7 +479,40 @@ impl ProjectsView {
                                     },
                                     cx,
                                 );
-                            })),
+                            }))
+                            .child(
+                                div()
+                                    .size(px(9.0))
+                                    .rounded_full()
+                                    .bg(dot_color)
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_sm()
+                                    .font_weight(if is_selected {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_selected {
+                                        tokens.text_primary
+                                    } else {
+                                        tokens.text_secondary
+                                    })
+                                    .child(SharedString::from(proj.name)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(tokens.text_muted)
+                            .child(count.to_string()),
                     )
                     .child(
                         Button::new(SharedString::from(format!("proj-edit-{pid}")))
@@ -366,7 +536,7 @@ impl ProjectsView {
                         Button::new(SharedString::from(format!("proj-del-{pid}")))
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Delete)
+                            .icon(IconName::Trash)
                             .on_click(move |_, window, cx| {
                                 let weak = weak_del.clone();
                                 open_delete_project_dialog(
@@ -385,122 +555,274 @@ impl ProjectsView {
             })
             .collect();
 
-        v_flex().w(px(236.0)).flex_shrink_0().h_full().child(
-            FloatingIsland::new()
-                .with_padding(12.0)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .mb_2()
-                        .child(
+        v_flex()
+            .w(px(LEFT_PANEL_WIDTH))
+            .flex_shrink_0()
+            .h_full()
+            .bg(tokens.bg_secondary)
+            .child(
+                v_flex()
+                    .px(px(10.0))
+                    .pt(px(12.0))
+                    .pb(px(8.0))
+                    .gap(px(2.0))
+                    .border_b_1()
+                    .border_color(tokens.border)
+                    .child(self.render_rail_scope_row(
+                        "scope-all",
+                        IconName::FolderOpen,
+                        tr("projects.all", "All Transcripts"),
+                        Some(all_count),
+                        HistoryWorkspaceScope::All,
+                        cx,
+                    ))
+                    .child(self.render_rail_scope_row(
+                        "scope-inbox",
+                        IconName::Inbox,
+                        tr("projects.inbox", "Inbox"),
+                        Some(self.counts.inbox),
+                        HistoryWorkspaceScope::Inbox,
+                        cx,
+                    ))
+                    .child(self.render_rail_scope_row(
+                        "scope-trash",
+                        IconName::Trash,
+                        tr("projects.trash", "Trash"),
+                        Some(self.counts.trash),
+                        HistoryWorkspaceScope::Trash,
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .px(px(16.0))
+                    .pt(px(14.0))
+                    .pb(px(6.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text_secondary)
+                            .child(tr("nav.projects", "PROJECTS").to_uppercase()),
+                    )
+                    .child(
+                        Button::new("projects-new-btn")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip(tr("projects.new_project", "New Project"))
+                            .on_click(move |_, window, cx| {
+                                let weak = weak_create.clone();
+                                open_create_project_dialog(
+                                    move |_, cx| {
+                                        let _ = weak
+                                            .update(cx, |v, cx| v.reload_projects_and_query(cx));
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("projects-rail-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(10.0))
+                    .pb(px(12.0))
+                    .gap(px(2.0))
+                    .children(if project_rows.is_empty() {
+                        vec![
                             div()
+                                .p(px(14.0))
+                                .mt(px(4.0))
+                                .rounded(tokens.radius_md)
+                                .border_1()
+                                .border_dashed()
+                                .border_color(tokens.border)
                                 .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tokens.text_secondary)
-                                .child(tr("nav.projects", "Projects")),
-                        )
-                        .child(
-                            Button::new("projects-new-btn")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Plus)
-                                .tooltip(tr("projects.new_project", "New Project"))
-                                .on_click(move |_, window, cx| {
-                                    let weak = weak_create.clone();
-                                    open_create_project_dialog(
-                                        move |_, cx| {
-                                            let _ = weak.update(cx, |v, cx| {
-                                                v.reload_projects_and_query(cx)
-                                            });
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            Button::new("scope-all")
-                                .ghost()
-                                .small()
-                                .w_full()
-                                .selected(self.scope == HistoryWorkspaceScope::All)
-                                .icon(IconName::FolderOpen)
-                                .label(tr("projects.all", "All Projects"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.set_scope(HistoryWorkspaceScope::All, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("scope-inbox")
-                                .ghost()
-                                .small()
-                                .w_full()
-                                .selected(self.scope == HistoryWorkspaceScope::Inbox)
-                                .icon(IconName::Inbox)
-                                .label(SharedString::from(format!(
-                                    "{} ({})",
-                                    tr("projects.inbox", "Inbox"),
-                                    self.counts.inbox
-                                )))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.set_scope(HistoryWorkspaceScope::Inbox, cx);
-                                })),
-                        )
-                        .children(project_rows)
-                        .child(
-                            div()
-                                .pt_2()
-                                .mt_1()
-                                .border_t_1()
-                                .border_color(tokens.border_subtle)
-                                .child(
-                                    Button::new("scope-trash")
-                                        .ghost()
-                                        .small()
-                                        .w_full()
-                                        .selected(self.scope == HistoryWorkspaceScope::Trash)
-                                        .icon(IconName::Delete)
-                                        .label(SharedString::from(format!(
-                                            "{} ({})",
-                                            tr("projects.trash", "Trash"),
-                                            self.counts.trash
-                                        )))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_scope(HistoryWorkspaceScope::Trash, cx);
-                                        })),
-                                ),
-                        ),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(tokens.border_subtle)
-                        .child(
-                            Button::new("projects-open-dashboard")
-                                .outline()
-                                .small()
-                                .w_full()
-                                .icon(IconName::ChartPie)
-                                .label(tr("dashboard.title", "Analytics Dashboard"))
-                                .on_click(|_, window, cx| {
-                                    open_dashboard_dialog(window, cx);
-                                }),
-                        ),
-                ),
-        )
+                                .text_color(tokens.text_muted)
+                                .child(tr(
+                                    "projects.no_projects",
+                                    "Create a project to organize recordings.",
+                                ))
+                                .into_any_element(),
+                        ]
+                    } else {
+                        project_rows
+                            .into_iter()
+                            .map(|r| r.into_any_element())
+                            .collect()
+                    }),
+            )
+            .child(
+                div()
+                    .p(px(12.0))
+                    .border_t_1()
+                    .border_color(tokens.border)
+                    .child(
+                        Button::new("projects-open-dashboard")
+                            .outline()
+                            .small()
+                            .w_full()
+                            .icon(IconName::ChartPie)
+                            .label(tr("dashboard.title", "Analytics Dashboard"))
+                            .on_click(|_, window, cx| {
+                                open_dashboard_dialog(window, cx);
+                            }),
+                    ),
+            )
     }
 
-    fn render_results_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_scope_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
-        let active_history_id = self.app_state.read(cx).active_history_id.clone();
-        let in_trash = self.scope == HistoryWorkspaceScope::Trash;
+        let projects = &self.app_state.read(cx).projects;
+        let (eyebrow, title, subtitle, accent_dot) = match &self.scope {
+            HistoryWorkspaceScope::All => (
+                "WORKSPACE",
+                tr("projects.all", "All Transcripts"),
+                tr(
+                    "projects.all_desc",
+                    "Browse, search, and organize all recorded and imported transcripts.",
+                ),
+                None,
+            ),
+            HistoryWorkspaceScope::Inbox => (
+                "WORKSPACE",
+                tr("projects.inbox", "Inbox"),
+                tr(
+                    "projects.inbox_desc",
+                    "Unassigned transcripts waiting to be filed into projects.",
+                ),
+                None,
+            ),
+            HistoryWorkspaceScope::Trash => (
+                "ARCHIVE",
+                tr("projects.trash", "Trash"),
+                tr(
+                    "projects.trash_desc",
+                    "Restore deleted transcripts or permanently purge them.",
+                ),
+                None,
+            ),
+            HistoryWorkspaceScope::Project { project_id } => {
+                if let Some(p) = projects.iter().find(|p| p.id == *project_id) {
+                    let dot = p
+                        .color
+                        .as_deref()
+                        .and_then(parse_hex_color)
+                        .unwrap_or(tokens.brand);
+                    (
+                        "PROJECT",
+                        SharedString::from(p.name.clone()),
+                        SharedString::from(if p.description.trim().is_empty() {
+                            "Custom project workspace.".to_string()
+                        } else {
+                            p.description.clone()
+                        }),
+                        Some(dot),
+                    )
+                } else {
+                    (
+                        "PROJECT",
+                        tr("nav.projects", "Project"),
+                        SharedString::from(""),
+                        None,
+                    )
+                }
+            }
+        };
 
+        let total_secs: f64 = self.items.iter().map(|i| i.duration).sum();
+        let entity_weak = cx.entity().downgrade();
+
+        v_flex()
+            .w_full()
+            .px(px(24.0))
+            .py(px(16.0))
+            .gap(px(8.0))
+            .border_b_1()
+            .border_color(tokens.border)
+            .flex_shrink_0()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_start()
+                    .gap(px(16.0))
+                    .child(
+                        v_flex()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(tokens.text_secondary)
+                                    .child(eyebrow),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .children(accent_dot.map(|c| {
+                                        div().size(px(12.0)).rounded_full().bg(c).flex_shrink_0()
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_xl()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(tokens.text_primary)
+                                            .child(title),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(tokens.text_secondary)
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.0))
+                            .child(
+                                Button::new("projects-header-new")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label(tr("projects.new_project", "New Project"))
+                                    .on_click(move |_, window, cx| {
+                                        let weak = entity_weak.clone();
+                                        open_create_project_dialog(
+                                            move |_, cx| {
+                                                let _ = weak.update(cx, |v, cx| {
+                                                    v.reload_projects_and_query(cx)
+                                                });
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap(px(10.0))
+                    .items_center()
+                    .text_xs()
+                    .text_color(tokens.text_muted)
+                    .child(format!("{} transcripts", self.total_count))
+                    .child("·")
+                    .child(format!("{} total audio", format_duration(total_secs))),
+            )
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
         let sort_label = match self.sort_order {
             HistoryWorkspaceSortOrder::Newest => "Newest",
             HistoryWorkspaceSortOrder::Oldest => "Oldest",
@@ -509,29 +831,188 @@ impl ProjectsView {
             _ => "Sort",
         };
 
+        let view_buttons = [
+            (ProjectsViewMode::List, "view-mode-list", IconName::List, "List view"),
+            (
+                ProjectsViewMode::Grid,
+                "view-mode-grid",
+                IconName::LayoutGrid,
+                "Grid view",
+            ),
+            (
+                ProjectsViewMode::Table,
+                "view-mode-table",
+                IconName::Table,
+                "Table view",
+            ),
+        ];
+
+        h_flex()
+            .w_full()
+            .justify_between()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(24.0))
+            .py(px(10.0))
+            .border_b_1()
+            .border_color(tokens.border)
+            .flex_shrink_0()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div().w(px(260.0)).child(
+                            Input::new(&self.search_input)
+                                .small()
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).xsmall()),
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .p(px(2.0))
+                            .gap(px(2.0))
+                            .rounded(tokens.radius_sm)
+                            .bg(tokens.bg_secondary)
+                            .border_1()
+                            .border_color(tokens.border)
+                            .child(
+                                Button::new("flt-all")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(self.filter_type == HistoryWorkspaceFilterType::All)
+                                    .label(tr("common.all", "All"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filter_type = HistoryWorkspaceFilterType::All;
+                                        this.refresh_query(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("flt-rec")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(
+                                        self.filter_type == HistoryWorkspaceFilterType::Recording,
+                                    )
+                                    .label(tr("projects.rec", "Recordings"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filter_type = HistoryWorkspaceFilterType::Recording;
+                                        this.refresh_query(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("flt-batch")
+                                    .ghost()
+                                    .xsmall()
+                                    .selected(self.filter_type == HistoryWorkspaceFilterType::Batch)
+                                    .label(tr("projects.files", "Files"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filter_type = HistoryWorkspaceFilterType::Batch;
+                                        this.refresh_query(cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        Button::new("proj-sort-cycle")
+                            .outline()
+                            .xsmall()
+                            .icon(IconName::SlidersHorizontal)
+                            .label(sort_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cycle_sort(cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(tokens.text_muted)
+                            .child(format!("{} items", self.total_count)),
+                    )
+                    .child(
+                        h_flex()
+                            .p(px(2.0))
+                            .gap(px(2.0))
+                            .rounded(tokens.radius_sm)
+                            .bg(tokens.bg_secondary)
+                            .border_1()
+                            .border_color(tokens.border)
+                            .children(view_buttons.into_iter().map(|(mode, id, icon, tip)| {
+                                let active = self.view_mode == mode;
+                                h_flex()
+                                    .id(id)
+                                    .size(px(28.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(tokens.radius_xs)
+                                    .when(active, |this| {
+                                        this.bg(tokens.bg_elevated)
+                                            .shadow_2xs()
+                                            .text_color(tokens.text_primary)
+                                    })
+                                    .when(!active, |this| {
+                                        this.text_color(tokens.text_secondary)
+                                            .hover(|s| s.bg(tokens.bg_hover))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_view_mode(mode, cx);
+                                    }))
+                                    .child(Icon::new(icon).xsmall())
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(tip)
+                                            .build(window, cx)
+                                    })
+                            })),
+                    ),
+            )
+    }
+
+    fn render_results_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        let in_trash = self.scope == HistoryWorkspaceScope::Trash;
+
+        let project_map: HashMap<String, (String, Option<String>)> = self
+            .app_state
+            .read(cx)
+            .projects
+            .iter()
+            .map(|p| (p.id.clone(), (p.name.clone(), p.color.clone())))
+            .collect();
+
         let selection_bar = (!self.selected_ids.is_empty()).then(|| {
             let sel_count = self.selected_ids.len();
             h_flex()
                 .w_full()
                 .justify_between()
-                .px_2()
-                .py_1()
-                .mb_2()
-                .rounded(tokens.radius_xs)
-                .bg(tokens.brand_light)
+                .items_center()
+                .px(px(16.0))
+                .py(px(8.0))
+                .mb(px(12.0))
+                .rounded(tokens.radius_md)
+                .bg(tokens.bg_elevated)
+                .border_1()
+                .border_color(tokens.brand)
+                .shadow_sm()
                 .child(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tokens.brand)
+                        .text_color(tokens.text_primary)
                         .child(format!("{sel_count} selected")),
                 )
                 .child(
                     h_flex()
-                        .gap_1()
+                        .gap_2()
                         .children(in_trash.then(|| {
                             Button::new("sel-restore")
-                                .ghost()
+                                .outline()
                                 .xsmall()
                                 .label(tr("projects.restore", "Restore"))
                                 .on_click(cx.listener(|this, _, _, cx| this.restore_selected(cx)))
@@ -540,15 +1021,15 @@ impl ProjectsView {
                             Button::new("sel-purge")
                                 .danger()
                                 .xsmall()
-                                .label(tr("projects.purge", "Purge"))
+                                .label(tr("projects.purge", "Delete Permanently"))
                                 .on_click(cx.listener(|this, _, _, cx| this.purge_selected(cx)))
                         }))
                         .children((!in_trash).then(|| {
                             Button::new("sel-trash")
                                 .ghost()
                                 .xsmall()
-                                .icon(IconName::Delete)
-                                .label(tr("projects.trash", "Trash"))
+                                .icon(IconName::Trash)
+                                .label(tr("projects.trash", "Move to Trash"))
                                 .on_click(cx.listener(|this, _, _, cx| this.trash_selected(cx)))
                         }))
                         .child(
@@ -564,223 +1045,455 @@ impl ProjectsView {
                 )
         });
 
-        let rows = if self.items.is_empty() {
-            vec![
-                div()
-                    .p_4()
-                    .text_xs()
-                    .text_color(tokens.text_secondary)
-                    .child(tr(
-                        "projects.empty_hint",
-                        "No transcripts match this filter.",
-                    ))
-                    .into_any_element(),
-            ]
-        } else {
-            self.items
-                .iter()
-                .map(|item| {
+        if self.items.is_empty() {
+            return v_flex()
+                .flex_1()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .p(px(32.0))
+                .child(
+                    div()
+                        .size(px(52.0))
+                        .rounded(tokens.radius_lg)
+                        .bg(tokens.bg_secondary)
+                        .border_1()
+                        .border_color(tokens.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::FolderOpen)
+                                .large()
+                                .text_color(tokens.text_muted),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tokens.text_primary)
+                        .child(tr("projects.empty_title", "No transcripts yet")),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(tokens.text_secondary)
+                        .child(tr(
+                            "projects.empty_hint",
+                            "Record audio or import media in Create to populate this workspace.",
+                        )),
+                )
+                .into_any_element();
+        }
+
+        let content = match self.view_mode {
+            ProjectsViewMode::List => v_flex()
+                .w_full()
+                .gap(px(10.0))
+                .children(self.items.iter().map(|item| {
                     let id = item.id.clone();
                     let id_check = item.id.clone();
                     let id_open = item.id.clone();
                     let title = SharedString::from(item.title.clone());
                     let title_open = title.clone();
                     let preview = SharedString::from(item.preview_text.clone());
-                    let is_active = active_history_id.as_deref() == Some(id.as_str());
                     let is_checked = self.selected_ids.contains(&id);
                     let kind_icon = match item.kind {
                         HistoryItemKind::Recording => IconName::Mic,
-                        HistoryItemKind::Batch => IconName::File,
+                        HistoryItemKind::Batch => IconName::FileText,
                     };
+                    let project_badge = item.project_id.as_ref().and_then(|pid| {
+                        project_map.get(pid).map(|(name, color)| {
+                            (
+                                SharedString::from(name.clone()),
+                                color
+                                    .as_deref()
+                                    .and_then(parse_hex_color)
+                                    .unwrap_or(tokens.brand),
+                            )
+                        })
+                    });
 
                     h_flex()
                         .id(SharedString::from(format!("proj-hist-{id}")))
                         .w_full()
                         .items_start()
-                        .gap_2()
-                        .p_2()
-                        .rounded(tokens.radius_xs)
-                        .bg(if is_active {
-                            tokens.brand_light
-                        } else {
-                            tokens.bg_secondary
-                        })
+                        .gap(px(12.0))
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .rounded(tokens.radius_md)
+                        .bg(tokens.bg_elevated)
                         .border_1()
-                        .border_color(if is_active {
+                        .border_color(if is_checked {
                             tokens.brand
                         } else {
-                            tokens.border_subtle
+                            tokens.border
                         })
-                        .hover(|s| s.bg(tokens.bg_hover))
+                        .shadow_2xs()
+                        .hover(|s| s.border_color(tokens.border_hover).shadow_sm())
                         .child(
-                            Checkbox::new(SharedString::from(format!("proj-chk-{id}")))
-                                .checked(is_checked)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_select_item(&id_check, cx);
-                                })),
+                            div().pt(px(2.0)).child(
+                                Checkbox::new(SharedString::from(format!("proj-chk-{id}")))
+                                    .checked(is_checked)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_select_item(&id_check, cx);
+                                    })),
+                            ),
                         )
                         .child(
                             v_flex()
                                 .id(SharedString::from(format!("proj-open-{id}")))
                                 .flex_1()
-                                .gap_1()
-                                .cursor_pointer()
+                                .min_w_0()
+                                .gap(px(6.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let hid = id_open.clone();
-                                    let t = title_open.clone();
-                                    this.app_state.update(cx, |s, cx| {
-                                        s.active_history_id = Some(hid.clone());
-                                        cx.notify();
-                                    });
-                                    this.workbench.update(cx, |wb, cx| {
-                                        wb.load_history_item(&hid, t, cx);
-                                    });
+                                    if !in_trash {
+                                        this.open_item(id_open.clone(), title_open.clone(), cx);
+                                    }
                                 }))
                                 .child(
                                     h_flex()
-                                        .gap_1()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap(px(12.0))
                                         .child(
-                                            Icon::new(kind_icon)
-                                                .xsmall()
-                                                .text_color(tokens.text_tertiary),
-                                        )
-                                        .child(
-                                            div()
+                                            h_flex()
                                                 .flex_1()
-                                                .text_xs()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(tokens.text_primary)
-                                                .child(title),
-                                        ),
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    Icon::new(kind_icon)
+                                                        .small()
+                                                        .text_color(tokens.text_tertiary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(tokens.text_primary)
+                                                        .child(title),
+                                                ),
+                                        )
+                                        .children(project_badge.map(|(pname, pcolor)| {
+                                            h_flex()
+                                                .px(px(8.0))
+                                                .py(px(2.0))
+                                                .gap(px(5.0))
+                                                .items_center()
+                                                .rounded_full()
+                                                .bg(tokens.bg_secondary)
+                                                .border_1()
+                                                .border_color(tokens.border)
+                                                .child(
+                                                    div()
+                                                        .size(px(6.0))
+                                                        .rounded_full()
+                                                        .bg(pcolor),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(tokens.text_secondary)
+                                                        .child(pname),
+                                                )
+                                        })),
                                 )
                                 .children((!preview.is_empty()).then(|| {
                                     div()
-                                        .text_xs()
+                                        .text_sm()
                                         .text_color(tokens.text_secondary)
                                         .child(preview)
-                                })),
+                                }))
+                                .child(
+                                    h_flex()
+                                        .gap(px(14.0))
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(tokens.text_tertiary)
+                                        .child(
+                                            h_flex()
+                                                .gap(px(4.0))
+                                                .items_center()
+                                                .child(Icon::new(IconName::Clock).xsmall())
+                                                .child(format_duration(item.duration)),
+                                        )
+                                        .child(div().child(match item.kind {
+                                            HistoryItemKind::Recording => "Recording",
+                                            HistoryItemKind::Batch => "Media File",
+                                        })),
+                                ),
                         )
-                        .into_any_element()
-                })
-                .collect()
-        };
+                }))
+                .into_any_element(),
 
-        v_flex().w(px(320.0)).flex_shrink_0().h_full().child(
-            FloatingIsland::new()
-                .with_padding(12.0)
-                .child(
+            ProjectsViewMode::Grid => h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_stretch()
+                .gap(px(14.0))
+                .children(self.items.iter().map(|item| {
+                    let id = item.id.clone();
+                    let id_open = item.id.clone();
+                    let title = SharedString::from(item.title.clone());
+                    let title_open = title.clone();
+                    let preview = SharedString::from(item.preview_text.clone());
+                    let kind_icon = match item.kind {
+                        HistoryItemKind::Recording => IconName::Mic,
+                        HistoryItemKind::Batch => IconName::FileText,
+                    };
                     v_flex()
-                        .gap_2()
-                        .mb_2()
+                        .id(SharedString::from(format!("proj-grid-{id}")))
+                        .w(px(276.0))
+                        .h(px(192.0))
+                        .p(px(16.0))
+                        .gap(px(8.0))
+                        .rounded(tokens.radius_md)
+                        .bg(tokens.bg_elevated)
+                        .border_1()
+                        .border_color(tokens.border)
+                        .shadow_2xs()
+                        .hover(|s| s.border_color(tokens.border_hover).shadow_sm())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !in_trash {
+                                this.open_item(id_open.clone(), title_open.clone(), cx);
+                            }
+                        }))
                         .child(
-                            Input::new(&self.search_input)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).xsmall()),
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Icon::new(kind_icon)
+                                        .small()
+                                        .text_color(tokens.text_tertiary),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tokens.text_primary)
+                                        .child(title),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(tokens.text_secondary)
+                                .child(if preview.is_empty() {
+                                    SharedString::from("No transcript preview yet.")
+                                } else {
+                                    preview
+                                }),
                         )
                         .child(
                             h_flex()
                                 .justify_between()
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .child(
-                                            Button::new("flt-all")
-                                                .ghost()
-                                                .xsmall()
-                                                .selected(
-                                                    self.filter_type
-                                                        == HistoryWorkspaceFilterType::All,
-                                                )
-                                                .label(tr("common.all", "All"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.filter_type =
-                                                        HistoryWorkspaceFilterType::All;
-                                                    this.refresh_query(cx);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("flt-rec")
-                                                .ghost()
-                                                .xsmall()
-                                                .selected(
-                                                    self.filter_type
-                                                        == HistoryWorkspaceFilterType::Recording,
-                                                )
-                                                .label(tr("projects.rec", "Rec"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.filter_type =
-                                                        HistoryWorkspaceFilterType::Recording;
-                                                    this.refresh_query(cx);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("flt-batch")
-                                                .ghost()
-                                                .xsmall()
-                                                .selected(
-                                                    self.filter_type
-                                                        == HistoryWorkspaceFilterType::Batch,
-                                                )
-                                                .label(tr("projects.files", "Files"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.filter_type =
-                                                        HistoryWorkspaceFilterType::Batch;
-                                                    this.refresh_query(cx);
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    Button::new("proj-sort-cycle")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(sort_label)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cycle_sort(cx);
-                                        })),
-                                ),
-                        ),
-                )
-                .child(v_flex().children(selection_bar))
+                                .items_center()
+                                .pt(px(8.0))
+                                .border_t_1()
+                                .border_color(tokens.border_subtle)
+                                .text_xs()
+                                .text_color(tokens.text_tertiary)
+                                .child(format_duration(item.duration))
+                                .child(match item.kind {
+                                    HistoryItemKind::Recording => "Recording",
+                                    HistoryItemKind::Batch => "Media File",
+                                }),
+                        )
+                }))
+                .into_any_element(),
+
+            ProjectsViewMode::Table => v_flex()
+                .w_full()
+                .rounded(tokens.radius_md)
+                .bg(tokens.bg_elevated)
+                .border_1()
+                .border_color(tokens.border)
+                .overflow_hidden()
                 .child(
-                    v_flex()
-                        .id("projects-results-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .gap_2()
-                        .overflow_y_scroll()
-                        .children(rows)
-                        .children(self.has_more.then(|| {
-                            Button::new("proj-load-more")
-                                .outline()
-                                .xsmall()
-                                .w_full()
-                                .label(format!(
-                                    "Load more ({} / {})",
-                                    self.items.len(),
-                                    self.total_count
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page_limit = this.page_limit.saturating_add(50);
-                                    this.refresh_query(cx);
-                                }))
+                    h_flex()
+                        .w_full()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .bg(tokens.bg_secondary)
+                        .border_b_1()
+                        .border_color(tokens.border)
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tokens.text_muted)
+                        .child(div().flex_1().child("TITLE"))
+                        .child(div().w(px(140.0)).child("PROJECT"))
+                        .child(div().w(px(90.0)).child("DURATION"))
+                        .child(div().w(px(90.0)).child("TYPE")),
+                )
+                .children(self.items.iter().map(|item| {
+                    let id = item.id.clone();
+                    let id_open = item.id.clone();
+                    let title = SharedString::from(item.title.clone());
+                    let title_open = title.clone();
+                    let project_name = item
+                        .project_id
+                        .as_ref()
+                        .and_then(|pid| project_map.get(pid).map(|(n, _)| n.clone()))
+                        .unwrap_or_else(|| "Inbox".to_string());
+                    h_flex()
+                        .id(SharedString::from(format!("proj-tbl-{id}")))
+                        .w_full()
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .items_center()
+                        .border_b_1()
+                        .border_color(tokens.border_subtle)
+                        .hover(|s| s.bg(tokens.bg_subtle))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !in_trash {
+                                this.open_item(id_open.clone(), title_open.clone(), cx);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tokens.text_primary)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .w(px(140.0))
+                                .text_xs()
+                                .text_color(tokens.text_secondary)
+                                .child(SharedString::from(project_name)),
+                        )
+                        .child(
+                            div()
+                                .w(px(90.0))
+                                .text_xs()
+                                .text_color(tokens.text_tertiary)
+                                .child(format_duration(item.duration)),
+                        )
+                        .child(
+                            div()
+                                .w(px(90.0))
+                                .text_xs()
+                                .text_color(tokens.text_tertiary)
+                                .child(match item.kind {
+                                    HistoryItemKind::Recording => "Recording",
+                                    HistoryItemKind::Batch => "File",
+                                }),
+                        )
+                }))
+                .into_any_element(),
+        };
+
+        v_flex()
+            .id("projects-results-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(24.0))
+            .py(px(16.0))
+            .children(selection_bar)
+            .child(content)
+            .children(self.has_more.then(|| {
+                div().pt(px(14.0)).child(
+                    Button::new("proj-load-more")
+                        .outline()
+                        .small()
+                        .w_full()
+                        .label(format!(
+                            "Load more ({} / {})",
+                            self.items.len(),
+                            self.total_count
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page_limit = this.page_limit.saturating_add(50);
+                            this.refresh_query(cx);
                         })),
-                ),
-        )
+                )
+            }))
+            .into_any_element()
     }
 }
 
 impl Render for ProjectsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
+
+        let main_content = if self.opened_history_id.is_some() {
+            v_flex()
+                .size_full()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h(px(44.0))
+                        .px(px(16.0))
+                        .items_center()
+                        .gap(px(8.0))
+                        .bg(tokens.bg_subtle)
+                        .border_b_1()
+                        .border_color(tokens.border)
+                        .child(
+                            Button::new("projects-detail-back")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::ArrowLeft)
+                                .label(tr("common.back", "Back to Archive"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_opened_item(cx);
+                                })),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().w_full().child(self.workbench.clone()))
+                .into_any_element()
+        } else {
+            v_flex()
+                .size_full()
+                .child(self.render_scope_header(cx))
+                .child(self.render_toolbar(cx))
+                .child(self.render_results_body(cx))
+                .into_any_element()
+        };
+
         h_flex()
             .size_full()
             .items_stretch()
-            .gap_3()
-            .p_3()
-            .bg(tokens.bg_primary)
+            .bg(tokens.bg_secondary)
             .child(self.render_rail(cx))
-            .child(self.render_results_column(cx))
-            .child(v_flex().flex_1().h_full().child(self.workbench.clone()))
+            .child(MainWorkspaceStage::new().child(main_content))
+    }
+}
+
+fn format_duration(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let mins = total / 60;
+    let secs = total % 60;
+    if mins >= 60 {
+        let hrs = mins / 60;
+        let rem_mins = mins % 60;
+        format!("{hrs}h {rem_mins:02}m")
+    } else {
+        format!("{mins:02}:{secs:02}")
     }
 }

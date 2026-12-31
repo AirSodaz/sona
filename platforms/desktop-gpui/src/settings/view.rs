@@ -3,10 +3,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px, svg,
+    App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, img, px, svg, transparent_black,
 };
 use serde_json::json;
 use sona_core::models::catalog::ModelSummary;
@@ -22,7 +23,7 @@ use crate::runtime::{AppState, RuntimeGlobal, TokioRuntimeGlobal};
 use crate::settings::diagnostics::open_diagnostics_dialog;
 use crate::settings::release_notes::open_release_notes_dialog;
 use crate::settings::search::{SETTINGS_TAB_GROUPS, SettingsTab, search_settings};
-use crate::theme::{SonaTheme, ThemePreference, apply_sona_theme};
+use crate::theme::{SonaTheme, SonaThemeTokens, ThemePreference, apply_sona_theme};
 
 /// Retained stateful Settings center view supporting all 4 groups / 10 tabs,
 /// live instant search, real SQLite config persistence, device enumeration,
@@ -249,23 +250,30 @@ impl SettingsView {
         let searching = !self.search_query.trim().is_empty();
 
         v_flex()
-            .w(px(220.0))
+            .w(px(240.0))
             .flex_shrink_0()
             .h_full()
-            .gap_2()
-            .pr_3()
+            .py(px(14.0))
+            .gap(px(8.0))
+            .bg(tokens.bg_secondary)
             .border_r_1()
-            .border_color(tokens.border_subtle)
+            .border_color(tokens.border)
             .child(
-                Input::new(&self.search_input)
-                    .small()
-                    .cleanable(true)
-                    .prefix(Icon::new(IconName::Search).xsmall()),
+                div().px(px(14.0)).pb(px(4.0)).child(
+                    Input::new(&self.search_input)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).xsmall()),
+                ),
             )
             .child(if searching {
                 v_flex()
+                    .id("settings-search-results")
                     .flex_1()
-                    .gap_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(12.0))
+                    .gap(px(4.0))
                     .children(if search_hits.is_empty() {
                         vec![
                             div()
@@ -283,12 +291,15 @@ impl SettingsView {
                             .map(|(ix, hit)| {
                                 let tab = hit.tab;
                                 let id = SharedString::from(format!("settings-search-hit-{ix}"));
-                                Button::new(id)
-                                    .ghost()
-                                    .small()
+                                h_flex()
+                                    .id(id)
                                     .w_full()
-                                    .icon(Self::tab_icon(tab))
-                                    .label(hit.title)
+                                    .h(px(36.0))
+                                    .px(px(10.0))
+                                    .gap(px(10.0))
+                                    .items_center()
+                                    .rounded(tokens.radius_md)
+                                    .hover(|s| s.bg(tokens.bg_hover))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.active_tab = tab;
                                         this.search_query.clear();
@@ -297,6 +308,18 @@ impl SettingsView {
                                         });
                                         cx.notify();
                                     }))
+                                    .child(
+                                        Icon::new(Self::tab_icon(tab))
+                                            .small()
+                                            .text_color(tokens.text_secondary),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_sm()
+                                            .text_color(tokens.text_primary)
+                                            .child(hit.title),
+                                    )
                                     .into_any_element()
                             })
                             .collect()
@@ -304,34 +327,260 @@ impl SettingsView {
                     .into_any_element()
             } else {
                 v_flex()
+                    .id("settings-tabs-scroll")
                     .flex_1()
-                    .gap_3()
-                    .children(SETTINGS_TAB_GROUPS.iter().map(|group| {
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(12.0))
+                    .gap(px(4.0))
+                    .children(SETTINGS_TAB_GROUPS.iter().enumerate().map(|(g_ix, group)| {
                         v_flex()
-                            .gap_1()
+                            .gap(px(2.0))
+                            .when(g_ix > 0, |this| {
+                                this.mt(px(6.0))
+                                    .pt(px(10.0))
+                                    .border_t_1()
+                                    .border_color(tokens.border)
+                            })
                             .child(
                                 div()
-                                    .px_2()
+                                    .px(px(10.0))
+                                    .pb(px(4.0))
                                     .text_xs()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(tokens.text_tertiary)
-                                    .child(tr(group.label_key, group.default_label)),
+                                    .child(tr(group.label_key, group.default_label).to_uppercase()),
                             )
                             .children(group.tabs.iter().copied().map(|tab| {
-                                Button::new(tab.id())
-                                    .ghost()
-                                    .small()
+                                let is_active = self.active_tab == tab;
+                                h_flex()
+                                    .id(tab.id())
                                     .w_full()
-                                    .selected(self.active_tab == tab)
-                                    .icon(Self::tab_icon(tab))
-                                    .label(tab.label())
+                                    .h(px(38.0))
+                                    .px(px(10.0))
+                                    .gap(px(10.0))
+                                    .items_center()
+                                    .rounded(tokens.radius_md)
+                                    .bg(if is_active {
+                                        tokens.bg_elevated
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .when(is_active, |this| this.shadow_xs())
+                                    .when(!is_active, |this| {
+                                        this.hover(|s| s.bg(tokens.bg_hover))
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_active_tab(tab, cx);
                                     }))
+                                    .child(Icon::new(Self::tab_icon(tab)).small().text_color(
+                                        if is_active {
+                                            tokens.text_primary
+                                        } else {
+                                            tokens.text_secondary
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_sm()
+                                            .font_weight(if is_active {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_active {
+                                                tokens.text_primary
+                                            } else {
+                                                tokens.text_secondary
+                                            })
+                                            .child(tab.label()),
+                                    )
                             }))
                     }))
                     .into_any_element()
             })
+    }
+
+    fn render_theme_preview_card(
+        &self,
+        pref: ThemePreference,
+        label: SharedString,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        let light = SonaThemeTokens::light();
+        let dark = SonaThemeTokens::dark();
+
+        let render_full_window = |t: SonaThemeTokens| {
+            v_flex()
+                .size_full()
+                .bg(t.bg_secondary)
+                .pt(px(14.0))
+                .px(px(16.0))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .w_full()
+                        .rounded_t(px(6.0))
+                        .bg(t.bg_elevated)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(t.border)
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .p(px(10.0))
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .w(px(28.0))
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .bg(t.bg_tertiary),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(48.0))
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .bg(t.bg_tertiary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(28.0))
+                                .h_full()
+                                .bg(t.bg_secondary)
+                                .border_l_1()
+                                .border_color(t.border),
+                        ),
+                )
+        };
+
+        let render_split_auto = || {
+            h_flex()
+                .size_full()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .h_full()
+                        .bg(light.bg_secondary)
+                        .pt(px(14.0))
+                        .pl(px(16.0))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .w_full()
+                                .rounded_tl(px(6.0))
+                                .bg(light.bg_elevated)
+                                .border_t_1()
+                                .border_l_1()
+                                .border_color(light.border)
+                                .p(px(10.0))
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .w(px(28.0))
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .bg(light.bg_tertiary),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(44.0))
+                                        .h(px(4.0))
+                                        .rounded_full()
+                                        .bg(light.bg_tertiary),
+                                ),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .h_full()
+                        .bg(dark.bg_secondary)
+                        .pt(px(14.0))
+                        .pr(px(16.0))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .w_full()
+                                .rounded_tr(px(6.0))
+                                .bg(dark.bg_elevated)
+                                .border_t_1()
+                                .border_r_1()
+                                .border_color(dark.border)
+                                .overflow_hidden()
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .w(px(28.0))
+                                        .h_full()
+                                        .bg(dark.bg_secondary)
+                                        .border_l_1()
+                                        .border_color(dark.border),
+                                ),
+                        ),
+                )
+        };
+
+        let preview = match pref {
+            ThemePreference::Light => h_flex().size_full().child(render_full_window(light)),
+            ThemePreference::Dark => h_flex().size_full().child(render_full_window(dark)),
+            ThemePreference::Auto => render_split_auto(),
+        };
+
+        let id = SharedString::from(format!("settings-theme-{}", pref.as_str()));
+        v_flex()
+            .id(id)
+            .flex_1()
+            .items_center()
+            .gap(px(8.0))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                apply_sona_theme(pref, window.appearance(), cx);
+                this.persist_setting("theme", json!(pref.as_str()), cx);
+                this.app_state.update(cx, |s, cx| {
+                    s.theme_preference = pref;
+                    cx.notify();
+                });
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(84.0))
+                    .rounded(tokens.radius_md)
+                    .border_2()
+                    .border_color(if active {
+                        tokens.brand
+                    } else {
+                        tokens.border_hover
+                    })
+                    .overflow_hidden()
+                    .child(preview),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if active {
+                        tokens.text_primary
+                    } else {
+                        tokens.text_secondary
+                    })
+                    .child(label),
+            )
     }
 
     fn render_general_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -340,68 +589,73 @@ impl SettingsView {
         let current_pref = state.theme_preference;
         let current_locale = state.locale;
 
-        let theme_buttons = [
-            (ThemePreference::Light, "settings.theme_light", "Light"),
-            (ThemePreference::Dark, "settings.theme_dark", "Dark"),
-            (ThemePreference::Auto, "common.auto", "Automatic"),
-        ]
-        .into_iter()
-        .map(|(pref, key, fallback)| {
-            let id = SharedString::from(format!("settings-theme-{}", pref.as_str()));
-            Button::new(id)
-                .outline()
-                .small()
-                .selected(current_pref == pref)
-                .label(tr(key, fallback))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    apply_sona_theme(pref, window.appearance(), cx);
-                    this.persist_setting("theme", json!(pref.as_str()), cx);
-                    this.app_state.update(cx, |s, cx| {
-                        s.theme_preference = pref;
-                        cx.notify();
-                    });
-                }))
-        });
-
-        let locale_buttons = Locale::ALL.into_iter().map(|loc| {
-            let id = SharedString::from(format!("settings-locale-{}", loc.code()));
-            Button::new(id)
-                .outline()
-                .small()
-                .selected(current_locale == loc)
-                .label(loc.native_name())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    set_locale(loc, cx);
-                    install_native_menus(cx);
-                    this.persist_setting("language", json!(loc.code()), cx);
-                    this.app_state.update(cx, |s, cx| {
-                        s.locale = loc;
-                        cx.notify();
-                    });
-                }))
-        });
+        let locale_buttons: Vec<_> = Locale::ALL
+            .into_iter()
+            .map(|loc| {
+                let id = SharedString::from(format!("settings-locale-{}", loc.code()));
+                Button::new(id)
+                    .outline()
+                    .small()
+                    .selected(current_locale == loc)
+                    .label(loc.native_name())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        set_locale(loc, cx);
+                        install_native_menus(cx);
+                        this.persist_setting("language", json!(loc.code()), cx);
+                        this.app_state.update(cx, |s, cx| {
+                            s.locale = loc;
+                            cx.notify();
+                        });
+                    }))
+            })
+            .collect();
 
         v_flex()
-            .gap_4()
+            .gap(px(20.0))
             .child(
                 v_flex()
-                    .gap_2()
+                    .gap(px(10.0))
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tokens.text_primary)
                             .child(tr("settings.appearance", "Appearance")),
                     )
-                    .child(h_flex().gap_2().children(theme_buttons)),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(14.0))
+                            .child(self.render_theme_preview_card(
+                                ThemePreference::Light,
+                                tr("settings.theme_light", "Light"),
+                                current_pref == ThemePreference::Light,
+                                cx,
+                            ))
+                            .child(self.render_theme_preview_card(
+                                ThemePreference::Dark,
+                                tr("settings.theme_dark", "Dark"),
+                                current_pref == ThemePreference::Dark,
+                                cx,
+                            ))
+                            .child(self.render_theme_preview_card(
+                                ThemePreference::Auto,
+                                tr("common.auto", "Automatic"),
+                                current_pref == ThemePreference::Auto,
+                                cx,
+                            )),
+                    ),
             )
             .child(
                 v_flex()
-                    .gap_2()
+                    .gap(px(10.0))
+                    .pt(px(16.0))
+                    .border_t_1()
+                    .border_color(tokens.border)
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tokens.text_primary)
                             .child(tr("settings.language", "Language")),
                     )
@@ -410,18 +664,19 @@ impl SettingsView {
             .child(
                 h_flex()
                     .justify_between()
-                    .p_3()
-                    .rounded(tokens.radius_sm)
-                    .bg(tokens.bg_secondary)
+                    .p(px(14.0))
+                    .rounded(tokens.radius_md)
+                    .bg(tokens.bg_elevated)
                     .border_1()
                     .border_color(tokens.border)
+                    .shadow_2xs()
                     .child(
                         v_flex()
                             .gap_1()
                             .child(
                                 div()
                                     .text_sm()
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(tokens.text_primary)
                                     .child(tr("settings.minimize_to_tray", "Minimize to Tray")),
                             )
@@ -688,7 +943,13 @@ impl SettingsView {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(svg().path(icon_path).size(px(16.0)).flex_shrink_0())
+                                    .child(
+                                        svg()
+                                            .path(icon_path)
+                                            .size(px(16.0))
+                                            .text_color(tokens.text_primary)
+                                            .flex_shrink_0(),
+                                    )
                                     .child(
                                         div()
                                             .text_xs()
@@ -868,7 +1129,12 @@ impl SettingsView {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(svg().path("sona/sona.svg").size(px(36.0)).flex_shrink_0())
+                    .child(
+                        img("sona/icons/128x128.png")
+                            .size(px(40.0))
+                            .rounded(px(10.0))
+                            .flex_shrink_0(),
+                    )
                     .child(
                         v_flex()
                             .gap_1()
@@ -1387,15 +1653,17 @@ impl SettingsView {
             .flex_1()
             .h_full()
             .overflow_y_scroll()
-            .pl_4()
-            .gap_3()
+            .px(px(28.0))
+            .py(px(20.0))
+            .gap(px(16.0))
+            .bg(tokens.bg_primary)
             .child(
                 div()
-                    .pb_2()
+                    .pb(px(12.0))
                     .border_b_1()
-                    .border_color(tokens.border_subtle)
-                    .text_base()
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .border_color(tokens.border)
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tokens.text_primary)
                     .child(header_title),
             )
@@ -1405,10 +1673,15 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
         h_flex()
             .w_full()
-            .h(px(520.0))
+            .h(px(620.0))
             .items_stretch()
+            .rounded(tokens.radius_lg)
+            .overflow_hidden()
+            .border_1()
+            .border_color(tokens.border)
             .child(self.render_sidebar(cx))
             .child(self.render_active_pane(cx))
     }

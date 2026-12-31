@@ -341,6 +341,9 @@ mod tests {
 
         visual_cx.update(|_window, cx| {
             create_entity.update(cx, |view, cx| {
+                assert!(!view.is_options_popover_open());
+                view.toggle_options_popover(cx);
+                assert!(view.is_options_popover_open());
                 view.enqueue_paths(vec![PathBuf::from("podcast.mp3")], cx);
             });
         });
@@ -396,7 +399,7 @@ mod tests {
         use sona_core::transcription::transcript::TranscriptSegment;
         use sona_desktop_runtime::{DesktopPaths, DesktopRuntime};
 
-        use crate::projects::ProjectsView;
+        use crate::projects::{ProjectsView, ProjectsViewMode};
         use crate::projects::dashboard::{DashboardModalView, DashboardTab};
         use crate::runtime::{GpuiEventBus, RuntimeGlobal};
         use crate::transcript::TranscriptWorkbench;
@@ -492,7 +495,34 @@ mod tests {
 
         visual_cx.read(|cx| {
             assert_eq!(pv.read(cx).items().len(), 1);
+            assert_eq!(pv.read(cx).view_mode(), ProjectsViewMode::List);
         });
+
+        for mode in [
+            ProjectsViewMode::Grid,
+            ProjectsViewMode::Table,
+            ProjectsViewMode::List,
+        ] {
+            visual_cx.update(|_window, cx| {
+                pv.update(cx, |view, cx| {
+                    view.set_view_mode(mode, cx);
+                });
+            });
+            visual_cx.run_until_parked();
+        }
+
+        visual_cx.update(|_window, cx| {
+            pv.update(cx, |view, cx| {
+                view.open_item(item.id.clone(), "Episode 1".into(), cx);
+            });
+        });
+        visual_cx.run_until_parked();
+        visual_cx.update(|_window, cx| {
+            pv.update(cx, |view, cx| {
+                view.close_opened_item(cx);
+            });
+        });
+        visual_cx.run_until_parked();
 
         let dash_win = cx.add_window(|_window, cx| DashboardModalView::new(cx));
         let dash = dash_win.entity(cx).unwrap();

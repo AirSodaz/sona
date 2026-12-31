@@ -28,7 +28,7 @@ pub fn open_settings_dialog_on_tab(
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog
             .title(tr("header.settings", "Settings"))
-            .w(px(860.0))
+            .w(px(980.0))
             .child(settings_view.clone())
     });
 }
