@@ -574,3 +574,19 @@ node scripts/markdown-rules.js platforms/desktop-gpui/REFACTORING_PLAN.md
 | **Windows / macOS 原生依赖差异与编译时间** | 中 | 平台原生 API 严格收敛在 `desktop-gpui/src/platform/{windows,macos,linux}.rs` 下用 `#[cfg(target_os = "...")]` 隔离；保持特征门控（`llama-vulkan` / `llama-metal` / `driver`）清晰，利用增量编译与清晰模块边界控制本地构建耗时。 |
 | **Linux Wayland 合成器限制（全局快捷键 / 强制置顶 / 坐标定位）** | 中 | 在 M7 明确区分 X11 与 Wayland 能力：优先接入 XDG Desktop Portal GlobalShortcuts；对 Wayland 下不允许客户端自定位或无焦点悬浮的桌面环境提供清晰引导与降级交互。 |
 | **从 Tauri 安装包升级到 GPUI 安装包的平滑过渡** | 中 | M8 保持相同应用标识、安装路径与 AppLocalData 目录名称；验证 Minisign 公钥与 `updater.json` 兼容格式，保证 Tauri 老用户可直接自动检测到 GPUI 新版本并无感完成升级，且保留数据零丢失。 |
+
+---
+
+## 9. 执行进度与验证记录（`feat/gpui-frontend`）
+
+| 里程碑 | 状态 | 提交记录 | 关键交付与验证结果 |
+| --- | --- | --- | --- |
+| **M0** 共享后端与架构守卫 | 已完成 | `d69491bf` | 注册 `sona-media-server`（`outbound-adapter`）与 `sona-desktop-runtime`（`desktop-runtime`）；抽离媒体服务器客户端与共享路径/SQLite/代理/日志/时间基础设施，Tauri 复用零回归。 |
+| **M1** GPUI 应用壳、主题、i18n 与资产 | 已完成 | `d69491bf` | 独立 `assets/`（80+ SVG/PNG）与 5 语言 `locales/*.yml`；1:1 复刻 `tokens.json` Light/Dark/Auto 主题、`FloatingIsland`、三模式顶栏、Tokio 桥接与 `GpuiEventBus`。 |
+| **M2** 设置中心（4 组 10 Tab） | 已完成 | `fbdf37eb` / `2b5b3dcb` | 实时中英设置检索、全部 10 个 Tab（General/Shortcuts/About/Microphone/Models/Vocabulary/LLM Service/Storage/Sync/Network）接入 SQLite 双向同步与设备/磁盘统计。 |
+| **M3** 富文本编辑器与原生 WSOLA 播放器 | 已完成 | `fbdf37eb` | 自研 `SegmentEditor`（`InlineFormatFlags` + CJK IME `EntityInputHandler` + 无损 Lexical HTML 往返 + Enter 拆段 + 1.5s Backspace 防误合并）+ `symphonia`/`cpal`/`ringbuf` + 纯 Rust WSOLA 0.5x–2.0x 变速不变调播放引擎。 |
+| **M4** `Create` 创作工作区 | 已完成 | `087f5470` | `LiveCaptureManager`（真实硬件采集 + 32 柱实时 RMS 波形 `canvas` + 16kHz PCM WAV 落盘）+ `BatchQueueManager`（OS 拖放 `ExternalPaths` + 原生文件选择器 + URL 流导入弹窗）+ `TranscriptionOptions` + `ExportModal`（SRT/VTT/TXT/MD/JSON）。 |
+| **M5** `Projects` 工作区与 `Dashboard` | 已完成 | `ec6a8afe` | `ProjectsView`（SQLite `query_workspace` 分页检索、项目栏拖拽重排、多选批处理、CRUD/Pipeline 弹窗）+ 3 Tab `DashboardModal`（`gpui-kit` `AreaChart`/`PieChart`/`BarChart`）。 |
+| **M6** `Tools` 工作台与悬浮副窗 | 已完成 | `f3e2155b` | 7 大工具面板全量可交互（含 SQLite 自动化规则 CRUD、5 款 MCP 客户端 SVG 与配置复制、统一 Emby/Jellyfin 管理）+ 独立透明置顶 `CaptionWindow` 与非激活 `VoiceTypingOverlay`。 |
+| **M7** Sync、诊断、网络探针与 Linux 支持 | 已完成 | `2b5b3dcb` | 云同步 WebDAV/S3 保险库配置与配对载荷、实时代理连通性探针、`DiagnosticsModal`（5 项系统体检 + 一键跳转修复）、`ReleaseNotesModal`、跨平台 `SingleInstanceGuard` 与 Windows/macOS/Linux 后端识别。 |
+| **M8** 驱动构建与全链路回归校验 | 已完成（开发分支） | 本次提交 | 验证 `sona-desktop-gpui --features driver` 可执行构建、全部 Rust 单元 + 无头 GPUI UI 集成测试、`clippy -D warnings`、Tauri 编译兼容性与 204 项架构守卫脚本全部通过；CI 打包与 Tauri 灰度下线按第 6 节阶段 A–C 推进。 |
