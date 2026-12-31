@@ -30,6 +30,9 @@ pub enum DesktopRuntimeError {
     #[error("Export error: {0}")]
     Export(#[from] sona_core::export::ExportError),
 
+    #[error("Dashboard error: {0}")]
+    Dashboard(#[from] sona_core::dashboard::DashboardError),
+
     #[error("Audio playback error: {0}")]
     Playback(#[from] crate::playback::PlaybackError),
 

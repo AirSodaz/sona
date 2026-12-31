@@ -379,4 +379,130 @@ mod tests {
                 .contains("Hello Sona")
         );
     }
+
+    #[gpui_kit::test]
+    async fn projects_view_queries_sqlite_projects_trash_and_dashboard(cx: &mut TestAppContext) {
+        use std::sync::Arc;
+
+        use sona_core::history::{
+            HistoryImportedAudio, HistorySaveImportedFileRequest, HistoryWorkspaceScope,
+        };
+        use sona_core::project::ProjectCreateInput;
+        use sona_core::transcription::transcript::TranscriptSegment;
+        use sona_desktop_runtime::{DesktopPaths, DesktopRuntime};
+
+        use crate::projects::ProjectsView;
+        use crate::projects::dashboard::{DashboardModalView, DashboardTab};
+        use crate::runtime::{GpuiEventBus, RuntimeGlobal};
+        use crate::transcript::TranscriptWorkbench;
+
+        let temp = tempfile::tempdir().unwrap();
+        let event_bus = GpuiEventBus::new();
+        let runtime = Arc::new(
+            DesktopRuntime::builder()
+                .with_paths(DesktopPaths::from_root(temp.path().to_path_buf()))
+                .with_emitter(Arc::new(event_bus.clone()))
+                .build()
+                .unwrap(),
+        );
+
+        let proj = runtime
+            .create_project(ProjectCreateInput {
+                name: "Podcasts".into(),
+                description: Some("Weekly episodes".into()),
+                icon: None,
+                color: Some("#D97757".into()),
+                pipeline: None,
+            })
+            .unwrap();
+
+        let item = runtime
+            .save_imported_history(HistorySaveImportedFileRequest {
+                id: None,
+                source_path: "episode_01.wav".into(),
+                segments: vec![TranscriptSegment {
+                    id: "seg-p1".into(),
+                    text: "Welcome to Sona Podcasts".into(),
+                    start: 0.0,
+                    end: 5.0,
+                    is_final: true,
+                    timing: None,
+                    tokens: None,
+                    timestamps: None,
+                    durations: None,
+                    translation: None,
+                    draft_translation: None,
+                    speaker: None,
+                    speaker_attribution: None,
+                }],
+                duration: 5.0,
+                project_id: Some(proj.id.clone()),
+                converted_source_path: None,
+                audio: Some(HistoryImportedAudio::TextOnly),
+                draft: false,
+                initial_segments: None,
+            })
+            .unwrap();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(RuntimeGlobal {
+                runtime: Arc::clone(&runtime),
+                events: event_bus,
+            });
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+        });
+
+        let app_state = cx.update(|cx| cx.new(|_| AppState::from_runtime(Some(&runtime))));
+        let win = cx.add_window(|window, cx| {
+            let wb = cx.new(|cx| TranscriptWorkbench::new(window, cx));
+            ProjectsView::new(app_state.clone(), wb, window, cx)
+        });
+        let pv = win.entity(cx).unwrap();
+        let mut visual_cx = VisualTestContext::from_window(win.into(), cx);
+        visual_cx.run_until_parked();
+
+        visual_cx.read(|cx| {
+            assert_eq!(pv.read(cx).items().len(), 1);
+            assert_eq!(pv.read(cx).items()[0].id, item.id);
+        });
+
+        visual_cx.update(|_window, cx| {
+            pv.update(cx, |view, cx| {
+                view.set_scope(
+                    HistoryWorkspaceScope::Project {
+                        project_id: proj.id.clone(),
+                    },
+                    cx,
+                );
+                view.set_search_query("Podcasts", cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.read(|cx| {
+            assert_eq!(pv.read(cx).items().len(), 1);
+        });
+
+        let dash_win = cx.add_window(|_window, cx| DashboardModalView::new(cx));
+        let dash = dash_win.entity(cx).unwrap();
+        let mut dash_cx = VisualTestContext::from_window(dash_win.into(), cx);
+        dash_cx.run_until_parked();
+        dash_cx.update(|_window, cx| {
+            dash.update(cx, |view, cx| {
+                view.set_active_tab(DashboardTab::Llm, cx);
+                view.set_active_tab(DashboardTab::Speakers, cx);
+            });
+        });
+        dash_cx.run_until_parked();
+        assert_eq!(
+            dash_cx.read(|cx| dash.read(cx).active_tab()),
+            DashboardTab::Speakers
+        );
+    }
 }

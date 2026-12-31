@@ -509,6 +509,27 @@ impl DesktopRuntime {
         sona_export::export_transcript_file(request).map_err(DesktopRuntimeError::Export)
     }
 
+    /// Loads analytics dashboard statistics (Overview, LLM Usage, Speakers)
+    /// directly from SQLite via `SqliteDashboardService`.
+    pub async fn load_dashboard_snapshot(
+        &self,
+        deep: bool,
+    ) -> Result<sona_core::dashboard::models::DashboardSnapshotDomainModel, DesktopRuntimeError>
+    {
+        let ctx = self.sqlite.current_context()?;
+        let service = ctx.dashboard_service();
+        let now_local = chrono::Local::now();
+        let snapshot_time = sona_application::dashboard::DashboardSnapshotTime {
+            generated_at: crate::time::utc_now_rfc3339(),
+            today: now_local.date_naive(),
+            local_utc_offset_seconds: now_local.offset().local_minus_utc(),
+        };
+        service
+            .build_snapshot_at(deep, snapshot_time)
+            .await
+            .map_err(DesktopRuntimeError::Dashboard)
+    }
+
     /// Lists all history items from SQLite (newest first).
     pub fn list_history_items(&self) -> Result<Vec<HistoryItemRecord>, DesktopRuntimeError> {
         let ctx = self.sqlite.current_context()?;

@@ -12,7 +12,7 @@ use crate::app::actions::{
     OpenSettings, Quit, SwitchModeCreate, SwitchModeProjects, SwitchModeTools, ToggleTheme,
 };
 use crate::i18n::tr;
-use crate::projects::render_projects_view;
+use crate::projects::ProjectsView;
 use crate::runtime::{AppMode, AppState};
 use crate::settings::{SettingsTab, open_settings_dialog, open_settings_dialog_on_tab};
 use crate::theme::{ResolvedTheme, SonaTheme, ThemePreference, apply_sona_theme};
@@ -27,6 +27,7 @@ pub struct SonaShell {
     app_state: Entity<AppState>,
     workbench: Entity<TranscriptWorkbench>,
     create_workspace: Entity<CreateWorkspaceView>,
+    projects_view: Entity<ProjectsView>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -38,6 +39,8 @@ impl SonaShell {
         let workbench = cx.new(|cx| TranscriptWorkbench::new(window, cx));
         let create_workspace =
             cx.new(|cx| CreateWorkspaceView::new(app_state.clone(), workbench.clone(), cx));
+        let projects_view =
+            cx.new(|cx| ProjectsView::new(app_state.clone(), workbench.clone(), window, cx));
 
         let state_observer = cx.observe(&app_state, |_this, _entity, cx| {
             cx.notify();
@@ -54,6 +57,7 @@ impl SonaShell {
             app_state,
             workbench,
             create_workspace,
+            projects_view,
             focus_handle,
             _subscriptions: vec![state_observer, appearance_observer],
         }
@@ -231,8 +235,7 @@ impl Render for SonaShell {
 
         let body = match mode {
             AppMode::Create => self.create_workspace.clone().into_any_element(),
-            AppMode::Projects => render_projects_view(&self.app_state, &self.workbench, window, cx)
-                .into_any_element(),
+            AppMode::Projects => self.projects_view.clone().into_any_element(),
             AppMode::Tools => render_tools_view(&self.app_state, window, cx).into_any_element(),
         };
 
