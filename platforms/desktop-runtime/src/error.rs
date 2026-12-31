@@ -33,6 +33,9 @@ pub enum DesktopRuntimeError {
     #[error("Dashboard error: {0}")]
     Dashboard(#[from] sona_core::dashboard::DashboardError),
 
+    #[error("Automation error: {0}")]
+    Automation(#[from] sona_core::automation::AutomationError),
+
     #[error("Audio playback error: {0}")]
     Playback(#[from] crate::playback::PlaybackError),
 

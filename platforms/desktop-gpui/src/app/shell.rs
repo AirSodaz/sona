@@ -16,7 +16,7 @@ use crate::projects::ProjectsView;
 use crate::runtime::{AppMode, AppState};
 use crate::settings::{SettingsTab, open_settings_dialog, open_settings_dialog_on_tab};
 use crate::theme::{ResolvedTheme, SonaTheme, ThemePreference, apply_sona_theme};
-use crate::tools::render_tools_view;
+use crate::tools::ToolsView;
 use crate::transcript::TranscriptWorkbench;
 use crate::workspace::CreateWorkspaceView;
 
@@ -28,6 +28,7 @@ pub struct SonaShell {
     workbench: Entity<TranscriptWorkbench>,
     create_workspace: Entity<CreateWorkspaceView>,
     projects_view: Entity<ProjectsView>,
+    tools_view: Entity<ToolsView>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -41,6 +42,7 @@ impl SonaShell {
             cx.new(|cx| CreateWorkspaceView::new(app_state.clone(), workbench.clone(), cx));
         let projects_view =
             cx.new(|cx| ProjectsView::new(app_state.clone(), workbench.clone(), window, cx));
+        let tools_view = cx.new(|cx| ToolsView::new(app_state.clone(), window, cx));
 
         let state_observer = cx.observe(&app_state, |_this, _entity, cx| {
             cx.notify();
@@ -58,6 +60,7 @@ impl SonaShell {
             workbench,
             create_workspace,
             projects_view,
+            tools_view,
             focus_handle,
             _subscriptions: vec![state_observer, appearance_observer],
         }
@@ -229,14 +232,14 @@ impl Focusable for SonaShell {
 }
 
 impl Render for SonaShell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let mode = self.app_state.read(cx).mode;
 
         let body = match mode {
             AppMode::Create => self.create_workspace.clone().into_any_element(),
             AppMode::Projects => self.projects_view.clone().into_any_element(),
-            AppMode::Tools => render_tools_view(&self.app_state, window, cx).into_any_element(),
+            AppMode::Tools => self.tools_view.clone().into_any_element(),
         };
 
         v_flex()

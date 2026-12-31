@@ -61,6 +61,7 @@ pub fn run() {
 
             bind_global_keys(cx);
             bind_editor_keys(cx);
+            crate::overlays::ensure_overlay_globals(cx);
 
             let initial_state = AppState::from_runtime(runtime.as_deref());
             let initial_pref = initial_state.theme_preference;
@@ -504,5 +505,83 @@ mod tests {
             dash_cx.read(|cx| dash.read(cx).active_tab()),
             DashboardTab::Speakers
         );
+    }
+
+    #[gpui_kit::test]
+    async fn tools_view_and_floating_overlays_render_and_persist_rules(cx: &mut TestAppContext) {
+        use std::sync::Arc;
+
+        use sona_desktop_runtime::{DesktopPaths, DesktopRuntime};
+
+        use crate::overlays::{
+            CaptionState, CaptionWindowView, VoiceTypingOverlayView, VoiceTypingState,
+            ensure_overlay_globals,
+        };
+        use crate::runtime::{GpuiEventBus, RuntimeGlobal, ToolId};
+        use crate::tools::ToolsView;
+
+        let temp = tempfile::tempdir().unwrap();
+        let event_bus = GpuiEventBus::new();
+        let runtime = Arc::new(
+            DesktopRuntime::builder()
+                .with_paths(DesktopPaths::from_root(temp.path().to_path_buf()))
+                .with_emitter(Arc::new(event_bus.clone()))
+                .build()
+                .unwrap(),
+        );
+
+        let rule = runtime
+            .add_automation_rule("Podcasts Drop", "D:\\Podcasts", "", true, false)
+            .unwrap();
+        assert_eq!(runtime.list_automation_rules().unwrap().len(), 1);
+        runtime.toggle_automation_rule(&rule.id, false).unwrap();
+        assert!(!runtime.list_automation_rules().unwrap()[0].enabled);
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(RuntimeGlobal {
+                runtime: Arc::clone(&runtime),
+                events: event_bus,
+            });
+            ensure_overlay_globals(cx);
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+        });
+
+        let app_state = cx.update(|cx| cx.new(|_| AppState::from_runtime(Some(&runtime))));
+        let tools_win = cx.add_window(|window, cx| ToolsView::new(app_state.clone(), window, cx));
+        let tools_entity = tools_win.entity(cx).unwrap();
+        let mut tools_cx = VisualTestContext::from_window(tools_win.into(), cx);
+        tools_cx.run_until_parked();
+
+        assert_eq!(
+            tools_cx.read(|cx| tools_entity.read(cx).automation_rules().len()),
+            1
+        );
+
+        for tool in ToolId::ALL {
+            tools_cx.update(|_window, cx| {
+                app_state.update(cx, |s, cx| {
+                    s.active_tool = tool;
+                    cx.notify();
+                });
+            });
+            tools_cx.run_until_parked();
+        }
+
+        // Verify both independent overlay views render cleanly headlessly.
+        let cap_state = cx.update(|cx| cx.new(|_| CaptionState::default()));
+        let cap_win = cx.add_window(|_window, cx| CaptionWindowView::new(cap_state.clone(), cx));
+        let cap_cx = VisualTestContext::from_window(cap_win.into(), cx);
+        cap_cx.run_until_parked();
+
+        let vt_state = cx.update(|cx| cx.new(|_| VoiceTypingState::default()));
+        let vt_win = cx.add_window(|_window, cx| VoiceTypingOverlayView::new(vt_state.clone(), cx));
+        let vt_cx = VisualTestContext::from_window(vt_win.into(), cx);
+        vt_cx.run_until_parked();
     }
 }

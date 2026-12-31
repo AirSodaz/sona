@@ -530,6 +530,96 @@ impl DesktopRuntime {
             .map_err(DesktopRuntimeError::Dashboard)
     }
 
+    /// Loads persisted folder-watch automation rules from SQLite.
+    pub fn list_automation_rules(
+        &self,
+    ) -> Result<Vec<sona_core::automation::repository::AutomationRuleRecord>, DesktopRuntimeError>
+    {
+        use sona_core::automation::repository::AutomationStore as _;
+        let ctx = self.sqlite.current_context()?;
+        let repo = ctx.automation_repository();
+        Ok(repo.load_state()?.rules)
+    }
+
+    /// Replaces persisted folder-watch automation rules in SQLite.
+    pub fn replace_automation_rules(
+        &self,
+        rules: &[sona_core::automation::repository::AutomationRuleRecord],
+    ) -> Result<(), DesktopRuntimeError> {
+        use sona_core::automation::repository::AutomationStore as _;
+        let ctx = self.sqlite.current_context()?;
+        let repo = ctx.automation_repository();
+        repo.replace_rules(rules)?;
+        let _ = self.emitter.emit("automation-rules-updated", json!({}));
+        Ok(())
+    }
+
+    /// Creates and appends a new folder-watch automation rule in SQLite.
+    pub fn add_automation_rule(
+        &self,
+        name: impl Into<String>,
+        watch_directory: impl Into<String>,
+        project_id: impl Into<String>,
+        auto_polish: bool,
+        auto_translate: bool,
+    ) -> Result<sona_core::automation::repository::AutomationRuleRecord, DesktopRuntimeError> {
+        use sona_core::automation::repository::{
+            AutomationRuleRecord, AutomationRuleRecordExportConfig, AutomationRuleRecordStageConfig,
+        };
+        let mut rules = self.list_automation_rules()?;
+        let now = crate::time::unix_timestamp_millis() as i64;
+        let record = AutomationRuleRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.into(),
+            save_history: true,
+            project_id: project_id.into(),
+            watch_directory: watch_directory.into(),
+            recursive: false,
+            enabled: true,
+            stage_config: AutomationRuleRecordStageConfig {
+                auto_polish,
+                polish_preset_id: "general".to_string(),
+                auto_translate,
+                translation_language: "zh".to_string(),
+            },
+            export_config: AutomationRuleRecordExportConfig {
+                directory: String::new(),
+                format: "txt".to_string(),
+                mode: "original".to_string(),
+                prefix: String::new(),
+            },
+            created_at: now,
+            updated_at: now,
+        };
+        rules.push(record.clone());
+        self.replace_automation_rules(&rules)?;
+        Ok(record)
+    }
+
+    /// Toggles an automation rule's enabled flag in SQLite.
+    pub fn toggle_automation_rule(
+        &self,
+        rule_id: &str,
+        enabled: bool,
+    ) -> Result<(), DesktopRuntimeError> {
+        let mut rules = self.list_automation_rules()?;
+        let now = crate::time::unix_timestamp_millis() as i64;
+        for rule in &mut rules {
+            if rule.id == rule_id {
+                rule.enabled = enabled;
+                rule.updated_at = now;
+            }
+        }
+        self.replace_automation_rules(&rules)
+    }
+
+    /// Deletes a folder-watch automation rule by ID from SQLite.
+    pub fn delete_automation_rule(&self, rule_id: &str) -> Result<(), DesktopRuntimeError> {
+        let mut rules = self.list_automation_rules()?;
+        rules.retain(|r| r.id != rule_id);
+        self.replace_automation_rules(&rules)
+    }
+
     /// Lists all history items from SQLite (newest first).
     pub fn list_history_items(&self) -> Result<Vec<HistoryItemRecord>, DesktopRuntimeError> {
         let ctx = self.sqlite.current_context()?;
