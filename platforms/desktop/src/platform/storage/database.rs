@@ -5,65 +5,7 @@ use crate::platform::paths::{PathKind, PathPort, TauriPathProvider};
 use crate::platform::startup_dialog::LegacyDatabaseAction;
 use tauri::{AppHandle, Manager, Runtime};
 
-pub const DATABASE_FILE_NAMES: [&str; 6] = [
-    "sona.db",
-    "sona.db-wal",
-    "sona.db-shm",
-    "sona-analytics.db",
-    "sona-analytics.db-wal",
-    "sona-analytics.db-shm",
-];
-
-pub fn backup_and_reset_database(
-    app_local_data_dir: &Path,
-    found_version: i64,
-) -> Result<PathBuf, std::io::Error> {
-    let backups_root = app_local_data_dir.join("backups");
-    std::fs::create_dir_all(&backups_root)?;
-
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let base_name = format!("db_v{found_version}_{timestamp}");
-    let mut backup_dir = backups_root.join(&base_name);
-    let mut counter = 1;
-    while backup_dir.exists() {
-        backup_dir = backups_root.join(format!("{base_name}_{counter}"));
-        counter += 1;
-    }
-    std::fs::create_dir_all(&backup_dir)?;
-
-    for file_name in DATABASE_FILE_NAMES {
-        let src = app_local_data_dir.join(file_name);
-        if src.is_file() {
-            let dst = backup_dir.join(file_name);
-            std::fs::copy(&src, &dst)?;
-        }
-    }
-
-    let metadata = serde_json::json!({
-        "schemaVersion": found_version,
-        "backedUpAt": chrono::Utc::now().to_rfc3339(),
-        "reason": "unsupported_legacy_schema_version",
-    });
-    let metadata_path = backup_dir.join("backup_info.json");
-    let _ = std::fs::write(
-        metadata_path,
-        serde_json::to_string_pretty(&metadata).unwrap_or_default(),
-    );
-
-    for file_name in DATABASE_FILE_NAMES {
-        let src = app_local_data_dir.join(file_name);
-        if src.exists() {
-            std::fs::remove_file(&src)?;
-        }
-    }
-
-    let lock_file = app_local_data_dir.join(".history.lock");
-    if lock_file.exists() {
-        let _ = std::fs::remove_file(&lock_file);
-    }
-
-    Ok(backup_dir)
-}
+pub use sona_desktop_runtime::database::{DATABASE_FILE_NAMES, backup_and_reset_database};
 
 pub fn open_and_migrate_sqlite_for_path_with_prompt<P>(
     app_local_data_dir: &Path,
@@ -72,36 +14,23 @@ pub fn open_and_migrate_sqlite_for_path_with_prompt<P>(
 where
     P: FnMut(i64, i64) -> LegacyDatabaseAction,
 {
-    match sona_sqlite::Database::open(app_local_data_dir) {
-        Ok(db) => Ok(Arc::new(db)),
-        Err(sona_sqlite::DatabaseError::UnsupportedLegacySchemaVersion { found, minimum }) => {
-            log::warn!(
-                "Database schema version {found} is below minimum supported version {minimum}"
-            );
-            let action = prompt(found, minimum);
-            match action {
-                LegacyDatabaseAction::BackupAndReset => {
-                    let backup_dir = backup_and_reset_database(app_local_data_dir, found)?;
-                    log::info!(
-                        "Database backed up to {} and reset. Reopening fresh database...",
-                        backup_dir.display()
-                    );
-                    let db = sona_sqlite::Database::open(app_local_data_dir)?;
-                    Ok(Arc::new(db))
-                }
-                LegacyDatabaseAction::Exit => {
-                    log::info!("User chose to exit on legacy schema version {found} < {minimum}");
-                    Err(Box::new(
-                        sona_sqlite::DatabaseError::UnsupportedLegacySchemaVersion {
-                            found,
-                            minimum,
-                        },
-                    ))
-                }
+    sona_desktop_runtime::database::open_and_migrate_sqlite_for_path_with_prompt(
+        app_local_data_dir,
+        |found, minimum| match prompt(found, minimum) {
+            LegacyDatabaseAction::BackupAndReset => {
+                sona_desktop_runtime::LegacyDatabaseAction::BackupAndReset
             }
+            LegacyDatabaseAction::Exit => sona_desktop_runtime::LegacyDatabaseAction::Exit,
+        },
+    )
+    .map_err(|err| match err {
+        sona_desktop_runtime::DesktopRuntimeError::LegacyDatabaseCancelled { found, minimum } => {
+            Box::new(sona_sqlite::DatabaseError::UnsupportedLegacySchemaVersion { found, minimum })
+                as Box<dyn std::error::Error>
         }
-        Err(err) => Err(Box::new(err)),
-    }
+        sona_desktop_runtime::DesktopRuntimeError::Database(db_err) => Box::new(db_err),
+        other => Box::new(other),
+    })
 }
 
 pub fn open_and_migrate_sqlite_for_app<R: Runtime>(

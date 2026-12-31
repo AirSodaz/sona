@@ -22,6 +22,7 @@ export const EXPECTED_ROLES = new Map([
   ['sona-audio-capture', 'outbound-adapter'],
   ['sona-export', 'outbound-adapter'],
   ['sona-media-detector', 'outbound-adapter'],
+  ['sona-media-server', 'outbound-adapter'],
   ['sona-model-downloads', 'outbound-adapter'],
   ['sona-online-llm', 'outbound-adapter'],
   ['sona-recovery-fs', 'outbound-adapter'],
@@ -36,6 +37,8 @@ export const EXPECTED_ROLES = new Map([
   ['sona-online-asr', 'provider'],
   ['sona-translation-onnx', 'provider'],
   ['sona', 'host'],
+  ['sona-desktop-gpui', 'host'],
+  ['sona-desktop-runtime', 'desktop-runtime'],
   ['sona-cli', 'host'],
   ['sona-uniffi-bind', 'host'],
   ['sona-mcp', 'host'],
@@ -49,8 +52,19 @@ export const ALLOWED_TARGET_ROLES = new Map([
   ['inbound-adapter', new Set(['core', 'application'])],
   ['outbound-adapter', new Set(['core', 'application'])],
   [
-    'host',
+    'desktop-runtime',
     new Set(['core', 'application', 'inbound-adapter', 'outbound-adapter', 'provider']),
+  ],
+  [
+    'host',
+    new Set([
+      'core',
+      'application',
+      'inbound-adapter',
+      'outbound-adapter',
+      'provider',
+      'desktop-runtime',
+    ]),
   ],
   ['provider', new Set(['core'])],
   ['tool', new Set()],
@@ -64,6 +78,7 @@ export const ROLE_DIRECTORY_ROOTS = new Map([
   ['inbound-adapter', 'adapters'],
   ['outbound-adapter', 'adapters'],
   ['provider', 'providers'],
+  ['desktop-runtime', 'platforms'],
   ['host', 'platforms'],
   ['tool', 'tools'],
 ]);
@@ -709,7 +724,14 @@ export function findPublicStringErrors() {
   validateAxumHandlerExemptions();
   const errors = workspacePackages()
     .filter(({ role }) =>
-      ['core', 'application', 'inbound-adapter', 'outbound-adapter', 'provider'].includes(role))
+      [
+        'core',
+        'application',
+        'inbound-adapter',
+        'outbound-adapter',
+        'provider',
+        'desktop-runtime',
+      ].includes(role))
     .flatMap(scanPackagePublicStringErrors);
   return excludeReviewedApiServerStringErrors(errors);
 }

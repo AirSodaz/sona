@@ -22,6 +22,7 @@ Sona uses seven stable roles. The role is the reviewed dependency contract; work
 | `sona-punct` | provider |
 | `sona-llama-cpp` | provider |
 | `sona-media-detector` | outbound-adapter |
+| `sona-media-server` | outbound-adapter |
 | `sona-model-downloads` | outbound-adapter |
 | `sona-online-asr` | provider |
 | `sona-translation-onnx` | provider |
@@ -32,6 +33,8 @@ Sona uses seven stable roles. The role is the reviewed dependency contract; work
 | `sona-sync-webdav` | outbound-adapter |
 | `sona-sync-s3` | outbound-adapter |
 | `sona` | host |
+| `sona-desktop-gpui` | host |
+| `sona-desktop-runtime` | desktop-runtime |
 | `sona-cli` | host |
 | `sona-mcp` | host |
 | `sona-uniffi-bind` | host |
@@ -72,6 +75,7 @@ Each workspace package lives under the root for its reviewed role. The `[package
 | `providers/asr/local/punct/` | `sona-punct` | provider | Transcript punctuation behind the Core `PunctuationEnginePort` |
 | `providers/asr/local/llama_cpp/` | `sona-llama-cpp` | provider | Qwen3-ASR batch and streaming inference through llama.cpp |
 | `adapters/media_detector/` | `sona-media-detector` | outbound-adapter | |
+| `adapters/media_server/` | `sona-media-server` | outbound-adapter | Emby / Jellyfin unified media server client and registry |
 | `adapters/model_downloads/` | `sona-model-downloads` | outbound-adapter | |
 | `providers/asr/online/` | `sona-online-asr` | provider | |
 | `providers/translation/onnx_nmt/` | `sona-translation-onnx` | provider | Lightweight on-device ONNX NMT translation behind Core translation ports |
@@ -82,6 +86,8 @@ Each workspace package lives under the root for its reviewed role. The `[package
 | `adapters/sync_webdav/` | `sona-sync-webdav` | outbound-adapter | |
 | `adapters/sync_s3/` | `sona-sync-s3` | outbound-adapter | |
 | `platforms/desktop/` | `sona` | host | Desktop Tauri host |
+| `platforms/desktop-gpui/` | `sona-desktop-gpui` | host | Desktop GPUI refactor host (side-by-side with `desktop`) |
+| `platforms/desktop-runtime/` | `sona-desktop-runtime` | desktop-runtime | Shared UI-agnostic desktop runtime composed by both `sona` and `sona-desktop-gpui` |
 | `platforms/cli/` | `sona-cli` | host | |
 | `platforms/mcp/` | `sona-mcp` | host | Model Context Protocol (MCP) server host |
 | `platforms/uniffi/` | `sona-uniffi-bind` | host | Mobile / UniFFI composition root |
@@ -94,6 +100,7 @@ Role roots are `core/`, `application/`, `adapters/`, `providers/`, `platforms/`,
 ## Composition roots
 
 - Desktop: `platforms/desktop/src/app/setup.rs` plus `platforms/desktop/src/platform/` compose the desktop runtime.
+- Desktop (GPUI refactor): `platforms/desktop-gpui/src/lib.rs` and `platforms/desktop-gpui/src/main.rs` host the parallel GPUI client.
 - CLI: `platforms/cli/src/lib.rs` and individual command modules compose CLI commands.
 - MCP: `platforms/mcp/src/main.rs` composes the Model Context Protocol server host.
 - UniFFI/mobile: `platforms/uniffi/src/application_context.rs` composes the mobile-facing runtime, and `platforms/uniffi/src/lib.rs` publishes the exported surface.

@@ -1,0 +1,29 @@
+[package]
+name = "sona-media-server"
+version.workspace = true
+description = "Unified Emby and Jellyfin media server adapter for Sona"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[package.metadata.sona]
+role = "outbound-adapter"
+
+[dependencies]
+async-trait = { workspace = true }
+base64 = { workspace = true }
+futures-util = { workspace = true }
+log = { workspace = true }
+parking_lot = { workspace = true }
+reqwest = { workspace = true, features = ["stream", "rustls", "json", "query"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sona-core = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "sync", "time"] }
+uuid = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

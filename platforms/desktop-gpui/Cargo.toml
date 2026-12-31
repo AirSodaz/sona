@@ -1,0 +1,39 @@
+[package]
+name = "sona-desktop-gpui"
+version.workspace = true
+description = "Sona desktop client (GPUI refactor)"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[package.metadata.sona]
+role = "host"
+
+[dependencies]
+# Internal workspace crates
+sona-core = { workspace = true }
+sona-desktop-runtime = { workspace = true }
+sona-llama-cpp = { workspace = true }
+
+# UI framework (GPUI, GPUI Base, GPUI Component, and default icon assets)
+gpui-kit = "1"
+
+# Async bridge, assets, i18n, and OS integration
+async-channel = "2"
+open = "5"
+rust-embed = "8"
+rust-i18n = "4"
+
+# Shared runtime utilities
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }
+
+[dev-dependencies]
+gpui-kit = { version = "1", features = ["test-support"] }
+tempfile = { workspace = true }
+
+[features]
+driver = ["gpui-kit/driver"]
+llama-vulkan = ["sona-llama-cpp/vulkan"]
+llama-metal = ["sona-llama-cpp/metal"]

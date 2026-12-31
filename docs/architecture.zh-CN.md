@@ -22,6 +22,7 @@ Sona 使用七种稳定角色。角色是经过评审的依赖契约；工作区
 | `sona-punct` | provider |
 | `sona-llama-cpp` | provider |
 | `sona-media-detector` | outbound-adapter |
+| `sona-media-server` | outbound-adapter |
 | `sona-model-downloads` | outbound-adapter |
 | `sona-online-asr` | provider |
 | `sona-translation-onnx` | provider |
@@ -32,6 +33,8 @@ Sona 使用七种稳定角色。角色是经过评审的依赖契约；工作区
 | `sona-sync-webdav` | outbound-adapter |
 | `sona-sync-s3` | outbound-adapter |
 | `sona` | host |
+| `sona-desktop-gpui` | host |
+| `sona-desktop-runtime` | desktop-runtime |
 | `sona-cli` | host |
 | `sona-mcp` | host |
 | `sona-uniffi-bind` | host |
@@ -72,6 +75,7 @@ Core <- Outbound Adapter <------------- Host
 | `providers/asr/local/punct/` | `sona-punct` | provider | Core `PunctuationEnginePort` 之后的文本标点 |
 | `providers/asr/local/llama_cpp/` | `sona-llama-cpp` | provider | 通过 llama.cpp 执行 Qwen3-ASR 批量与流式推理 |
 | `adapters/media_detector/` | `sona-media-detector` | outbound-adapter | |
+| `adapters/media_server/` | `sona-media-server` | outbound-adapter | Emby / Jellyfin 统一媒体服务器客户端与注册表 |
 | `adapters/model_downloads/` | `sona-model-downloads` | outbound-adapter | |
 | `providers/asr/online/` | `sona-online-asr` | provider | |
 | `providers/translation/onnx_nmt/` | `sona-translation-onnx` | provider | Core 翻译端口之后的轻量端侧 ONNX NMT 翻译引擎 |
@@ -82,6 +86,8 @@ Core <- Outbound Adapter <------------- Host
 | `adapters/sync_webdav/` | `sona-sync-webdav` | outbound-adapter | |
 | `adapters/sync_s3/` | `sona-sync-s3` | outbound-adapter | |
 | `platforms/desktop/` | `sona` | host | 桌面 Tauri Host |
+| `platforms/desktop-gpui/` | `sona-desktop-gpui` | host | 桌面 GPUI 重构 Host（与 `desktop` 并存对照） |
+| `platforms/desktop-runtime/` | `sona-desktop-runtime` | desktop-runtime | UI 无关的共享桌面运行时（供 `sona` 与 `sona-desktop-gpui` 共用） |
 | `platforms/cli/` | `sona-cli` | host | |
 | `platforms/mcp/` | `sona-mcp` | host | Model Context Protocol (MCP) 服务端 Host |
 | `platforms/uniffi/` | `sona-uniffi-bind` | host | 移动端 / UniFFI 组合根 |
@@ -94,6 +100,7 @@ Core <- Outbound Adapter <------------- Host
 ## 组合根
 
 - 桌面端：`platforms/desktop/src/app/setup.rs` 与 `platforms/desktop/src/platform/` 组合桌面运行时。
+- 桌面端（GPUI 重构）：`platforms/desktop-gpui/src/lib.rs` 与 `platforms/desktop-gpui/src/main.rs` 承载并行的 GPUI 客户端。
 - CLI：`platforms/cli/src/lib.rs` 与各个命令模块组合 CLI 命令。
 - MCP：`platforms/mcp/src/main.rs` 组合 Model Context Protocol 服务端 Host。
 - UniFFI/移动端：`platforms/uniffi/src/application_context.rs` 组合面向移动端的运行时，`platforms/uniffi/src/lib.rs` 发布对外导出面。

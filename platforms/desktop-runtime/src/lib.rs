@@ -1,0 +1,26 @@
+//! Shared UI-agnostic desktop runtime for Sona.
+//!
+//! This crate composes domain services, SQLite persistence, network proxy
+//! synchronization, path resolution, logging formatting, media server registry,
+//! and native audio playback without depending on any UI framework (`tauri` or
+//! `gpui-kit`).
+
+pub mod database;
+pub mod error;
+pub mod logging;
+pub mod network;
+pub mod paths;
+pub mod playback;
+pub mod runtime;
+pub mod time;
+
+pub use database::{
+    DATABASE_FILE_NAMES, DesktopSqliteState, LegacyDatabaseAction, backup_and_reset_database,
+    open_and_migrate_sqlite_for_path_with_prompt,
+};
+pub use error::{DesktopRuntimeError, NetworkClientError};
+pub use paths::{
+    DEFAULT_APP_IDENTIFIER, DesktopPaths, StorageDirectoriesInfo,
+    get_storage_directories_info_for_path,
+};
+pub use runtime::{DesktopRuntime, DesktopRuntimeBuilder};

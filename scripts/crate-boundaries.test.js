@@ -174,3 +174,19 @@ test('workspace crate paths match their reviewed role roots', () => {
 test('legacy or detached web platform directory is not reintroduced', () => {
   assert.equal(fs.existsSync(path.join(repoRoot, 'platforms', 'web')), false);
 });
+
+test('desktop-runtime stays decoupled from UI frameworks and hosts', () => {
+  const packages = workspacePackages();
+  const runtimePackages = packages.filter(({ role }) => role === 'desktop-runtime');
+  assert.ok(runtimePackages.length > 0, 'at least one desktop-runtime package must exist');
+
+  for (const pkg of runtimePackages) {
+    for (const forbidden of ['tauri', 'gpui', 'gpui-kit']) {
+      assert.equal(
+        pkg.runtimeDependencies.includes(forbidden),
+        false,
+        `${pkg.packageName} (desktop-runtime) must not depend on UI host crate ${forbidden}`,
+      );
+    }
+  }
+});

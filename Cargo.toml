@@ -13,6 +13,7 @@ members = [
     "providers/asr/local/llama_cpp",
     "providers/translation/onnx_nmt",
     "adapters/media_detector",
+    "adapters/media_server",
     "adapters/model_downloads",
     "adapters/online_llm",
     "providers/asr/online",
@@ -25,6 +26,8 @@ members = [
     "core",
     "platforms/cli",
     "platforms/desktop",
+    "platforms/desktop-gpui",
+    "platforms/desktop-runtime",
     "platforms/uniffi",
     "platforms/mcp",
     "tools/uniffi_bindgen",
@@ -51,9 +54,12 @@ sona-archive = { path = "adapters/archive" }
 sona-bin-shim = { path = "tools/bin_shim" }
 sona-cli = { path = "platforms/cli" }
 sona-core = { path = "core" }
+sona-desktop-gpui = { path = "platforms/desktop-gpui" }
+sona-desktop-runtime = { path = "platforms/desktop-runtime" }
 sona-export = { path = "adapters/export" }
 sona-llama-cpp = { path = "providers/asr/local/llama_cpp" }
 sona-media-detector = { path = "adapters/media_detector" }
+sona-media-server = { path = "adapters/media_server" }
 sona-mcp = { path = "platforms/mcp" }
 sona-model-downloads = { path = "adapters/model_downloads" }
 sona-online-asr = { path = "providers/asr/online" }

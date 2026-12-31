@@ -1,0 +1,28 @@
+[package]
+name = "sona-desktop-runtime"
+version.workspace = true
+description = "Shared UI-agnostic desktop runtime for Sona hosts"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[package.metadata.sona]
+role = "desktop-runtime"
+
+[dependencies]
+chrono = { workspace = true }
+log = { workspace = true }
+reqwest = { workspace = true, features = ["stream", "rustls", "json", "query"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sona-core = { workspace = true }
+sona-media-server = { workspace = true }
+sona-model-downloads = { workspace = true }
+sona-runtime-fs = { workspace = true }
+sona-sqlite = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+rusqlite = { workspace = true }
+tempfile = { workspace = true }

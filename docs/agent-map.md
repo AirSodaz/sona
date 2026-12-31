@@ -4,7 +4,7 @@ Use the [root task index](../AGENTS.md#find-the-task) to choose a section. Read 
 
 ## Desktop client
 
-The client lives in [platforms/desktop/frontend/](../platforms/desktop/frontend/). It uses React, Zustand, typed native gateways, and injectable platform drivers.
+The client lives in [platforms/desktop/frontend/](../platforms/desktop/frontend/). It uses React, Zustand, typed native gateways, and injectable platform drivers. A parallel GPUI refactor host lives in [platforms/desktop-gpui/](../platforms/desktop-gpui/) (`sona-desktop-gpui`, entry at [main.rs](../platforms/desktop-gpui/src/main.rs), [lib.rs](../platforms/desktop-gpui/src/lib.rs), and [REFACTORING_PLAN.md](../platforms/desktop-gpui/REFACTORING_PLAN.md)) alongside the shared UI-agnostic runtime in [platforms/desktop-runtime/](../platforms/desktop-runtime/) (`sona-desktop-runtime`) and [adapters/media_server/](../adapters/media_server/) (`sona-media-server`) so the Tauri client stays working for side-by-side comparison.
 
 | Task | Entry point and next files |
 | --- | --- |

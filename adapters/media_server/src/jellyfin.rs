@@ -29,7 +29,7 @@ struct CachedAdminUserId {
 
 #[derive(Clone, Debug)]
 pub struct JellyfinClient {
-    http: crate::platform::network::ProxyAwareHttpClient,
+    http: super::http::ProxyAwareHttpClient,
     profile: MediaServerProfile,
     base_url: String,
     cached_admin_user_id: Arc<Mutex<Option<CachedAdminUserId>>>,
@@ -46,13 +46,12 @@ impl JellyfinClient {
             ));
         }
 
-        let http = crate::platform::network::ProxyAwareHttpClient::build(
+        let http = super::http::ProxyAwareHttpClient::build(
             profile.allow_invalid_certs,
             "Sona-Desktop/1.0",
             Duration::from_secs(10),
             Duration::from_secs(30),
-        )
-        .map_err(MediaServerError::Network)?;
+        )?;
 
         Ok(Self {
             http,
@@ -63,7 +62,7 @@ impl JellyfinClient {
     }
 
     fn http_client(&self) -> Result<reqwest::Client, MediaServerError> {
-        self.http.get().map_err(MediaServerError::Network)
+        self.http.get()
     }
 
     pub async fn authenticate_by_name(
