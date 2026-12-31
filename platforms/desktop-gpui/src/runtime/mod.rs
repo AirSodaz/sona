@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, Entity, Global, SharedString};
 use serde_json::Value;
+use sona_core::history::HistoryItemRecord;
 use sona_core::ports::event::{EventEmitterPort, EventError};
 use sona_core::project::ProjectRecord;
 use sona_desktop_runtime::{DesktopRuntime, StorageDirectoriesInfo};
@@ -153,6 +154,8 @@ pub struct AppState {
     pub active_tool: ToolId,
     pub projects: Vec<ProjectRecord>,
     pub active_project_id: Option<String>,
+    pub history_items: Vec<HistoryItemRecord>,
+    pub active_history_id: Option<String>,
     pub theme_preference: ThemePreference,
     pub locale: Locale,
     pub storage_info: Option<StorageDirectoriesInfo>,
@@ -184,6 +187,9 @@ impl AppState {
         let projects = runtime
             .and_then(|rt| rt.list_projects().ok())
             .unwrap_or_default();
+        let history_items = runtime
+            .and_then(|rt| rt.list_history_items().ok())
+            .unwrap_or_default();
         let storage_info = runtime.map(|rt| rt.paths().storage_directories_info());
 
         Self {
@@ -191,6 +197,8 @@ impl AppState {
             active_tool: ToolId::Subtitles,
             projects,
             active_project_id: None,
+            history_items,
+            active_history_id: None,
             theme_preference,
             locale,
             storage_info,

@@ -23,4 +23,10 @@ pub use paths::{
     DEFAULT_APP_IDENTIFIER, DesktopPaths, StorageDirectoriesInfo,
     get_storage_directories_info_for_path,
 };
-pub use runtime::{DesktopRuntime, DesktopRuntimeBuilder};
+pub use playback::{
+    AudioFileMetadata, NativeAudioPlayer, PlaybackError, PlaybackSnapshot, UiSoundCue,
+    WsolaStretcher, probe_audio_metadata,
+};
+pub use runtime::{
+    AudioDevicesSnapshot, DesktopRuntime, DesktopRuntimeBuilder, StorageDiskBreakdown,
+};

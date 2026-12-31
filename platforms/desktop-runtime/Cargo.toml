@@ -11,17 +11,22 @@ role = "desktop-runtime"
 
 [dependencies]
 chrono = { workspace = true }
+cpal = { workspace = true }
 log = { workspace = true }
 reqwest = { workspace = true, features = ["stream", "rustls", "json", "query"] }
+ringbuf = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sona-audio-capture = { workspace = true }
 sona-core = { workspace = true }
 sona-media-server = { workspace = true }
 sona-model-downloads = { workspace = true }
 sona-runtime-fs = { workspace = true }
 sona-sqlite = { workspace = true }
+symphonia = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
+walkdir = { workspace = true }
 
 [dev-dependencies]
 rusqlite = { workspace = true }

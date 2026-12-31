@@ -10323,7 +10323,9 @@ name = "sona-desktop-gpui"
 version = "0.10.14"
 dependencies = [
  "async-channel",
+ "bitflags 2.13.2",
  "gpui-kit",
+ "log",
  "open",
  "rust-embed",
  "rust-i18n",
@@ -10341,19 +10343,24 @@ name = "sona-desktop-runtime"
 version = "0.10.14"
 dependencies = [
  "chrono",
+ "cpal",
  "log",
  "reqwest 0.13.5",
+ "ringbuf",
  "rusqlite",
  "serde",
  "serde_json",
+ "sona-audio-capture",
  "sona-core",
  "sona-media-server",
  "sona-model-downloads",
  "sona-runtime-fs",
  "sona-sqlite",
+ "symphonia",
  "tempfile",
  "thiserror 2.0.27",
  "uuid",
+ "walkdir 3.1.1",
 ]
 
 [[package]]

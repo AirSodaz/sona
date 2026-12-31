@@ -1,6 +1,10 @@
+pub mod audio_player;
+
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, px,
 };
+
+pub use audio_player::AudioPlayerBar;
 
 use crate::theme::SonaTheme;
 

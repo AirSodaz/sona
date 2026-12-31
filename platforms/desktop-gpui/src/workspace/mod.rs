@@ -1,16 +1,20 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 
 use crate::components::FloatingIsland;
 use crate::i18n::tr;
 use crate::theme::SonaTheme;
-use crate::transcript::render_transcript_workbench;
+use crate::transcript::TranscriptWorkbench;
 
 /// `Create` mode: two-column workspace combining live recording + batch import
 /// accordion on the left and the active `TranscriptWorkbench` on the right.
-pub fn render_create_workspace(window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub fn render_create_workspace(
+    workbench: &Entity<TranscriptWorkbench>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
     let tokens = SonaTheme::global(cx).tokens;
 
     h_flex()
@@ -118,10 +122,5 @@ pub fn render_create_workspace(window: &mut Window, cx: &mut App) -> impl IntoEl
                     ),
                 ),
         )
-        .child(
-            v_flex()
-                .flex_1()
-                .h_full()
-                .child(render_transcript_workbench(window, cx)),
-        )
+        .child(v_flex().flex_1().h_full().child(workbench.clone()))
 }

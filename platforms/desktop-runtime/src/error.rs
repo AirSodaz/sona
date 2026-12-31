@@ -12,6 +12,18 @@ pub enum DesktopRuntimeError {
     #[error("Project error: {0}")]
     Project(#[from] sona_core::project::ProjectError),
 
+    #[error("History query error: {0}")]
+    HistoryQuery(#[from] sona_core::history::query_repository::HistoryQueryError),
+
+    #[error("History mutation error: {0}")]
+    HistoryMutation(#[from] sona_core::history::mutation_repository::HistoryMutationError),
+
+    #[error("Audio capture/device error: {0}")]
+    AudioCapture(#[from] sona_audio_capture::AudioCaptureError),
+
+    #[error("Audio playback error: {0}")]
+    Playback(#[from] crate::playback::PlaybackError),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 

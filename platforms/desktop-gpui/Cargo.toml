@@ -25,6 +25,8 @@ rust-embed = "8"
 rust-i18n = "4"
 
 # Shared runtime utilities
+bitflags = { workspace = true }
+log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }

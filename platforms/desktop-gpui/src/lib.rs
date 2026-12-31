@@ -28,6 +28,7 @@ use crate::runtime::{
     AppState, GpuiEventBus, RuntimeGlobal, TokioRuntimeGlobal, attach_event_pump,
 };
 use crate::theme::apply_sona_theme;
+use crate::transcript::bind_editor_keys;
 
 /// Launches the Sona GPUI desktop application.
 pub fn run() {
@@ -59,6 +60,7 @@ pub fn run() {
             }
 
             bind_global_keys(cx);
+            bind_editor_keys(cx);
 
             let initial_state = AppState::from_runtime(runtime.as_deref());
             let initial_pref = initial_state.theme_preference;
@@ -133,6 +135,156 @@ mod tests {
         assert_eq!(
             visual_cx.read(|cx| app_state.read(cx).active_tool),
             crate::runtime::ToolId::MediaServer
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn segment_editor_and_workbench_support_rich_text_ime_split_and_merge(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::transcript::{
+            InlineFormatFlags, SegmentEditor, TranscriptWorkbench, parse_lexical_html,
+        };
+        use gpui_kit::EntityInputHandler as _;
+        use sona_core::transcription::transcript::TranscriptSegment;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+            bind_editor_keys(cx);
+        });
+
+        let wb_window = cx.add_window(TranscriptWorkbench::new);
+        let wb_entity = wb_window.entity(cx).unwrap();
+        let mut visual_cx = VisualTestContext::from_window(wb_window.into(), cx);
+
+        let initial_seg = TranscriptSegment {
+            id: "seg-1".to_string(),
+            text: "Hello <b>Sona</b>".to_string(),
+            start: 0.0,
+            end: 4.0,
+            is_final: true,
+            timing: None,
+            tokens: None,
+            timestamps: None,
+            durations: None,
+            translation: None,
+            draft_translation: None,
+            speaker: None,
+            speaker_attribution: None,
+        };
+
+        visual_cx.update(|window, cx| {
+            wb_entity.update(cx, |wb, cx| {
+                wb.load_segments(None, "Demo", vec![initial_seg], cx);
+                wb.start_editing("seg-1", window, cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        let editor: gpui_kit::Entity<SegmentEditor> = visual_cx.read(|cx| {
+            wb_entity
+                .read(cx)
+                .active_editor()
+                .expect("editor should be mounted")
+                .clone()
+        });
+
+        visual_cx.update(|window, cx| {
+            editor.update(cx, |ed, cx| {
+                ed.replace_and_mark_text_in_range(None, "世界", None, window, cx);
+                assert!(ed.marked_text_range(window, cx).is_some());
+                ed.replace_text_in_range(None, "世界", window, cx);
+                assert!(ed.marked_text_range(window, cx).is_none());
+
+                ed.set_selected_text_range(0..5, window, cx);
+                ed.toggle_format(InlineFormatFlags::ITALIC, cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        let html = visual_cx.read(|cx| editor.read(cx).to_html());
+        let parsed = parse_lexical_html(&html);
+        assert_eq!(parsed.plain_text(), "Hello Sona世界");
+        assert!(
+            parsed
+                .common_formats_in(0..5)
+                .contains(InlineFormatFlags::ITALIC)
+        );
+        assert!(
+            parsed
+                .common_formats_in(6..10)
+                .contains(InlineFormatFlags::BOLD)
+        );
+
+        visual_cx.update(|window, cx| {
+            editor.update(cx, |ed, cx| {
+                ed.set_selected_text_range(6..6, window, cx);
+                ed.request_split(cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        let seg_count = visual_cx.read(|cx| wb_entity.read(cx).segments().len());
+        assert_eq!(seg_count, 2);
+    }
+
+    #[gpui_kit::test]
+    async fn settings_view_switches_tabs_and_searches(cx: &mut TestAppContext) {
+        use crate::settings::{SettingsTab, SettingsView};
+
+        let temp = tempfile::tempdir().unwrap();
+        let event_bus = GpuiEventBus::new();
+        let runtime = Arc::new(
+            DesktopRuntime::builder()
+                .with_paths(DesktopPaths::from_root(temp.path().to_path_buf()))
+                .with_emitter(Arc::new(event_bus.clone()))
+                .build()
+                .unwrap(),
+        );
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(RuntimeGlobal {
+                runtime: Arc::clone(&runtime),
+                events: event_bus,
+            });
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+        });
+
+        let app_state = cx.update(|cx| cx.new(|_| AppState::from_runtime(Some(&runtime))));
+        let settings_win = cx.add_window(|window, cx| {
+            SettingsView::new(app_state.clone(), SettingsTab::General, window, cx)
+        });
+        let settings_entity = settings_win.entity(cx).unwrap();
+        let mut visual_cx = VisualTestContext::from_window(settings_win.into(), cx);
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            visual_cx.read(|cx| settings_entity.read(cx).active_tab()),
+            SettingsTab::General
+        );
+
+        visual_cx.update(|_window, cx| {
+            settings_entity.update(cx, |view, cx| {
+                view.set_active_tab(SettingsTab::Models, cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        assert_eq!(
+            visual_cx.read(|cx| settings_entity.read(cx).active_tab()),
+            SettingsTab::Models
         );
     }
 }

@@ -4,7 +4,7 @@ use gpui_kit::component::{
     Selectable as _, Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px, svg,
 };
 
@@ -14,9 +14,10 @@ use crate::app::actions::{
 use crate::i18n::tr;
 use crate::projects::render_projects_view;
 use crate::runtime::{AppMode, AppState};
-use crate::settings::open_settings_dialog;
+use crate::settings::{SettingsTab, open_settings_dialog, open_settings_dialog_on_tab};
 use crate::theme::{ResolvedTheme, SonaTheme, ThemePreference, apply_sona_theme};
 use crate::tools::render_tools_view;
+use crate::transcript::TranscriptWorkbench;
 use crate::workspace::render_create_workspace;
 
 /// Main Sona GPUI application shell reproducing the Tauri client's top-bar
@@ -24,6 +25,7 @@ use crate::workspace::render_create_workspace;
 /// warm floating-island workspace layout.
 pub struct SonaShell {
     app_state: Entity<AppState>,
+    workbench: Entity<TranscriptWorkbench>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -32,6 +34,7 @@ impl SonaShell {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        let workbench = cx.new(|cx| TranscriptWorkbench::new(window, cx));
 
         let state_observer = cx.observe(&app_state, |_this, _entity, cx| {
             cx.notify();
@@ -46,6 +49,7 @@ impl SonaShell {
 
         Self {
             app_state,
+            workbench,
             focus_handle,
             _subscriptions: vec![state_observer, appearance_observer],
         }
@@ -53,6 +57,10 @@ impl SonaShell {
 
     pub fn app_state(&self) -> &Entity<AppState> {
         &self.app_state
+    }
+
+    pub fn workbench(&self) -> &Entity<TranscriptWorkbench> {
+        &self.workbench
     }
 
     fn set_mode(&mut self, mode: AppMode, cx: &mut Context<Self>) {
@@ -160,7 +168,12 @@ impl SonaShell {
                                 .icon(IconName::Cloud)
                                 .label(sync_label)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_settings(window, cx);
+                                    open_settings_dialog_on_tab(
+                                        this.app_state.clone(),
+                                        SettingsTab::Sync,
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         )
                         .child(
@@ -213,10 +226,11 @@ impl Render for SonaShell {
         let mode = self.app_state.read(cx).mode;
 
         let body = match mode {
-            AppMode::Create => render_create_workspace(window, cx).into_any_element(),
-            AppMode::Projects => {
-                render_projects_view(&self.app_state, window, cx).into_any_element()
+            AppMode::Create => {
+                render_create_workspace(&self.workbench, window, cx).into_any_element()
             }
+            AppMode::Projects => render_projects_view(&self.app_state, &self.workbench, window, cx)
+                .into_any_element(),
             AppMode::Tools => render_tools_view(&self.app_state, window, cx).into_any_element(),
         };
 
