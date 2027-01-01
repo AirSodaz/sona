@@ -143,6 +143,28 @@ fn preset_model_brand_logo(model: &PresetModel) -> Option<&'static str> {
     }
 }
 
+/// Exact 1:1 match to Tauri's `core/src/models/preset_models.rs:model_selection_label`.
+fn preset_selection_label(model: &PresetModel) -> String {
+    match model.version_label.as_deref() {
+        Some(ver) if !ver.is_empty() => format!("{} · {ver}", model.name),
+        _ => model.name.clone(),
+    }
+}
+
+fn preset_supports_scenario(model: &PresetModel, is_live: bool) -> bool {
+    if preset_model_category(model) != Some("asr") {
+        return false;
+    }
+    let Some(modes) = model.modes.as_deref() else {
+        return false;
+    };
+    if is_live {
+        modes.iter().any(|m| m == "live" || m == "streaming")
+    } else {
+        modes.iter().any(|m| m == "batch")
+    }
+}
+
 fn preset_engine_code(model: &PresetModel) -> &str {
     model.engine.as_deref().unwrap_or("sherpa-onnx")
 }
@@ -1036,20 +1058,6 @@ impl SettingsView {
             self.selected_batch_model.clone()
         };
 
-        let scenario_models: Vec<_> = self
-            .models
-            .iter()
-            .filter(|m| {
-                if is_live {
-                    m.modes.iter().any(|mode| mode == "live" || mode == "streaming")
-                        || m.modes.is_empty()
-                } else {
-                    m.modes.iter().any(|mode| mode == "batch" || mode == "offline")
-                        || m.modes.is_empty()
-                }
-            })
-            .collect();
-
         let installed_ids_early: HashSet<&str> = self
             .models
             .iter()
@@ -1057,30 +1065,50 @@ impl SettingsView {
             .map(|m| m.id.as_str())
             .collect();
 
-        // Exact 1:1 match to Tauri's `buildAsrModelDropdownOptions`:
-        // only installed local models (or currently selected) + configured online providers,
-        // single-line row with 18x18 brand logo + label + trailing cloud icon for online,
-        // NO group headers, NO engine badges, NO size descriptions.
-        let mut model_options: Vec<SonaDropdownOption> = scenario_models
+        // Exact 1:1 match to Tauri's `build_selection_options` + `buildAsrModelDropdownOptions`:
+        // - ONLY ASR models (`preset_model_category == Some("asr")`, NO non-ASR models!)
+        // - Strictly filtered by scenario mode (`live`/`streaming` vs `batch`, NO `modes.is_empty()` fallback!)
+        // - Label includes `version_label` (`"{name} · {version_label}"`) so same-family variants are distinct!
+        // - Only installed local models (or currently selected) + configured online providers
+        // - Trigger & rows show 18x18 brand logo + label (+ trailing Cloud icon for online)
+        let mut selected_model_logo: Option<&'static str> = None;
+        let mut selected_model_online = false;
+        let mut selected_model_display = current_model_label.clone();
+
+        let mut model_options: Vec<SonaDropdownOption> = preset_models()
             .iter()
-            .filter(|m| m.installed || current_model_label == m.name)
+            .filter(|p| preset_supports_scenario(p, is_live))
+            .filter(|p| {
+                let sel_label = preset_selection_label(p);
+                installed_ids_early.contains(p.id.as_str())
+                    || current_model_label == p.id
+                    || current_model_label == sel_label
+                    || current_model_label == p.name
+            })
             .enumerate()
-            .map(|(ix, m)| {
-                let name = m.name.clone();
-                let is_sel = current_model_label == name;
-                let preset = preset_models().iter().find(|p| p.id == m.id);
-                let logo = preset.and_then(preset_model_brand_logo);
+            .map(|(ix, p)| {
+                let sel_label = preset_selection_label(p);
+                let is_sel = current_model_label == p.id
+                    || current_model_label == sel_label
+                    || current_model_label == p.name;
+                let logo = preset_model_brand_logo(p);
+                if is_sel {
+                    selected_model_logo = logo;
+                    selected_model_online = false;
+                    selected_model_display = sel_label.clone();
+                }
+                let persisted_id = p.id.clone();
                 let mut opt = SonaDropdownOption::new(
                     SharedString::from(format!("settings-model-opt-{ix}")),
-                    name.clone(),
+                    sel_label,
                     is_sel,
                     cx.listener(move |this, _, _, cx| {
                         if this.model_scenario_live {
-                            this.selected_live_model = name.clone();
-                            this.persist_setting("selectedModelId", json!(name), cx);
+                            this.selected_live_model = persisted_id.clone();
+                            this.persist_setting("selectedModelId", json!(persisted_id), cx);
                         } else {
-                            this.selected_batch_model = name.clone();
-                            this.persist_setting("selectedBatchModelId", json!(name), cx);
+                            this.selected_batch_model = persisted_id.clone();
+                            this.persist_setting("selectedBatchModelId", json!(persisted_id), cx);
                         }
                         this.model_select_menu_open = false;
                         cx.notify();
@@ -1103,6 +1131,11 @@ impl SettingsView {
             for (mid, mlabel, _) in prov.models {
                 let val = format!("{mlabel} · {}", prov.name);
                 let is_sel = current_model_label == val;
+                if is_sel {
+                    selected_model_logo = Some(prov.logo);
+                    selected_model_online = true;
+                    selected_model_display = val.clone();
+                }
                 model_options.push(
                     SonaDropdownOption::new(
                         SharedString::from(format!("settings-model-cloud-{}-{mid}", prov.id)),
@@ -1126,13 +1159,13 @@ impl SettingsView {
             }
         }
 
-        // Companion model dropdowns match Tauri's `toDropdownOptions` / `sectionModelDropdownOptions`:
-        // plain single-line text, installed (or selected) only, `Off` first for speaker/alignment.
+        // Companion model dropdowns match Tauri's `build_selection_options` + `toDropdownOptions`:
+        // plain single-line text, installed (or selected) only, `Off` first for speaker/alignment,
+        // and `preset_selection_label` (`"{name} · {version_label}"`) so same-family models stay distinct.
         let off_label = SharedString::from("Off");
         let build_companion_options = |category: &str,
                                        current_val: &str,
                                        include_off: bool,
-                                       format_version: bool,
                                        id_prefix: &str,
                                        setting_key: &'static str|
          -> Vec<SonaDropdownOption> {
@@ -1167,19 +1200,24 @@ impl SettingsView {
             }
             for (ix, p) in preset_models()
                 .iter()
-                .filter(|p| preset_model_category(p) == Some(category))
-                .filter(|p| installed_ids_early.contains(p.id.as_str()) || current_val == p.name)
+                .filter(|p| {
+                    if category == "alignment" {
+                        p.model_type == "alignment" || p.model_type == "omnilingual"
+                    } else {
+                        preset_model_category(p) == Some(category)
+                    }
+                })
+                .filter(|p| {
+                    let sel_label = preset_selection_label(p);
+                    installed_ids_early.contains(p.id.as_str())
+                        || current_val == p.id
+                        || current_val == sel_label
+                        || current_val == p.name
+                })
                 .enumerate()
             {
-                let label = if format_version {
-                    match p.version_label.as_deref() {
-                        Some(v) if !v.is_empty() => format!("{} · {v}", p.name),
-                        _ => p.name.clone(),
-                    }
-                } else {
-                    p.name.clone()
-                };
-                let is_sel = current_val == label || current_val == p.name;
+                let label = preset_selection_label(p);
+                let is_sel = current_val == p.id || current_val == label || current_val == p.name;
                 let owned = label.clone();
                 let key = setting_key;
                 opts.push(SonaDropdownOption::new(
@@ -1222,7 +1260,6 @@ impl SettingsView {
             "speaker-embedding",
             &self.embedding_model,
             true,
-            false,
             "settings-emb-opt",
             "speakerEmbeddingModel",
         );
@@ -1230,7 +1267,6 @@ impl SettingsView {
             "speaker-segmentation",
             &self.segmentation_model,
             true,
-            false,
             "settings-seg-opt",
             "speakerSegmentationModel",
         );
@@ -1238,7 +1274,6 @@ impl SettingsView {
             "alignment",
             &self.alignment_model,
             true,
-            false,
             "settings-align-opt",
             "alignmentModel",
         );
@@ -1246,7 +1281,6 @@ impl SettingsView {
             "punctuation",
             &self.punctuation_model,
             false,
-            true,
             "settings-punct-opt",
             "punctuationModel",
         );
@@ -1254,7 +1288,6 @@ impl SettingsView {
             "vad",
             &self.vad_model,
             false,
-            true,
             "settings-vad-opt",
             "vadModel",
         );
@@ -1598,8 +1631,11 @@ impl SettingsView {
                                     .child(
                                         SonaSelectTrigger::new(
                                             "settings-recognition-model",
-                                            SharedString::from(current_model_label),
+                                            SharedString::from(selected_model_display),
                                         )
+                                        .logo(selected_model_logo)
+                                        .online(selected_model_online)
+                                        .placeholder(current_model_label.starts_with("Select "))
                                         .width(260.0)
                                         .open(self.model_select_menu_open)
                                         .on_click(cx.listener(|this, _, _, cx| {

@@ -711,6 +711,9 @@ pub struct SonaSelectTrigger {
     id: ElementId,
     debug_name: Option<String>,
     label: SharedString,
+    logo_path: Option<&'static str>,
+    is_online: bool,
+    is_placeholder: bool,
     width: Option<f32>,
     open: bool,
     on_click: Option<ClickHandler>,
@@ -724,10 +727,31 @@ impl SonaSelectTrigger {
             id,
             debug_name,
             label: label.into(),
+            logo_path: None,
+            is_online: false,
+            is_placeholder: false,
             width: None,
             open: false,
             on_click: None,
         }
+    }
+
+    /// Optional 18×18 brand logo matching Tauri's `Dropdown.tsx` selected value.
+    pub fn logo(mut self, logo_path: Option<&'static str>) -> Self {
+        self.logo_path = logo_path;
+        self
+    }
+
+    /// Shows trailing cloud icon when an online provider model is selected.
+    pub fn online(mut self, is_online: bool) -> Self {
+        self.is_online = is_online;
+        self
+    }
+
+    /// Renders label in muted placeholder color when nothing is selected yet.
+    pub fn placeholder(mut self, is_placeholder: bool) -> Self {
+        self.is_placeholder = is_placeholder;
+        self
     }
 
     pub fn width(mut self, w: f32) -> Self {
@@ -825,13 +849,42 @@ impl RenderOnce for SonaSelectTrigger {
                 this.on_click(move |ev, window, cx| handler(ev, window, cx))
             })
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(self.label),
+                    .gap(px(8.0))
+                    .items_center()
+                    .when_some(self.logo_path, |row, path| {
+                        row.child(
+                            div()
+                                .size(px(18.0))
+                                .rounded(px(4.0))
+                                .overflow_hidden()
+                                .flex_shrink_0()
+                                .child(img(path).size(px(18.0))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(if self.is_placeholder {
+                                tokens.text_muted
+                            } else {
+                                tokens.text_primary
+                            })
+                            .child(self.label),
+                    )
+                    .when(self.is_online, |row| {
+                        row.child(
+                            Icon::new(IconName::Cloud)
+                                .size(px(14.0))
+                                .text_color(tokens.text_muted),
+                        )
+                    }),
             )
             .child(
                 Icon::new(if self.open {
@@ -839,8 +892,8 @@ impl RenderOnce for SonaSelectTrigger {
                 } else {
                     IconName::ChevronDown
                 })
-                .size(px(14.0))
-                .text_color(tokens.text_tertiary),
+                .size(px(16.0))
+                .text_color(tokens.text_muted),
             )
     }
 }
@@ -1299,8 +1352,6 @@ impl RenderOnce for SonaDropdownMenu {
                 .child(
                     v_flex()
                         .w_full()
-                        .flex_1()
-                        .min_h_0()
                         .px(px(5.0))
                         .pb(px(5.0))
                         .pt(px(if has_groups { 0.0 } else { 5.0 }))

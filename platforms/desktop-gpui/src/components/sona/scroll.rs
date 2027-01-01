@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{InteractiveElementExt as _, StyledExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, Overflow, ParentElement,
@@ -345,6 +346,10 @@ where
             ..Default::default()
         };
 
+        let use_full_height = style.size.height.is_some()
+            || style.flex_grow.is_some_and(|g| g > 0.0)
+            || style.max_size.height.is_none();
+
         let mut content = self
             .element
             .id((self.id.clone(), "content"))
@@ -355,7 +360,8 @@ where
 
         let scroll_area = div()
             .id((self.id.clone(), "area"))
-            .size_full()
+            .w_full()
+            .when(use_full_height, |d| d.h_full())
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -409,7 +415,8 @@ where
 
         div()
             .id(self.id)
-            .size_full()
+            .w_full()
+            .when(use_full_height, |d| d.h_full())
             .refine_style(&root_style)
             .relative()
             .flex()
