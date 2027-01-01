@@ -1214,13 +1214,13 @@ impl CreateWorkspaceView {
                 let cur_lang = self.options.source_language.clone();
 
                 let model_options: Vec<SonaDropdownOption> = [
-                    ("sensevoice-small", "sona/models/sensevoice.png", "ONNX"),
-                    ("whisper-large-v3-turbo", "sona/models/whisper.png", "ONNX"),
-                    ("paraformer-zh-streaming", "sona/models/paraformer.png", "ONNX"),
-                    ("whisper-medium", "sona/models/whisper.png", "ONNX"),
+                    ("sensevoice-small", "sona/models/sensevoice.png"),
+                    ("whisper-large-v3-turbo", "sona/models/whisper.png"),
+                    ("paraformer-zh-streaming", "sona/models/paraformer.png"),
+                    ("whisper-medium", "sona/models/whisper.png"),
                 ]
                 .into_iter()
-                .map(|(mid, logo, engine)| {
+                .map(|(mid, logo)| {
                     SonaDropdownOption::new(
                         SharedString::from(format!("param-model-opt-{mid}")),
                         mid,
@@ -1230,10 +1230,6 @@ impl CreateWorkspaceView {
                         }),
                     )
                     .logo(logo)
-                    .badge(
-                        engine,
-                        crate::components::sona::SonaBadgeTone::Neutral,
-                    )
                 })
                 .collect();
 
@@ -1323,10 +1319,9 @@ impl CreateWorkspaceView {
                                             })),
                                         )
                                         .children(param_model_open.then(|| {
-                                            SonaDropdownMenu::new("opt-model-select-menu", 260.0)
+                                            SonaDropdownMenu::new("opt-model-select-menu", 220.0)
                                                 .align_right(true)
                                                 .drop_up(true)
-                                                .searchable(true)
                                                 .options(model_options)
                                         })),
                                 ),
@@ -1466,10 +1461,9 @@ impl CreateWorkspaceView {
                                             })),
                                         )
                                         .children(param_lang_open.then(|| {
-                                            SonaDropdownMenu::new("opt-source-lang-menu", 200.0)
+                                            SonaDropdownMenu::new("opt-source-lang-menu", 160.0)
                                                 .align_right(true)
                                                 .drop_up(true)
-                                                .searchable(true)
                                                 .options(lang_options)
                                         })),
                                 ),

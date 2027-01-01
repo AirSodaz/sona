@@ -460,8 +460,8 @@ impl SettingsView {
                                                                             340.0,
                                                                         )
                                                                         .align_right(true)
-                                                                        .searchable(true)
-                                                                        .options(model_options)
+                                                                        .searchable(false)
+                                                                        .options(model_options.into_iter().take(8))
                                                                     },
                                                                 ),
                                                             ),

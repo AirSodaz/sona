@@ -944,8 +944,8 @@ impl SonaDropdownMenu {
         Self {
             id: id.into(),
             width,
-            top_offset: 38.0,
-            max_height: 280.0,
+            top_offset: 40.0,
+            max_height: 300.0,
             drop_up: false,
             align_right: false,
             searchable: None,
@@ -1035,6 +1035,15 @@ impl RenderOnce for SonaDropdownMenu {
             self.options
         };
 
+        let selected_bg = Hsla {
+            a: 0.06,
+            ..tokens.text_primary
+        };
+        let badge_bg = Hsla {
+            a: 0.07,
+            ..tokens.text_primary
+        };
+
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last_group: Option<SharedString> = None;
 
@@ -1050,23 +1059,37 @@ impl RenderOnce for SonaDropdownMenu {
                     .justify_center()
                     .child(
                         div()
-                            .text_size(px(FONT_SIZE_SM))
+                            .text_size(px(12.2))
                             .text_color(tokens.text_muted)
                             .child(tr("common.no_results", "No matching options")),
                     )
                     .when(!query.is_empty(), |col| {
                         col.when_some(clear_input, |col, input| {
                             col.child(
-                                SonaButton::new((menu_id.clone(), "clear-search"))
-                                    .ghost()
-                                    .xs()
-                                    .label(tr("common.clear_search", "Clear Search"))
+                                div()
+                                    .id((menu_id.clone(), "clear-search"))
+                                    .px(px(10.0))
+                                    .py(px(3.0))
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(tokens.bg_subtle)
+                                    .border_1()
+                                    .border_color(tokens.border)
+                                    .text_size(px(11.25))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tokens.text_secondary)
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(tokens.bg_hover)
+                                            .border_color(tokens.border_hover)
+                                            .text_color(tokens.text_primary)
+                                    })
                                     .on_click(move |_, window, cx| {
                                         input.update(cx, |st, cx| {
                                             st.set_value("", window, cx);
                                         });
                                         window.refresh();
-                                    }),
+                                    })
+                                    .child(tr("common.clear_search", "Clear Search")),
                             )
                         })
                     })
@@ -1081,11 +1104,12 @@ impl RenderOnce for SonaDropdownMenu {
                         div()
                             .w_full()
                             .px(px(10.0))
-                            .pt(px(if last_group.is_some() { 8.0 } else { 4.0 }))
-                            .pb(px(3.0))
-                            .text_size(px(10.5))
+                            .pt(px(if last_group.is_some() { 10.0 } else { 8.0 }))
+                            .pb(px(4.0))
+                            .bg(tokens.bg_elevated)
+                            .text_size(px(10.3))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_tertiary)
+                            .text_color(tokens.text_muted)
                             .child(group_label.to_uppercase())
                             .into_any_element(),
                     );
@@ -1095,7 +1119,6 @@ impl RenderOnce for SonaDropdownMenu {
                 let selected = opt.selected;
                 let on_select = opt.on_select;
                 let opt_debug = opt.id.to_string();
-                let has_desc = opt.description.is_some();
 
                 rows.push(
                     v_flex()
@@ -1111,14 +1134,13 @@ impl RenderOnce for SonaDropdownMenu {
                                 .id(opt.id)
                                 .debug_selector(move || opt_debug.clone())
                                 .w_full()
-                                .min_h(px(if has_desc { 42.0 } else { 32.0 }))
                                 .px(px(10.0))
-                                .py(px(6.0))
+                                .py(px(7.0))
                                 .gap(px(8.0))
                                 .items_center()
                                 .rounded(px(8.0))
                                 .bg(if selected {
-                                    tokens.bg_secondary
+                                    selected_bg
                                 } else {
                                     gpui_kit::transparent_black()
                                 })
@@ -1152,14 +1174,14 @@ impl RenderOnce for SonaDropdownMenu {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .gap(px(1.0))
+                                        .gap(px(2.0))
                                         .child(
                                             div()
                                                 .w_full()
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
                                                 .text_ellipsis()
-                                                .text_size(px(FONT_SIZE_SM))
+                                                .text_size(px(12.6))
                                                 .font_weight(if selected {
                                                     FontWeight::MEDIUM
                                                 } else {
@@ -1172,17 +1194,28 @@ impl RenderOnce for SonaDropdownMenu {
                                             col.child(
                                                 div()
                                                     .w_full()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(11.25))
+                                                    .line_height(px(14.6))
                                                     .text_color(tokens.text_muted)
                                                     .child(desc),
                                             )
                                         }),
                                 )
-                                .when_some(opt.badge, |this, (badge_label, tone)| {
-                                    this.child(sona_status_badge(badge_label, tone, None, tokens))
+                                .when_some(opt.badge, |this, (badge_label, _tone)| {
+                                    this.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded_full()
+                                            .bg(badge_bg)
+                                            .border_1()
+                                            .border_color(tokens.border_hover)
+                                            .text_size(px(10.3))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tokens.text_primary)
+                                            .flex_shrink_0()
+                                            .child(badge_label),
+                                    )
                                 })
                                 .when(opt.is_online, |this| {
                                     this.child(
@@ -1193,7 +1226,7 @@ impl RenderOnce for SonaDropdownMenu {
                                 })
                                 .children(selected.then(|| {
                                     Icon::new(IconName::Check)
-                                        .size(px(13.0))
+                                        .size(px(14.0))
                                         .text_color(tokens.text_primary)
                                 })),
                         )
@@ -1208,6 +1241,19 @@ impl RenderOnce for SonaDropdownMenu {
         } else {
             self.width.max(140.0)
         };
+        let mut menu_shadows = vec![gpui_kit::BoxShadow {
+            color: Hsla {
+                a: tokens.border.a * 0.5,
+                ..tokens.border
+            },
+            offset: gpui_kit::point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(1.0),
+            inset: false,
+        }];
+        menu_shadows.extend(box_shadows(SHADOW_XL));
+
+        let has_groups = last_group.is_some();
 
         deferred(
             v_flex()
@@ -1219,13 +1265,13 @@ impl RenderOnce for SonaDropdownMenu {
                 .when(self.align_right, |this| this.right_0())
                 .when(!self.align_right, |this| this.left_0())
                 .w(px(resolved_width))
-                .p(px(5.0))
-                .gap(px(4.0))
+                .max_h(px(self.max_height))
                 .rounded(px(RADIUS_MD))
                 .bg(tokens.bg_elevated)
                 .border_1()
                 .border_color(tokens.border)
-                .shadow(box_shadows(SHADOW_XL))
+                .shadow(menu_shadows)
+                .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -1233,9 +1279,11 @@ impl RenderOnce for SonaDropdownMenu {
                     menu.child(
                         div()
                             .w_full()
-                            .pb(px(4.0))
+                            .p(px(6.0))
+                            .bg(tokens.bg_elevated)
                             .border_b_1()
                             .border_color(tokens.border_subtle)
+                            .flex_shrink_0()
                             .child(
                                 Input::new(&input)
                                     .small()
@@ -1251,7 +1299,16 @@ impl RenderOnce for SonaDropdownMenu {
                 .child(
                     v_flex()
                         .w_full()
-                        .max_h(px(self.max_height))
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(5.0))
+                        .pb(px(5.0))
+                        .pt(px(if has_groups { 0.0 } else { 5.0 }))
+                        .max_h(px(if show_search {
+                            (self.max_height - 46.0).max(120.0)
+                        } else {
+                            self.max_height
+                        }))
                         .sona_overflow_y_scroll(scroll_id)
                         .gap(px(2.0))
                         .children(rows),

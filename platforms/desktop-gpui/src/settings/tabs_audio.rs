@@ -1050,15 +1050,26 @@ impl SettingsView {
             })
             .collect();
 
+        let installed_ids_early: HashSet<&str> = self
+            .models
+            .iter()
+            .filter(|m| m.installed)
+            .map(|m| m.id.as_str())
+            .collect();
+
+        // Exact 1:1 match to Tauri's `buildAsrModelDropdownOptions`:
+        // only installed local models (or currently selected) + configured online providers,
+        // single-line row with 18x18 brand logo + label + trailing cloud icon for online,
+        // NO group headers, NO engine badges, NO size descriptions.
         let mut model_options: Vec<SonaDropdownOption> = scenario_models
             .iter()
+            .filter(|m| m.installed || current_model_label == m.name)
             .enumerate()
             .map(|(ix, m)| {
                 let name = m.name.clone();
                 let is_sel = current_model_label == name;
                 let preset = preset_models().iter().find(|p| p.id == m.id);
                 let logo = preset.and_then(preset_model_brand_logo);
-                let eng = preset.map(preset_engine_label);
                 let mut opt = SonaDropdownOption::new(
                     SharedString::from(format!("settings-model-opt-{ix}")),
                     name.clone(),
@@ -1074,18 +1085,9 @@ impl SettingsView {
                         this.model_select_menu_open = false;
                         cx.notify();
                     }),
-                )
-                .group(if m.installed {
-                    "Installed"
-                } else {
-                    "Available"
-                })
-                .description(m.size.clone());
+                );
                 if let Some(path) = logo {
                     opt = opt.logo(path);
-                }
-                if let Some(eng_label) = eng {
-                    opt = opt.badge(eng_label, SonaBadgeTone::Neutral);
                 }
                 opt
             })
@@ -1118,124 +1120,144 @@ impl SettingsView {
                             cx.notify();
                         }),
                     )
-                    .group("Online")
                     .logo(prov.logo)
                     .online(true),
                 );
             }
         }
 
-        let embedding_options: Vec<SonaDropdownOption> = [
-            "Off",
-            "3D-Speaker ERes2Net (Recommended)",
-            "WeSpeaker ResNet34-LM",
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(ix, label)| {
-            let owned = label.to_string();
-            let is_sel = self.embedding_model == label;
-            SonaDropdownOption::new(
-                SharedString::from(format!("settings-emb-opt-{ix}")),
-                label,
-                is_sel,
-                cx.listener(move |this, _, _, cx| {
-                    this.embedding_model = owned.clone();
-                    this.embedding_menu_open = false;
-                    this.persist_setting("speakerEmbeddingModel", json!(owned), cx);
-                    cx.notify();
-                }),
-            )
-        })
-        .collect();
-
-        let segmentation_options: Vec<SonaDropdownOption> = [
-            "Off",
-            "Pyannote Segmentation 3.0",
-            "Reverb Diarization V1",
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(ix, label)| {
-            let owned = label.to_string();
-            let is_sel = self.segmentation_model == label;
-            SonaDropdownOption::new(
-                SharedString::from(format!("settings-seg-opt-{ix}")),
-                label,
-                is_sel,
-                cx.listener(move |this, _, _, cx| {
-                    this.segmentation_model = owned.clone();
-                    this.segmentation_menu_open = false;
-                    this.persist_setting("speakerSegmentationModel", json!(owned), cx);
-                    cx.notify();
-                }),
-            )
-        })
-        .collect();
-
-        let alignment_options: Vec<SonaDropdownOption> =
-            ["Off", "Wav2Vec2 CTC Aligner", "MMS Forced Alignment"]
-                .into_iter()
+        // Companion model dropdowns match Tauri's `toDropdownOptions` / `sectionModelDropdownOptions`:
+        // plain single-line text, installed (or selected) only, `Off` first for speaker/alignment.
+        let off_label = SharedString::from("Off");
+        let build_companion_options = |category: &str,
+                                       current_val: &str,
+                                       include_off: bool,
+                                       format_version: bool,
+                                       id_prefix: &str,
+                                       setting_key: &'static str|
+         -> Vec<SonaDropdownOption> {
+            let mut opts = Vec::new();
+            if include_off {
+                let owned = off_label.to_string();
+                let key = setting_key;
+                opts.push(SonaDropdownOption::new(
+                    SharedString::from(format!("{id_prefix}-off")),
+                    off_label.clone(),
+                    current_val == "Off" || current_val.is_empty(),
+                    cx.listener(move |this, _, _, cx| {
+                        match key {
+                            "speakerEmbeddingModel" => {
+                                this.embedding_model = owned.clone();
+                                this.embedding_menu_open = false;
+                            }
+                            "speakerSegmentationModel" => {
+                                this.segmentation_model = owned.clone();
+                                this.segmentation_menu_open = false;
+                            }
+                            "alignmentModel" => {
+                                this.alignment_model = owned.clone();
+                                this.alignment_menu_open = false;
+                            }
+                            _ => {}
+                        }
+                        this.persist_setting(key, json!(owned), cx);
+                        cx.notify();
+                    }),
+                ));
+            }
+            for (ix, p) in preset_models()
+                .iter()
+                .filter(|p| preset_model_category(p) == Some(category))
+                .filter(|p| installed_ids_early.contains(p.id.as_str()) || current_val == p.name)
                 .enumerate()
-                .map(|(ix, label)| {
-                    let owned = label.to_string();
-                    let is_sel = self.alignment_model == label;
-                    SonaDropdownOption::new(
-                        SharedString::from(format!("settings-align-opt-{ix}")),
-                        label,
-                        is_sel,
-                        cx.listener(move |this, _, _, cx| {
-                            this.alignment_model = owned.clone();
-                            this.alignment_menu_open = false;
-                            this.persist_setting("alignmentModel", json!(owned), cx);
-                            cx.notify();
-                        }),
-                    )
-                })
-                .collect();
-
-        let punctuation_options: Vec<SonaDropdownOption> = [
-            "CT-Transformer Punctuation (ZH/EN)",
-            "Sherpa-ONNX Punctuation Multilingual",
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(ix, label)| {
-            let owned = label.to_string();
-            let is_sel = self.punctuation_model == label;
-            SonaDropdownOption::new(
-                SharedString::from(format!("settings-punct-opt-{ix}")),
-                label,
-                is_sel,
-                cx.listener(move |this, _, _, cx| {
-                    this.punctuation_model = owned.clone();
-                    this.punctuation_menu_open = false;
-                    this.persist_setting("punctuationModel", json!(owned), cx);
-                    cx.notify();
-                }),
-            )
-        })
-        .collect();
-
-        let vad_options: Vec<SonaDropdownOption> = ["Silero VAD v5", "TEN VAD"]
-            .into_iter()
-            .enumerate()
-            .map(|(ix, label)| {
-                let owned = label.to_string();
-                let is_sel = self.vad_model == label;
-                SonaDropdownOption::new(
-                    SharedString::from(format!("settings-vad-opt-{ix}")),
+            {
+                let label = if format_version {
+                    match p.version_label.as_deref() {
+                        Some(v) if !v.is_empty() => format!("{} · {v}", p.name),
+                        _ => p.name.clone(),
+                    }
+                } else {
+                    p.name.clone()
+                };
+                let is_sel = current_val == label || current_val == p.name;
+                let owned = label.clone();
+                let key = setting_key;
+                opts.push(SonaDropdownOption::new(
+                    SharedString::from(format!("{id_prefix}-{ix}")),
                     label,
                     is_sel,
                     cx.listener(move |this, _, _, cx| {
-                        this.vad_model = owned.clone();
-                        this.vad_menu_open = false;
-                        this.persist_setting("vadModel", json!(owned), cx);
+                        match key {
+                            "speakerEmbeddingModel" => {
+                                this.embedding_model = owned.clone();
+                                this.embedding_menu_open = false;
+                            }
+                            "speakerSegmentationModel" => {
+                                this.segmentation_model = owned.clone();
+                                this.segmentation_menu_open = false;
+                            }
+                            "alignmentModel" => {
+                                this.alignment_model = owned.clone();
+                                this.alignment_menu_open = false;
+                            }
+                            "punctuationModel" => {
+                                this.punctuation_model = owned.clone();
+                                this.punctuation_menu_open = false;
+                            }
+                            "vadModel" => {
+                                this.vad_model = owned.clone();
+                                this.vad_menu_open = false;
+                            }
+                            _ => {}
+                        }
+                        this.persist_setting(key, json!(owned), cx);
                         cx.notify();
                     }),
-                )
-            })
-            .collect();
+                ));
+            }
+            opts
+        };
+
+        let embedding_options = build_companion_options(
+            "speaker-embedding",
+            &self.embedding_model,
+            true,
+            false,
+            "settings-emb-opt",
+            "speakerEmbeddingModel",
+        );
+        let segmentation_options = build_companion_options(
+            "speaker-segmentation",
+            &self.segmentation_model,
+            true,
+            false,
+            "settings-seg-opt",
+            "speakerSegmentationModel",
+        );
+        let alignment_options = build_companion_options(
+            "alignment",
+            &self.alignment_model,
+            true,
+            false,
+            "settings-align-opt",
+            "alignmentModel",
+        );
+        let punctuation_options = build_companion_options(
+            "punctuation",
+            &self.punctuation_model,
+            false,
+            true,
+            "settings-punct-opt",
+            "punctuationModel",
+        );
+        let vad_options = build_companion_options(
+            "vad",
+            &self.vad_model,
+            false,
+            true,
+            "settings-vad-opt",
+            "vadModel",
+        );
 
         let gpu_label = match self.gpu_acceleration.as_str() {
             "cpu" => SharedString::from("Off"),
@@ -1588,9 +1610,8 @@ impl SettingsView {
                                         })),
                                     )
                                     .children(self.model_select_menu_open.then(|| {
-                                        SonaDropdownMenu::new("settings-recognition-model-menu", 300.0)
+                                        SonaDropdownMenu::new("settings-recognition-model-menu", 260.0)
                                             .align_right(true)
-                                            .searchable(true)
                                             .options(model_options)
                                     }))
                                     .into_any_element(),
