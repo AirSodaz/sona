@@ -1,9 +1,10 @@
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{WindowExt as _, v_flex};
-use gpui_kit::{App, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
+use gpui_kit::{App, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
 
+use crate::components::sona::{SonaBadgeTone, SonaButton, SonaModal, SonaModalSize, open_flush_dialog, sona_status_badge};
 use crate::i18n::tr;
-use crate::theme::SonaTheme;
+use crate::theme::{RADIUS_SM, SonaTheme};
 
 pub fn open_release_notes_dialog(
     version: SharedString,
@@ -21,19 +22,50 @@ pub fn open_release_notes_dialog(
          - **Full Workspace Parity**: Create, Projects + Dashboard Charts, 7 Tools + Floating Overlays, and 10-Tab Settings Center.\n"
     );
 
-    window.open_dialog(cx, move |dialog, _window, cx| {
-        let tokens = SonaTheme::global(cx).tokens;
-        dialog
-            .title(tr("release_notes.title", "What's New in Sona"))
-            .w(px(600.0))
-            .child(
-                v_flex().w_full().gap_3().py_2().child(
+    open_flush_dialog(
+        SonaModalSize::Lg.width(),
+        true,
+        move |_window, cx| {
+            let tokens = SonaTheme::global(cx).tokens;
+            let title_el = h_flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
                     div()
-                        .p_3()
-                        .rounded(tokens.radius_sm)
-                        .bg(tokens.bg_secondary)
-                        .child(TextView::markdown("release-notes-md", markdown.clone())),
-                ),
-            )
-    });
+                        .text_size(px(18.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr("release_notes.title", "Release Notes")),
+                )
+                .child(sona_status_badge(
+                    SharedString::from(format!("v{version} · {channel}")),
+                    SonaBadgeTone::Info,
+                    None,
+                    tokens,
+                ));
+
+            SonaModal::new("release-notes-modal", SonaModalSize::Lg)
+                .max_height(600.0)
+                .title_element(title_el)
+                .body(
+                    v_flex().w_full().child(
+                        div()
+                            .p(px(16.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(tokens.bg_primary)
+                            .border_1()
+                            .border_color(tokens.border)
+                            .child(TextView::markdown("release-notes-md", markdown.clone())),
+                    ),
+                )
+                .footer(
+                    SonaButton::new("release-notes-close")
+                        .secondary()
+                        .label(tr("common.close", "Close"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .into_any_element()
+        },
+        window,
+        cx,
+    );
 }

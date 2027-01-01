@@ -1,16 +1,17 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, px,
+    App, AppContext as _, Context, Entity, Focusable as _, FontWeight, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Window, div, px,
 };
 use sona_desktop_runtime::TranscriptionOptionsSnapshot;
 
+use crate::components::sona::{SonaButton, SonaModal, SonaModalSize, open_flush_dialog};
 use crate::i18n::tr;
 use crate::runtime::RuntimeGlobal;
-use crate::theme::SonaTheme;
+use crate::theme::{RADIUS_SM, SonaTheme};
 
 type OnEnqueuedCallback = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
@@ -75,59 +76,108 @@ impl UrlStreamModalView {
 }
 
 impl Render for UrlStreamModalView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
-        v_flex()
-            .w_full()
-            .gap_3()
-            .py_2()
-            .child(
+        let url_focused = self.url_input.read(cx).focus_handle(cx).is_focused(window);
+        let title_focused = self.title_input.read(cx).focus_handle(cx).is_focused(window);
+
+        SonaModal::new("url-stream-import-modal", SonaModalSize::Md)
+            .title(tr("batch.import_url", "Import URL / Stream"))
+            .body(
                 v_flex()
-                    .gap_1()
+                    .w_full()
+                    .gap(px(14.0))
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_secondary)
-                            .child(tr("batch.stream_url", "Stream or Media URL")),
+                        v_flex()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tokens.text_primary)
+                                    .child(tr("batch.stream_url", "Stream or Media URL")),
+                            )
+                            .child(
+                                div()
+                                    .h(px(36.0))
+                                    .px(px(12.0))
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(if url_focused {
+                                        tokens.field_focus_surface
+                                    } else {
+                                        tokens.bg_elevated
+                                    })
+                                    .border_1()
+                                    .border_color(if url_focused {
+                                        tokens.field_focus_border
+                                    } else {
+                                        tokens.border
+                                    })
+                                    .when(url_focused, |s| s.shadow(tokens.field_focus_shadow()))
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .child(Input::new(&self.url_input).appearance(false)),
+                                    ),
+                            ),
                     )
-                    .child(Input::new(&self.url_input).small().cleanable(true)),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_secondary)
-                            .child(tr("batch.stream_title", "Title (optional)")),
+                        v_flex()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tokens.text_primary)
+                                    .child(tr("batch.stream_title", "Title (optional)")),
+                            )
+                            .child(
+                                div()
+                                    .h(px(36.0))
+                                    .px(px(12.0))
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(if title_focused {
+                                        tokens.field_focus_surface
+                                    } else {
+                                        tokens.bg_elevated
+                                    })
+                                    .border_1()
+                                    .border_color(if title_focused {
+                                        tokens.field_focus_border
+                                    } else {
+                                        tokens.border
+                                    })
+                                    .when(title_focused, |s| s.shadow(tokens.field_focus_shadow()))
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .child(Input::new(&self.title_input).appearance(false)),
+                                    ),
+                            ),
                     )
-                    .child(Input::new(&self.title_input).small().cleanable(true)),
+                    .children(self.error_message.clone().map(|err| {
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(tokens.danger)
+                            .child(err)
+                    })),
             )
-            .children(
-                self.error_message
-                    .clone()
-                    .map(|err| div().text_xs().text_color(tokens.danger).child(err)),
-            )
-            .child(
+            .footer(
                 h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .pt_2()
+                    .gap(px(8.0))
                     .child(
-                        Button::new("url-stream-cancel")
-                            .ghost()
-                            .small()
+                        SonaButton::new("url-stream-cancel")
+                            .secondary()
                             .label(tr("common.cancel", "Cancel"))
-                            .on_click(|_, window, cx| {
-                                window.close_dialog(cx);
-                            }),
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
-                        Button::new("url-stream-submit")
+                        SonaButton::new("url-stream-submit")
                             .primary()
-                            .small()
                             .icon(IconName::Plus)
                             .label(tr("batch.add_to_queue", "Add to Queue"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -145,10 +195,11 @@ pub fn open_url_stream_dialog(
     cx: &mut App,
 ) {
     let view = cx.new(|cx| UrlStreamModalView::new(options, on_enqueued, window, cx));
-    window.open_dialog(cx, move |dialog, _window, _cx| {
-        dialog
-            .title(tr("batch.import_url", "Import URL / Stream"))
-            .w(px(520.0))
-            .child(view.clone())
-    });
+    open_flush_dialog(
+        SonaModalSize::Md.width(),
+        true,
+        move |_, _| view.clone().into_any_element(),
+        window,
+        cx,
+    );
 }

@@ -376,6 +376,7 @@ pub fn apply_sona_theme(preference: ThemePreference, appearance: WindowAppearanc
         c.primary_foreground = hsla_from_rgba(p.button_primary_text);
         c.popover = tokens.bg_elevated;
         c.popover_foreground = tokens.text_primary;
+        c.overlay = tokens.modal_backdrop;
         c.sidebar = tokens.bg_secondary;
         c.sidebar_foreground = tokens.text_primary;
         c.sidebar_border = tokens.border;

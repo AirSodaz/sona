@@ -1,12 +1,16 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::{AreaChart, BarChart, PieChart};
-use gpui_kit::component::{Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Context, FontWeight, Hsla, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Window, div, px,
 };
 use sona_core::dashboard::models::DashboardSnapshotDomainModel;
+
+use crate::components::sona::{
+    SonaButton, SonaPanelModal, SonaPanelModalSize, SonaSegmentedTabItem, SonaSegmentedTabs,
+    open_flush_dialog,
+};
 
 use crate::i18n::tr;
 use crate::runtime::{RuntimeGlobal, TokioRuntimeGlobal};
@@ -490,48 +494,53 @@ impl Render for DashboardModalView {
                 .into_any_element()
         };
 
-        v_flex()
-            .w_full()
-            .h(px(440.0))
-            .gap_4()
-            .py_2()
+        let header_actions = h_flex()
+            .gap(px(10.0))
+            .items_center()
+            .child(SonaSegmentedTabs::new().items(tabs.into_iter().map(
+                |(tab, id, icon, label)| {
+                    SonaSegmentedTabItem::new(
+                        id,
+                        label,
+                        self.active_tab == tab,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_active_tab(tab, cx);
+                        }),
+                    )
+                    .icon(icon)
+                },
+            )))
             .child(
-                h_flex()
-                    .justify_between()
-                    .child(h_flex().gap_1().children(tabs.into_iter().map(
-                        |(tab, id, icon, label)| {
-                            Button::new(id)
-                                .ghost()
-                                .small()
-                                .selected(self.active_tab == tab)
-                                .icon(icon)
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_active_tab(tab, cx);
-                                }))
-                        },
-                    )))
-                    .child(
-                        Button::new("dash-refresh")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Redo)
-                            .label(tr("common.refresh", "Refresh"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reload(cx);
-                            })),
-                    ),
-            )
-            .child(div().flex_1().w_full().child(body))
+                SonaButton::new("dash-refresh")
+                    .secondary()
+                    .sm()
+                    .icon(IconName::RefreshCcw)
+                    .label(tr("common.refresh", "Refresh"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reload(cx);
+                    })),
+            );
+
+        SonaPanelModal::new(
+            "dashboard-panel-modal",
+            tr("dashboard.title", "Analytics Dashboard"),
+        )
+        .size(SonaPanelModalSize::Settings)
+        .badge(IconName::ChartPie, "Statistics")
+        .description("Review transcription activity, LLM usage & costs, and speaker speaking time.")
+        .header_actions(header_actions)
+        .child(div().flex_1().w_full().min_h(px(440.0)).child(body))
     }
 }
 
 pub fn open_dashboard_dialog(window: &mut Window, cx: &mut App) {
     let view = cx.new(DashboardModalView::new);
-    window.open_dialog(cx, move |dialog, _window, _cx| {
-        dialog
-            .title(tr("dashboard.title", "Analytics Dashboard"))
-            .w(px(760.0))
-            .child(view.clone())
-    });
+    let (w, _) = SonaPanelModalSize::Settings.dimensions();
+    open_flush_dialog(
+        w,
+        true,
+        move |_, _| view.clone().into_any_element(),
+        window,
+        cx,
+    );
 }

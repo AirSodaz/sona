@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -6,11 +7,12 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, transparent_black,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    transparent_black,
 };
 use sona_core::models::catalog::ModelSummary;
-use sona_core::network::{NetworkProxyConfig, NetworkProxyMode};
+use sona_core::network::NetworkProxyMode;
 use sona_desktop_runtime::network::extract_network_settings_from_config;
 use sona_desktop_runtime::{AudioDevicesSnapshot, StorageDiskBreakdown};
 
@@ -22,6 +24,18 @@ use crate::settings::search::{SETTINGS_TAB_GROUPS, SettingsTab, search_settings}
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, SonaTheme, SonaThemeTokens};
 
 pub(super) type CloseSettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Configured LLM provider entry editable in Settings -> LLM Service.
+#[derive(Clone, Debug)]
+pub(super) struct ConfiguredLlmProvider {
+    pub id: String,
+    pub label: String,
+    pub api_host: String,
+    pub api_key: String,
+    pub requires_api_key: bool,
+    pub is_translation_only: bool,
+    pub is_custom: bool,
+}
 
 /// Retained stateful Settings center view aligned 1:1 with Tauri's
 /// `Settings.css` / `SettingsShared.css` across all 4 groups / 10 tabs.
@@ -35,15 +49,27 @@ pub struct SettingsView {
     pub(super) locale_menu_open: bool,
     pub(super) font_menu_open: bool,
     pub(super) selected_font: String,
+    pub(super) log_level: String,
+    pub(super) log_level_menu_open: bool,
     pub(super) auto_start: bool,
     pub(super) silent_start: bool,
     pub(super) minimize_to_tray: bool,
+    pub(super) auto_check_updates: bool,
+    pub(super) auto_download_updates: bool,
+    // Shortcuts tab
+    pub(super) live_record_shortcut: String,
+    pub(super) capturing_shortcut: bool,
     // Input Device (Microphone) tab
     pub(super) audio_devices: AudioDevicesSnapshot,
     pub(super) selected_mic_name: String,
     pub(super) mic_menu_open: bool,
     pub(super) mic_boost: f32,
     pub(super) keep_mic_active: bool,
+    pub(super) selected_system_audio: String,
+    pub(super) system_audio_menu_open: bool,
+    pub(super) mute_during_recording: bool,
+    pub(super) ffmpeg_enabled: bool,
+    pub(super) ffmpeg_path: String,
     // Model Settings tab
     pub(super) models: Vec<ModelSummary>,
     pub(super) model_scenario_live: bool,
@@ -53,23 +79,77 @@ pub struct SettingsView {
     pub(super) enable_diarization: bool,
     pub(super) embedding_model: String,
     pub(super) embedding_menu_open: bool,
+    pub(super) segmentation_model: String,
+    pub(super) segmentation_menu_open: bool,
+    pub(super) speaker_sensitivity: String,
+    pub(super) alignment_model: String,
+    pub(super) alignment_menu_open: bool,
+    pub(super) models_advanced_open: bool,
+    pub(super) punctuation_model: String,
+    pub(super) punctuation_menu_open: bool,
+    pub(super) vad_model: String,
+    pub(super) vad_menu_open: bool,
+    pub(super) vad_buffer_size: f32,
+    pub(super) batch_vad_enabled: bool,
+    pub(super) live_sentence_only: bool,
+    pub(super) model_engine_filter: String,
+    pub(super) model_engine_menu_open: bool,
+    pub(super) model_status_filter: String,
+    pub(super) model_status_menu_open: bool,
+    pub(super) model_tag_filter: String,
+    pub(super) model_tag_menu_open: bool,
+    pub(super) model_search_input: Entity<InputState>,
+    pub(super) model_search_query: String,
+    pub(super) model_accordions_open: [bool; 6],
+    pub(super) expanded_cloud_asr: Option<String>,
+    pub(super) cloud_asr_api_keys: HashMap<String, String>,
+    pub(super) cloud_asr_key_input: Entity<InputState>,
+    pub(super) cloud_asr_added_models: HashSet<String>,
+    pub(super) cloud_asr_test_msg: Option<(String, String)>,
+    pub(super) enable_itn: bool,
+    pub(super) max_concurrent: u32,
+    pub(super) gpu_acceleration: String,
+    pub(super) gpu_menu_open: bool,
+    pub(super) local_model_release_mode: String,
+    pub(super) keep_live_asr_resident: bool,
+    pub(super) game_mode_enabled: bool,
     // Vocabulary tab
     pub(super) vocab_subtab: u8,
+    pub(super) vocab_prompts_subtab: u8,
     pub(super) vocab_code_mode: bool,
     pub(super) vocab_scope: String,
     pub(super) vocab_terms: Vec<String>,
     pub(super) vocab_input: Entity<InputState>,
+    pub(super) translation_target_lang: String,
+    pub(super) translation_target_menu_open: bool,
     // LLM Service tab
     pub(super) llm_feature_tab: u8,
-    pub(super) llm_provider_id: String,
+    pub(super) llm_feature_providers: [String; 3],
+    pub(super) llm_feature_models: [String; 3],
+    pub(super) llm_feature_temps: [f32; 3],
+    pub(super) llm_feature_reasoning_on: [bool; 3],
+    pub(super) llm_feature_reasoning_level: [String; 3],
     pub(super) llm_provider_menu_open: bool,
-    pub(super) llm_model_name: String,
+    pub(super) llm_model_menu_open: bool,
+    pub(super) llm_model_input: Entity<InputState>,
+    pub(super) llm_expanded_provider: Option<String>,
+    pub(super) llm_local_subtab: u8,
+    pub(super) llm_configured_providers: Vec<ConfiguredLlmProvider>,
+    pub(super) llm_edit_host_input: Entity<InputState>,
+    pub(super) llm_edit_key_input: Entity<InputState>,
+    pub(super) llm_request_timeout_secs: u32,
     // Storage tab
     pub(super) storage_breakdown: StorageDiskBreakdown,
+    pub(super) history_audio_retention: String,
+    pub(super) retention_menu_open: bool,
+    pub(super) storage_cleanup_result: Option<SharedString>,
     // Sync tab
     pub(super) sync_provider: String,
     pub(super) sync_enabled: bool,
     pub(super) sync_editing_storage: bool,
+    pub(super) sync_preset: String,
+    pub(super) sync_preset_menu_open: bool,
+    pub(super) sync_show_header_pill: bool,
     pub(super) sync_scope_history: bool,
     pub(super) sync_scope_projects: bool,
     pub(super) sync_scope_settings: bool,
@@ -80,12 +160,18 @@ pub struct SettingsView {
     pub(super) proxy_mode: NetworkProxyMode,
     pub(super) proxy_mode_menu_open: bool,
     pub(super) proxy_url_input: Entity<InputState>,
+    pub(super) proxy_user_input: Entity<InputState>,
+    pub(super) proxy_pass_input: Entity<InputState>,
     pub(super) proxy_test_status: Option<SharedString>,
     pub(super) proxy_test_ok: bool,
     pub(super) github_mirror: String,
     pub(super) github_mirror_menu_open: bool,
+    pub(super) github_custom_mirror_input: Entity<InputState>,
     pub(super) hf_mirror: String,
     pub(super) hf_mirror_menu_open: bool,
+    pub(super) hf_custom_mirror_input: Entity<InputState>,
+    pub(super) metered_policy: String,
+    pub(super) metered_policy_menu_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -106,132 +192,106 @@ impl SettingsView {
                 cx.notify();
             }
         });
+        let model_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search models…"));
+        let model_search_sub =
+            cx.subscribe_in(&model_search_input, window, |this, state, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.model_search_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
         let app_sub = cx.observe(&app_state, |_this, _, cx| cx.notify());
 
-        let (
-            models,
-            audio_devices,
-            storage_breakdown,
-            auto_start,
-            silent_start,
-            minimize_to_tray,
-            mic_boost,
-            keep_mic_active,
-            enable_diarization,
-            vocab_terms,
-            sync_provider,
-            sync_enabled,
-            sync_endpoint,
-            sync_user,
-            proxy_cfg,
-        ) = if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
-            let rt = &rt_global.runtime;
-            let models = rt.list_preset_models();
-            let devices = rt.list_audio_devices();
-            let breakdown = rt.collect_storage_breakdown();
-            let cfg = rt.load_app_config().ok().flatten();
-            let auto_start_cfg = cfg
-                .as_ref()
-                .and_then(|v| {
-                    v.get("autoStart")
-                        .or_else(|| v.get("auto_start"))
-                        .and_then(|b| b.as_bool())
-                })
-                .unwrap_or_else(is_autostart_enabled);
-            let silent_start_cfg = cfg
-                .as_ref()
-                .and_then(|v| {
-                    v.get("silentStart")
-                        .or_else(|| v.get("silent_start"))
-                        .and_then(|b| b.as_bool())
-                })
-                .unwrap_or(false);
-            let minimize = cfg
-                .as_ref()
-                .and_then(|v| {
-                    v.get("minimizeToTrayOnExit")
-                        .or_else(|| v.get("minimize_to_tray_on_exit"))
-                        .and_then(|b| b.as_bool())
-                })
-                .unwrap_or(false);
-            let boost = cfg
-                .as_ref()
-                .and_then(|v| v.get("microphoneBoost").and_then(|n| n.as_f64()))
-                .unwrap_or(1.0) as f32;
-            let keep_active = cfg
-                .as_ref()
-                .and_then(|v| v.get("keepMicrophoneActive").and_then(|b| b.as_bool()))
-                .unwrap_or(false);
-            let diar = cfg
-                .as_ref()
-                .and_then(|v| v.get("enableSpeakerDiarization").and_then(|b| b.as_bool()))
-                .unwrap_or(true);
-            let vocab: Vec<String> = cfg
-                .as_ref()
-                .and_then(|v| v.get("customVocabulary"))
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
-            let sync_prov = cfg
-                .as_ref()
-                .and_then(|v| v.get("syncProvider").and_then(|s| s.as_str()))
-                .unwrap_or("webdav")
-                .to_string();
-            let sync_en = cfg
-                .as_ref()
-                .and_then(|v| v.get("syncEnabled").and_then(|b| b.as_bool()))
-                .unwrap_or(false);
-            let sync_ep = cfg
-                .as_ref()
-                .and_then(|v| v.get("syncEndpoint").and_then(|s| s.as_str()))
-                .unwrap_or("")
-                .to_string();
-            let sync_u = cfg
-                .as_ref()
-                .and_then(|v| v.get("syncUsername").and_then(|s| s.as_str()))
-                .unwrap_or("")
-                .to_string();
-            let (proxy, _, _) = extract_network_settings_from_config(cfg.as_ref());
-            (
-                models,
-                devices,
-                breakdown,
-                auto_start_cfg,
-                silent_start_cfg,
-                minimize,
-                boost,
-                keep_active,
-                diar,
-                vocab,
-                sync_prov,
-                sync_en,
-                sync_ep,
-                sync_u,
-                proxy,
-            )
-        } else {
-            (
-                Vec::new(),
-                AudioDevicesSnapshot::default(),
-                StorageDiskBreakdown::default(),
-                false,
-                false,
-                false,
-                1.0,
-                false,
-                true,
-                Vec::new(),
-                "webdav".to_string(),
-                false,
-                String::new(),
-                String::new(),
-                NetworkProxyConfig::default(),
-            )
+        let (models, audio_devices, storage_breakdown, cfg) =
+            if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
+                let rt = &rt_global.runtime;
+                (
+                    rt.list_preset_models(),
+                    rt.list_audio_devices(),
+                    rt.collect_storage_breakdown(),
+                    rt.load_app_config().ok().flatten(),
+                )
+            } else {
+                (
+                    Vec::new(),
+                    AudioDevicesSnapshot::default(),
+                    StorageDiskBreakdown::default(),
+                    None,
+                )
+            };
+
+        let get_bool = |key: &str, default: bool| -> bool {
+            cfg.as_ref()
+                .and_then(|v| v.get(key).and_then(|b| b.as_bool()))
+                .unwrap_or(default)
+        };
+        let get_str = |key: &str, default: &str| -> String {
+            cfg.as_ref()
+                .and_then(|v| v.get(key).and_then(|s| s.as_str()))
+                .unwrap_or(default)
+                .to_string()
         };
 
+        let auto_start = cfg
+            .as_ref()
+            .and_then(|v| {
+                v.get("autoStart")
+                    .or_else(|| v.get("auto_start"))
+                    .and_then(|b| b.as_bool())
+            })
+            .unwrap_or_else(is_autostart_enabled);
+        let silent_start = cfg
+            .as_ref()
+            .and_then(|v| {
+                v.get("silentStart")
+                    .or_else(|| v.get("silent_start"))
+                    .and_then(|b| b.as_bool())
+            })
+            .unwrap_or(false);
+        let minimize_to_tray = cfg
+            .as_ref()
+            .and_then(|v| {
+                v.get("minimizeToTrayOnExit")
+                    .or_else(|| v.get("minimize_to_tray_on_exit"))
+                    .and_then(|b| b.as_bool())
+            })
+            .unwrap_or(true);
+        let mic_boost = cfg
+            .as_ref()
+            .and_then(|v| v.get("microphoneBoost").and_then(|n| n.as_f64()))
+            .unwrap_or(1.0) as f32;
+        let vocab_terms: Vec<String> = cfg
+            .as_ref()
+            .and_then(|v| v.get("customVocabulary"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let (proxy_cfg, _, _) = extract_network_settings_from_config(cfg.as_ref());
+
+        let sync_endpoint = get_str("syncEndpoint", "");
+        let sync_user = get_str("syncUsername", "");
+
         let vocab_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Term (e.g. Sona) or From -> To")
+            InputState::new(window, cx).placeholder("Term (e.g. Sona) or From -> To")
         });
+        let cloud_asr_key_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("API Key / X-Api-Key"));
+        let llm_model_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Qwen/Qwen3.5-4B")
+        });
+        let llm_model_sub =
+            cx.subscribe_in(&llm_model_input, window, |this, state, ev, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let idx = this.llm_feature_tab as usize;
+                    if idx < 3 {
+                        this.llm_feature_models[idx] = state.read(cx).value().to_string();
+                    }
+                    cx.notify();
+                }
+            });
+        let llm_edit_host_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1"));
+        let llm_edit_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("sk-..."));
         let sync_endpoint_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
                 .placeholder("https://dav.example.com/sona or https://s3.amazonaws.com");
@@ -249,12 +309,45 @@ impl SettingsView {
         });
         let proxy_url_input = cx.new(|cx| {
             let mut st =
-                InputState::new(window, cx).placeholder("http://127.0.0.1:7890 or socks5://...");
+                InputState::new(window, cx).placeholder("http://127.0.0.1:7890");
             if !proxy_cfg.url.is_empty() {
                 st.set_value(proxy_cfg.url.clone(), window, cx);
             }
             st
         });
+        let proxy_user_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Optional");
+            if let Some(u) = proxy_cfg.username.clone() {
+                st.set_value(u, window, cx);
+            }
+            st
+        });
+        let proxy_pass_input = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
+        let github_custom_mirror_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://gh-proxy.org/"));
+        let hf_custom_mirror_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://hf-mirror.com"));
+
+        let llm_configured_providers = vec![
+            ConfiguredLlmProvider {
+                id: "ollama".to_string(),
+                label: "Ollama".to_string(),
+                api_host: "http://127.0.0.1:11434".to_string(),
+                api_key: String::new(),
+                requires_api_key: false,
+                is_translation_only: false,
+                is_custom: false,
+            },
+            ConfiguredLlmProvider {
+                id: "open_ai".to_string(),
+                label: "OpenAI".to_string(),
+                api_host: "https://api.openai.com/v1".to_string(),
+                api_key: String::new(),
+                requires_api_key: true,
+                is_translation_only: false,
+                is_custom: false,
+            },
+        ];
 
         Self {
             app_state,
@@ -264,36 +357,114 @@ impl SettingsView {
             search_query: String::new(),
             locale_menu_open: false,
             font_menu_open: false,
-            selected_font: "System Default".to_string(),
+            selected_font: get_str("font", "System Default"),
+            log_level: get_str("logLevel", "info"),
+            log_level_menu_open: false,
             auto_start,
             silent_start,
             minimize_to_tray,
+            auto_check_updates: get_bool("autoCheckUpdates", true),
+            auto_download_updates: get_bool("autoDownloadUpdates", true),
+            live_record_shortcut: get_str("liveRecordShortcut", "Ctrl + Space"),
+            capturing_shortcut: false,
             audio_devices,
-            selected_mic_name: "Auto (Follow system)".to_string(),
+            selected_mic_name: get_str("microphoneDevice", "Auto (Follow system)"),
             mic_menu_open: false,
             mic_boost,
-            keep_mic_active,
+            keep_mic_active: get_bool("keepMicrophoneActive", false),
+            selected_system_audio: get_str("systemAudioDeviceId", "Auto (Follow system)"),
+            system_audio_menu_open: false,
+            mute_during_recording: get_bool("muteDuringRecording", false),
+            ffmpeg_enabled: get_bool("ffmpegEnabled", false),
+            ffmpeg_path: get_str("ffmpegPath", ""),
             models,
             model_scenario_live: true,
-            selected_live_model: "Select live model...".to_string(),
-            selected_batch_model: "Select batch model...".to_string(),
+            selected_live_model: get_str("selectedModelId", "Select live model..."),
+            selected_batch_model: get_str("selectedBatchModelId", "Select batch model..."),
             model_select_menu_open: false,
-            enable_diarization,
-            embedding_model: "Off".to_string(),
+            enable_diarization: get_bool("enableSpeakerDiarization", true),
+            embedding_model: get_str("speakerEmbeddingModel", "Off"),
             embedding_menu_open: false,
+            segmentation_model: get_str("speakerSegmentationModel", "Off"),
+            segmentation_menu_open: false,
+            speaker_sensitivity: get_str("speakerDiarizationSensitivity", "balanced"),
+            alignment_model: get_str("alignmentModel", "Off"),
+            alignment_menu_open: false,
+            models_advanced_open: false,
+            punctuation_model: get_str("punctuationModel", "Select punctuation model"),
+            punctuation_menu_open: false,
+            vad_model: get_str("vadModel", "Select VAD model"),
+            vad_menu_open: false,
+            vad_buffer_size: cfg
+                .as_ref()
+                .and_then(|v| v.get("liveVadBufferSize").and_then(|n| n.as_f64()))
+                .unwrap_or(5.0) as f32,
+            batch_vad_enabled: get_bool("batchVadEnabled", true),
+            live_sentence_only: get_bool("liveSentenceOnly", false),
+            model_engine_filter: "all".to_string(),
+            model_engine_menu_open: false,
+            model_status_filter: "all".to_string(),
+            model_status_menu_open: false,
+            model_tag_filter: "all".to_string(),
+            model_tag_menu_open: false,
+            model_search_input,
+            model_search_query: String::new(),
+            model_accordions_open: [true, false, false, false, false, false],
+            expanded_cloud_asr: None,
+            cloud_asr_api_keys: HashMap::new(),
+            cloud_asr_key_input,
+            cloud_asr_added_models: HashSet::new(),
+            cloud_asr_test_msg: None,
+            enable_itn: get_bool("enableITN", true),
+            max_concurrent: cfg
+                .as_ref()
+                .and_then(|v| v.get("maxConcurrent").and_then(|n| n.as_u64()))
+                .unwrap_or(2) as u32,
+            gpu_acceleration: get_str("gpuAcceleration", "auto"),
+            gpu_menu_open: false,
+            local_model_release_mode: get_str("localModelReleaseMode", "standard"),
+            keep_live_asr_resident: get_bool("keepLiveAsrResident", true),
+            game_mode_enabled: get_bool("gameModeEnabled", false),
             vocab_subtab: 0,
+            vocab_prompts_subtab: 0,
             vocab_code_mode: false,
             vocab_scope: "all".to_string(),
             vocab_terms,
             vocab_input,
+            translation_target_lang: get_str("defaultTranslationTargetLanguage", "English"),
+            translation_target_menu_open: false,
             llm_feature_tab: 0,
-            llm_provider_id: "local".to_string(),
+            llm_feature_providers: ["local".into(), "local".into(), "local".into()],
+            llm_feature_models: [
+                String::new(),
+                "本地 NMT 自动匹配 (Auto-Match NMT)".into(),
+                String::new(),
+            ],
+            llm_feature_temps: [1.0, 0.3, 0.7],
+            llm_feature_reasoning_on: [false, false, false],
+            llm_feature_reasoning_level: ["medium".into(), "medium".into(), "medium".into()],
             llm_provider_menu_open: false,
-            llm_model_name: "Qwen/Qwen3.5-4B".to_string(),
+            llm_model_menu_open: false,
+            llm_model_input,
+            llm_expanded_provider: None,
+            llm_local_subtab: 0,
+            llm_configured_providers,
+            llm_edit_host_input,
+            llm_edit_key_input,
+            llm_request_timeout_secs: cfg
+                .as_ref()
+                .and_then(|v| v.get("llmRequestTimeoutSeconds").and_then(|n| n.as_u64()))
+                .unwrap_or(180) as u32,
             storage_breakdown,
-            sync_provider,
-            sync_enabled,
+            history_audio_retention: get_str("historyAudioRetentionDays", "forever"),
+            retention_menu_open: false,
+            storage_cleanup_result: None,
+            sync_provider: get_str("syncProvider", "webdav"),
+            sync_enabled: get_bool("syncEnabled", false),
             sync_editing_storage: false,
+            sync_preset: get_str("syncPreset", "standard"),
+            sync_preset_menu_open: false,
+            sync_show_header_pill: get_bool("syncShowHeaderIndicator", true),
             sync_scope_history: true,
             sync_scope_projects: true,
             sync_scope_settings: true,
@@ -303,13 +474,19 @@ impl SettingsView {
             proxy_mode: proxy_cfg.mode,
             proxy_mode_menu_open: false,
             proxy_url_input,
+            proxy_user_input,
+            proxy_pass_input,
             proxy_test_status: None,
             proxy_test_ok: false,
-            github_mirror: "Official (GitHub)".to_string(),
+            github_mirror: get_str("githubMirror", "auto"),
             github_mirror_menu_open: false,
-            hf_mirror: "Official (Hugging Face)".to_string(),
+            github_custom_mirror_input,
+            hf_mirror: get_str("huggingfaceMirror", "auto"),
             hf_mirror_menu_open: false,
-            _subscriptions: vec![search_sub, app_sub],
+            hf_custom_mirror_input,
+            metered_policy: get_str("meteredDownloadPolicy", "ask"),
+            metered_policy_menu_open: false,
+            _subscriptions: vec![search_sub, model_search_sub, llm_model_sub, app_sub],
         }
     }
 
@@ -320,25 +497,55 @@ impl SettingsView {
     pub fn close_all_dropdowns(&mut self) {
         self.locale_menu_open = false;
         self.font_menu_open = false;
+        self.log_level_menu_open = false;
         self.mic_menu_open = false;
+        self.system_audio_menu_open = false;
         self.model_select_menu_open = false;
         self.embedding_menu_open = false;
+        self.segmentation_menu_open = false;
+        self.alignment_menu_open = false;
+        self.punctuation_menu_open = false;
+        self.vad_menu_open = false;
+        self.model_engine_menu_open = false;
+        self.model_status_menu_open = false;
+        self.model_tag_menu_open = false;
+        self.gpu_menu_open = false;
+        self.translation_target_menu_open = false;
         self.llm_provider_menu_open = false;
+        self.llm_model_menu_open = false;
+        self.retention_menu_open = false;
+        self.sync_preset_menu_open = false;
         self.proxy_mode_menu_open = false;
         self.github_mirror_menu_open = false;
         self.hf_mirror_menu_open = false;
+        self.metered_policy_menu_open = false;
     }
 
     pub fn has_open_dropdown(&self) -> bool {
         self.locale_menu_open
             || self.font_menu_open
+            || self.log_level_menu_open
             || self.mic_menu_open
+            || self.system_audio_menu_open
             || self.model_select_menu_open
             || self.embedding_menu_open
+            || self.segmentation_menu_open
+            || self.alignment_menu_open
+            || self.punctuation_menu_open
+            || self.vad_menu_open
+            || self.model_engine_menu_open
+            || self.model_status_menu_open
+            || self.model_tag_menu_open
+            || self.gpu_menu_open
+            || self.translation_target_menu_open
             || self.llm_provider_menu_open
+            || self.llm_model_menu_open
+            || self.retention_menu_open
+            || self.sync_preset_menu_open
             || self.proxy_mode_menu_open
             || self.github_mirror_menu_open
             || self.hf_mirror_menu_open
+            || self.metered_policy_menu_open
     }
 
     pub fn set_active_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -368,6 +575,23 @@ impl SettingsView {
         }
     }
 
+    pub(super) fn refresh_local_memory_policy_from_config(&mut self, cx: &mut Context<Self>) {
+        if let Some(rt) = cx.try_global::<RuntimeGlobal>()
+            && let Ok(Some(cfg)) = rt.runtime.load_app_config()
+        {
+            if let Some(m) = cfg.get("localModelReleaseMode").and_then(|v| v.as_str()) {
+                self.local_model_release_mode = m.to_string();
+            }
+            if let Some(b) = cfg.get("keepLiveAsrResident").and_then(|v| v.as_bool()) {
+                self.keep_live_asr_resident = b;
+            }
+            if let Some(b) = cfg.get("gameModeEnabled").and_then(|v| v.as_bool()) {
+                self.game_mode_enabled = b;
+            }
+            cx.notify();
+        }
+    }
+
     pub(super) fn tab_icon(tab: SettingsTab) -> IconName {
         match tab {
             SettingsTab::General => IconName::Settings,
@@ -383,7 +607,7 @@ impl SettingsView {
         }
     }
 
-    /// Reusable Tauri `.settings-section-header` (`17.5px` semibold title + optional hint).
+    /// Reusable Tauri `.settings-section-header` (`17.6px` semibold title + optional hint).
     pub(super) fn section_header(
         icon: IconName,
         title: impl Into<SharedString>,
@@ -392,14 +616,15 @@ impl SettingsView {
     ) -> gpui_kit::Div {
         v_flex()
             .gap(px(4.0))
+            .mb(px(4.0))
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(Icon::new(icon).size(px(16.0)).text_color(tokens.text_muted))
+                    .child(Icon::new(icon).size(px(18.0)).text_color(tokens.text_muted))
                     .child(
                         div()
-                            .text_size(px(16.0))
+                            .text_size(px(16.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tokens.text_primary)
                             .child(title.into()),
@@ -436,7 +661,7 @@ impl SettingsView {
             .w_full()
             .px(px(24.0))
             .py(px(24.0))
-            .gap(px(24.0))
+            .gap(px(28.0))
             .justify_between()
             .items_center()
             .when(border_bottom, |this| {
@@ -464,8 +689,52 @@ impl SettingsView {
             .child(div().flex_shrink_0().child(control))
     }
 
-    /// Reusable Tauri `.settings-scenario-card` button used in Model Settings,
-    /// Vocabulary, and LLM Service feature/scenario tabs.
+    /// Indented nested settings row matching `.settings-item-container.indented`.
+    pub(super) fn setting_row_indented(
+        title: impl Into<SharedString>,
+        hint: Option<SharedString>,
+        control: AnyElement,
+        border_bottom: bool,
+        tokens: SonaThemeTokens,
+    ) -> gpui_kit::Div {
+        h_flex()
+            .w_full()
+            .px(px(24.0))
+            .py(px(16.0))
+            .gap(px(24.0))
+            .justify_between()
+            .items_center()
+            .bg(tokens.bg_secondary_soft)
+            .border_l_2()
+            .border_color(tokens.border)
+            .when(border_bottom, |this| {
+                this.border_b_1().border_color(tokens.border)
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens.text_primary)
+                            .child(title.into()),
+                    )
+                    .children(hint.map(|h| {
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(tokens.text_muted)
+                            .child(h)
+                    })),
+            )
+            .child(div().flex_shrink_0().child(control))
+    }
+
+    /// Reusable Tauri `.settings-scenario-card` button (`min_h 80px`, `px 16`,
+    /// `py 12`, `rounded 12px`, `focus_visible` Apple ring) used in Model Settings,
+    /// Vocabulary, and LLM Service.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn scenario_tab_card(
         id: &'static str,
@@ -475,12 +744,27 @@ impl SettingsView {
         selected: bool,
         tokens: SonaThemeTokens,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> impl IntoElement {
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let focus_handle = window
+            .use_keyed_state(
+                SharedString::from(format!("settings-scenario-focus-{id}")),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone();
+        let ring = tokens.control_focus_ring();
+        let on_click = Rc::new(on_click);
+        let key_click = on_click.clone();
+
         h_flex()
             .id(id)
             .flex_1()
             .min_w_0()
-            .px(px(14.0))
+            .min_h(px(79.5))
+            .px(px(16.0))
             .py(px(12.0))
             .gap(px(12.0))
             .items_center()
@@ -492,34 +776,51 @@ impl SettingsView {
             })
             .border_1()
             .border_color(if selected {
-                tokens.border_hover
+                tokens.border
             } else {
                 transparent_black()
             })
-            .when(selected, |this| this.shadow(tokens.shadow_xs()))
+            .when(selected, |this| {
+                this.shadow(tokens.apple_control_shadow_rest())
+            })
             .when(!selected, |this| {
-                this.hover(move |s| s.bg(tokens.bg_secondary))
+                this.hover(move |s| s.bg(tokens.bg_hover))
             })
             .cursor_pointer()
+            .track_focus(&focus_handle)
+            .tab_stop(true)
+            .focus_visible(move |s| s.shadow(ring.clone()))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_click(on_click)
+            .on_click(move |ev, window, cx| on_click(ev, window, cx))
+            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "enter" || ev.keystroke.key == "space" {
+                    key_click(&ClickEvent::default(), window, cx);
+                    cx.stop_propagation();
+                }
+            })
             .child(
                 div()
-                    .size(px(30.0))
+                    .size(px(34.0))
                     .rounded(px(RADIUS_SM))
                     .bg(if selected {
-                        tokens.bg_secondary
+                        tokens.bg_active
                     } else {
-                        tokens.bg_tertiary
+                        tokens.bg_secondary
+                    })
+                    .border_1()
+                    .border_color(if selected {
+                        tokens.border_hover
+                    } else {
+                        transparent_black()
                     })
                     .flex()
                     .items_center()
                     .justify_center()
                     .flex_shrink_0()
-                    .child(Icon::new(icon).size(px(15.0)).text_color(if selected {
+                    .child(Icon::new(icon).size(px(17.0)).text_color(if selected {
                         tokens.text_primary
                     } else {
                         tokens.text_secondary
@@ -532,18 +833,23 @@ impl SettingsView {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.text_primary)
+                            .text_color(if selected {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_secondary
+                            })
                             .child(title.into()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(tokens.text_muted)
                             .child(subtitle.into()),
                     ),
             )
+            .into_any_element()
     }
 
     fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -707,7 +1013,10 @@ impl SettingsView {
                                 let is_active = self.active_tab == tab;
                                 let tab_focus = window
                                     .use_keyed_state(
-                                        SharedString::from(format!("settings-tab-focus-{}", tab.id())),
+                                        SharedString::from(format!(
+                                            "settings-tab-focus-{}",
+                                            tab.id()
+                                        )),
                                         cx,
                                         |_, cx| cx.focus_handle(),
                                     )
@@ -771,7 +1080,11 @@ impl SettingsView {
             })
     }
 
-    fn render_active_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_active_pane(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let header_title = self.active_tab.label();
         let header_icon = Self::tab_icon(self.active_tab);
@@ -801,16 +1114,16 @@ impl SettingsView {
         let show_page_header = self.active_tab != SettingsTab::About;
 
         let body = match self.active_tab {
-            SettingsTab::General => self.render_general_tab(cx).into_any_element(),
+            SettingsTab::General => self.render_general_tab(window, cx).into_any_element(),
             SettingsTab::Shortcuts => self.render_shortcuts_tab(cx).into_any_element(),
             SettingsTab::About => self.render_about_tab(cx).into_any_element(),
             SettingsTab::Microphone => self.render_microphone_tab(cx).into_any_element(),
-            SettingsTab::Models => self.render_models_tab(cx).into_any_element(),
-            SettingsTab::Vocabulary => self.render_vocabulary_tab(cx).into_any_element(),
-            SettingsTab::LlmService => self.render_llm_tab(cx).into_any_element(),
+            SettingsTab::Models => self.render_models_tab(window, cx).into_any_element(),
+            SettingsTab::Vocabulary => self.render_vocabulary_tab(window, cx).into_any_element(),
+            SettingsTab::LlmService => self.render_llm_tab(window, cx).into_any_element(),
             SettingsTab::Storage => self.render_storage_tab(cx).into_any_element(),
             SettingsTab::Sync => self.render_sync_tab(cx).into_any_element(),
-            SettingsTab::Network => self.render_network_tab(cx).into_any_element(),
+            SettingsTab::Network => self.render_network_tab(window, cx).into_any_element(),
         };
 
         v_flex()
@@ -825,7 +1138,7 @@ impl SettingsView {
                     .w_full()
                     .pt(px(16.0))
                     .pr(px(24.0))
-                    .pb(px(12.0))
+                    .pb(px(16.0))
                     .justify_end()
                     .flex_shrink_0()
                     .children(on_close.map(|handler| {
@@ -836,7 +1149,7 @@ impl SettingsView {
                             .on_click(move |_, window, cx| handler(window, cx))
                     })),
             )
-            // Scrollable tab host matching `.settings-content-scroll`
+            // Scrollable tab host matching `.settings-content-scroll` + `.settings-tab-container`
             .child(
                 v_flex()
                     .id("settings-detail-scroll")
@@ -850,21 +1163,19 @@ impl SettingsView {
                         v_flex()
                             .w_full()
                             .max_w(px(776.0))
-                            .gap(px(44.0))
+                            .gap(px(32.0))
                             .children(show_page_header.then(|| {
                                 v_flex()
                                     .w_full()
-                                    .gap(px(6.0))
-                                    .pb(px(30.0))
-                                    .border_b_1()
-                                    .border_color(tokens.border)
+                                    .pb(px(24.0))
                                     .child(
                                         h_flex()
                                             .items_center()
-                                            .gap(px(10.0))
+                                            .gap(px(8.0))
+                                            .mb(px(4.0))
                                             .child(
                                                 Icon::new(header_icon)
-                                                    .size(px(24.0))
+                                                    .size(px(26.0))
                                                     .text_color(tokens.text_primary),
                                             )
                                             .child(
@@ -877,10 +1188,12 @@ impl SettingsView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(14.0))
-                                            .text_color(tokens.text_secondary)
+                                            .mb(px(24.0))
+                                            .text_size(px(14.5))
+                                            .text_color(tokens.text_muted)
                                             .child(subtitle),
                                     )
+                                    .child(div().w_full().h(px(1.0)).bg(tokens.border))
                             }))
                             .child(body),
                     ),
@@ -904,7 +1217,7 @@ impl Render for SettingsView {
                 }),
             )
             .child(self.render_sidebar(window, cx))
-            .child(self.render_active_pane(cx))
+            .child(self.render_active_pane(window, cx))
     }
 }
 

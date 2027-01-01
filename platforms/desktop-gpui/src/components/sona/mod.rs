@@ -2,7 +2,15 @@
 //! language (`tokens.json`, `controls.css`, `shared-ui.css`, `Settings.css`,
 //! `context-menu.css`) while keeping `gpui-kit` for underlying interactions.
 
+pub mod modals;
+
 use std::rc::Rc;
+
+pub use modals::{
+    SonaAccordion, SonaBadgeTone, SonaDialogVariant, SonaModal, SonaModalSize, SonaPanelModal,
+    SonaPanelModalSize, SonaSegmentedTabItem, SonaSegmentedTabs, open_flush_dialog,
+    open_sona_alert, open_sona_confirm, open_sona_prompt, sona_status_badge,
+};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};

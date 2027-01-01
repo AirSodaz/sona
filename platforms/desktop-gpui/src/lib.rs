@@ -972,4 +972,88 @@ mod tests {
         click_btn(&mut visual_cx, "fmt-split");
         assert_eq!(visual_cx.read(|cx| wb_entity.read(cx).segments().len()), 2);
     }
+
+    #[gpui_kit::test]
+    fn sona_modals_and_settings_submodals_render_headlessly(cx: &mut TestAppContext) {
+        use crate::components::sona::{SonaDialogVariant, open_sona_alert, open_sona_confirm};
+        use crate::settings::{
+            AboutDocumentKind, open_about_document_modal, open_add_provider_modal,
+            open_local_model_memory_modal, open_provider_details_modal, open_recovery_center_modal,
+            open_storage_migration_modal,
+        };
+        use gpui_kit::component::{Root, WindowExt as _};
+        use gpui_kit::px;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+        });
+
+        let root_window = cx.add_window(|window, cx| {
+            let placeholder = cx.new(|_| gpui_kit::Empty);
+            Root::new(placeholder, window, cx)
+        });
+        let mut visual_cx = VisualTestContext::from_window(root_window.into(), cx);
+        visual_cx.update(|window, cx| {
+            window.resize(gpui_kit::size(px(1280.0), px(800.0)));
+            open_local_model_memory_modal(None, window, cx);
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_provider_details_modal("open_ai".to_string(), window, cx);
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_add_provider_modal(std::rc::Rc::new(|_, _, _, _, _, _| {}), window, cx);
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_about_document_modal(AboutDocumentKind::Notices, window, cx);
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_storage_migration_modal("Migrate Data", "C:\\Sona\\data", 65, "Copying…", window, cx);
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_recovery_center_modal(window, cx);
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_sona_confirm(
+                "Confirm Action",
+                "Proceed?",
+                Some("Extra details".into()),
+                "Confirm",
+                SonaDialogVariant::Warning,
+                |_, _| {},
+                window,
+                cx,
+            );
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_sona_alert("Done", "All checks passed.", SonaDialogVariant::Success, window, cx);
+        });
+        visual_cx.run_until_parked();
+    }
 }
