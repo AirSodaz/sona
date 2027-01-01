@@ -1,6 +1,9 @@
 pub mod diagnostics;
 pub mod release_notes;
 pub mod search;
+mod tabs_audio;
+mod tabs_core;
+mod tabs_data;
 pub mod view;
 
 use gpui_kit::component::WindowExt as _;

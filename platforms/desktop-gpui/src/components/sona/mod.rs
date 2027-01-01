@@ -583,6 +583,13 @@ impl SonaSwitch {
         self.on_toggle = Some(Rc::new(handler));
         self
     }
+
+    pub fn on_change(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(move |checked, window, cx| {
+            handler(&checked, window, cx);
+        }));
+        self
+    }
 }
 
 impl RenderOnce for SonaSwitch {
