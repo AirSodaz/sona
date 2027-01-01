@@ -74,6 +74,7 @@ pub struct ProjectsView {
     opened_history_title: Option<SharedString>,
     search_input: Entity<InputState>,
     search_query: String,
+    last_locale: crate::i18n::Locale,
     filter_type: HistoryWorkspaceFilterType,
     sort_order: HistoryWorkspaceSortOrder,
     filter_menu_open: bool,
@@ -112,6 +113,7 @@ impl ProjectsView {
             this.refresh_query(cx);
         });
 
+        let initial_locale = app_state.read(cx).locale;
         let mut view = Self {
             app_state,
             workbench,
@@ -121,6 +123,7 @@ impl ProjectsView {
             opened_history_title: None,
             search_input,
             search_query: String::new(),
+            last_locale: initial_locale,
             filter_type: HistoryWorkspaceFilterType::All,
             sort_order: HistoryWorkspaceSortOrder::Newest,
             filter_menu_open: false,
@@ -1145,6 +1148,7 @@ impl ProjectsView {
                 .into_any_element();
         }
 
+        let has_selection = !self.selected_ids.is_empty();
         let content = match self.view_mode {
             ProjectsViewMode::List => v_flex()
                 .w_full()
@@ -1157,21 +1161,26 @@ impl ProjectsView {
                     let title_open = title.clone();
                     let preview = SharedString::from(item.preview_text.clone());
                     let is_checked = self.selected_ids.contains(&id);
+                    let show_checkbox = has_selection || is_checked;
                     let kind_icon = match item.kind {
                         HistoryItemKind::Recording => IconName::Mic,
                         HistoryItemKind::Batch => IconName::FileText,
                     };
-                    let project_badge = item.project_id.as_ref().and_then(|pid| {
-                        project_map.get(pid).map(|(name, color)| {
-                            (
-                                SharedString::from(name.clone()),
-                                color
-                                    .as_deref()
-                                    .and_then(parse_hex_color)
-                                    .unwrap_or(tokens.brand),
-                            )
+                    let project_badge = if matches!(self.scope, HistoryWorkspaceScope::All) {
+                        item.project_id.as_ref().and_then(|pid| {
+                            project_map.get(pid).map(|(name, color)| {
+                                (
+                                    SharedString::from(name.clone()),
+                                    color
+                                        .as_deref()
+                                        .and_then(parse_hex_color)
+                                        .unwrap_or(tokens.brand),
+                                )
+                            })
                         })
-                    });
+                    } else {
+                        None
+                    };
 
                     h_flex()
                         .id(SharedString::from(format!("proj-hist-{id}")))
@@ -1190,21 +1199,26 @@ impl ProjectsView {
                         })
                         .shadow_2xs()
                         .hover(|s| s.border_color(tokens.border_hover).shadow_sm())
-                        .child(
+                        .children(show_checkbox.then(|| {
                             div().pt(px(2.0)).child(
                                 Checkbox::new(SharedString::from(format!("proj-chk-{id}")))
                                     .checked(is_checked)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.toggle_select_item(&id_check, cx);
                                     })),
-                            ),
-                        )
+                            )
+                        }))
                         .child(
                             v_flex()
                                 .id(SharedString::from(format!("proj-open-{id}")))
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(6.0))
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !in_trash {
                                         this.open_item(id_open.clone(), title_open.clone(), cx);
@@ -1495,8 +1509,16 @@ impl ProjectsView {
 }
 
 impl Render for ProjectsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
+        let current_locale = self.app_state.read(cx).locale;
+        if self.last_locale != current_locale {
+            self.last_locale = current_locale;
+            let placeholder = tr("projects.search_placeholder", "Search transcripts…");
+            self.search_input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+            });
+        }
 
         let main_content = if self.opened_history_id.is_some() {
             v_flex()

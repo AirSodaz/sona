@@ -652,7 +652,7 @@ impl SettingsView {
             .child(
                 div()
                     .w_full()
-                    .h(px(152.0))
+                    .h(px(148.0))
                     .rounded(tokens.radius_md)
                     .border_2()
                     .border_color(if active {
@@ -739,8 +739,8 @@ impl SettingsView {
             .collect();
 
         v_flex()
+            .pt(px(24.0))
             .gap(px(22.0))
-            .pt(px(28.0))
             .child(
                 h_flex()
                     .items_center()
@@ -769,7 +769,7 @@ impl SettingsView {
                         h_flex()
                             .w_full()
                             .px(px(20.0))
-                            .py(px(28.0))
+                            .py(px(24.0))
                             .justify_between()
                             .items_center()
                             .border_b_1()
@@ -1995,8 +1995,9 @@ impl SettingsView {
             .flex_1()
             .h_full()
             .overflow_y_scroll()
-            .px(px(36.0))
-            .py(px(32.0))
+            .px(px(40.0))
+            .pt(px(52.0))
+            .pb(px(32.0))
             .gap(px(24.0))
             .bg(tokens.bg_primary)
             .child(
