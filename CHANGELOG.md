@@ -2,6 +2,8 @@
 
 User-facing changes for Sona. Track upcoming changes under the top `## [<X.Y.Z>]` section matching the repository version (no manual dates). Before tagging a release, run `pnpm run changelog:draft -- --version <X.Y.Z>` to review commits from git history; release dates are published in release manifests by CI.
 
+## [0.10.15]
+
 ## [0.10.14]
 
 ### Features

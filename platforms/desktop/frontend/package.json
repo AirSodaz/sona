@@ -1,7 +1,7 @@
 {
   "name": "sona-desktop-frontend",
   "private": true,
-  "version": "0.10.14",
+  "version": "0.10.15",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -38,7 +38,7 @@
     "i18next-browser-languagedetector": "^8.3.2",
     "jsqr": "^1.4.0",
     "lexical": "^0.54.0",
-    "lucide-react": "^1.96.0",
+    "lucide-react": "^1.98.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

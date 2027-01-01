@@ -3030,6 +3030,7 @@ mod retention_tests {
             Ok(TranscriptionResult {
                 text: "Recognized text".into(),
                 segments: vec![],
+                words: None,
                 language: Some("en".into()),
                 duration_in_seconds: Some(2.0),
                 warnings: vec![],
