@@ -650,14 +650,14 @@ pub async fn execute_aimux_completion(
         Some(thought_acc)
     };
 
-    let input_tokens = result.usage.input_tokens.total.unwrap_or(0) as u64;
-    let output_tokens = result.usage.output_tokens.total.unwrap_or(0) as u64;
+    let input_tokens = result.usage.input_tokens.total.unwrap_or(0);
+    let output_tokens = result.usage.output_tokens.total.unwrap_or(0);
     let total_tokens = input_tokens.saturating_add(output_tokens);
 
     let usage = normalize_token_usage(input_tokens, output_tokens, total_tokens).map(|mut u| {
-        u.cached_input_tokens = result.usage.input_tokens.cache_read.unwrap_or(0) as u64;
-        u.cache_creation_input_tokens = result.usage.input_tokens.cache_write.unwrap_or(0) as u64;
-        u.reasoning_tokens = result.usage.output_tokens.reasoning.unwrap_or(0) as u64;
+        u.cached_input_tokens = result.usage.input_tokens.cache_read.unwrap_or(0);
+        u.cache_creation_input_tokens = result.usage.input_tokens.cache_write.unwrap_or(0);
+        u.reasoning_tokens = result.usage.output_tokens.reasoning.unwrap_or(0);
         u
     });
 
@@ -735,15 +735,14 @@ where
                 }
             }
             StreamPart::Finish { usage, .. } => {
-                let input_tokens = usage.input_tokens.total.unwrap_or(0) as u64;
-                let output_tokens = usage.output_tokens.total.unwrap_or(0) as u64;
+                let input_tokens = usage.input_tokens.total.unwrap_or(0);
+                let output_tokens = usage.output_tokens.total.unwrap_or(0);
                 let total_tokens = input_tokens.saturating_add(output_tokens);
                 last_usage = normalize_token_usage(input_tokens, output_tokens, total_tokens).map(
                     |mut u| {
-                        u.cached_input_tokens = usage.input_tokens.cache_read.unwrap_or(0) as u64;
-                        u.cache_creation_input_tokens =
-                            usage.input_tokens.cache_write.unwrap_or(0) as u64;
-                        u.reasoning_tokens = usage.output_tokens.reasoning.unwrap_or(0) as u64;
+                        u.cached_input_tokens = usage.input_tokens.cache_read.unwrap_or(0);
+                        u.cache_creation_input_tokens = usage.input_tokens.cache_write.unwrap_or(0);
+                        u.reasoning_tokens = usage.output_tokens.reasoning.unwrap_or(0);
                         u
                     },
                 );

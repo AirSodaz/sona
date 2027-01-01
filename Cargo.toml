@@ -32,7 +32,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.10.14"
+version = "0.10.15"
 authors = ["AirSodaz"]
 edition = "2024"
 license = "MIT"
@@ -73,9 +73,9 @@ sona-uniffi-bindgen = { path = "tools/uniffi_bindgen" }
 sona-vad = { path = "providers/asr/local/vad" }
 
 # External shared dependencies
-aimux-provider = "0.8.1"
-aimux-provider-utils = "0.8.1"
-aimux-providers = "0.8.1"
+aimux-provider = "0.9.0"
+aimux-provider-utils = "0.9.0"
+aimux-providers = "0.9.0"
 argon2 = "0.6"
 async-trait = "0.1"
 axum = "0.8"
@@ -98,7 +98,7 @@ hex = "0.4"
 hkdf = "0.13"
 hmac = "0.13"
 infer = "0.22"
-jsonschema = { version = "0.67", default-features = false }
+jsonschema = { version = "0.68", default-features = false }
 log = "0.4.22"
 minisign-verify = "0.3"
 notify = "9.0"
@@ -119,9 +119,9 @@ sha2 = "0.11"
 shlex = "2.0"
 sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
 sherpa-onnx-sys = { version = "=2.0.4", default-features = false, features = ["shared"] }
-specta = { version = "=2.0.0-rc.29" }
-specta-serde = "0.0.16"
-specta-typescript = "0.0.16"
+specta = { version = "=2.0.0" }
+specta-serde = "0.1.0"
+specta-typescript = "0.1.0"
 strum = { version = "0.28", features = ["derive"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "wav", "vorbis", "ogg", "pcm", "mkv", "adpcm", "alac"] }
 tar = "0.4"

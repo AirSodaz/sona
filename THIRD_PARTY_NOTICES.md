@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This English-only file is the versioned third-party software inventory for Sona release 0.10.14. It covers software shipped in or loaded by the Desktop, CLI, MCP, and Android release products, plus optional external software supported by the application. It records package versions, SPDX license expressions, and upstream source or license links. It does not reproduce complete license texts.
+This English-only file is the versioned third-party software inventory for Sona release 0.10.15. It covers software shipped in or loaded by the Desktop, CLI, MCP, and Android release products, plus optional external software supported by the application. It records package versions, SPDX license expressions, and upstream source or license links. It does not reproduce complete license texts.
 
 ## Bundled desktop binaries and native runtimes
 
@@ -13,7 +13,7 @@ This English-only file is the versioned third-party software inventory for Sona 
 | ggml | Vendored in llama-cpp-sys-2 0.1.161 | MIT | [ggml](https://github.com/ggml-org/ggml) |
 | llama.cpp vendor/cpp-httplib, hash, miniaudio, nlohmann, sheredom, stb | Vendored in llama-cpp-sys-2 0.1.161 | See each upstream license file | [llama.cpp vendor sources](https://github.com/ggml-org/llama.cpp/tree/master/vendor) |
 | libsqlite3-sys bundled SQLite | 0.41.0 | Public domain SQLite amalgamation with MIT Rust wrapper | [SQLite copyright](https://www.sqlite.org/copyright.html), [rusqlite](https://github.com/rusqlite/rusqlite) |
-| Lucide icons | lucide-react 1.96.0 | ISC | [lucide-react](https://github.com/lucide-icons/lucide) |
+| Lucide icons | lucide-react 1.98.0 | ISC | [lucide-react](https://github.com/lucide-icons/lucide) |
 
 ## Optional external software
 
@@ -44,7 +44,7 @@ This English-only file is the versioned third-party software inventory for Sona 
 | i18next-browser-languagedetector | 8.3.2 | MIT | [npm](https://www.npmjs.com/package/i18next-browser-languagedetector) |
 | jsqr | 1.4.0 | Apache-2.0 | [npm](https://www.npmjs.com/package/jsqr) |
 | lexical | 0.54.0 | MIT | [npm](https://www.npmjs.com/package/lexical) |
-| lucide-react | 1.96.0 | ISC | [npm](https://www.npmjs.com/package/lucide-react) |
+| lucide-react | 1.98.0 | ISC | [npm](https://www.npmjs.com/package/lucide-react) |
 | qrcode | 1.5.4 | MIT | [npm](https://www.npmjs.com/package/qrcode) |
 | react | 19.3.1 | MIT | [npm](https://www.npmjs.com/package/react) |
 | react-dom | 19.3.1 | MIT | [npm](https://www.npmjs.com/package/react-dom) |
@@ -60,14 +60,14 @@ The following are the pinned registry packages directly depended on by the Deskt
 
 | Package | Version | License | Upstream source or license |
 | --- | --- | --- | --- |
-| aimux-provider | 0.8.1 | MIT | [crates.io](https://crates.io/crates/aimux-provider) |
-| aimux-provider-utils | 0.8.1 | MIT | [crates.io](https://crates.io/crates/aimux-provider-utils) |
-| aimux-providers | 0.8.1 | MIT | [crates.io](https://crates.io/crates/aimux-providers) |
+| aimux-provider | 0.9.0 | MIT | [crates.io](https://crates.io/crates/aimux-provider) |
+| aimux-provider-utils | 0.9.0 | MIT | [crates.io](https://crates.io/crates/aimux-provider-utils) |
+| aimux-providers | 0.9.0 | MIT | [crates.io](https://crates.io/crates/aimux-providers) |
 | argon2 | 0.6.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/argon2) |
-| async-trait | 0.1.92 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/async-trait) |
+| async-trait | 0.1.96 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/async-trait) |
 | axum | 0.8.9 | MIT | [crates.io](https://crates.io/crates/axum) |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/base64) |
-| bitflags | 2.13.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/bitflags) |
+| bitflags | 2.13.4 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/bitflags) |
 | bytes | 1.12.2 | MIT | [crates.io](https://crates.io/crates/bytes) |
 | bzip2 | 0.6.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/bzip2) |
 | chacha20poly1305 | 0.11.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/chacha20poly1305) |
@@ -89,7 +89,7 @@ The following are the pinned registry packages directly depended on by the Deskt
 | indexmap | 2.15.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/indexmap) |
 | infer | 0.22.0 | MIT | [crates.io](https://crates.io/crates/infer) |
 | ipnet | 2.12.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ipnet) |
-| jsonschema | 0.67.0 | MIT | [crates.io](https://crates.io/crates/jsonschema) |
+| jsonschema | 0.68.0 | MIT | [crates.io](https://crates.io/crates/jsonschema) |
 | keyring | 4.2.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/keyring) |
 | llama-cpp-2 | 0.1.161 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/llama-cpp-2) |
 | llama-cpp-sys-2 | 0.1.161 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/llama-cpp-sys-2) |
@@ -106,7 +106,7 @@ The following are the pinned registry packages directly depended on by the Deskt
 | parking_lot | 0.13.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/parking_lot) |
 | rand | 0.10.5 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/rand) |
 | regex | 1.13.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/regex) |
-| reqwest | 0.13.5 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/reqwest) |
+| reqwest | 0.13.6 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/reqwest) |
 | rfd | 0.18.0 | MIT | [crates.io](https://crates.io/crates/rfd) |
 | ringbuf | 0.6.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/ringbuf) |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/roxmltree) |
@@ -118,16 +118,16 @@ The following are the pinned registry packages directly depended on by the Deskt
 | schemars | 1.2.2 | MIT | [crates.io](https://crates.io/crates/schemars) |
 | semver | 1.0.28 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/semver) |
 | serde | 1.0.230 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde) |
-| serde-saphyr | 1.3.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde-saphyr) |
-| serde_json | 1.0.157 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_json) |
+| serde-saphyr | 3.2.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde-saphyr) |
+| serde_json | 1.0.158 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_json) |
 | serde_with | 3.25.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/serde_with) |
 | sha2 | 0.11.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/sha2) |
 | sherpa-onnx | 2.0.4 | Apache-2.0 | [crates.io](https://crates.io/crates/sherpa-onnx) |
 | sherpa-onnx-sys | 2.0.4 | Apache-2.0 | [crates.io](https://crates.io/crates/sherpa-onnx-sys) |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/shlex) |
-| specta | 2.0.0-rc.29 | MIT | [crates.io](https://crates.io/crates/specta) |
-| specta-serde | 0.0.16 | MIT | [crates.io](https://crates.io/crates/specta-serde) |
-| specta-typescript | 0.0.16 | MIT | [crates.io](https://crates.io/crates/specta-typescript) |
+| specta | 2.0.0 | MIT | [crates.io](https://crates.io/crates/specta) |
+| specta-serde | 0.1.0 | MIT | [crates.io](https://crates.io/crates/specta-serde) |
+| specta-typescript | 0.1.0 | MIT | [crates.io](https://crates.io/crates/specta-typescript) |
 | strum | 0.28.0 | MIT | [crates.io](https://crates.io/crates/strum) |
 | symphonia | 0.6.1 | MPL-2.0 | [crates.io](https://crates.io/crates/symphonia) |
 | tar | 0.4.47 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tar) |
@@ -147,7 +147,7 @@ The following are the pinned registry packages directly depended on by the Deskt
 | tauri-plugin-updater | 2.14.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-updater) |
 | tauri-plugin-window-state | 2.5.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/tauri-plugin-window-state) |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tempfile) |
-| thiserror | 2.0.27 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/thiserror) |
+| thiserror | 2.0.30 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/thiserror) |
 | tokio | 1.55.1 | MIT | [crates.io](https://crates.io/crates/tokio) |
 | tokio-rustls | 0.26.6 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/tokio-rustls) |
 | tokio-tungstenite | 0.30.0 | MIT | [crates.io](https://crates.io/crates/tokio-tungstenite) |
@@ -159,7 +159,7 @@ The following are the pinned registry packages directly depended on by the Deskt
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/unicode-width) |
 | url | 2.5.9 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/url) |
 | urlencoding | 2.1.3 | MIT | [crates.io](https://crates.io/crates/urlencoding) |
-| uuid | 1.30.0 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/uuid) |
+| uuid | 1.30.1 | Apache-2.0 OR MIT | [crates.io](https://crates.io/crates/uuid) |
 | walkdir | 3.1.1 | Unlicense OR MIT | [crates.io](https://crates.io/crates/walkdir) |
 | windows | 0.62.2 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/windows) |
 | windows-sys | 0.101.0 | MIT OR Apache-2.0 | [crates.io](https://crates.io/crates/windows-sys) |

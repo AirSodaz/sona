@@ -12,7 +12,7 @@ role = "provider"
 [dependencies]
 ndarray = { version = "0.17", default-features = false }
 serde = { workspace = true, features = ["derive"] }
-serde-saphyr = "1.3"
+serde-saphyr = "3.2"
 serde_json = { workspace = true }
 sherpa-onnx = { workspace = true }
 sona-core = { workspace = true }

@@ -219,6 +219,7 @@ impl TranscriptionModel for VolcengineTranscriptionModel {
         Ok(TranscriptionResult {
             text,
             segments,
+            words: None,
             language: None,
             duration_in_seconds,
             warnings: Vec::new(),
