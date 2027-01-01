@@ -1056,4 +1056,182 @@ mod tests {
         });
         visual_cx.run_until_parked();
     }
+
+    #[gpui_kit::test]
+    fn editor_modals_and_workbench_controls_render_headlessly(cx: &mut TestAppContext) {
+        use std::path::PathBuf;
+
+        use gpui_kit::component::{Root, WindowExt as _};
+        use gpui_kit::px;
+        use sona_core::history::{TranscriptSnapshotMetadata, TranscriptSnapshotReason};
+        use sona_core::transcription::transcript::{SpeakerTag, TranscriptSegment};
+
+        use crate::transcript::{
+            TranscriptWorkbench, open_enroll_speaker_sample_modal, open_rename_modal,
+            open_retranscribe_modal, open_speaker_review_modal, open_summary_modal,
+            open_version_panel_modal,
+        };
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+        });
+
+        let sample_segments = vec![
+            TranscriptSegment {
+                id: "seg-1".into(),
+                text: "Let us align on the native GPUI rendering architecture.".into(),
+                start: 0.0,
+                end: 4.5,
+                is_final: true,
+                timing: None,
+                tokens: None,
+                timestamps: None,
+                durations: None,
+                translation: Some("我们先对齐原生 GPUI 渲染架构。".into()),
+                draft_translation: None,
+                speaker: Some(SpeakerTag {
+                    id: "spk-1".into(),
+                    label: "Speaker 1".into(),
+                    kind: "cluster".into(),
+                    score: Some(0.88),
+                }),
+                speaker_attribution: None,
+            },
+            TranscriptSegment {
+                id: "seg-2".into(),
+                text: "Agreed, let us keep audio playback synchronized.".into(),
+                start: 4.6,
+                end: 8.2,
+                is_final: true,
+                timing: None,
+                tokens: None,
+                timestamps: None,
+                durations: None,
+                translation: Some("同意，让音频播放保持同步。".into()),
+                draft_translation: None,
+                speaker: Some(SpeakerTag {
+                    id: "spk-2".into(),
+                    label: "Speaker 2".into(),
+                    kind: "cluster".into(),
+                    score: Some(0.72),
+                }),
+                speaker_attribution: None,
+            },
+        ];
+
+        let sample_snapshots = vec![
+            TranscriptSnapshotMetadata {
+                id: "snap-1".into(),
+                history_id: "hist-1".into(),
+                reason: TranscriptSnapshotReason::Initial,
+                created_at: 1_792_074_000_000,
+                segment_count: 2,
+                label: Some("Initial ASR".into()),
+                pinned: false,
+                matches_current: false,
+            },
+            TranscriptSnapshotMetadata {
+                id: "snap-2".into(),
+                history_id: "hist-1".into(),
+                reason: TranscriptSnapshotReason::ManualCheckpoint,
+                created_at: 1_792_074_120_000,
+                segment_count: 2,
+                label: Some("Reviewed".into()),
+                pinned: true,
+                matches_current: true,
+            },
+        ];
+
+        let wb_holder: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<TranscriptWorkbench>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let holder_init = wb_holder.clone();
+        let root_window = cx.add_window(move |window, cx| {
+            let wb = cx.new(|cx| TranscriptWorkbench::new(window, cx));
+            *holder_init.borrow_mut() = Some(wb.clone());
+            Root::new(wb, window, cx)
+        });
+        let wb = wb_holder.borrow().clone().unwrap();
+        let mut visual_cx = VisualTestContext::from_window(root_window.into(), cx);
+
+        let segs_for_wb = sample_segments.clone();
+        visual_cx.update(|window, cx| {
+            window.resize(gpui_kit::size(px(1280.0), px(800.0)));
+            wb.update(cx, |view, cx| {
+                view.load_segments(Some("hist-1".into()), "Weekly Sync", segs_for_wb, cx);
+                view.toggle_search(true, cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            open_rename_modal("Weekly Sync", None, false, "GPUI Architecture Sync", |_, _, _, _| {}, window, cx);
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_retranscribe_modal("Weekly Sync", |_, _, _| {}, window, cx);
+        });
+        visual_cx.run_until_parked();
+
+        let seg0 = sample_segments[0].clone();
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_enroll_speaker_sample_modal(
+                seg0,
+                Some(PathBuf::from("sample.wav")),
+                vec![("prof-1".into(), "Alex Chen".into(), 2)],
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
+        });
+        visual_cx.run_until_parked();
+
+        let segs_summary = sample_segments.clone();
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_summary_modal(
+                Some("## Key Points\n- Native GPUI rendering".into()),
+                segs_summary,
+                |_, _, _| {},
+                window,
+                cx,
+            );
+        });
+        visual_cx.run_until_parked();
+
+        let segs_spk = sample_segments.clone();
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_speaker_review_modal(
+                segs_spk,
+                vec![("prof-1".into(), "Alex Chen".into())],
+                |_, _, _| {},
+                |_, _, _| {},
+                window,
+                cx,
+            );
+        });
+        visual_cx.run_until_parked();
+
+        visual_cx.update(|window, cx| {
+            window.close_dialog(cx);
+            open_version_panel_modal(
+                Some("hist-1".into()),
+                sample_segments,
+                sample_snapshots,
+                |_, _, _| {},
+                window,
+                cx,
+            );
+        });
+        visual_cx.run_until_parked();
+    }
 }

@@ -11,6 +11,8 @@ actions!(
         ToggleTheme,
         ToggleCaption,
         CheckForUpdates,
+        FindInTranscript,
+        ReplaceInTranscript,
     ]
 );
 
@@ -36,5 +38,13 @@ pub fn bind_global_keys(cx: &mut App) {
         KeyBinding::new("cmd-3", SwitchModeTools, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-3", SwitchModeTools, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-f", FindInTranscript, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-f", FindInTranscript, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-h", ReplaceInTranscript, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-h", ReplaceInTranscript, None),
     ]);
 }

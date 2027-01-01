@@ -15,8 +15,8 @@ use gpui_kit::{
 use sona_desktop_runtime::network::extract_network_settings_from_config;
 
 use crate::app::actions::{
-    CheckForUpdates, OpenSettings, Quit, SwitchModeCreate, SwitchModeProjects, SwitchModeTools,
-    ToggleTheme,
+    CheckForUpdates, FindInTranscript, OpenSettings, Quit, ReplaceInTranscript, SwitchModeCreate,
+    SwitchModeProjects, SwitchModeTools, ToggleTheme,
 };
 use crate::components::sona::{SonaButton, SonaModalShell, SonaSelectTrigger};
 use crate::i18n::tr;
@@ -1785,6 +1785,12 @@ impl Render for SonaShell {
             }))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
                 this.trigger_update_check(cx);
+            }))
+            .on_action(cx.listener(|this, _: &FindInTranscript, _, cx| {
+                this.workbench.update(cx, |wb, cx| wb.toggle_search(false, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ReplaceInTranscript, _, cx| {
+                this.workbench.update(cx, |wb, cx| wb.toggle_search(true, cx));
             }))
             .on_action(|_: &Quit, _window, cx| {
                 if let Some(flag) = cx.try_global::<ForceQuitFlag>() {
