@@ -19,10 +19,14 @@ use std::sync::Arc;
 use gpui_kit::{AppContext as _, TaskExt as _};
 use sona_desktop_runtime::DesktopRuntime;
 
-use crate::app::SonaShell;
 use crate::app::actions::bind_global_keys;
+use crate::app::shell::ForceQuitFlag;
+use crate::app::SonaShell;
 use crate::assets::SonaAssets;
 use crate::i18n::set_locale;
+use crate::platform::autostart::should_start_silently_from_args_and_config;
+use crate::platform::icon::{apply_window_icon, hide_window_to_tray, install_app_dock_icon};
+use crate::platform::tray::SystemTrayGlobal;
 use crate::platform::{install_native_menus, load_window_geometry, window_options_for_app};
 use crate::runtime::{
     AppState, GpuiEventBus, RuntimeGlobal, TokioRuntimeGlobal, attach_event_pump,
@@ -52,6 +56,12 @@ pub fn run() {
         .map(|rt| load_window_geometry(rt.paths().default_data_dir()))
         .unwrap_or_default();
 
+    let initial_cfg = runtime
+        .as_deref()
+        .and_then(|rt| rt.load_app_config().ok().flatten());
+    let start_silently =
+        should_start_silently_from_args_and_config(std::env::args(), initial_cfg.as_ref());
+
     let _single_instance_guard = runtime.as_deref().and_then(|rt| {
         crate::platform::SingleInstanceGuard::try_acquire(rt.paths().default_data_dir()).ok()
     });
@@ -60,7 +70,9 @@ pub fn run() {
         .with_assets(SonaAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            install_app_dock_icon();
             cx.set_global(tokio_global);
+            cx.set_global(ForceQuitFlag::default());
             if let Some(rt) = runtime.clone() {
                 cx.set_global(RuntimeGlobal {
                     runtime: rt,
@@ -79,13 +91,59 @@ pub fn run() {
             set_locale(initial_locale, cx);
             install_native_menus(cx);
 
+            let tray_rx = match SystemTrayGlobal::try_install() {
+                Ok((tray_global, rx)) => {
+                    cx.set_global(tray_global);
+                    Some(rx)
+                }
+                Err(err) => {
+                    log::warn!("[Tray] System tray unavailable: {err}");
+                    None
+                }
+            };
+
             let app_state = cx.new(|_| initial_state);
             attach_event_pump(&event_bus, app_state.clone(), cx).detach();
 
-            let options = window_options_for_app(initial_geometry, cx);
+            let mut options = window_options_for_app(initial_geometry, cx);
+            if start_silently {
+                options.show = false;
+            }
             gpui_kit::open_window(options, cx, move |window, cx| {
+                apply_window_icon(window);
                 apply_sona_theme(initial_pref, window.appearance(), cx);
-                cx.new(|cx| SonaShell::new(app_state.clone(), window, cx))
+
+                window.on_window_should_close(cx, |window, cx| {
+                    let quit_forced = cx
+                        .try_global::<ForceQuitFlag>()
+                        .is_some_and(ForceQuitFlag::is_quit_requested);
+                    if quit_forced {
+                        return true;
+                    }
+                    let minimize_to_tray = cx
+                        .try_global::<RuntimeGlobal>()
+                        .and_then(|rt| rt.runtime.load_app_config().ok().flatten())
+                        .and_then(|cfg| {
+                            cfg.get("minimizeToTrayOnExit")
+                                .or_else(|| cfg.get("minimize_to_tray_on_exit"))
+                                .and_then(|v| v.as_bool())
+                        })
+                        .unwrap_or(false);
+                    if minimize_to_tray && cx.has_global::<SystemTrayGlobal>() {
+                        hide_window_to_tray(window);
+                        false
+                    } else {
+                        true
+                    }
+                });
+
+                cx.new(|cx| {
+                    let mut shell = SonaShell::new(app_state.clone(), window, cx);
+                    if let Some(rx) = tray_rx {
+                        shell.attach_tray_receiver(rx, window, cx);
+                    }
+                    shell
+                })
             })
             .detach_and_log_err(cx);
         });
@@ -810,5 +868,108 @@ mod tests {
             visual_cx.read(|cx| app_state.read(cx).locale),
             crate::i18n::Locale::Zh
         );
+    }
+
+    #[gpui_kit::test]
+    async fn editor_toolbar_formats_undoes_and_splits_on_real_clicks(cx: &mut TestAppContext) {
+        use crate::transcript::{InlineFormatFlags, TranscriptWorkbench, parse_lexical_html};
+        use gpui_kit::{EntityInputHandler as _, Modifiers, MouseButton, px};
+        use sona_core::transcription::transcript::TranscriptSegment;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+            bind_editor_keys(cx);
+        });
+
+        let wb_window = cx.add_window(TranscriptWorkbench::new);
+        let wb_entity = wb_window.entity(cx).unwrap();
+        let mut visual_cx = VisualTestContext::from_window(wb_window.into(), cx);
+        visual_cx.update(|window, cx| {
+            window.resize(gpui_kit::size(px(960.0), px(720.0)));
+            wb_entity.update(cx, |wb, cx| {
+                wb.load_segments(
+                    None,
+                    "Editor Toolbar Test",
+                    vec![TranscriptSegment {
+                        id: "seg-tb-1".to_string(),
+                        text: "Hello Sona World".to_string(),
+                        start: 0.0,
+                        end: 6.0,
+                        is_final: true,
+                        timing: None,
+                        tokens: None,
+                        timestamps: None,
+                        durations: None,
+                        translation: None,
+                        draft_translation: None,
+                        speaker: None,
+                        speaker_attribution: None,
+                    }],
+                    cx,
+                );
+                wb.start_editing("seg-tb-1", window, cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        let editor = visual_cx.read(|cx| wb_entity.read(cx).active_editor().unwrap().clone());
+        visual_cx.update(|window, cx| {
+            editor.update(cx, |ed, cx| {
+                ed.set_selected_text_range(0..5, window, cx);
+            });
+        });
+        visual_cx.run_until_parked();
+
+        let click_btn = |vcx: &mut VisualTestContext, selector: &'static str| {
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            let at = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("Toolbar selector '{selector}' missing"))
+                .center();
+            vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            vcx.run_until_parked();
+        };
+
+        // Click Bold -> verifies formatting applies without stealing selection
+        click_btn(&mut visual_cx, "fmt-bold");
+        let html_after_bold = visual_cx.read(|cx| editor.read(cx).to_html());
+        assert!(
+            parse_lexical_html(&html_after_bold)
+                .common_formats_in(0..5)
+                .contains(InlineFormatFlags::BOLD)
+        );
+
+        // Click Undo -> removes Bold
+        click_btn(&mut visual_cx, "fmt-undo");
+        let html_after_undo = visual_cx.read(|cx| editor.read(cx).to_html());
+        assert!(
+            !parse_lexical_html(&html_after_undo)
+                .common_formats_in(0..5)
+                .contains(InlineFormatFlags::BOLD)
+        );
+
+        // Click Redo -> restores Bold
+        click_btn(&mut visual_cx, "fmt-redo");
+        let html_after_redo = visual_cx.read(|cx| editor.read(cx).to_html());
+        assert!(
+            parse_lexical_html(&html_after_redo)
+                .common_formats_in(0..5)
+                .contains(InlineFormatFlags::BOLD)
+        );
+
+        // Place caret in middle and click Split
+        visual_cx.update(|window, cx| {
+            editor.update(cx, |ed, cx| ed.set_selected_text_range(6..6, window, cx));
+        });
+        visual_cx.run_until_parked();
+        click_btn(&mut visual_cx, "fmt-split");
+        assert_eq!(visual_cx.read(|cx| wb_entity.read(cx).segments().len()), 2);
     }
 }

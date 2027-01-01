@@ -1,3 +1,8 @@
+pub mod autostart;
+pub mod icon;
+pub mod tray;
+pub mod updater;
+
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 

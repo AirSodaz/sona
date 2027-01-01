@@ -1,23 +1,56 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea,
-    deferred, div, img, px, rgb, white,
+    AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    WindowControlArea, deferred, div, img, px, rgb, white,
 };
+use sona_desktop_runtime::network::extract_network_settings_from_config;
 
 use crate::app::actions::{
-    OpenSettings, Quit, SwitchModeCreate, SwitchModeProjects, SwitchModeTools, ToggleTheme,
+    CheckForUpdates, OpenSettings, Quit, SwitchModeCreate, SwitchModeProjects, SwitchModeTools,
+    ToggleTheme,
 };
 use crate::components::sona::{SonaButton, SonaModalShell, SonaSelectTrigger};
 use crate::i18n::tr;
+use crate::overlays::{
+    OverlayManagerGlobal, close_caption_window, open_caption_window,
+};
+use crate::platform::icon::restore_window_from_tray;
+use crate::platform::tray::{SystemTrayGlobal, TrayCommand};
+use crate::platform::updater::{
+    AvailableUpdate, UpdateCheckOutcome, UpdaterUiState, check_for_updates,
+    download_and_verify_update, launch_verified_installer,
+};
 use crate::projects::ProjectsView;
 use crate::projects::modals::open_create_project_dialog;
-use crate::runtime::{AppMode, AppState};
+use crate::runtime::{AppMode, AppState, RuntimeGlobal, TokioRuntimeGlobal};
+use crate::settings::release_notes::open_release_notes_dialog;
 use crate::settings::{SettingsTab, SettingsView};
+
+/// Shared global flag distinguishing an explicit Quit (Tray Quit / Ctrl+Q) from
+/// a normal window Close button click when Minimize-to-Tray is enabled.
+#[derive(Clone, Default)]
+pub struct ForceQuitFlag(pub Arc<AtomicBool>);
+
+impl Global for ForceQuitFlag {}
+
+impl ForceQuitFlag {
+    pub fn mark_quit(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_quit_requested(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 use crate::theme::{
     FONT_SIZE_MD, FONT_SIZE_SM, FONT_SIZE_XS, RADIUS_LG, RADIUS_MD, RADIUS_SM, SHADOW_XL,
     SonaTheme, ThemePreference, apply_sona_theme, box_shadows, parse_hex_color,
@@ -46,8 +79,11 @@ pub struct SonaShell {
     first_run_open: bool,
     error_dialog: Option<(SharedString, SharedString)>,
     settings_overlay: Option<Entity<SettingsView>>,
+    updater_state: UpdaterUiState,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
+    _tray_task: Option<Task<()>>,
+    _updater_task: Option<Task<()>>,
     #[cfg(feature = "driver")]
     _visual_scene_task: Option<gpui_kit::Task<()>>,
 }
@@ -101,8 +137,11 @@ impl SonaShell {
             first_run_open: false,
             error_dialog: None,
             settings_overlay: None,
+            updater_state: UpdaterUiState::Idle,
             focus_handle,
             _subscriptions: vec![state_observer, appearance_observer, project_search_sub],
+            _tray_task: None,
+            _updater_task: None,
             #[cfg(feature = "driver")]
             _visual_scene_task: visual_scene_task,
         }
@@ -126,6 +165,402 @@ impl SonaShell {
 
     pub fn is_notifications_open(&self) -> bool {
         self.notifications_open
+    }
+
+    pub fn updater_state(&self) -> &UpdaterUiState {
+        &self.updater_state
+    }
+
+    /// Attaches the native OS system-tray event channel so clicks on the tray
+    /// icon or menu items wake the main window and dispatch directly into Sona.
+    pub fn attach_tray_receiver(
+        &mut self,
+        rx: async_channel::Receiver<TrayCommand>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(cmd) = rx.recv().await {
+                let _ = this.update_in(cx, |shell, window, cx| match cmd {
+                    TrayCommand::ShowMainWindow => {
+                        restore_window_from_tray(window);
+                    }
+                    TrayCommand::StopRecording => {
+                        if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
+                            let _ = rt.runtime.capture().stop();
+                        }
+                        if let Some(tray) = cx.try_global::<SystemTrayGlobal>() {
+                            let cap_open = cx
+                                .try_global::<OverlayManagerGlobal>()
+                                .is_some_and(|g| g.caption_state.read(cx).is_open);
+                            tray.sync_state(false, cap_open);
+                        }
+                        cx.notify();
+                    }
+                    TrayCommand::ToggleCaption => {
+                        let is_open = cx
+                            .try_global::<OverlayManagerGlobal>()
+                            .is_some_and(|g| g.caption_state.read(cx).is_open);
+                        if is_open {
+                            close_caption_window(cx);
+                        } else {
+                            open_caption_window(cx);
+                        }
+                        if let Some(tray) = cx.try_global::<SystemTrayGlobal>() {
+                            tray.sync_state(false, !is_open);
+                        }
+                        cx.notify();
+                    }
+                    TrayCommand::OpenSettings => {
+                        restore_window_from_tray(window);
+                        shell.open_settings(window, cx);
+                    }
+                    TrayCommand::CheckForUpdates => {
+                        restore_window_from_tray(window);
+                        shell.trigger_update_check(cx);
+                    }
+                    TrayCommand::Quit => {
+                        if let Some(flag) = cx.try_global::<ForceQuitFlag>() {
+                            flag.mark_quit();
+                        }
+                        cx.quit();
+                    }
+                });
+            }
+        });
+        self._tray_task = Some(task);
+    }
+
+    pub fn trigger_update_check(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.updater_state,
+            UpdaterUiState::Checking | UpdaterUiState::Downloading { .. }
+        ) {
+            return;
+        }
+        self.updater_state = UpdaterUiState::Checking;
+        cx.notify();
+
+        let proxy = cx.try_global::<RuntimeGlobal>().map(|rt| {
+            let cfg = rt.runtime.load_app_config().ok().flatten();
+            let (proxy_cfg, _, _) = extract_network_settings_from_config(cfg.as_ref());
+            proxy_cfg
+        });
+        let Some(tokio_rt) = cx.try_global::<TokioRuntimeGlobal>() else {
+            self.updater_state =
+                UpdaterUiState::Error("Background runtime unavailable.".to_string());
+            cx.notify();
+            return;
+        };
+        let handle = tokio_rt.handle();
+
+        self._updater_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = handle
+                .spawn(async move { check_for_updates(None, proxy.as_ref()).await })
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.updater_state = match outcome {
+                    Ok(Ok(UpdateCheckOutcome::UpToDate { .. })) => UpdaterUiState::UpToDate,
+                    Ok(Ok(UpdateCheckOutcome::UpdateAvailable(update))) => {
+                        UpdaterUiState::Available(update)
+                    }
+                    Ok(Err(err)) => UpdaterUiState::Error(err),
+                    Err(join_err) => UpdaterUiState::Error(join_err.to_string()),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn start_update_download(&mut self, update: AvailableUpdate, cx: &mut Context<Self>) {
+        self.updater_state = UpdaterUiState::Downloading {
+            update: update.clone(),
+            progress_pct: 0,
+        };
+        cx.notify();
+
+        let proxy = cx.try_global::<RuntimeGlobal>().map(|rt| {
+            let cfg = rt.runtime.load_app_config().ok().flatten();
+            let (proxy_cfg, _, _) = extract_network_settings_from_config(cfg.as_ref());
+            proxy_cfg
+        });
+        let Some(tokio_rt) = cx.try_global::<TokioRuntimeGlobal>() else {
+            self.updater_state =
+                UpdaterUiState::Error("Background runtime unavailable.".to_string());
+            cx.notify();
+            return;
+        };
+        let handle = tokio_rt.handle();
+        let (prog_tx, prog_rx) = async_channel::unbounded::<u8>();
+
+        let update_for_dl = update.clone();
+        self._updater_task = Some(cx.spawn(async move |this, cx| {
+            let dl_join = handle.spawn(async move {
+                download_and_verify_update(&update_for_dl, proxy.as_ref(), |pct| {
+                    let _ = prog_tx.try_send(pct);
+                })
+                .await
+            });
+
+            while let Ok(pct) = prog_rx.recv().await {
+                let _ = this.update(cx, |shell, cx| {
+                    if let UpdaterUiState::Downloading { progress_pct, .. } =
+                        &mut shell.updater_state
+                    {
+                        *progress_pct = pct;
+                        cx.notify();
+                    }
+                });
+            }
+
+            let res = dl_join.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.updater_state = match res {
+                    Ok(Ok(path)) => UpdaterUiState::ReadyToInstall {
+                        update,
+                        installer_path: path,
+                    },
+                    Ok(Err(err)) => UpdaterUiState::Error(err),
+                    Err(join_err) => UpdaterUiState::Error(join_err.to_string()),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    fn render_update_notification_card(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if matches!(self.updater_state, UpdaterUiState::Idle) {
+            return None;
+        }
+        let tokens = SonaTheme::global(cx).tokens;
+
+        let (title, body, progress, actions): (
+            SharedString,
+            SharedString,
+            Option<f32>,
+            Vec<gpui_kit::AnyElement>,
+        ) = match &self.updater_state {
+            UpdaterUiState::Idle => return None,
+            UpdaterUiState::Checking => (
+                tr("update.checking_title", "Checking for Updates…"),
+                tr(
+                    "update.checking_body",
+                    "Connecting to GitHub Releases to check for a newer version of Sona.",
+                ),
+                None,
+                vec![],
+            ),
+            UpdaterUiState::UpToDate => (
+                tr("update.up_to_date_title", "You're up to date"),
+                SharedString::from(format!(
+                    "Sona v{} is already the latest version.",
+                    env!("CARGO_PKG_VERSION")
+                )),
+                None,
+                vec![
+                    SonaButton::new("update-ok-btn")
+                        .secondary()
+                        .sm()
+                        .label(tr("common.ok", "OK"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.updater_state = UpdaterUiState::Idle;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ],
+            ),
+            UpdaterUiState::Available(update) => {
+                let u_dl = update.clone();
+                let ver = SharedString::from(update.new_version.clone());
+                let channel = self.app_state.read(cx).build_channel.clone();
+                (
+                    SharedString::from(format!("Update Available · v{}", update.new_version)),
+                    SharedString::from(if update.notes.trim().is_empty() {
+                        format!(
+                            "A new version of Sona (v{}) is ready to download and verify.",
+                            update.new_version
+                        )
+                    } else {
+                        update.notes.lines().take(3).collect::<Vec<_>>().join(" ")
+                    }),
+                    None,
+                    vec![
+                        SonaButton::new("update-notes-btn")
+                            .ghost()
+                            .sm()
+                            .label(tr("release_notes.title", "Release Notes"))
+                            .on_click(move |_, window, cx| {
+                                open_release_notes_dialog(
+                                    ver.clone(),
+                                    channel.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .into_any_element(),
+                        SonaButton::new("update-later-btn")
+                            .secondary()
+                            .sm()
+                            .label(tr("common.later", "Later"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.updater_state = UpdaterUiState::Idle;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        SonaButton::new("update-download-btn")
+                            .primary()
+                            .sm()
+                            .icon(IconName::Download)
+                            .label(tr("update.download_install", "Download & Verify"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start_update_download(u_dl.clone(), cx);
+                            }))
+                            .into_any_element(),
+                    ],
+                )
+            }
+            UpdaterUiState::Downloading {
+                update,
+                progress_pct,
+            } => (
+                SharedString::from(format!("Downloading v{}…", update.new_version)),
+                SharedString::from(format!(
+                    "Downloading release package and verifying Minisign signature ({progress_pct}%)…"
+                )),
+                Some(*progress_pct as f32),
+                vec![],
+            ),
+            UpdaterUiState::ReadyToInstall {
+                update,
+                installer_path,
+            } => {
+                let path_install = installer_path.clone();
+                (
+                    SharedString::from(format!("v{} Verified & Ready", update.new_version)),
+                    SharedString::from(
+                        "Minisign signature verified. Launch the installer to complete the update.",
+                    ),
+                    Some(100.0),
+                    vec![
+                        SonaButton::new("update-install-later")
+                            .secondary()
+                            .sm()
+                            .label(tr("common.later", "Later"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.updater_state = UpdaterUiState::Idle;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        SonaButton::new("update-install-now")
+                            .primary()
+                            .sm()
+                            .label(tr("update.install_now", "Install & Restart"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match launch_verified_installer(&path_install) {
+                                    Ok(()) => {
+                                        if let Some(flag) = cx.try_global::<ForceQuitFlag>() {
+                                            flag.mark_quit();
+                                        }
+                                        cx.quit();
+                                    }
+                                    Err(err) => {
+                                        this.updater_state = UpdaterUiState::Error(err);
+                                        cx.notify();
+                                    }
+                                }
+                            }))
+                            .into_any_element(),
+                    ],
+                )
+            }
+            UpdaterUiState::Error(err) => (
+                tr("update.error_title", "Update Check Failed"),
+                SharedString::from(err.clone()),
+                None,
+                vec![
+                    SonaButton::new("update-retry-btn")
+                        .secondary()
+                        .sm()
+                        .label(tr("common.retry", "Retry"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_update_check(cx);
+                        }))
+                        .into_any_element(),
+                ],
+            ),
+        };
+
+        Some(
+            deferred(
+                v_flex()
+                    .id("sona-update-notification")
+                    .occlude()
+                    .absolute()
+                    .bottom(px(24.0))
+                    .right(px(24.0))
+                    .w(px(360.0))
+                    .p(px(16.0))
+                    .gap(px(10.0))
+                    .rounded(px(RADIUS_LG))
+                    .bg(tokens.bg_elevated)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .shadow(box_shadows(SHADOW_XL))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .gap(px(8.0))
+                                    .items_center()
+                                    .child(
+                                        Icon::new(IconName::Download)
+                                            .size(px(16.0))
+                                            .text_color(tokens.text_primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SIZE_MD))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(tokens.text_primary)
+                                            .child(title),
+                                    ),
+                            )
+                            .child(
+                                SonaButton::new("update-card-close")
+                                    .ghost()
+                                    .xs()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.updater_state = UpdaterUiState::Idle;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_SM))
+                            .text_color(tokens.text_secondary)
+                            .child(body),
+                    )
+                    .children(progress.map(|pct| Progress::new("update-dl-progress").value(pct)))
+                    .when(!actions.is_empty(), |this| {
+                        this.child(
+                            h_flex()
+                                .pt(px(4.0))
+                                .justify_end()
+                                .gap(px(8.0))
+                                .children(actions),
+                        )
+                    }),
+            )
+            .with_priority(45)
+            .into_any_element(),
+        )
     }
 
     #[cfg(feature = "driver")]
@@ -1324,7 +1759,13 @@ impl Render for SonaShell {
             .on_action(cx.listener(|this, _: &SwitchModeTools, _, cx| {
                 this.set_mode(AppMode::Tools, cx);
             }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
+                this.trigger_update_check(cx);
+            }))
             .on_action(|_: &Quit, _window, cx| {
+                if let Some(flag) = cx.try_global::<ForceQuitFlag>() {
+                    flag.mark_quit();
+                }
                 cx.quit();
             })
             .child(self.render_header(window, cx))
@@ -1371,5 +1812,6 @@ impl Render for SonaShell {
                     .clone()
                     .map(|(title, msg)| self.render_error_dialog_overlay(title, msg, cx)),
             )
+            .children(self.render_update_notification_card(cx))
     }
 }

@@ -4,6 +4,7 @@ use std::path::Path;
 fn main() {
     inject_build_info();
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=assets/icons/icon.ico");
     println!("cargo:rerun-if-env-changed=SHERPA_ONNX_LIB_DIR");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -28,6 +29,20 @@ fn main() {
         println!("cargo:rustc-link-arg=/DELAYLOAD:ggml-cpu.dll");
         println!("cargo:rustc-link-arg=/DELAYLOAD:mtmd.dll");
         println!("cargo:rustc-link-arg=/DELAYLOAD:comctl32.dll");
+    }
+
+    #[cfg(target_os = "windows")]
+    if target_os == "windows" {
+        let mut res = tauri_winres::WindowsResource::new();
+        res.set_icon("assets/icons/icon.ico");
+        res.set("ProductName", "Sona");
+        res.set(
+            "FileDescription",
+            "Sona - Privacy-first local transcript editor",
+        );
+        if let Err(err) = res.compile() {
+            println!("cargo:warning=Failed to embed Windows application icon resource: {err}");
+        }
     }
 }
 

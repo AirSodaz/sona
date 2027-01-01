@@ -10323,19 +10323,33 @@ name = "sona-desktop-gpui"
 version = "0.10.14"
 dependencies = [
  "async-channel",
+ "base64 0.23.1",
  "bitflags 2.13.2",
+ "futures-util",
  "gpui-kit",
  "log",
+ "minisign-verify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "open",
+ "png",
+ "raw-window-handle",
+ "reqwest 0.13.5",
  "rust-embed",
  "rust-i18n",
+ "semver 1.0.28",
  "serde",
  "serde_json",
  "sona-core",
  "sona-desktop-runtime",
  "sona-llama-cpp",
+ "tauri-winres",
  "tempfile",
  "tokio",
+ "tray-icon",
+ "windows 0.62.2",
+ "winreg",
 ]
 
 [[package]]

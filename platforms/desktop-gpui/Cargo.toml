@@ -21,15 +21,46 @@ gpui-kit = "1"
 # Async bridge, assets, i18n, and OS integration
 async-channel = "2"
 open = "5"
+png = "0.18"
+raw-window-handle = "0.6"
 rust-embed = "8"
 rust-i18n = "4"
+tray-icon = "0.27"
 
 # Shared runtime utilities
+base64 = { workspace = true }
 bitflags = { workspace = true }
+futures-util = { workspace = true }
 log = { workspace = true }
+minisign-verify = { workspace = true }
+reqwest = { workspace = true, features = ["stream", "rustls", "json"] }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }
+
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSApplication",
+    "NSImage",
+    "NSRunningApplication",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSData",
+    "NSObject",
+] }
 
 [dev-dependencies]
 gpui-kit = { version = "1", features = ["test-support"] }

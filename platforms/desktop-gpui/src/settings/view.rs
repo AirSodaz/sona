@@ -18,10 +18,13 @@ use sona_core::network::{NetworkProxyConfig, NetworkProxyMode};
 use sona_desktop_runtime::network::{extract_network_settings_from_config, test_network_proxy};
 use sona_desktop_runtime::{AudioDevicesSnapshot, StorageDiskBreakdown};
 
+use crate::app::actions::CheckForUpdates;
 use crate::components::sona::{
     SonaButton, SonaDropdownMenu, SonaDropdownOption, SonaSelectTrigger,
 };
 use crate::i18n::{Locale, set_locale, tr};
+use crate::platform::autostart::{is_autostart_enabled, set_autostart_enabled};
+use crate::platform::tray::SystemTrayGlobal;
 use crate::platform::{
     install_native_menus, open_external_url, open_in_system, platform_display_backend,
 };
@@ -47,6 +50,8 @@ pub struct SettingsView {
     font_menu_open: bool,
     selected_font: String,
     model_scenario_live: bool,
+    auto_start: bool,
+    silent_start: bool,
     minimize_to_tray: bool,
     models: Vec<ModelSummary>,
     audio_devices: AudioDevicesSnapshot,
@@ -94,6 +99,8 @@ impl SettingsView {
             models,
             audio_devices,
             storage_breakdown,
+            auto_start,
+            silent_start,
             minimize_to_tray,
             vocab_terms,
             sync_provider,
@@ -107,6 +114,22 @@ impl SettingsView {
             let devices = rt.list_audio_devices();
             let breakdown = rt.collect_storage_breakdown();
             let cfg = rt.load_app_config().ok().flatten();
+            let auto_start_cfg = cfg
+                .as_ref()
+                .and_then(|v| {
+                    v.get("autoStart")
+                        .or_else(|| v.get("auto_start"))
+                        .and_then(|b| b.as_bool())
+                })
+                .unwrap_or_else(is_autostart_enabled);
+            let silent_start_cfg = cfg
+                .as_ref()
+                .and_then(|v| {
+                    v.get("silentStart")
+                        .or_else(|| v.get("silent_start"))
+                        .and_then(|b| b.as_bool())
+                })
+                .unwrap_or(false);
             let minimize = cfg
                 .as_ref()
                 .and_then(|v| {
@@ -141,7 +164,17 @@ impl SettingsView {
                 .to_string();
             let (proxy, _, _) = extract_network_settings_from_config(cfg.as_ref());
             (
-                models, devices, breakdown, minimize, vocab, sync_prov, sync_en, sync_ep, sync_u,
+                models,
+                devices,
+                breakdown,
+                auto_start_cfg,
+                silent_start_cfg,
+                minimize,
+                vocab,
+                sync_prov,
+                sync_en,
+                sync_ep,
+                sync_u,
                 proxy,
             )
         } else {
@@ -149,6 +182,8 @@ impl SettingsView {
                 Vec::new(),
                 AudioDevicesSnapshot::default(),
                 StorageDiskBreakdown::default(),
+                false,
+                false,
                 false,
                 Vec::new(),
                 "webdav".to_string(),
@@ -197,6 +232,8 @@ impl SettingsView {
             font_menu_open: false,
             selected_font: "System Default".to_string(),
             model_scenario_live: true,
+            auto_start,
+            silent_start,
             minimize_to_tray,
             models,
             audio_devices,
@@ -661,6 +698,9 @@ impl SettingsView {
                     cx.listener(move |this, _, _, cx| {
                         set_locale(loc, cx);
                         install_native_menus(cx);
+                        if let Some(tray) = cx.try_global::<SystemTrayGlobal>() {
+                            tray.sync_state(false, false);
+                        }
                         this.persist_setting("language", json!(loc.code()), cx);
                         this.locale_menu_open = false;
                         this.app_state.update(cx, |s, cx| {
@@ -849,6 +889,87 @@ impl SettingsView {
                                         SonaDropdownMenu::new("settings-font-menu", 190.0)
                                             .align_right(true)
                                             .options(font_options)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px(px(20.0))
+                            .py(px(18.0))
+                            .justify_between()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(tokens.border_subtle)
+                            .child(
+                                v_flex()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tokens.text_primary)
+                                            .child(tr("settings.auto_start", "Launch at Login")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(tokens.text_secondary)
+                                            .child(tr(
+                                                "settings.auto_start_desc",
+                                                "Automatically start Sona when you sign in to your computer.",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("settings-auto-start")
+                                    .checked(self.auto_start)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        if let Err(err) = set_autostart_enabled(*checked) {
+                                            log::warn!("[Settings] Autostart update failed: {err}");
+                                        }
+                                        this.auto_start = *checked;
+                                        this.persist_setting("autoStart", json!(*checked), cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px(px(20.0))
+                            .py(px(18.0))
+                            .justify_between()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(tokens.border_subtle)
+                            .child(
+                                v_flex()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tokens.text_primary)
+                                            .child(tr("settings.silent_start", "Silent Start")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(tokens.text_secondary)
+                                            .child(tr(
+                                                "settings.silent_start_desc",
+                                                "Start minimized to the system tray when launched at login.",
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Switch::new("settings-silent-start")
+                                    .checked(self.silent_start)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.silent_start = *checked;
+                                        this.persist_setting("silentStart", json!(*checked), cx);
+                                        cx.notify();
                                     })),
                             ),
                     )
@@ -1355,8 +1476,18 @@ impl SettingsView {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        Button::new("about-open-diagnostics")
+                        Button::new("about-check-updates")
                             .primary()
+                            .small()
+                            .icon(IconName::Download)
+                            .label(tr("tray.check_updates", "Check for Updates"))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(CheckForUpdates), cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("about-open-diagnostics")
+                            .outline()
                             .small()
                             .icon(IconName::Activity)
                             .label(tr("diagnostics.title", "System Diagnostics"))

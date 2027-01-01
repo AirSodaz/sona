@@ -10,7 +10,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, StyledText, Subscription,
-    UnderlineStyle, Window, div, px,
+    UnderlineStyle, Window, deferred, div, px, relative,
 };
 use sona_core::history::TranscriptSnapshotMetadata;
 use sona_core::transcription::transcript::TranscriptSegment;
@@ -665,10 +665,37 @@ impl Render for TranscriptWorkbench {
         let tokens = SonaTheme::global(cx).tokens;
         let has_content = !self.segments.is_empty() || self.history_id.is_some();
 
-        let toolbar = self
-            .active_editor
-            .as_ref()
-            .map(|ed| EditorToolbar::new(ed.clone()));
+        let toolbar = self.active_editor.as_ref().map(|ed| {
+            deferred(
+                div()
+                    .absolute()
+                    .top(px(10.0))
+                    .left(relative(0.5))
+                    .ml(px(-148.0))
+                    .child(EditorToolbar::new(ed.clone())),
+            )
+            .with_priority(20)
+        });
+
+        let autosave_badge = (self.is_dirty || self.active_editor.is_some()).then(|| {
+            let label = if self.is_dirty {
+                tr("editor.autosave_saving", "Saving...")
+            } else {
+                tr("editor.autosave_saved", "Saved")
+            };
+            div()
+                .absolute()
+                .top(px(14.0))
+                .right(px(24.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if self.is_dirty {
+                    tokens.info
+                } else {
+                    tokens.text_muted
+                })
+                .child(label)
+        });
 
         let search_bar = self.show_search.then(|| {
             h_flex()
@@ -784,16 +811,18 @@ impl Render for TranscriptWorkbench {
             .size_full()
             .bg(tokens.bg_primary)
             .children(has_content.then(|| self.render_header(cx)))
-            .children(toolbar)
             .children(search_bar)
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .items_stretch()
                     .child(self.render_segments(cx))
-                    .children(side_drawer),
+                    .children(side_drawer)
+                    .children(autosave_badge)
+                    .children(toolbar),
             )
             .children(player_bar)
     }
