@@ -11,8 +11,9 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, Context, Entity, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, canvas, div, fill, point, px, size, white,
+    MouseButton, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, fill, point, px, size,
+    white,
 };
 use serde_json::json;
 use sona_core::history::{
@@ -24,7 +25,9 @@ use sona_desktop_runtime::{
     TranscriptionOptionsSnapshot, UiSoundCue,
 };
 
-use crate::components::sona::{SonaButton, SonaSelectTrigger};
+use crate::components::sona::{
+    SonaButton, SonaDropdownMenu, SonaDropdownOption, SonaSelectTrigger,
+};
 use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
 use crate::i18n::tr;
 use crate::runtime::{AppState, RuntimeGlobal};
@@ -49,10 +52,13 @@ pub struct CreateWorkspaceView {
     workbench: Entity<TranscriptWorkbench>,
     active_section: CreateSection,
     source_kind: CaptureSourceKind,
+    source_menu_open: bool,
     capture_snapshot: LiveCaptureSnapshot,
     capture_error: Option<SharedString>,
     options: TranscriptionOptionsSnapshot,
     options_popover_open: bool,
+    param_lang_menu_open: bool,
+    param_trans_menu_open: bool,
     queue_items: Vec<BatchQueueItem>,
     _meter_task: Option<Task<()>>,
 }
@@ -103,10 +109,13 @@ impl CreateWorkspaceView {
             workbench,
             active_section: CreateSection::LiveRecord,
             source_kind: CaptureSourceKind::Microphone,
+            source_menu_open: false,
             capture_snapshot,
             capture_error: None,
             options,
             options_popover_open: false,
+            param_lang_menu_open: false,
+            param_trans_menu_open: false,
             queue_items,
             _meter_task: None,
         }
@@ -119,7 +128,18 @@ impl CreateWorkspaceView {
     pub fn set_active_section(&mut self, section: CreateSection, cx: &mut Context<Self>) {
         self.active_section = section;
         self.options_popover_open = false;
+        self.source_menu_open = false;
+        self.param_lang_menu_open = false;
+        self.param_trans_menu_open = false;
         cx.notify();
+    }
+
+    pub fn source_kind(&self) -> CaptureSourceKind {
+        self.source_kind
+    }
+
+    pub fn is_source_menu_open(&self) -> bool {
+        self.source_menu_open
     }
 
     pub fn options(&self) -> &TranscriptionOptionsSnapshot {
@@ -149,6 +169,9 @@ impl CreateWorkspaceView {
 
     pub fn toggle_options_popover(&mut self, cx: &mut Context<Self>) {
         self.options_popover_open = !self.options_popover_open;
+        self.source_menu_open = false;
+        self.param_lang_menu_open = false;
+        self.param_trans_menu_open = false;
         cx.notify();
     }
 
@@ -418,27 +441,18 @@ impl CreateWorkspaceView {
         });
     }
 
-    fn cycle_source_language(&mut self, cx: &mut Context<Self>) {
-        const LANGS: [&str; 5] = ["auto", "zh", "en", "ja", "ko"];
-        let idx = LANGS
-            .iter()
-            .position(|l| *l == self.options.source_language)
-            .unwrap_or(0);
-        let next = LANGS[(idx + 1) % LANGS.len()].to_string();
-        self.options.source_language = next.clone();
+    fn set_source_language(&mut self, lang: &str, cx: &mut Context<Self>) {
+        self.options.source_language = lang.to_string();
+        self.param_lang_menu_open = false;
         if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
-            let _ = rt_global.runtime.set_app_setting("language", &json!(next));
+            let _ = rt_global.runtime.set_app_setting("language", &json!(lang));
         }
         cx.notify();
     }
 
-    fn cycle_translation_target(&mut self, cx: &mut Context<Self>) {
-        const TARGETS: [Option<&str>; 5] = [None, Some("zh"), Some("en"), Some("ja"), Some("ko")];
-        let idx = TARGETS
-            .iter()
-            .position(|t| *t == self.options.translation_target.as_deref())
-            .unwrap_or(0);
-        self.options.translation_target = TARGETS[(idx + 1) % TARGETS.len()].map(str::to_string);
+    fn set_translation_target(&mut self, target: Option<&str>, cx: &mut Context<Self>) {
+        self.options.translation_target = target.map(str::to_string);
+        self.param_trans_menu_open = false;
         cx.notify();
     }
 
@@ -466,6 +480,7 @@ impl CreateWorkspaceView {
                     .child(
                         h_flex()
                             .id("create-tab-live")
+                            .debug_selector(|| "create-tab-live".to_string())
                             .flex_1()
                             .h(px(30.0))
                             .px(px(10.0))
@@ -473,6 +488,11 @@ impl CreateWorkspaceView {
                             .items_center()
                             .justify_center()
                             .rounded(tokens.radius_sm)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
                             .when(is_live, |this| {
                                 this.bg(tokens.bg_elevated)
                                     .shadow_xs()
@@ -511,6 +531,7 @@ impl CreateWorkspaceView {
                     .child(
                         h_flex()
                             .id("create-tab-batch")
+                            .debug_selector(|| "create-tab-batch".to_string())
                             .flex_1()
                             .h(px(30.0))
                             .px(px(10.0))
@@ -518,6 +539,11 @@ impl CreateWorkspaceView {
                             .items_center()
                             .justify_center()
                             .rounded(tokens.radius_sm)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
                             .when(is_batch, |this| {
                                 this.bg(tokens.bg_elevated)
                                     .shadow_xs()
@@ -673,6 +699,11 @@ impl CreateWorkspaceView {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
                             .hover(|s| s.bg(tokens.bg_hover))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_pause_recording(cx);
@@ -699,6 +730,10 @@ impl CreateWorkspaceView {
                             .bg(tokens.recording)
                             .shadow_md()
                             .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -732,14 +767,48 @@ impl CreateWorkspaceView {
                         .text_color(tokens.text_secondary),
                     )
                     .child(
-                        SonaSelectTrigger::new("live-src-dropdown", source_label)
-                            .width(180.0)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.source_kind = match this.source_kind {
-                                    CaptureSourceKind::Microphone => CaptureSourceKind::SystemAudio,
-                                    CaptureSourceKind::SystemAudio => CaptureSourceKind::Microphone,
-                                };
-                                cx.notify();
+                        div()
+                            .relative()
+                            .child(
+                                SonaSelectTrigger::new("live-src-dropdown", source_label)
+                                    .width(180.0)
+                                    .open(self.source_menu_open)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.source_menu_open = !this.source_menu_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(self.source_menu_open.then(|| {
+                                let is_mic = self.source_kind == CaptureSourceKind::Microphone;
+                                let mic_label = tr("live.source_microphone", "Microphone");
+                                let sys_label = tr("live.source_desktop", "System Audio");
+                                SonaDropdownMenu::new("live-src-dropdown-menu", 196.0)
+                                    .option(
+                                        SonaDropdownOption::new(
+                                            "live-src-opt-mic",
+                                            mic_label,
+                                            is_mic,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.source_kind = CaptureSourceKind::Microphone;
+                                                this.source_menu_open = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .icon(IconName::Mic),
+                                    )
+                                    .option(
+                                        SonaDropdownOption::new(
+                                            "live-src-opt-sys",
+                                            sys_label,
+                                            !is_mic,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.source_kind = CaptureSourceKind::SystemAudio;
+                                                this.source_menu_open = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .icon(IconName::Monitor),
+                                    )
                             })),
                     )
             }))
@@ -1130,6 +1199,50 @@ impl CreateWorkspaceView {
             .gap(px(10.0))
             .flex_shrink_0()
             .children(is_open.then(|| {
+                let param_lang_open = self.param_lang_menu_open;
+                let param_trans_open = self.param_trans_menu_open;
+                let cur_lang = self.options.source_language.clone();
+                let cur_trans = self.options.translation_target.clone();
+                let lang_options: Vec<SonaDropdownOption> = [
+                    ("auto", "Auto Detect"),
+                    ("zh", "Chinese (ZH)"),
+                    ("en", "English (EN)"),
+                    ("ja", "Japanese (JA)"),
+                    ("ko", "Korean (KO)"),
+                ]
+                .into_iter()
+                .map(|(code, label)| {
+                    SonaDropdownOption::new(
+                        SharedString::from(format!("param-lang-opt-{code}")),
+                        label,
+                        cur_lang.eq_ignore_ascii_case(code),
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_source_language(code, cx);
+                        }),
+                    )
+                })
+                .collect();
+                let trans_options: Vec<SonaDropdownOption> = [
+                    (None, "Off"),
+                    (Some("zh"), "Chinese (ZH)"),
+                    (Some("en"), "English (EN)"),
+                    (Some("ja"), "Japanese (JA)"),
+                    (Some("ko"), "Korean (KO)"),
+                ]
+                .into_iter()
+                .map(|(code, label)| {
+                    let id = format!("param-trans-opt-{}", code.unwrap_or("off"));
+                    SonaDropdownOption::new(
+                        SharedString::from(id),
+                        label,
+                        cur_trans.as_deref() == code,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_translation_target(code, cx);
+                        }),
+                    )
+                })
+                .collect();
+
                 v_flex()
                     .id("parameter-settings-popover")
                     .w_full()
@@ -1140,6 +1253,9 @@ impl CreateWorkspaceView {
                     .border_1()
                     .border_color(tokens.border)
                     .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .child(
                         h_flex()
                             .justify_between()
@@ -1162,12 +1278,26 @@ impl CreateWorkspaceView {
                                     ),
                             )
                             .child(
-                                Button::new("opt-source-lang")
-                                    .outline()
-                                    .xsmall()
-                                    .label(lang_label.clone())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cycle_source_language(cx);
+                                div()
+                                    .relative()
+                                    .child(
+                                        SonaSelectTrigger::new(
+                                            "opt-source-lang",
+                                            lang_label.clone(),
+                                        )
+                                        .width(106.0)
+                                        .open(param_lang_open)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.param_trans_menu_open = false;
+                                            this.param_lang_menu_open = !this.param_lang_menu_open;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .children(param_lang_open.then(|| {
+                                        SonaDropdownMenu::new("opt-source-lang-menu", 160.0)
+                                            .align_right(true)
+                                            .drop_up(true)
+                                            .options(lang_options)
                                     })),
                             ),
                     )
@@ -1193,12 +1323,27 @@ impl CreateWorkspaceView {
                                     ),
                             )
                             .child(
-                                Button::new("opt-translation-target")
-                                    .outline()
-                                    .xsmall()
-                                    .label(trans_label)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cycle_translation_target(cx);
+                                div()
+                                    .relative()
+                                    .child(
+                                        SonaSelectTrigger::new(
+                                            "opt-translation-target",
+                                            trans_label,
+                                        )
+                                        .width(106.0)
+                                        .open(param_trans_open)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.param_lang_menu_open = false;
+                                            this.param_trans_menu_open =
+                                                !this.param_trans_menu_open;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .children(param_trans_open.then(|| {
+                                        SonaDropdownMenu::new("opt-translation-target-menu", 160.0)
+                                            .align_right(true)
+                                            .drop_up(true)
+                                            .options(trans_options)
                                     })),
                             ),
                     )
@@ -1278,6 +1423,7 @@ impl CreateWorkspaceView {
                 h_flex().w_full().justify_center().child(
                     h_flex()
                         .id("parameter-settings-trigger")
+                        .debug_selector(|| "parameter-settings-trigger".to_string())
                         .h(px(34.0))
                         .px(px(14.0))
                         .gap(px(8.0))
@@ -1295,6 +1441,11 @@ impl CreateWorkspaceView {
                             tokens.border
                         })
                         .shadow_xs()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
                         .hover(|s| s.bg(tokens.bg_subtle).border_color(tokens.border_hover))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.toggle_options_popover(cx);
@@ -1346,6 +1497,20 @@ impl Render for CreateWorkspaceView {
             .size_full()
             .items_stretch()
             .bg(tokens.bg_secondary)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.source_menu_open
+                        || this.param_lang_menu_open
+                        || this.param_trans_menu_open
+                    {
+                        this.source_menu_open = false;
+                        this.param_lang_menu_open = false;
+                        this.param_trans_menu_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(
                 v_flex()
                     .id("create-left-column")

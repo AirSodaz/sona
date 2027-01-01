@@ -695,4 +695,120 @@ mod tests {
             Some(5)
         );
     }
+
+    #[gpui_kit::test]
+    async fn titlebar_tabs_buttons_and_dropdowns_respond_to_real_clicks_with_drift(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{Modifiers, MouseButton, point, px};
+        use sona_desktop_runtime::{DesktopPaths, DesktopRuntime};
+
+        let temp = tempfile::tempdir().unwrap();
+        let event_bus = GpuiEventBus::new();
+        let runtime = Arc::new(
+            DesktopRuntime::builder()
+                .with_paths(DesktopPaths::from_root(temp.path().to_path_buf()))
+                .with_emitter(Arc::new(event_bus.clone()))
+                .build()
+                .unwrap(),
+        );
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(RuntimeGlobal {
+                runtime: Arc::clone(&runtime),
+                events: event_bus,
+            });
+            set_locale(crate::i18n::Locale::En, cx);
+            apply_sona_theme(
+                crate::theme::ThemePreference::Light,
+                WindowAppearance::Light,
+                cx,
+            );
+        });
+
+        let app_state = cx.update(|cx| cx.new(|_| AppState::from_runtime(Some(&runtime))));
+        let shell_holder: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<SonaShell>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let holder_for_win = shell_holder.clone();
+        let state_for_win = app_state.clone();
+        let window_handle = cx.add_window(move |window, cx| {
+            let shell = cx.new(|cx| SonaShell::new(state_for_win.clone(), window, cx));
+            *holder_for_win.borrow_mut() = Some(shell.clone());
+            gpui_kit::component::Root::new(shell, window, cx)
+        });
+        let shell = shell_holder.borrow().clone().unwrap();
+        let mut visual_cx = VisualTestContext::from_window(window_handle.into(), cx);
+        visual_cx.update(|window, cx| {
+            window.resize(gpui_kit::size(px(1280.0), px(800.0)));
+            window.draw(cx).clear(cx);
+        });
+        visual_cx.run_until_parked();
+
+        let click_selector = |vcx: &mut VisualTestContext, selector: &'static str| {
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            let bounds = vcx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("Selector '{selector}' not found in rendered layout"));
+            let at = bounds.center();
+            let drift = point(at.x + px(1.0), at.y);
+            vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            vcx.simulate_mouse_move(drift, Some(MouseButton::Left), Modifiers::default());
+            vcx.simulate_mouse_up(drift, MouseButton::Left, Modifiers::default());
+            vcx.run_until_parked();
+        };
+
+        // 1. Mode tabs inside TitleBar must fire even with 1px hand drift!
+        click_selector(&mut visual_cx, "nav-mode-projects");
+        assert_eq!(
+            visual_cx.read(|cx| app_state.read(cx).mode),
+            crate::runtime::AppMode::Projects
+        );
+
+        click_selector(&mut visual_cx, "nav-mode-tools");
+        assert_eq!(
+            visual_cx.read(|cx| app_state.read(cx).mode),
+            crate::runtime::AppMode::Tools
+        );
+
+        click_selector(&mut visual_cx, "nav-mode-create");
+        assert_eq!(
+            visual_cx.read(|cx| app_state.read(cx).mode),
+            crate::runtime::AppMode::Create
+        );
+
+        // 2. Left ProjectSelector trigger must open dropdown (not eaten by mode-nav overlay!)
+        click_selector(&mut visual_cx, "header-project-selector");
+        assert!(visual_cx.read(|cx| shell.read(cx).is_project_menu_open()));
+
+        // 3. Right Notifications & Settings buttons must respond cleanly!
+        click_selector(&mut visual_cx, "header-notifications");
+        assert!(visual_cx.read(|cx| shell.read(cx).is_notifications_open()));
+        assert!(!visual_cx.read(|cx| shell.read(cx).is_project_menu_open()));
+
+        // 4. Create workspace Live/Batch tabs, Audio Source dropdown & Parameter Settings dropdowns
+        click_selector(&mut visual_cx, "create-tab-batch");
+        click_selector(&mut visual_cx, "create-tab-live");
+
+        click_selector(&mut visual_cx, "live-src-dropdown");
+        click_selector(&mut visual_cx, "live-src-opt-sys");
+
+        click_selector(&mut visual_cx, "parameter-settings-trigger");
+        click_selector(&mut visual_cx, "opt-source-lang");
+        click_selector(&mut visual_cx, "param-lang-opt-ja");
+        click_selector(&mut visual_cx, "opt-translation-target");
+        click_selector(&mut visual_cx, "param-trans-opt-en");
+
+        // 5. Settings modal + Language dropdown inside Settings
+        click_selector(&mut visual_cx, "header-settings");
+        assert!(visual_cx.read(|cx| shell.read(cx).is_settings_open()));
+        assert!(!visual_cx.read(|cx| shell.read(cx).is_notifications_open()));
+
+        click_selector(&mut visual_cx, "settings-locale-select");
+        click_selector(&mut visual_cx, "settings-locale-opt-zh");
+        assert_eq!(
+            visual_cx.read(|cx| app_state.read(cx).locale),
+            crate::i18n::Locale::Zh
+        );
+    }
 }

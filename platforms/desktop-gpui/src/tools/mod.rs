@@ -6,8 +6,9 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px, svg, transparent_black,
+    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, svg,
+    transparent_black,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1205,6 +1206,11 @@ impl Render for ToolsView {
                     })
                     .when(is_active, |this| this.shadow_xs())
                     .when(!is_active, |this| this.hover(|s| s.bg(tokens.bg_tertiary)))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.app_state.update(cx, |s, cx| {
                             s.active_tool = tool;

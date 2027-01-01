@@ -9,8 +9,8 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    MouseButton, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, deferred, div, px,
 };
 
 use crate::theme::{
@@ -242,11 +242,16 @@ impl RenderOnce for SonaButton {
             .when(!rest_shadows.is_empty(), |this| this.shadow(rest_shadows))
             .when(self.disabled, |this| this.opacity(0.45))
             .when(!self.disabled, |this| {
-                this.cursor_pointer().hover(move |s| {
-                    s.bg(hover_bg)
-                        .border_color(hover_border)
-                        .text_color(hover_text)
-                })
+                this.cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .hover(move |s| {
+                        s.bg(hover_bg)
+                            .border_color(hover_border)
+                            .text_color(hover_text)
+                    })
             })
             .when_some(self.on_click.filter(|_| !self.disabled), |this, handler| {
                 this.on_click(move |ev, window, cx| handler(ev, window, cx))
@@ -324,6 +329,9 @@ impl RenderOnce for SonaModalShell {
             .rounded(px(radius))
             .shadow(shadows)
             .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .children(self.children)
     }
 }
@@ -512,7 +520,12 @@ impl RenderOnce for SonaContextMenuItem {
                     .text_color(text_color)
                     .when(self.disabled, |this| this.opacity(0.48))
                     .when(!self.disabled, |this| {
-                        this.hover(move |s| s.bg(hover_bg).text_color(text_color))
+                        this.cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .hover(move |s| s.bg(hover_bg).text_color(text_color))
                     })
                     .when_some(self.on_click.filter(|_| !self.disabled), |this, handler| {
                         this.on_click(move |ev, window, cx| handler(ev, window, cx))
@@ -594,7 +607,13 @@ impl RenderOnce for SonaSwitch {
             .when(!checked, |this| this.justify_start())
             .bg(track_bg)
             .when(self.disabled, |this| this.opacity(0.45))
-            .when(!self.disabled, |this| this.cursor_pointer())
+            .when(!self.disabled, |this| {
+                this.cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+            })
             .when_some(self.on_toggle.filter(|_| !self.disabled), |this, handler| {
                 this.on_click(move |_, window, cx| handler(!checked, window, cx))
             })
@@ -612,6 +631,7 @@ impl RenderOnce for SonaSwitch {
 #[derive(IntoElement)]
 pub struct SonaSelectTrigger {
     id: ElementId,
+    debug_name: Option<String>,
     label: SharedString,
     width: Option<f32>,
     open: bool,
@@ -620,8 +640,11 @@ pub struct SonaSelectTrigger {
 
 impl SonaSelectTrigger {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        let id = id.into();
+        let debug_name = Some(id.to_string());
         Self {
-            id: id.into(),
+            id,
+            debug_name,
             label: label.into(),
             width: None,
             open: false,
@@ -651,8 +674,12 @@ impl SonaSelectTrigger {
 impl RenderOnce for SonaSelectTrigger {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
+        let debug_name = self.debug_name;
         h_flex()
             .id(self.id)
+            .when_some(debug_name, |this, name| {
+                this.debug_selector(move || name.clone())
+            })
             .h(px(34.0))
             .when_some(self.width, |this, w| this.w(px(w)))
             .px(px(12.0))
@@ -671,6 +698,10 @@ impl RenderOnce for SonaSelectTrigger {
             .text_size(px(FONT_SIZE_SM))
             .text_color(tokens.text_primary)
             .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
             .hover(move |s| s.bg(tokens.bg_subtle).border_color(tokens.border_hover))
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |ev, window, cx| handler(ev, window, cx))
@@ -693,5 +724,187 @@ impl RenderOnce for SonaSelectTrigger {
                 .size(px(14.0))
                 .text_color(tokens.text_tertiary),
             )
+    }
+}
+
+/// Single option row inside [`SonaDropdownMenu`].
+pub struct SonaDropdownOption {
+    pub id: ElementId,
+    pub label: SharedString,
+    pub icon: Option<IconName>,
+    pub selected: bool,
+    pub divider_before: bool,
+    pub on_select: ClickHandler,
+}
+
+impl SonaDropdownOption {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: bool,
+        on_select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            selected,
+            divider_before: false,
+            on_select: Rc::new(on_select),
+        }
+    }
+
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn divider_before(mut self, divider: bool) -> Self {
+        self.divider_before = divider;
+        self
+    }
+}
+
+/// Floating Apple-style dropdown menu matching Tauri's `Dropdown.tsx` popup,
+/// rendered in a deferred high-priority overlay with `occlude()` and full
+/// click/hover handling.
+#[derive(IntoElement)]
+pub struct SonaDropdownMenu {
+    id: ElementId,
+    width: f32,
+    top_offset: f32,
+    drop_up: bool,
+    align_right: bool,
+    options: Vec<SonaDropdownOption>,
+}
+
+impl SonaDropdownMenu {
+    pub fn new(id: impl Into<ElementId>, width: f32) -> Self {
+        Self {
+            id: id.into(),
+            width,
+            top_offset: 38.0,
+            drop_up: false,
+            align_right: false,
+            options: Vec::new(),
+        }
+    }
+
+    pub fn top_offset(mut self, offset: f32) -> Self {
+        self.top_offset = offset;
+        self
+    }
+
+    pub fn drop_up(mut self, drop_up: bool) -> Self {
+        self.drop_up = drop_up;
+        self
+    }
+
+    pub fn align_right(mut self, align_right: bool) -> Self {
+        self.align_right = align_right;
+        self
+    }
+
+    pub fn option(mut self, option: SonaDropdownOption) -> Self {
+        self.options.push(option);
+        self
+    }
+
+    pub fn options(mut self, options: impl IntoIterator<Item = SonaDropdownOption>) -> Self {
+        self.options.extend(options);
+        self
+    }
+}
+
+impl RenderOnce for SonaDropdownMenu {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = SonaTheme::global(cx).tokens;
+        deferred(
+            v_flex()
+                .id(self.id)
+                .occlude()
+                .absolute()
+                .when(self.drop_up, |this| this.bottom(px(self.top_offset)))
+                .when(!self.drop_up, |this| this.top(px(self.top_offset)))
+                .when(self.align_right, |this| this.right_0())
+                .when(!self.align_right, |this| this.left_0())
+                .w(px(self.width))
+                .p(px(5.0))
+                .gap(px(2.0))
+                .rounded(px(RADIUS_MD))
+                .bg(tokens.bg_elevated)
+                .border_1()
+                .border_color(tokens.border)
+                .shadow(box_shadows(SHADOW_XL))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .children(self.options.into_iter().map(|opt| {
+                    let selected = opt.selected;
+                    let on_select = opt.on_select;
+                    let opt_debug = opt.id.to_string();
+                    v_flex()
+                        .w_full()
+                        .when(opt.divider_before, |this| {
+                            this.mt(px(3.0))
+                                .pt(px(3.0))
+                                .border_t_1()
+                                .border_color(tokens.border_subtle)
+                        })
+                        .child(
+                            h_flex()
+                                .id(opt.id)
+                                .debug_selector(move || opt_debug.clone())
+                                .w_full()
+                                .min_h(px(32.0))
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .gap(px(8.0))
+                                .items_center()
+                                .rounded(px(8.0))
+                                .bg(if selected {
+                                    tokens.bg_secondary
+                                } else {
+                                    gpui_kit::transparent_black()
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
+                                .hover(move |s| s.bg(tokens.bg_hover))
+                                .on_click(move |ev, window, cx| on_select(ev, window, cx))
+                                .when_some(opt.icon, |this, icon| {
+                                    this.child(
+                                        Icon::new(icon)
+                                            .size(px(14.0))
+                                            .text_color(tokens.text_secondary),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(FONT_SIZE_SM))
+                                        .font_weight(if selected {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(tokens.text_primary)
+                                        .child(opt.label),
+                                )
+                                .children(selected.then(|| {
+                                    Icon::new(IconName::Check)
+                                        .size(px(13.0))
+                                        .text_color(tokens.text_primary)
+                                })),
+                        )
+                })),
+        )
+        .with_priority(50)
     }
 }

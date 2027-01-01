@@ -8,8 +8,9 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, img, px, svg, transparent_black,
+    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, img, px, svg,
+    transparent_black,
 };
 use serde_json::json;
 use sona_core::models::catalog::ModelSummary;
@@ -17,7 +18,9 @@ use sona_core::network::{NetworkProxyConfig, NetworkProxyMode};
 use sona_desktop_runtime::network::{extract_network_settings_from_config, test_network_proxy};
 use sona_desktop_runtime::{AudioDevicesSnapshot, StorageDiskBreakdown};
 
-use crate::components::sona::{SonaButton, SonaSelectTrigger};
+use crate::components::sona::{
+    SonaButton, SonaDropdownMenu, SonaDropdownOption, SonaSelectTrigger,
+};
 use crate::i18n::{Locale, set_locale, tr};
 use crate::platform::{
     install_native_menus, open_external_url, open_in_system, platform_display_backend,
@@ -40,6 +43,9 @@ pub struct SettingsView {
     on_close: Option<CloseSettingsHandler>,
     search_input: Entity<InputState>,
     search_query: String,
+    locale_menu_open: bool,
+    font_menu_open: bool,
+    selected_font: String,
     model_scenario_live: bool,
     minimize_to_tray: bool,
     models: Vec<ModelSummary>,
@@ -187,6 +193,9 @@ impl SettingsView {
             on_close: None,
             search_input,
             search_query: String::new(),
+            locale_menu_open: false,
+            font_menu_open: false,
+            selected_font: "System Default".to_string(),
             model_scenario_live: true,
             minimize_to_tray,
             models,
@@ -216,6 +225,8 @@ impl SettingsView {
 
     pub fn set_active_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
+        self.locale_menu_open = false;
+        self.font_menu_open = false;
         cx.notify();
     }
 
@@ -287,18 +298,13 @@ impl SettingsView {
                                 .text_color(tokens.text_muted),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.5))
-                                .text_color(tokens.text_muted)
-                                .child(if self.search_query.is_empty() {
-                                    tr("settings.search_placeholder", "Search settings...")
-                                } else {
-                                    SharedString::from(self.search_query.clone())
-                                }),
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.search_input)
+                                    .appearance(false)
+                                    .xsmall(),
+                            ),
                         )
-                        .child(
+                        .children(self.search_query.is_empty().then(|| {
                             div()
                                 .px(px(5.0))
                                 .py(px(1.0))
@@ -306,8 +312,8 @@ impl SettingsView {
                                 .bg(tokens.bg_secondary)
                                 .text_size(px(10.5))
                                 .text_color(tokens.text_tertiary)
-                                .child("Ctrl F"),
-                        ),
+                                .child("Ctrl F")
+                        })),
                 ),
             )
             .child(if searching {
@@ -413,6 +419,11 @@ impl SettingsView {
                                     .when(is_active, |this| this.shadow_xs())
                                     .when(!is_active, |this| {
                                         this.hover(|s| s.bg(tokens.bg_hover))
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_active_tab(tab, cx);
@@ -588,6 +599,11 @@ impl SettingsView {
             .flex_1()
             .items_center()
             .gap(px(8.0))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 apply_sona_theme(pref, window.appearance(), cx);
                 this.persist_setting("theme", json!(pref.as_str()), cx);
@@ -632,13 +648,55 @@ impl SettingsView {
         let state = self.app_state.read(cx);
         let current_pref = state.theme_preference;
         let current_locale = state.locale;
-        let next_locale = {
-            let idx = Locale::ALL
-                .iter()
-                .position(|l| *l == current_locale)
-                .unwrap_or(0);
-            Locale::ALL[(idx + 1) % Locale::ALL.len()]
-        };
+        let locale_menu_open = self.locale_menu_open;
+        let font_menu_open = self.font_menu_open;
+        let selected_font = self.selected_font.clone();
+        let locale_options: Vec<SonaDropdownOption> = Locale::ALL
+            .into_iter()
+            .map(|loc| {
+                SonaDropdownOption::new(
+                    SharedString::from(format!("settings-locale-opt-{}", loc.code())),
+                    loc.native_name(),
+                    current_locale == loc,
+                    cx.listener(move |this, _, _, cx| {
+                        set_locale(loc, cx);
+                        install_native_menus(cx);
+                        this.persist_setting("language", json!(loc.code()), cx);
+                        this.locale_menu_open = false;
+                        this.app_state.update(cx, |s, cx| {
+                            s.locale = loc;
+                            cx.notify();
+                        });
+                    }),
+                )
+            })
+            .collect();
+        let font_choices = [
+            "System Default",
+            "Inter",
+            "Noto Sans",
+            "Source Han Sans",
+            "JetBrains Mono",
+        ];
+        let font_options: Vec<SonaDropdownOption> = font_choices
+            .into_iter()
+            .enumerate()
+            .map(|(ix, font_name)| {
+                let owned = font_name.to_string();
+                let is_sel = selected_font == font_name;
+                SonaDropdownOption::new(
+                    SharedString::from(format!("settings-font-opt-{ix}")),
+                    font_name,
+                    is_sel,
+                    cx.listener(move |this, _, _, cx| {
+                        this.selected_font = owned.clone();
+                        this.font_menu_open = false;
+                        this.persist_setting("font", json!(owned), cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
 
         v_flex()
             .gap(px(22.0))
@@ -694,20 +752,26 @@ impl SettingsView {
                                     ),
                             )
                             .child(
-                                SonaSelectTrigger::new(
-                                    "settings-locale-select",
-                                    current_locale.native_name(),
-                                )
-                                .width(180.0)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    set_locale(next_locale, cx);
-                                    install_native_menus(cx);
-                                    this.persist_setting("language", json!(next_locale.code()), cx);
-                                    this.app_state.update(cx, |s, cx| {
-                                        s.locale = next_locale;
-                                        cx.notify();
-                                    });
-                                })),
+                                div()
+                                    .relative()
+                                    .child(
+                                        SonaSelectTrigger::new(
+                                            "settings-locale-select",
+                                            current_locale.native_name(),
+                                        )
+                                        .width(180.0)
+                                        .open(locale_menu_open)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.font_menu_open = false;
+                                            this.locale_menu_open = !this.locale_menu_open;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .children(locale_menu_open.then(|| {
+                                        SonaDropdownMenu::new("settings-locale-menu", 190.0)
+                                            .align_right(true)
+                                            .options(locale_options)
+                                    })),
                             ),
                     )
                     .child(
@@ -766,8 +830,26 @@ impl SettingsView {
                                     .child("Font"),
                             )
                             .child(
-                                SonaSelectTrigger::new("settings-font-select", "System Default")
-                                    .width(180.0),
+                                div()
+                                    .relative()
+                                    .child(
+                                        SonaSelectTrigger::new(
+                                            "settings-font-select",
+                                            SharedString::from(selected_font),
+                                        )
+                                        .width(180.0)
+                                        .open(font_menu_open)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.locale_menu_open = false;
+                                            this.font_menu_open = !this.font_menu_open;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .children(font_menu_open.then(|| {
+                                        SonaDropdownMenu::new("settings-font-menu", 190.0)
+                                            .align_right(true)
+                                            .options(font_options)
+                                    })),
                             ),
                     )
                     .child(
@@ -1839,6 +1921,16 @@ impl Render for SettingsView {
             .size_full()
             .items_stretch()
             .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.locale_menu_open || this.font_menu_open {
+                        this.locale_menu_open = false;
+                        this.font_menu_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.render_sidebar(cx))
             .child(self.render_active_pane(cx))
     }

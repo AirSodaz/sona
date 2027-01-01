@@ -11,8 +11,8 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px, transparent_black,
+    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px, transparent_black,
 };
 use sona_core::history::{
     HistoryItemKind, HistoryItemRecord, HistoryWorkspaceDateFilter, HistoryWorkspaceFilterType,
@@ -21,6 +21,7 @@ use sona_core::history::{
 };
 use sona_core::project::ProjectRecord;
 
+use crate::components::sona::{SonaDropdownMenu, SonaDropdownOption};
 use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
 use crate::i18n::tr;
 use crate::runtime::{AppState, RuntimeGlobal};
@@ -75,6 +76,7 @@ pub struct ProjectsView {
     search_query: String,
     filter_type: HistoryWorkspaceFilterType,
     sort_order: HistoryWorkspaceSortOrder,
+    filter_menu_open: bool,
     page_limit: usize,
     items: Vec<HistoryItemRecord>,
     total_count: usize,
@@ -121,6 +123,7 @@ impl ProjectsView {
             search_query: String::new(),
             filter_type: HistoryWorkspaceFilterType::All,
             sort_order: HistoryWorkspaceSortOrder::Newest,
+            filter_menu_open: false,
             page_limit: 50,
             items: Vec::new(),
             total_count: 0,
@@ -359,6 +362,7 @@ impl ProjectsView {
         self.reload_projects_and_query(cx);
     }
 
+    #[allow(dead_code)]
     fn cycle_sort(&mut self, cx: &mut Context<Self>) {
         self.sort_order = match self.sort_order {
             HistoryWorkspaceSortOrder::Newest => HistoryWorkspaceSortOrder::Oldest,
@@ -401,6 +405,11 @@ impl ProjectsView {
             })
             .when(active, |this| this.shadow_xs())
             .when(!active, |this| this.hover(|s| s.bg(tokens.bg_hover)))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_scope(scope.clone(), cx);
             }))
@@ -886,13 +895,99 @@ impl ProjectsView {
                         ),
                     )
                     .child(
-                        Button::new("proj-sort-cycle")
-                            .ghost()
-                            .small()
-                            .icon(IconName::SlidersHorizontal)
-                            .tooltip("Filter & Sort")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_sort(cx);
+                        div()
+                            .relative()
+                            .child(
+                                Button::new("proj-sort-cycle")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::SlidersHorizontal)
+                                    .tooltip("Filter & Sort")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filter_menu_open = !this.filter_menu_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(self.filter_menu_open.then(|| {
+                                let ft = self.filter_type;
+                                let so = self.sort_order;
+                                SonaDropdownMenu::new("proj-filter-sort-menu", 196.0)
+                                    .option(SonaDropdownOption::new(
+                                        "flt-opt-all",
+                                        tr("common.all", "All Items"),
+                                        ft == HistoryWorkspaceFilterType::All,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.filter_type = HistoryWorkspaceFilterType::All;
+                                            this.filter_menu_open = false;
+                                            this.refresh_query(cx);
+                                        }),
+                                    ))
+                                    .option(SonaDropdownOption::new(
+                                        "flt-opt-rec",
+                                        tr("projects.rec", "Recordings"),
+                                        ft == HistoryWorkspaceFilterType::Recording,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.filter_type =
+                                                HistoryWorkspaceFilterType::Recording;
+                                            this.filter_menu_open = false;
+                                            this.refresh_query(cx);
+                                        }),
+                                    ))
+                                    .option(SonaDropdownOption::new(
+                                        "flt-opt-batch",
+                                        tr("projects.files", "Batch Imports"),
+                                        ft == HistoryWorkspaceFilterType::Batch,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.filter_type = HistoryWorkspaceFilterType::Batch;
+                                            this.filter_menu_open = false;
+                                            this.refresh_query(cx);
+                                        }),
+                                    ))
+                                    .option(
+                                        SonaDropdownOption::new(
+                                            "sort-opt-newest",
+                                            "Sort: Newest First",
+                                            so == HistoryWorkspaceSortOrder::Newest,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.sort_order =
+                                                    HistoryWorkspaceSortOrder::Newest;
+                                                this.filter_menu_open = false;
+                                                this.refresh_query(cx);
+                                            }),
+                                        )
+                                        .divider_before(true),
+                                    )
+                                    .option(SonaDropdownOption::new(
+                                        "sort-opt-oldest",
+                                        "Sort: Oldest First",
+                                        so == HistoryWorkspaceSortOrder::Oldest,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.sort_order = HistoryWorkspaceSortOrder::Oldest;
+                                            this.filter_menu_open = false;
+                                            this.refresh_query(cx);
+                                        }),
+                                    ))
+                                    .option(SonaDropdownOption::new(
+                                        "sort-opt-duration",
+                                        "Sort: Longest Duration",
+                                        so == HistoryWorkspaceSortOrder::DurationDesc,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.sort_order =
+                                                HistoryWorkspaceSortOrder::DurationDesc;
+                                            this.filter_menu_open = false;
+                                            this.refresh_query(cx);
+                                        }),
+                                    ))
+                                    .option(SonaDropdownOption::new(
+                                        "sort-opt-title",
+                                        "Sort: Title A–Z",
+                                        so == HistoryWorkspaceSortOrder::TitleAsc,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.sort_order = HistoryWorkspaceSortOrder::TitleAsc;
+                                            this.filter_menu_open = false;
+                                            this.refresh_query(cx);
+                                        }),
+                                    ))
                             })),
                     ),
             )
@@ -919,6 +1014,11 @@ impl ProjectsView {
                             .when(!active, |this| {
                                 this.text_color(tokens.text_secondary)
                                     .hover(|s| s.bg(tokens.bg_hover))
+                            })
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_view_mode(mode, cx);
@@ -1437,6 +1537,15 @@ impl Render for ProjectsView {
             .size_full()
             .items_stretch()
             .bg(tokens.bg_secondary)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.filter_menu_open {
+                        this.filter_menu_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.render_rail(cx))
             .child(MainWorkspaceStage::new().child(main_content))
     }

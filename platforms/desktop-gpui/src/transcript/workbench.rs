@@ -471,14 +471,32 @@ impl TranscriptWorkbench {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Sparkles)
-                            .tooltip("Polish"),
+                            .tooltip("Polish")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_summary = true;
+                                this.show_versions = false;
+                                if this.summary_markdown.is_none() {
+                                    this.summary_markdown = Some(SharedString::from(
+                                        "### Polish Ready\n\nConfigure an LLM provider in **Settings → LLM Service** to run AI polish on this transcript.",
+                                    ));
+                                }
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new("workbench-translate")
                             .ghost()
                             .xsmall()
                             .icon(IconName::Languages)
-                            .tooltip("Translate"),
+                            .tooltip("Translate")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_summary = true;
+                                this.show_versions = false;
+                                this.summary_markdown = Some(SharedString::from(
+                                    "### Translation\n\nSelect a target language in **Parameter Settings** or download a local ONNX translation model in **Settings → Models**.",
+                                ));
+                                cx.notify();
+                            })),
                     )
                     .child(
                         Button::new("workbench-export")
@@ -500,7 +518,15 @@ impl TranscriptWorkbench {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Close)
-                            .tooltip("Clear"),
+                            .tooltip("Clear")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.segments.clear();
+                                this.editing_segment_id = None;
+                                this.active_editor = None;
+                                this.editor_subscription = None;
+                                this.is_dirty = false;
+                                cx.notify();
+                            })),
                     ),
             )
     }
@@ -558,6 +584,7 @@ impl TranscriptWorkbench {
                     .text_size(px(16.0))
                     .line_height(px(28.0))
                     .text_color(tokens.text_primary)
+                    .cursor_text()
                     .hover(|s| s.bg(tokens.bg_subtle))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_editing(&seg_id_click, window, cx);

@@ -1,10 +1,12 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, deferred, div, img, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowControlArea,
+    deferred, div, img, px, rgb, white,
 };
 
 use crate::app::actions::{
@@ -38,6 +40,8 @@ pub struct SonaShell {
     projects_view: Entity<ProjectsView>,
     tools_view: Entity<ToolsView>,
     project_menu_open: bool,
+    project_search_input: Entity<InputState>,
+    project_search_query: String,
     notifications_open: bool,
     first_run_open: bool,
     error_dialog: Option<(SharedString, SharedString)>,
@@ -58,6 +62,17 @@ impl SonaShell {
         let projects_view =
             cx.new(|cx| ProjectsView::new(app_state.clone(), workbench.clone(), window, cx));
         let tools_view = cx.new(|cx| ToolsView::new(app_state.clone(), window, cx));
+        let project_search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("projects.search_projects", "Search projects…"))
+        });
+        let project_search_sub =
+            cx.subscribe_in(&project_search_input, window, |this, state, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.project_search_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
 
         let state_observer = cx.observe(&app_state, |_this, _entity, cx| {
             cx.notify();
@@ -80,12 +95,14 @@ impl SonaShell {
             projects_view,
             tools_view,
             project_menu_open: false,
+            project_search_input,
+            project_search_query: String::new(),
             notifications_open: false,
             first_run_open: false,
             error_dialog: None,
             settings_overlay: None,
             focus_handle,
-            _subscriptions: vec![state_observer, appearance_observer],
+            _subscriptions: vec![state_observer, appearance_observer, project_search_sub],
             #[cfg(feature = "driver")]
             _visual_scene_task: visual_scene_task,
         }
@@ -97,6 +114,18 @@ impl SonaShell {
 
     pub fn workbench(&self) -> &Entity<TranscriptWorkbench> {
         &self.workbench
+    }
+
+    pub fn is_settings_open(&self) -> bool {
+        self.settings_overlay.is_some()
+    }
+
+    pub fn is_project_menu_open(&self) -> bool {
+        self.project_menu_open
+    }
+
+    pub fn is_notifications_open(&self) -> bool {
+        self.notifications_open
     }
 
     #[cfg(feature = "driver")]
@@ -219,6 +248,7 @@ impl SonaShell {
             .child(
                 h_flex()
                     .id("header-project-selector")
+                    .debug_selector(|| "header-project-selector".to_string())
                     .h(px(30.0))
                     .max_w(px(190.0))
                     .px(px(10.0))
@@ -237,6 +267,10 @@ impl SonaShell {
                         tokens.border
                     })
                     .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
                     .hover(|s| s.bg(tokens.bg_hover).border_color(tokens.border_hover))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.notifications_open = false;
@@ -280,8 +314,13 @@ impl SonaShell {
             )
             .children(is_open.then(|| {
                 let inbox_active = active_id.is_none();
+                let query_lower = self.project_search_query.trim().to_ascii_lowercase();
                 let project_rows: Vec<_> = projects
                     .into_iter()
+                    .filter(|proj| {
+                        query_lower.is_empty()
+                            || proj.name.to_ascii_lowercase().contains(&query_lower)
+                    })
                     .map(|proj| {
                         let is_sel = active_id.as_deref() == Some(proj.id.as_str());
                         let pid = proj.id.clone();
@@ -305,6 +344,10 @@ impl SonaShell {
                                 gpui_kit::transparent_black()
                             })
                             .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
                             .hover(|s| s.bg(tokens.bg_hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_active_project(Some(pid.clone()), cx);
@@ -359,13 +402,16 @@ impl SonaShell {
                         .border_1()
                         .border_color(tokens.border)
                         .shadow(box_shadows(SHADOW_XL))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
                         .child(
                             h_flex()
                                 .w_full()
                                 .h(px(32.0))
                                 .mb(px(6.0))
-                                .px(px(10.0))
-                                .gap(px(8.0))
+                                .px(px(8.0))
+                                .gap(px(6.0))
                                 .items_center()
                                 .rounded(px(8.0))
                                 .bg(tokens.bg_secondary)
@@ -377,10 +423,11 @@ impl SonaShell {
                                         .text_color(tokens.text_muted),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_SM))
-                                        .text_color(tokens.text_muted)
-                                        .child(tr("projects.search_projects", "Search projects…")),
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.project_search_input)
+                                            .appearance(false)
+                                            .xsmall(),
+                                    ),
                                 ),
                         )
                         .child(
@@ -516,6 +563,7 @@ impl SonaShell {
                 let selected = current_mode == mode;
                 h_flex()
                     .id(id)
+                    .debug_selector(move || id.to_string())
                     .w(px(120.0))
                     .h(px(30.0))
                     .px(px(12.0))
@@ -524,6 +572,10 @@ impl SonaShell {
                     .justify_center()
                     .rounded(px(RADIUS_SM))
                     .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
                     .when(selected, |this| {
                         this.bg(tokens.bg_elevated)
                             .shadow(tokens.shadow_sm())
@@ -562,6 +614,7 @@ impl SonaShell {
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         h_flex()
             .id(id)
+            .debug_selector(move || id.to_string())
             .size(px(32.0))
             .items_center()
             .justify_center()
@@ -572,6 +625,10 @@ impl SonaShell {
                 gpui_kit::transparent_black()
             })
             .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
             .hover(move |s| s.bg(tokens.bg_hover))
             .child(
                 Icon::new(icon)
@@ -580,7 +637,7 @@ impl SonaShell {
             )
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let state = self.app_state.read(cx);
         let sync_label = state.sync_status_label.clone();
@@ -589,111 +646,203 @@ impl SonaShell {
         } else {
             tokens.success
         };
+        let is_maximized = window.is_maximized();
+        let left_inset = if cfg!(target_os = "macos") { 78.0 } else { 14.0 };
 
-        div()
-            .relative()
+        // Three-zone seamless titlebar where ONLY the empty flex-1 spacers carry
+        // `WindowControlArea::Drag`. Left controls, centered mode switcher, and
+        // right action buttons live purely in HTCLIENT so Windows never steals
+        // clicks into a modal HTCAPTION window-drag loop.
+        h_flex()
             .w_full()
             .h(px(48.0))
             .bg(tokens.bg_secondary)
+            .items_center()
             .child(
-                TitleBar::new().h(px(48.0)).child(
-                    h_flex()
-                        .w_full()
-                        .h_full()
-                        .items_center()
-                        .justify_between()
-                        .pl(px(4.0))
-                        .pr(px(2.0))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    img("sona/icons/128x128.png")
-                                        .size(px(26.0))
-                                        .rounded(px(6.0))
-                                        .flex_shrink_0(),
-                                )
-                                .child(self.render_project_selector(cx)),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .relative()
-                                        .child(
-                                            Self::render_header_icon_btn(
-                                                "header-sync-pill",
-                                                IconName::Cloud,
-                                                false,
-                                                tokens,
-                                            )
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_settings_on_tab(
-                                                    SettingsTab::Sync,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
+                // Left half (equal flex_1 width to right half -> keeps center nav dead-center)
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .h_full()
+                            .pl(px(left_inset))
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                img("sona/icons/128x128.png")
+                                    .size(px(26.0))
+                                    .rounded(px(6.0))
+                                    .flex_shrink_0(),
+                            )
+                            .child(self.render_project_selector(cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    ),
+            )
+            .child(
+                // Mathematically centered 376×36px mode switcher (pure HTCLIENT)
+                h_flex()
+                    .flex_shrink_0()
+                    .h_full()
+                    .items_center()
+                    .child(self.render_mode_nav(cx)),
+            )
+            .child(
+                // Right half (equal flex_1 width to left half)
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(WindowControlArea::Drag),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .h_full()
+                            .items_center()
+                            .gap(px(4.0))
+                            .when(cfg!(target_os = "macos"), |this| this.pr(px(14.0)))
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        Self::render_header_icon_btn(
+                                            "header-sync-pill",
+                                            IconName::Cloud,
+                                            false,
+                                            tokens,
                                         )
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .top(px(5.0))
-                                                .right(px(5.0))
-                                                .size(px(7.0))
-                                                .rounded_full()
-                                                .bg(sync_dot_color),
-                                        ),
-                                )
-                                .child(
-                                    Self::render_header_icon_btn(
-                                        "header-notifications",
-                                        IconName::Bell,
-                                        self.notifications_open,
-                                        tokens,
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_settings_on_tab(
+                                                SettingsTab::Sync,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.project_menu_open = false;
-                                        this.notifications_open = !this.notifications_open;
-                                        cx.notify();
-                                    })),
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(5.0))
+                                            .right(px(5.0))
+                                            .size(px(7.0))
+                                            .rounded_full()
+                                            .bg(sync_dot_color),
+                                    ),
+                            )
+                            .child(
+                                Self::render_header_icon_btn(
+                                    "header-notifications",
+                                    IconName::Bell,
+                                    self.notifications_open,
+                                    tokens,
                                 )
-                                .child(
-                                    Self::render_header_icon_btn(
-                                        "header-settings",
-                                        IconName::Settings,
-                                        false,
-                                        tokens,
-                                    )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_settings(window, cx);
-                                    })),
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.project_menu_open = false;
+                                    this.notifications_open = !this.notifications_open;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                Self::render_header_icon_btn(
+                                    "header-settings",
+                                    IconName::Settings,
+                                    false,
+                                    tokens,
                                 )
-                                .child(
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(window, cx);
+                                })),
+                            )
+                            .when(!cfg!(target_os = "macos"), |this| {
+                                this.child(
                                     div()
                                         .w(px(1.0))
                                         .h(px(18.0))
-                                        .ml(px(4.0))
+                                        .ml(px(6.0))
                                         .mr(px(2.0))
                                         .bg(tokens.border_hover),
-                                ),
-                        ),
-                ),
-            )
-            // Absolutely centered across `[16px .. window_width]` so `modeSwitcher`
-            // lands at exact Tauri coordinates (`x=460, y=6, w=376, h=36` @ 1280px).
-            .child(
-                div()
-                    .absolute()
-                    .top(px(6.0))
-                    .left(px(16.0))
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(self.render_mode_nav(cx)),
+                                )
+                                .child(
+                                    h_flex()
+                                        .h_full()
+                                        .items_center()
+                                        .child(
+                                            h_flex()
+                                                .id("win-ctrl-min")
+                                                .w(px(46.0))
+                                                .h_full()
+                                                .items_center()
+                                                .justify_center()
+                                                .window_control_area(WindowControlArea::Min)
+                                                .text_color(tokens.text_secondary)
+                                                .hover(|s| {
+                                                    s.bg(tokens.bg_hover)
+                                                        .text_color(tokens.text_primary)
+                                                })
+                                                .child(
+                                                    div()
+                                                        .w(px(10.0))
+                                                        .h(px(1.25))
+                                                        .bg(tokens.text_secondary),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .id("win-ctrl-max")
+                                                .w(px(46.0))
+                                                .h_full()
+                                                .items_center()
+                                                .justify_center()
+                                                .window_control_area(WindowControlArea::Max)
+                                                .text_color(tokens.text_secondary)
+                                                .hover(|s| {
+                                                    s.bg(tokens.bg_hover)
+                                                        .text_color(tokens.text_primary)
+                                                })
+                                                .child(if is_maximized {
+                                                    Icon::new(IconName::Minimize)
+                                                        .size(px(12.0))
+                                                        .into_any_element()
+                                                } else {
+                                                    div()
+                                                        .size(px(10.0))
+                                                        .border_1()
+                                                        .border_color(tokens.text_secondary)
+                                                        .rounded(px(1.0))
+                                                        .into_any_element()
+                                                }),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .id("win-ctrl-close")
+                                                .w(px(46.0))
+                                                .h_full()
+                                                .items_center()
+                                                .justify_center()
+                                                .window_control_area(WindowControlArea::Close)
+                                                .text_color(tokens.text_secondary)
+                                                .hover(|s| {
+                                                    s.bg(rgb(0xe81123)).text_color(white())
+                                                })
+                                                .child(Icon::new(IconName::Close).size(px(14.0))),
+                                        ),
+                                )
+                            }),
+                    ),
             )
     }
 
@@ -715,6 +864,9 @@ impl SonaShell {
                 .border_1()
                 .border_color(tokens.border)
                 .shadow(box_shadows(SHADOW_XL))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .child(
                     h_flex()
                         .justify_between()
@@ -1033,6 +1185,13 @@ impl SonaShell {
                 .flex()
                 .items_center()
                 .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.error_dialog = None;
+                        cx.notify();
+                    }),
+                )
                 .child(
                     SonaModalShell::new(400.0)
                         .child(
@@ -1110,7 +1269,7 @@ impl Focusable for SonaShell {
 }
 
 impl Render for SonaShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let mode = self.app_state.read(cx).mode;
 
@@ -1127,6 +1286,29 @@ impl Render for SonaShell {
             .size_full()
             .bg(tokens.bg_secondary)
             .text_color(tokens.text_primary)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    if this.error_dialog.is_some() {
+                        this.error_dialog = None;
+                        cx.notify();
+                    } else if this.settings_overlay.is_some() {
+                        this.settings_overlay = None;
+                        cx.notify();
+                    } else if this.project_menu_open || this.notifications_open {
+                        this.dismiss_popovers();
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.project_menu_open || this.notifications_open {
+                        this.dismiss_popovers();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
@@ -1145,7 +1327,7 @@ impl Render for SonaShell {
             .on_action(|_: &Quit, _window, cx| {
                 cx.quit();
             })
-            .child(self.render_header(cx))
+            .child(self.render_header(window, cx))
             .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body))
             .children(
                 self.notifications_open
@@ -1167,6 +1349,13 @@ impl Render for SonaShell {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.settings_overlay = None;
+                                    cx.notify();
+                                }),
+                            )
                             .child(
                                 SonaModalShell::new(1120.0)
                                     .height(704.0)
