@@ -24,19 +24,19 @@ use crate::settings::search::SettingsTab;
 use crate::settings::view::SettingsView;
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, SonaTheme, SonaThemeTokens};
 
-struct CloudAsrDef {
-    id: &'static str,
-    name: &'static str,
-    logo: &'static str,
-    description: &'static str,
-    languages: &'static [&'static str],
-    supports_live: bool,
-    supports_batch: bool,
-    supports_diarization: bool,
-    models: &'static [(&'static str, &'static str, &'static str)],
+pub(crate) struct CloudAsrDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub logo: &'static str,
+    pub description: &'static str,
+    pub languages: &'static [&'static str],
+    pub supports_live: bool,
+    pub supports_batch: bool,
+    pub supports_diarization: bool,
+    pub models: &'static [(&'static str, &'static str, &'static str)],
 }
 
-const CLOUD_ASR_PROVIDERS: &[CloudAsrDef] = &[
+pub(crate) const CLOUD_ASR_PROVIDERS: &[CloudAsrDef] = &[
     CloudAsrDef {
         id: "volcengine-doubao",
         name: "Volcengine Doubao ASR",
@@ -97,7 +97,7 @@ const CLOUD_ASR_PROVIDERS: &[CloudAsrDef] = &[
 ];
 
 /// Exact 1:1 logo mapping matching Tauri's `ModelLogos.tsx:resolveModelBrand`.
-fn preset_model_brand_logo(model: &PresetModel) -> Option<&'static str> {
+pub(crate) fn preset_model_brand_logo(model: &PresetModel) -> Option<&'static str> {
     let token = format!(
         "{} {} {} {}",
         model.group_id.as_deref().unwrap_or(""),
@@ -112,7 +112,9 @@ fn preset_model_brand_logo(model: &PresetModel) -> Option<&'static str> {
         Some("sona/models/rumble.png")
     } else if token.contains("haas") {
         Some("sona/models/haas.png")
-    } else if token.contains("qwen") || token.contains("sense-voice") || token.contains("sensevoice")
+    } else if token.contains("qwen")
+        || token.contains("sense-voice")
+        || token.contains("sensevoice")
     {
         Some("sona/models/sensevoice.png")
     } else if token.contains("fire-red") || token.contains("firered") {
@@ -123,7 +125,9 @@ fn preset_model_brand_logo(model: &PresetModel) -> Option<&'static str> {
         Some("sona/models/meta.png")
     } else if token.contains("paraformer") {
         Some("sona/models/paraformer.png")
-    } else if token.contains("funasr-nano") || token.contains("funasr_nano") || token.contains("funasr")
+    } else if token.contains("funasr-nano")
+        || token.contains("funasr_nano")
+        || token.contains("funasr")
     {
         Some("sona/models/funasr.png")
     } else if token.contains("zipformer")
@@ -144,14 +148,14 @@ fn preset_model_brand_logo(model: &PresetModel) -> Option<&'static str> {
 }
 
 /// Exact 1:1 match to Tauri's `core/src/models/preset_models.rs:model_selection_label`.
-fn preset_selection_label(model: &PresetModel) -> String {
+pub(crate) fn preset_selection_label(model: &PresetModel) -> String {
     match model.version_label.as_deref() {
         Some(ver) if !ver.is_empty() => format!("{} · {ver}", model.name),
         _ => model.name.clone(),
     }
 }
 
-fn preset_supports_scenario(model: &PresetModel, is_live: bool) -> bool {
+pub(crate) fn preset_supports_scenario(model: &PresetModel, is_live: bool) -> bool {
     if preset_model_category(model) != Some("asr") {
         return false;
     }
@@ -178,7 +182,7 @@ fn preset_engine_label(model: &PresetModel) -> &'static str {
     }
 }
 
-fn preset_model_category(model: &PresetModel) -> Option<&'static str> {
+pub(crate) fn preset_model_category(model: &PresetModel) -> Option<&'static str> {
     match model.model_type.as_str() {
         "onnx-nmt" => None,
         "punctuation" => Some("punctuation"),
@@ -204,18 +208,18 @@ fn render_rating_meter(
                 .text_color(tokens.text_muted)
                 .child(label),
         )
-        .child(h_flex().gap(px(3.0)).items_center().children((1..=5u8).map(
-            move |lvl| {
-                div()
-                    .size(px(6.0))
-                    .rounded_full()
-                    .bg(if lvl <= value {
+        .child(
+            h_flex()
+                .gap(px(3.0))
+                .items_center()
+                .children((1..=5u8).map(move |lvl| {
+                    div().size(px(6.0)).rounded_full().bg(if lvl <= value {
                         tokens.switch_checked
                     } else {
                         tokens.bg_tertiary
                     })
-            },
-        )))
+                })),
+        )
 }
 
 fn render_rating_meters(
@@ -438,15 +442,13 @@ fn render_model_status_chip(
     tokens: SonaThemeTokens,
 ) -> AnyElement {
     if let Some(pct) = downloading_pct {
-        let label = tr("settings.downloading_progress", "Downloading (%{}%)")
-            .replacen("%{}", &(pct.round() as u32).to_string(), 1);
-        sona_status_badge(
-            SharedString::from(label),
-            SonaBadgeTone::Info,
-            None,
-            tokens,
-        )
-        .into_any_element()
+        let label = tr("settings.downloading_progress", "Downloading (%{}%)").replacen(
+            "%{}",
+            &(pct.round() as u32).to_string(),
+            1,
+        );
+        sona_status_badge(SharedString::from(label), SonaBadgeTone::Info, None, tokens)
+            .into_any_element()
     } else if total_count > 1 && installed_count > 0 && installed_count < total_count {
         let label = tr(
             "settings.model_status_partial_installed",
@@ -1382,8 +1384,10 @@ impl SettingsView {
 
         let all_statuses_label = tr("settings.model_filter_status_all", "All Statuses");
         let status_installed_label = tr("settings.model_filter_status_installed", "Installed");
-        let status_not_installed_label =
-            tr("settings.model_filter_status_not_installed", "Not Installed");
+        let status_not_installed_label = tr(
+            "settings.model_filter_status_not_installed",
+            "Not Installed",
+        );
         let status_downloading_label =
             tr("settings.model_filter_status_downloading", "Downloading");
         let status_filter_label = match self.model_status_filter.as_str() {
@@ -1525,7 +1529,10 @@ impl SettingsView {
             ),
             (
                 "speaker-embedding",
-                tr("settings.speaker_embedding_models", "Speaker Embedding Models"),
+                tr(
+                    "settings.speaker_embedding_models",
+                    "Speaker Embedding Models",
+                ),
                 4,
             ),
             (

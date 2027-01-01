@@ -11,9 +11,9 @@ use gpui_kit::component::{Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _,
-    FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, transparent_black,
-    InteractiveElement as _,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px, transparent_black,
 };
 
 use crate::components::sona::{SonaButton, SonaButtonVariant};
@@ -676,14 +676,16 @@ pub fn open_sona_confirm(
                         )
                         .child(
                             SonaButton::new("sona-confirm-ok")
-                                .variant(if matches!(
-                                    variant,
-                                    SonaDialogVariant::Error | SonaDialogVariant::Warning
-                                ) {
-                                    SonaButtonVariant::Danger
-                                } else {
-                                    SonaButtonVariant::Primary
-                                })
+                                .variant(
+                                    if matches!(
+                                        variant,
+                                        SonaDialogVariant::Error | SonaDialogVariant::Warning
+                                    ) {
+                                        SonaButtonVariant::Danger
+                                    } else {
+                                        SonaButtonVariant::Primary
+                                    },
+                                )
                                 .label(confirm_label.clone())
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
@@ -743,7 +745,11 @@ impl Render for PromptDialogView {
                             .when(focused, |this| this.shadow(tokens.field_focus_shadow()))
                             .flex()
                             .items_center()
-                            .child(div().flex_1().child(Input::new(&self.input).appearance(false))),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.input).appearance(false)),
+                            ),
                     ),
             )
             .footer(
@@ -1017,12 +1023,7 @@ impl RenderOnce for SonaAccordion {
                                     )
                                     .children(self.title_badge),
                             )
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .children(self.status),
-                            ),
+                            .child(h_flex().gap(px(8.0)).items_center().children(self.status)),
                     )
                     .when_some(self.actions, |this, actions| {
                         this.child(div().pr(px(18.0)).flex_shrink_0().child(actions))
@@ -1199,7 +1200,9 @@ impl RenderOnce for SonaSegmentedTabs {
                             .tab_stop(true)
                             .focus_visible(move |s| s.shadow(ring.clone()))
                             .when(!item.active, |s| {
-                                s.hover(move |h| h.bg(tokens.bg_hover).text_color(tokens.text_primary))
+                                s.hover(move |h| {
+                                    h.bg(tokens.bg_hover).text_color(tokens.text_primary)
+                                })
                             })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();

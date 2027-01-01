@@ -89,7 +89,10 @@ pub fn should_start_silently_from_args_and_config(
         return matches!(visibility, LaunchVisibility::Silent);
     }
 
-    if args.iter().any(|arg| arg.eq_ignore_ascii_case("--autostart")) {
+    if args
+        .iter()
+        .any(|arg| arg.eq_ignore_ascii_case("--autostart"))
+    {
         return config.is_some_and(|config| {
             let auto_start = config
                 .get("autoStart")

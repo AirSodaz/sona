@@ -256,8 +256,7 @@ impl Render for ProjectEditorModalView {
                             .child(h_flex().gap(px(10.0)).items_center().children(
                                 COLOR_SWATCHES.into_iter().map(|hex| {
                                     let selected = self.selected_color.eq_ignore_ascii_case(hex);
-                                    let swatch_color =
-                                        parse_hex_color(hex).unwrap_or(tokens.brand);
+                                    let swatch_color = parse_hex_color(hex).unwrap_or(tokens.brand);
                                     div()
                                         .id(SharedString::from(format!("proj-color-{hex}")))
                                         .size(px(26.0))
@@ -308,19 +307,22 @@ impl Render for ProjectEditorModalView {
                                             .text_size(px(13.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(tokens.text_primary)
-                                            .child(tr("projects.pipeline", "Project Auto Pipeline")),
+                                            .child(tr(
+                                                "projects.pipeline",
+                                                "Project Auto Pipeline",
+                                            )),
                                     )
                                     .child(
                                         SonaSwitch::new(
                                             "proj-pipeline-enabled",
                                             self.pipeline_enabled,
                                         )
-                                        .on_change(cx.listener(
-                                            |this, checked: &bool, _, cx| {
+                                        .on_change(
+                                            cx.listener(|this, checked: &bool, _, cx| {
                                                 this.pipeline_enabled = *checked;
                                                 cx.notify();
-                                            },
-                                        )),
+                                            }),
+                                        ),
                                     ),
                             )
                             .children(self.pipeline_enabled.then(|| {

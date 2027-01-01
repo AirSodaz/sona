@@ -151,8 +151,8 @@ impl SettingsView {
         let reasoning_level = self.llm_feature_reasoning_level[feat_idx].clone();
         let has_selected_model = !selected_model.trim().is_empty();
         let supports_reasoning = has_selected_model && model_supports_reasoning(&selected_model);
-        let supports_temperature = has_selected_model
-            && !(feat_idx == 1 && selected_model.contains("Auto-Match NMT"));
+        let supports_temperature =
+            has_selected_model && !(feat_idx == 1 && selected_model.contains("Auto-Match NMT"));
 
         let mut provider_choices: Vec<(String, String)> =
             vec![("local".to_string(), "Local Model".to_string())];
@@ -211,9 +211,21 @@ impl SettingsView {
             })
             .collect();
 
-        let model_input_focused = self.llm_model_input.read(cx).focus_handle(cx).is_focused(window);
-        let host_focused = self.llm_edit_host_input.read(cx).focus_handle(cx).is_focused(window);
-        let key_focused = self.llm_edit_key_input.read(cx).focus_handle(cx).is_focused(window);
+        let model_input_focused = self
+            .llm_model_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let host_focused = self
+            .llm_edit_host_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let key_focused = self
+            .llm_edit_key_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let local_expanded = self.llm_expanded_provider.as_deref() == Some("local");
         let local_presets = if self.llm_local_subtab == 0 {
             LOCAL_LLM_PRESETS
@@ -1505,7 +1517,12 @@ impl SettingsView {
                                 .text_color(tokens.text_primary)
                                 .child(title),
                         )
-                        .child(sona_status_badge("DEFAULT", SonaBadgeTone::Neutral, None, tokens)),
+                        .child(sona_status_badge(
+                            "DEFAULT",
+                            SonaBadgeTone::Neutral,
+                            None,
+                            tokens,
+                        )),
                 )
                 .child(
                     div()
@@ -1563,53 +1580,58 @@ impl SettingsView {
                 )
         };
 
-        let usage_metric = |icon: IconName, title: SharedString, value: String, detail: &'static str| {
-            h_flex()
-                .w(px(230.0))
-                .p(px(14.0))
-                .gap(px(12.0))
-                .items_start()
-                .rounded(px(RADIUS_MD))
-                .bg(tokens.bg_elevated)
-                .border_1()
-                .border_color(tokens.border)
-                .child(
-                    div()
-                        .size(px(32.0))
-                        .rounded(px(RADIUS_SM))
-                        .bg(tokens.bg_secondary)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .child(Icon::new(icon).size(px(16.0)).text_color(tokens.text_secondary)),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(tokens.text_muted)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tokens.text_primary)
-                                .child(value),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(tokens.text_tertiary)
-                                .child(detail),
-                        ),
-                )
-        };
+        let usage_metric =
+            |icon: IconName, title: SharedString, value: String, detail: &'static str| {
+                h_flex()
+                    .w(px(230.0))
+                    .p(px(14.0))
+                    .gap(px(12.0))
+                    .items_start()
+                    .rounded(px(RADIUS_MD))
+                    .bg(tokens.bg_elevated)
+                    .border_1()
+                    .border_color(tokens.border)
+                    .child(
+                        div()
+                            .size(px(32.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(tokens.bg_secondary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(
+                                Icon::new(icon)
+                                    .size(px(16.0))
+                                    .text_color(tokens.text_secondary),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(tokens.text_muted)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(tokens.text_primary)
+                                    .child(value),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(tokens.text_tertiary)
+                                    .child(detail),
+                            ),
+                    )
+            };
 
         let cleanup_disabled = self.history_audio_retention == "forever";
         let ent_cleanup = cx.entity().clone();
@@ -2364,8 +2386,16 @@ impl SettingsView {
             NetworkProxyMode::Custom => "Custom Proxy",
         };
         let proxy_options: Vec<SonaDropdownOption> = [
-            (NetworkProxyMode::System, "net-mode-sys", "Follow System Proxy"),
-            (NetworkProxyMode::Direct, "net-mode-dir", "Direct (No Proxy)"),
+            (
+                NetworkProxyMode::System,
+                "net-mode-sys",
+                "Follow System Proxy",
+            ),
+            (
+                NetworkProxyMode::Direct,
+                "net-mode-dir",
+                "Direct (No Proxy)",
+            ),
             (NetworkProxyMode::Custom, "net-mode-cust", "Custom Proxy"),
         ]
         .into_iter()

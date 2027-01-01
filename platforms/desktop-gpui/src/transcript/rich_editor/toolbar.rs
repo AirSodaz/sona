@@ -62,10 +62,7 @@ impl EditorToolbar {
                         window.prevent_default();
                         cx.stop_propagation();
                     })
-                    .hover(move |s| {
-                        s.bg(tokens.bg_hover)
-                            .text_color(tokens.text_primary)
-                    })
+                    .hover(move |s| s.bg(tokens.bg_hover).text_color(tokens.text_primary))
                     .on_click(on_click)
             })
             .tooltip(move |window, cx| {
@@ -152,7 +149,10 @@ impl RenderOnce for EditorToolbar {
         });
 
         let split_tip = if can_split {
-            SharedString::from(format!("{} (Enter)", tr("editor.split_segment", "Split segment")))
+            SharedString::from(format!(
+                "{} (Enter)",
+                tr("editor.split_segment", "Split segment")
+            ))
         } else {
             tr(
                 "editor.split_unavailable_hint",

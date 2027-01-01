@@ -194,7 +194,9 @@ impl LocalModelMemoryModalView {
                 && let Some(rt) = cx.try_global::<RuntimeGlobal>()
             {
                 let val = state.read(cx).value().to_string();
-                let _ = rt.runtime.set_app_setting("gameModeProcessList", &json!(val));
+                let _ = rt
+                    .runtime
+                    .set_app_setting("gameModeProcessList", &json!(val));
             }
         });
 
@@ -216,7 +218,13 @@ impl LocalModelMemoryModalView {
         view
     }
 
-    fn persist_and_notify(&self, key: &str, value: serde_json::Value, window: &mut Window, cx: &mut App) {
+    fn persist_and_notify(
+        &self,
+        key: &str,
+        value: serde_json::Value,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
             let _ = rt.runtime.set_app_setting(key, &value);
         }
@@ -320,7 +328,11 @@ impl Render for LocalModelMemoryModalView {
         })
         .collect();
 
-        let game_input_focused = self.game_processes_input.read(cx).focus_handle(cx).is_focused(window);
+        let game_input_focused = self
+            .game_processes_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         let group_card = |tokens: SonaThemeTokens| {
             v_flex()
@@ -370,7 +382,11 @@ impl Render for LocalModelMemoryModalView {
         let title_el = h_flex()
             .items_center()
             .gap(px(8.0))
-            .child(Icon::new(IconName::Cpu).size(px(18.0)).text_color(tokens.text_muted))
+            .child(
+                Icon::new(IconName::Cpu)
+                    .size(px(18.0))
+                    .text_color(tokens.text_muted),
+            )
             .child("Local Model & Memory Management");
 
         SonaModal::new("local-model-memory-modal", SonaModalSize::Lg)
@@ -975,8 +991,7 @@ impl ProviderDetailsModalView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Model name (e.g. gpt-4.1)"));
         let edit_display_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("Display name"));
-        let edit_context_window =
-            cx.new(|cx| InputState::new(window, cx).placeholder("128000"));
+        let edit_context_window = cx.new(|cx| InputState::new(window, cx).placeholder("128000"));
         let models = default_models_for_provider(&provider_id);
         Self {
             provider_id,
@@ -1015,7 +1030,8 @@ impl ProviderDetailsModalView {
                 },
             );
         }
-        self.draft_model_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.draft_model_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
 }
@@ -1023,7 +1039,11 @@ impl ProviderDetailsModalView {
 impl Render for ProviderDetailsModalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
-        let draft_focused = self.draft_model_input.read(cx).focus_handle(cx).is_focused(window);
+        let draft_focused = self
+            .draft_model_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         let cap_pill = |icon: IconName, tokens: SonaThemeTokens| {
             div()
@@ -1121,7 +1141,10 @@ impl Render for ProviderDetailsModalView {
                         let is_editing = self.editing_model_id.as_deref() == Some(&entry.id);
                         let id_edit = entry.id.clone();
                         let dn_edit = entry.display_name.clone();
-                        let cw_edit = entry.context_window.map(|v| v.to_string()).unwrap_or_default();
+                        let cw_edit = entry
+                            .context_window
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
                         let id_test = entry.id.clone();
                         let id_del = entry.id.clone();
 
@@ -1166,19 +1189,37 @@ impl Render for ProviderDetailsModalView {
                                                     .gap(px(6.0))
                                                     .items_center()
                                                     .when(entry.supports_multimodal, |this| {
-                                                        this.child(cap_pill(IconName::Image, tokens))
+                                                        this.child(cap_pill(
+                                                            IconName::Image,
+                                                            tokens,
+                                                        ))
                                                     })
                                                     .when(entry.supports_tools, |this| {
-                                                        this.child(cap_pill(IconName::Settings, tokens))
+                                                        this.child(cap_pill(
+                                                            IconName::Settings,
+                                                            tokens,
+                                                        ))
                                                     })
                                                     .when(entry.supports_reasoning, |this| {
-                                                        this.child(cap_pill(IconName::Sparkles, tokens))
+                                                        this.child(cap_pill(
+                                                            IconName::Sparkles,
+                                                            tokens,
+                                                        ))
                                                     })
-                                                    .when(entry.supports_structured_output, |this| {
-                                                        this.child(cap_pill(IconName::Code, tokens))
-                                                    })
+                                                    .when(
+                                                        entry.supports_structured_output,
+                                                        |this| {
+                                                            this.child(cap_pill(
+                                                                IconName::Code,
+                                                                tokens,
+                                                            ))
+                                                        },
+                                                    )
                                                     .when(entry.supports_prompt_caching, |this| {
-                                                        this.child(cap_pill(IconName::Database, tokens))
+                                                        this.child(cap_pill(
+                                                            IconName::Database,
+                                                            tokens,
+                                                        ))
                                                     }),
                                             ),
                                     )
@@ -1251,13 +1292,10 @@ impl Render for ProviderDetailsModalView {
                                                     .ghost()
                                                     .sm()
                                                     .icon(IconName::Delete)
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.models
-                                                                .retain(|m| m.id != id_del);
-                                                            cx.notify();
-                                                        },
-                                                    )),
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.models.retain(|m| m.id != id_del);
+                                                        cx.notify();
+                                                    })),
                                                 )
                                             }),
                                     ),
@@ -1366,12 +1404,10 @@ impl Render for ProviderDetailsModalView {
                                                         .secondary()
                                                         .sm()
                                                         .label(tr("common.cancel", "Cancel"))
-                                                        .on_click(cx.listener(
-                                                            |this, _, _, cx| {
-                                                                this.editing_model_id = None;
-                                                                cx.notify();
-                                                            },
-                                                        )),
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.editing_model_id = None;
+                                                            cx.notify();
+                                                        })),
                                                 )
                                                 .child(
                                                     SonaButton::new("prov-meta-save")
@@ -1593,11 +1629,7 @@ pub struct AddProviderModalView {
 }
 
 impl AddProviderModalView {
-    pub fn new(
-        on_added: OnProviderAdded,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(on_added: OnProviderAdded, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search providers…"));
         let custom_name_input =
@@ -1643,9 +1675,11 @@ impl Render for AddProviderModalView {
                     h_flex()
                         .gap(px(10.0))
                         .items_center()
-                        .children(provider_logo_svg_path(&pid).map(|p| {
-                            svg().path(p).size(px(24.0)).text_color(tokens.text_primary)
-                        }))
+                        .children(
+                            provider_logo_svg_path(&pid).map(|p| {
+                                svg().path(p).size(px(24.0)).text_color(tokens.text_primary)
+                            }),
+                        )
                         .child(
                             div()
                                 .text_size(px(15.0))
@@ -1683,7 +1717,11 @@ impl Render for AddProviderModalView {
                                 .when(host_focused, |s| s.shadow(tokens.field_focus_shadow()))
                                 .flex()
                                 .items_center()
-                                .child(div().flex_1().child(Input::new(&self.host_input).appearance(false))),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&self.host_input).appearance(false)),
+                                ),
                         )
                         .child(
                             div()
@@ -1725,13 +1763,25 @@ impl Render for AddProviderModalView {
                                 .when(key_focused, |s| s.shadow(tokens.field_focus_shadow()))
                                 .flex()
                                 .items_center()
-                                .child(div().flex_1().child(Input::new(&self.key_input).appearance(false))),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&self.key_input).appearance(false)),
+                                ),
                         ),
                 )
                 .into_any_element()
         } else {
-            let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
-            let custom_focused = self.custom_name_input.read(cx).focus_handle(cx).is_focused(window);
+            let search_focused = self
+                .search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            let custom_focused = self
+                .custom_name_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
 
             let render_group = |cat: &'static str, title: &'static str, cx: &mut Context<Self>| {
                 let items: Vec<_> = PROVIDER_CATALOG
@@ -1758,77 +1808,68 @@ impl Render for AddProviderModalView {
                                 .text_color(tokens.text_primary)
                                 .child(title),
                         )
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .children(items.into_iter().map(|item| {
-                                    v_flex()
-                                        .id(SharedString::from(format!("add-prov-pick-{}", item.id)))
-                                        .w(px(184.0))
-                                        .px(px(10.0))
-                                        .py(px(14.0))
-                                        .gap(px(6.0))
-                                        .items_center()
-                                        .rounded(px(RADIUS_SM))
-                                        .bg(tokens.bg_primary)
-                                        .border_1()
-                                        .border_color(tokens.border)
-                                        .cursor_pointer()
-                                        .hover(move |s| {
-                                            s.bg(tokens.bg_hover)
-                                                .border_color(tokens.border_hover)
-                                        })
-                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                            window.prevent_default();
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.selected_provider = Some((
-                                                item.id.to_string(),
-                                                item.label.to_string(),
-                                                item.requires_api_key,
-                                                item.default_host.to_string(),
-                                            ));
-                                            this.host_input.update(cx, |s, cx| {
-                                                s.set_value(item.default_host, window, cx);
-                                            });
-                                            this.key_input.update(cx, |s, cx| {
-                                                s.set_value("", window, cx);
-                                            });
-                                            cx.notify();
-                                        }))
-                                        .children(provider_logo_svg_path(item.id).map(|p| {
-                                            svg()
-                                                .path(p)
-                                                .size(px(26.0))
-                                                .text_color(tokens.text_primary)
-                                        }))
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(tokens.text_primary)
-                                                .child(item.label),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(if item.requires_api_key {
-                                                    tokens.text_muted
-                                                } else {
-                                                    tokens.success
-                                                })
-                                                .child(if item.requires_api_key {
-                                                    "API key"
-                                                } else {
-                                                    "No key required"
-                                                }),
-                                        )
-                                })),
-                        ),
+                        .child(div().w_full().flex().flex_wrap().gap(px(8.0)).children(
+                            items.into_iter().map(|item| {
+                                v_flex()
+                                    .id(SharedString::from(format!("add-prov-pick-{}", item.id)))
+                                    .w(px(184.0))
+                                    .px(px(10.0))
+                                    .py(px(14.0))
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(tokens.bg_primary)
+                                    .border_1()
+                                    .border_color(tokens.border)
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(tokens.bg_hover).border_color(tokens.border_hover)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.selected_provider = Some((
+                                            item.id.to_string(),
+                                            item.label.to_string(),
+                                            item.requires_api_key,
+                                            item.default_host.to_string(),
+                                        ));
+                                        this.host_input.update(cx, |s, cx| {
+                                            s.set_value(item.default_host, window, cx);
+                                        });
+                                        this.key_input.update(cx, |s, cx| {
+                                            s.set_value("", window, cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .children(provider_logo_svg_path(item.id).map(|p| {
+                                        svg().path(p).size(px(26.0)).text_color(tokens.text_primary)
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tokens.text_primary)
+                                            .child(item.label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(if item.requires_api_key {
+                                                tokens.text_muted
+                                            } else {
+                                                tokens.success
+                                            })
+                                            .child(if item.requires_api_key {
+                                                "API key"
+                                            } else {
+                                                "No key required"
+                                            }),
+                                    )
+                            }),
+                        )),
                 )
             };
 
@@ -1920,12 +1961,8 @@ impl Render for AddProviderModalView {
                                 .child("API mode"),
                         )
                         .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .children(CUSTOM_MODES.iter().map(
+                            div().w_full().flex().flex_wrap().gap(px(8.0)).children(
+                                CUSTOM_MODES.iter().map(
                                     |(strategy, label, logo_path, endpoint)| {
                                         let is_sel = self.custom_strategy == *strategy;
                                         let strat = (*strategy).to_string();
@@ -2033,18 +2070,15 @@ impl Render for AddProviderModalView {
                                                     }),
                                             )
                                     },
-                                )),
+                                ),
+                            ),
                         ),
                 )
                 .into_any_element()
         };
 
         let custom_name_empty = self.custom_name_input.read(cx).value().trim().is_empty();
-        let can_submit = if in_step_2 {
-            true
-        } else {
-            !custom_name_empty
-        };
+        let can_submit = if in_step_2 { true } else { !custom_name_empty };
 
         SonaModal::new("add-provider-modal", SonaModalSize::Lg)
             .max_height(660.0)
@@ -2347,7 +2381,13 @@ pub fn open_recovery_center_modal(window: &mut Window, cx: &mut App) {
             let tokens = SonaTheme::global(cx).tokens;
             let data_dir = cx
                 .try_global::<RuntimeGlobal>()
-                .map(|rt| rt.runtime.paths().active_data_dir().to_string_lossy().to_string())
+                .map(|rt| {
+                    rt.runtime
+                        .paths()
+                        .active_data_dir()
+                        .to_string_lossy()
+                        .to_string()
+                })
                 .unwrap_or_else(|| "—".to_string());
 
             SonaPanelModal::new("recovery-center-panel-modal", "Recovery Center")

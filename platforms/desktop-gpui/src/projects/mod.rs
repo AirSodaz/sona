@@ -453,8 +453,8 @@ impl ProjectsView {
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let projects: Vec<ProjectRecord> = self.app_state.read(cx).projects.clone();
-        let all_count = self.counts.inbox
-            + self.counts.by_project_id.values().copied().sum::<usize>();
+        let all_count =
+            self.counts.inbox + self.counts.by_project_id.values().copied().sum::<usize>();
         let entity_weak = cx.entity().downgrade();
         let weak_create = entity_weak.clone();
 
@@ -861,7 +861,12 @@ impl ProjectsView {
         let tokens = SonaTheme::global(cx).tokens;
 
         let view_buttons = [
-            (ProjectsViewMode::List, "view-mode-list", IconName::List, "List view"),
+            (
+                ProjectsViewMode::List,
+                "view-mode-list",
+                IconName::List,
+                "List view",
+            ),
             (
                 ProjectsViewMode::Grid,
                 "view-mode-grid",
@@ -951,8 +956,7 @@ impl ProjectsView {
                                             "Sort: Newest First",
                                             so == HistoryWorkspaceSortOrder::Newest,
                                             cx.listener(|this, _, _, cx| {
-                                                this.sort_order =
-                                                    HistoryWorkspaceSortOrder::Newest;
+                                                this.sort_order = HistoryWorkspaceSortOrder::Newest;
                                                 this.filter_menu_open = false;
                                                 this.refresh_query(cx);
                                             }),
@@ -1010,8 +1014,7 @@ impl ProjectsView {
                             .justify_center()
                             .rounded(tokens.radius_xs)
                             .when(active, |this| {
-                                this.bg(tokens.bg_secondary)
-                                    .text_color(tokens.text_primary)
+                                this.bg(tokens.bg_secondary).text_color(tokens.text_primary)
                             })
                             .when(!active, |this| {
                                 this.text_color(tokens.text_secondary)
@@ -1135,15 +1138,10 @@ impl ProjectsView {
                         .text_color(tokens.text_primary)
                         .child(tr("projects.empty_title", "No transcripts yet")),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(tokens.text_secondary)
-                        .child(tr(
-                            "projects.empty_hint",
-                            "Record audio or import media in Create to populate this workspace.",
-                        )),
-                )
+                .child(div().text_sm().text_color(tokens.text_secondary).child(tr(
+                    "projects.empty_hint",
+                    "Record audio or import media in Create to populate this workspace.",
+                )))
                 .into_any_element();
         }
 
@@ -1264,10 +1262,7 @@ impl ProjectsView {
                                                 .border_1()
                                                 .border_color(tokens.border)
                                                 .child(
-                                                    div()
-                                                        .size(px(6.0))
-                                                        .rounded_full()
-                                                        .bg(pcolor),
+                                                    div().size(px(6.0)).rounded_full().bg(pcolor),
                                                 )
                                                 .child(
                                                     div()
@@ -1542,7 +1537,13 @@ impl Render for ProjectsView {
                                 })),
                         ),
                 )
-                .child(div().flex_1().min_h_0().w_full().child(self.workbench.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.workbench.clone()),
+                )
                 .into_any_element()
         } else {
             v_flex()

@@ -324,9 +324,7 @@ impl LoadedSeed {
                         .to_string(),
                     source: BatchSourceKind::LocalFile {
                         path: PathBuf::from(
-                            item.get("path")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default(),
+                            item.get("path").and_then(Value::as_str).unwrap_or_default(),
                         ),
                     },
                     duration_secs: item.get("duration").and_then(Value::as_f64),

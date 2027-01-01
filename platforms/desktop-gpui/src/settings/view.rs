@@ -288,24 +288,21 @@ impl SettingsView {
         let sync_endpoint = get_str("syncEndpoint", "");
         let sync_user = get_str("syncUsername", "");
 
-        let vocab_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Term (e.g. Sona) or From -> To")
-        });
+        let vocab_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Term (e.g. Sona) or From -> To"));
         let cloud_asr_key_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("API Key / X-Api-Key"));
-        let llm_model_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Qwen/Qwen3.5-4B")
-        });
-        let llm_model_sub =
-            cx.subscribe_in(&llm_model_input, window, |this, state, ev, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let idx = this.llm_feature_tab as usize;
-                    if idx < 3 {
-                        this.llm_feature_models[idx] = state.read(cx).value().to_string();
-                    }
-                    cx.notify();
+        let llm_model_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Qwen/Qwen3.5-4B"));
+        let llm_model_sub = cx.subscribe_in(&llm_model_input, window, |this, state, ev, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let idx = this.llm_feature_tab as usize;
+                if idx < 3 {
+                    this.llm_feature_models[idx] = state.read(cx).value().to_string();
                 }
-            });
+                cx.notify();
+            }
+        });
         let llm_edit_host_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com/v1"));
         let llm_edit_key_input = cx.new(|cx| InputState::new(window, cx).placeholder("sk-..."));
@@ -325,8 +322,7 @@ impl SettingsView {
             st
         });
         let proxy_url_input = cx.new(|cx| {
-            let mut st =
-                InputState::new(window, cx).placeholder("http://127.0.0.1:7890");
+            let mut st = InputState::new(window, cx).placeholder("http://127.0.0.1:7890");
             if !proxy_cfg.url.is_empty() {
                 st.set_value(proxy_cfg.url.clone(), window, cx);
             }
@@ -619,8 +615,8 @@ impl SettingsView {
                     return;
                 }
             };
-        let mirror_prefs = sona_model_downloads::parse_download_mirror(&self.github_mirror)
-            .to_preferences();
+        let mirror_prefs =
+            sona_model_downloads::parse_download_mirror(&self.github_mirror).to_preferences();
         let proxy = sona_core::network::global_network_proxy_config();
         let cancel = Arc::new(tokio::sync::Notify::new());
         let cancel_worker = cancel.clone();
@@ -981,9 +977,7 @@ impl SettingsView {
             .when(selected, |this| {
                 this.shadow(tokens.apple_control_shadow_rest())
             })
-            .when(!selected, |this| {
-                this.hover(move |s| s.bg(tokens.bg_hover))
-            })
+            .when(!selected, |this| this.hover(move |s| s.bg(tokens.bg_hover)))
             .cursor_pointer()
             .track_focus(&focus_handle)
             .tab_stop(true)
@@ -1054,7 +1048,11 @@ impl SettingsView {
         let tokens = SonaTheme::global(cx).tokens;
         let search_hits = search_settings(&self.search_query);
         let searching = !self.search_query.trim().is_empty();
-        let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
+        let search_focused = self
+            .search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let tab_focus_ring = tokens.control_focus_ring();
 
         v_flex()
@@ -1097,11 +1095,10 @@ impl SettingsView {
                                 .text_color(tokens.text_muted),
                         )
                         .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.search_input)
-                                    .appearance(false)
-                                    .xsmall(),
-                            ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.search_input).appearance(false).xsmall()),
                         )
                         .children(self.search_query.is_empty().then(|| {
                             div()
@@ -1233,9 +1230,7 @@ impl SettingsView {
                                         transparent_black()
                                     })
                                     .when(is_active, |this| this.shadow(tokens.shadow_sm()))
-                                    .when(!is_active, |this| {
-                                        this.hover(|s| s.bg(tokens.bg_hover))
-                                    })
+                                    .when(!is_active, |this| this.hover(|s| s.bg(tokens.bg_hover)))
                                     .cursor_pointer()
                                     .track_focus(&tab_focus)
                                     .tab_stop(true)
@@ -1276,11 +1271,7 @@ impl SettingsView {
             })
     }
 
-    fn render_active_pane(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_active_pane(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let header_title = self.active_tab.label();
         let header_icon = Self::tab_icon(self.active_tab);
@@ -1289,9 +1280,10 @@ impl SettingsView {
                 "settings.general_description",
                 "Manage basic application behaviors and appearance.",
             ),
-            SettingsTab::Shortcuts => {
-                tr("settings.shortcuts_description", "View application hotkeys.")
-            }
+            SettingsTab::Shortcuts => tr(
+                "settings.shortcuts_description",
+                "View application hotkeys.",
+            ),
             SettingsTab::About => SharedString::from(""),
             SettingsTab::Microphone => tr(
                 "settings.microphone_description",

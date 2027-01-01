@@ -226,7 +226,9 @@ pub fn restore_window_from_tray(window: &Window) {
 }
 
 #[cfg(target_os = "windows")]
-fn create_win32_hicon(icon: &RgbaIconData) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+fn create_win32_hicon(
+    icon: &RgbaIconData,
+) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
         DeleteObject, GetDC, ReleaseDC,
@@ -268,7 +270,8 @@ fn create_win32_hicon(icon: &RgbaIconData) -> Option<windows::Win32::UI::Windows
     unsafe {
         let hdc = GetDC(None);
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let color_bmp = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        let color_bmp =
+            CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
         let _ = ReleaseDC(None, hdc);
         if bits.is_null() {
             let _ = DeleteObject(color_bmp.into());

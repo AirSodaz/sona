@@ -133,10 +133,12 @@ pub fn evaluate_manifest(
         });
     }
 
-    let entry = manifest
-        .platforms
-        .get(target_key)
-        .ok_or_else(|| format!("release {} has no build for '{target_key}'", manifest.version))?;
+    let entry = manifest.platforms.get(target_key).ok_or_else(|| {
+        format!(
+            "release {} has no build for '{target_key}'",
+            manifest.version
+        )
+    })?;
 
     Ok(UpdateCheckOutcome::UpdateAvailable(AvailableUpdate {
         current_version: current.to_string(),
@@ -214,7 +216,11 @@ pub async fn check_for_updates(
         .json()
         .await
         .map_err(|e| format!("invalid updater manifest JSON: {e}"))?;
-    evaluate_manifest(&manifest, env!("CARGO_PKG_VERSION"), current_updater_target())
+    evaluate_manifest(
+        &manifest,
+        env!("CARGO_PKG_VERSION"),
+        current_updater_target(),
+    )
 }
 
 /// Downloads the update asset, reports `0..=100` percentage progress, verifies
@@ -232,10 +238,7 @@ pub async fn download_and_verify_update(
         .await
         .map_err(|e| format!("download failed: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "download returned HTTP {}",
-            resp.status().as_u16()
-        ));
+        return Err(format!("download returned HTTP {}", resp.status().as_u16()));
     }
 
     let total = resp.content_length().unwrap_or(0);

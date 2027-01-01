@@ -692,9 +692,10 @@ impl RenderOnce for SonaSwitch {
                         })
                     })
             })
-            .when_some(self.on_toggle.filter(|_| !self.disabled), |this, handler| {
-                this.on_click(move |_, window, cx| handler(!checked, window, cx))
-            })
+            .when_some(
+                self.on_toggle.filter(|_| !self.disabled),
+                |this, handler| this.on_click(move |_, window, cx| handler(!checked, window, cx)),
+            )
             .child(
                 div()
                     .size(px(16.0))
@@ -716,6 +717,8 @@ pub struct SonaSelectTrigger {
     is_placeholder: bool,
     width: Option<f32>,
     open: bool,
+    disabled: bool,
+    locked_opacity: Option<f32>,
     on_click: Option<ClickHandler>,
 }
 
@@ -732,6 +735,8 @@ impl SonaSelectTrigger {
             is_placeholder: false,
             width: None,
             open: false,
+            disabled: false,
+            locked_opacity: None,
             on_click: None,
         }
     }
@@ -761,6 +766,17 @@ impl SonaSelectTrigger {
 
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Overrides opacity when disabled/locked (e.g. `0.75` for locked language picker).
+    pub fn disabled_opacity(mut self, opacity: f32) -> Self {
+        self.locked_opacity = Some(opacity);
         self
     }
 
@@ -819,34 +835,40 @@ impl RenderOnce for SonaSelectTrigger {
             })
             .text_size(px(FONT_SIZE_MD))
             .text_color(tokens.text_primary)
-            .cursor_pointer()
-            .track_focus(&focus_handle)
-            .tab_stop(true)
-            .focus(move |s| {
-                s.bg(tokens.field_focus_surface)
-                    .border_color(tokens.field_focus_border)
-                    .shadow(field_focus_shadow.clone())
+            .when(self.disabled, |this| {
+                this.opacity(self.locked_opacity.unwrap_or(0.6))
+                    .cursor_default()
             })
-            .focus_visible(move |s| {
-                s.bg(tokens.field_focus_surface)
-                    .border_color(tokens.field_focus_border)
-                    .shadow(field_focus_shadow_vis.clone())
-            })
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .hover(move |s| s.border_color(tokens.border_hover))
-            .when_some(key_click, |this, handler| {
-                this.on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "enter" || ev.keystroke.key == "space" {
-                        handler(&ClickEvent::default(), window, cx);
+            .when(!self.disabled, |this| {
+                this.cursor_pointer()
+                    .track_focus(&focus_handle)
+                    .tab_stop(true)
+                    .focus(move |s| {
+                        s.bg(tokens.field_focus_surface)
+                            .border_color(tokens.field_focus_border)
+                            .shadow(field_focus_shadow.clone())
+                    })
+                    .focus_visible(move |s| {
+                        s.bg(tokens.field_focus_surface)
+                            .border_color(tokens.field_focus_border)
+                            .shadow(field_focus_shadow_vis.clone())
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
                         cx.stop_propagation();
-                    }
-                })
-            })
-            .when_some(self.on_click, |this, handler| {
-                this.on_click(move |ev, window, cx| handler(ev, window, cx))
+                    })
+                    .hover(move |s| s.border_color(tokens.border_hover))
+                    .when_some(key_click, |this, handler| {
+                        this.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "enter" || ev.keystroke.key == "space" {
+                                handler(&ClickEvent::default(), window, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                    .when_some(self.on_click, |this, handler| {
+                        this.on_click(move |ev, window, cx| handler(ev, window, cx))
+                    })
             })
             .child(
                 h_flex()
@@ -1050,10 +1072,11 @@ impl RenderOnce for SonaDropdownMenu {
         let menu_id = self.id.clone();
 
         let search_input = show_search.then(|| {
-            let input = window.use_keyed_state((menu_id.clone(), "search-input"), cx, |window, cx| {
-                InputState::new(window, cx)
-                    .placeholder(tr("common.search_placeholder", "Search..."))
-            });
+            let input =
+                window.use_keyed_state((menu_id.clone(), "search-input"), cx, |window, cx| {
+                    InputState::new(window, cx)
+                        .placeholder(tr("common.search_placeholder", "Search..."))
+                });
             let view = window.current_view();
             let observed = input.clone();
             let _ = window.use_keyed_state((menu_id.clone(), "search-sub"), cx, |_, cx| {
@@ -1338,14 +1361,11 @@ impl RenderOnce for SonaDropdownMenu {
                             .border_color(tokens.border_subtle)
                             .flex_shrink_0()
                             .child(
-                                Input::new(&input)
-                                    .small()
-                                    .cleanable(true)
-                                    .prefix(
-                                        Icon::new(IconName::Search)
-                                            .size(px(13.0))
-                                            .text_color(tokens.text_muted),
-                                    ),
+                                Input::new(&input).small().cleanable(true).prefix(
+                                    Icon::new(IconName::Search)
+                                        .size(px(13.0))
+                                        .text_color(tokens.text_muted),
+                                ),
                             ),
                     )
                 })

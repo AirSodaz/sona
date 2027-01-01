@@ -1,5 +1,7 @@
+pub mod languages;
 pub mod url_stream_modal;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -14,10 +16,11 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, deferred, div, fill, point,
     px, size, white,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sona_core::history::{
     HistoryImportedAudio, HistorySaveImportedFileRequest, HistorySaveRecordingRequest,
 };
+use sona_core::models::preset_models::{LanguageMode, preset_models};
 use sona_core::transcription::transcript::TranscriptSegment;
 use sona_desktop_runtime::{
     BatchQueueItem, BatchQueueStatus, BatchSourceKind, CaptureSourceKind, LiveCaptureSnapshot,
@@ -29,10 +32,16 @@ use crate::components::sona::{
     SonaSelectTrigger, SonaSwitch,
 };
 use crate::components::{LEFT_PANEL_WIDTH, MainWorkspaceStage};
-use crate::i18n::tr;
+use crate::i18n::{current_locale, tr};
 use crate::runtime::{AppState, RuntimeGlobal};
+use crate::settings::{
+    CLOUD_ASR_PROVIDERS, preset_model_brand_logo, preset_selection_label, preset_supports_scenario,
+};
 use crate::theme::{FONT_SIZE_SM, FONT_SIZE_XS, RADIUS_LG, SHADOW_LG, SonaTheme, box_shadows};
 use crate::transcript::TranscriptWorkbench;
+use languages::{
+    auto_capsule_label, build_language_picker_options, coerce_language, language_display_name,
+};
 use url_stream_modal::open_url_stream_dialog;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,6 +49,175 @@ pub enum CreateSection {
     #[default]
     LiveRecord,
     BatchImport,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveModelInfo {
+    value: String,
+    display_label: String,
+    logo: Option<&'static str>,
+    is_online: bool,
+    online_provider_id: Option<&'static str>,
+    cloud_speaker_supported: bool,
+    language_mode: Option<LanguageMode>,
+    languages: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CreateParamState {
+    installed_model_ids: HashSet<String>,
+    cloud_api_keys: HashMap<String, String>,
+    cloud_speaker_flags: HashMap<String, bool>,
+    live_model_id: String,
+    batch_model_id: String,
+    live_language: String,
+    batch_language: String,
+    live_speaker_diarization: bool,
+    batch_speaker_diarization: bool,
+    live_speaker_configured: bool,
+    batch_speaker_configured: bool,
+    enable_timeline: bool,
+}
+
+impl CreateParamState {
+    fn from_config_and_models(cfg: Option<&Value>, installed_model_ids: HashSet<String>) -> Self {
+        let mut state = Self {
+            installed_model_ids,
+            live_language: "auto".to_string(),
+            batch_language: "auto".to_string(),
+            ..Default::default()
+        };
+        let Some(cfg) = cfg else {
+            return state;
+        };
+
+        let get_trimmed = |key: &str| -> Option<String> {
+            cfg.get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let is_configured_model = |val: &Option<String>| {
+            val.as_deref()
+                .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("off"))
+        };
+
+        if let Some(m) = get_trimmed("selectedModelId") {
+            state.live_model_id = m;
+        }
+        if let Some(m) = get_trimmed("selectedBatchModelId") {
+            state.batch_model_id = m;
+        }
+        if let Some(base_lang) = get_trimmed("language") {
+            state.live_language = base_lang.clone();
+            state.batch_language = base_lang;
+        }
+        if let Some(l) = get_trimmed("liveLanguage") {
+            state.live_language = l;
+        }
+        if let Some(l) = get_trimmed("batchLanguage") {
+            state.batch_language = l;
+        }
+        state.enable_timeline = cfg
+            .get("enableTimeline")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let legacy_diar = cfg
+            .get("enableSpeakerDiarization")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        state.live_speaker_diarization = cfg
+            .get("liveSpeakerDiarizationEnabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(legacy_diar);
+        state.batch_speaker_diarization = cfg
+            .get("batchSpeakerDiarizationEnabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(legacy_diar);
+
+        let global_seg = is_configured_model(&get_trimmed("speakerSegmentationModel"));
+        let global_emb = is_configured_model(&get_trimmed("speakerEmbeddingModel"));
+        let live_seg =
+            is_configured_model(&get_trimmed("liveSpeakerSegmentationModelPath")) || global_seg;
+        let live_emb =
+            is_configured_model(&get_trimmed("liveSpeakerEmbeddingModelPath")) || global_emb;
+        let batch_seg =
+            is_configured_model(&get_trimmed("batchSpeakerSegmentationModelPath")) || global_seg;
+        let batch_emb =
+            is_configured_model(&get_trimmed("batchSpeakerEmbeddingModelPath")) || global_emb;
+        state.live_speaker_configured = live_seg && live_emb;
+        state.batch_speaker_configured = batch_seg && batch_emb;
+
+        // Read online ASR provider config matching Tauri's `config.asr.providers.online.<id>`
+        // (and legacy `config.asr.providers.volcengineDoubao`).
+        if let Some(providers) = cfg.get("asr").and_then(|a| a.get("providers")) {
+            let online = providers.get("online");
+            for prov in CLOUD_ASR_PROVIDERS {
+                let p_cfg = online.and_then(|o| o.get(prov.id)).or_else(|| {
+                    if prov.id == "volcengine-doubao" {
+                        providers.get("volcengineDoubao")
+                    } else {
+                        None
+                    }
+                });
+                if let Some(p_cfg) = p_cfg {
+                    if let Some(key) = p_cfg
+                        .get("apiKey")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        state
+                            .cloud_api_keys
+                            .insert(prov.id.to_string(), key.to_string());
+                    }
+                    if let Some(diar) = p_cfg.get("speakerDiarization").and_then(|v| v.as_bool()) {
+                        state.cloud_speaker_flags.insert(prov.id.to_string(), diar);
+                    }
+                }
+            }
+        }
+
+        // Also respect `config.asr.selections.<slot>` when present (Tauri schema).
+        if let Some(selections) = cfg.get("asr").and_then(|a| a.get("selections")) {
+            for (slot, is_live) in [("streaming", true), ("live", true), ("batch", false)] {
+                let Some(sel) = selections.get(slot) else {
+                    continue;
+                };
+                let engine = sel.get("engine").and_then(|v| v.as_str()).unwrap_or("");
+                let resolved = if engine == "online" {
+                    let pid = sel
+                        .get("providerId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("volcengine-doubao");
+                    match sel
+                        .get("modelId")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(mid) => format!("{pid}::{mid}"),
+                        None => pid.to_string(),
+                    }
+                } else {
+                    sel.get("modelId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                };
+                if !resolved.is_empty() {
+                    if is_live {
+                        state.live_model_id = resolved;
+                    } else {
+                        state.batch_model_id = resolved;
+                    }
+                }
+            }
+        }
+
+        state
+    }
 }
 
 /// Interactive `Create` workspace aligned 1:1 with Tauri's `CreateWorkspacePanel`:
@@ -56,7 +234,7 @@ pub struct CreateWorkspaceView {
     capture_snapshot: LiveCaptureSnapshot,
     capture_error: Option<SharedString>,
     options: TranscriptionOptionsSnapshot,
-    enable_timeline: bool,
+    params: CreateParamState,
     options_popover_open: bool,
     param_model_menu_open: bool,
     param_lang_menu_open: bool,
@@ -70,35 +248,39 @@ impl CreateWorkspaceView {
         workbench: Entity<TranscriptWorkbench>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (options, queue_items, capture_snapshot) =
+        let (params, options, queue_items, capture_snapshot) =
             if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
                 let cfg = rt_global.runtime.load_app_config().ok().flatten();
-                let mut opts = TranscriptionOptionsSnapshot::default();
-                if let Some(cfg) = cfg {
-                    if let Some(lang) = cfg.get("language").and_then(|v| v.as_str()) {
-                        opts.source_language = lang.to_string();
-                    }
-                    if let Some(model) = cfg.get("selectedModelId").and_then(|v| v.as_str()) {
-                        opts.model_id = model.to_string();
-                    }
-                    if let Some(diar) = cfg
-                        .get("enableSpeakerDiarization")
-                        .and_then(|v| v.as_bool())
-                    {
-                        opts.enable_diarization = diar;
-                    }
-                    if let Some(polish) = cfg.get("autoPolish").and_then(|v| v.as_bool()) {
-                        opts.auto_polish = polish;
-                    }
+                let installed_ids: HashSet<String> = rt_global
+                    .runtime
+                    .list_preset_models()
+                    .into_iter()
+                    .filter(|m| m.installed)
+                    .map(|m| m.id)
+                    .collect();
+                let params = CreateParamState::from_config_and_models(cfg.as_ref(), installed_ids);
+                let mut opts = TranscriptionOptionsSnapshot {
+                    source_language: params.live_language.clone(),
+                    model_id: params.live_model_id.clone(),
+                    enable_diarization: params.live_speaker_diarization,
+                    project_id: app_state.read(cx).active_project_id.clone(),
+                    ..Default::default()
+                };
+                if let Some(polish) = cfg
+                    .as_ref()
+                    .and_then(|c| c.get("autoPolish").and_then(|v| v.as_bool()))
+                {
+                    opts.auto_polish = polish;
                 }
-                opts.project_id = app_state.read(cx).active_project_id.clone();
                 (
+                    params,
                     opts,
                     rt_global.runtime.batch().list(),
                     rt_global.runtime.capture().snapshot(),
                 )
             } else {
                 (
+                    CreateParamState::default(),
                     TranscriptionOptionsSnapshot::default(),
                     Vec::new(),
                     LiveCaptureSnapshot::default(),
@@ -114,13 +296,279 @@ impl CreateWorkspaceView {
             capture_snapshot,
             capture_error: None,
             options,
-            enable_timeline: false,
+            params,
             options_popover_open: false,
             param_model_menu_open: false,
             param_lang_menu_open: false,
             queue_items,
             _meter_task: None,
         }
+    }
+
+    pub fn refresh_from_runtime(&mut self, cx: &mut Context<Self>) {
+        let Some(rt_global) = cx.try_global::<RuntimeGlobal>() else {
+            return;
+        };
+        let cfg = rt_global.runtime.load_app_config().ok().flatten();
+        let installed_ids: HashSet<String> = rt_global
+            .runtime
+            .list_preset_models()
+            .into_iter()
+            .filter(|m| m.installed)
+            .map(|m| m.id)
+            .collect();
+        self.params = CreateParamState::from_config_and_models(cfg.as_ref(), installed_ids);
+        self.sync_options_snapshot();
+        if let Some(polish) = cfg
+            .as_ref()
+            .and_then(|c| c.get("autoPolish").and_then(|v| v.as_bool()))
+        {
+            self.options.auto_polish = polish;
+        }
+        cx.notify();
+    }
+
+    fn is_live(&self) -> bool {
+        self.active_section == CreateSection::LiveRecord
+    }
+
+    fn active_model_id(&self) -> &str {
+        if self.is_live() {
+            &self.params.live_model_id
+        } else {
+            &self.params.batch_model_id
+        }
+    }
+
+    fn active_language(&self) -> &str {
+        if self.is_live() {
+            &self.params.live_language
+        } else {
+            &self.params.batch_language
+        }
+    }
+
+    fn sync_options_snapshot(&mut self) {
+        let is_live = self.is_live();
+        self.options.model_id = if is_live {
+            self.params.live_model_id.clone()
+        } else {
+            self.params.batch_model_id.clone()
+        };
+        self.options.source_language = if is_live {
+            self.params.live_language.clone()
+        } else {
+            self.params.batch_language.clone()
+        };
+        self.options.enable_diarization = if is_live {
+            self.params.live_speaker_diarization
+        } else {
+            self.params.batch_speaker_diarization
+        };
+    }
+
+    fn resolve_active_model_info(&self, is_live: bool) -> ActiveModelInfo {
+        let raw_id = if is_live {
+            self.params.live_model_id.trim()
+        } else {
+            self.params.batch_model_id.trim()
+        };
+
+        if !raw_id.is_empty() {
+            // 1. Local preset match (by id, selection label, or name)
+            if let Some(model) = preset_models().iter().find(|p| {
+                preset_supports_scenario(p, is_live)
+                    && (raw_id == p.id || raw_id == preset_selection_label(p) || raw_id == p.name)
+            }) {
+                return ActiveModelInfo {
+                    value: model.id.clone(),
+                    display_label: preset_selection_label(model),
+                    logo: preset_model_brand_logo(model),
+                    is_online: false,
+                    online_provider_id: None,
+                    cloud_speaker_supported: false,
+                    language_mode: Some(model.language_mode),
+                    languages: model.languages.clone(),
+                };
+            }
+
+            // 2. Cloud ASR match (`provider::model`, `provider`, or Settings' `"{mlabel} · {prov.name}"`)
+            for prov in CLOUD_ASR_PROVIDERS {
+                let supports_slot = if is_live {
+                    prov.supports_live
+                } else {
+                    prov.supports_batch
+                };
+                if !supports_slot {
+                    continue;
+                }
+                if raw_id == prov.id {
+                    let default_model = prov.models.first();
+                    let label = match default_model {
+                        Some((_, mlabel, _)) => format!("{mlabel} · {}", prov.name),
+                        None => prov.name.to_string(),
+                    };
+                    return ActiveModelInfo {
+                        value: raw_id.to_string(),
+                        display_label: label,
+                        logo: Some(prov.logo),
+                        is_online: true,
+                        online_provider_id: Some(prov.id),
+                        cloud_speaker_supported: !is_live && prov.supports_diarization,
+                        language_mode: Some(LanguageMode::Selectable),
+                        languages: prov.languages.iter().map(|s| (*s).to_string()).collect(),
+                    };
+                }
+                for (mid, mlabel, _) in prov.models {
+                    let qualified = format!("{}::{mid}", prov.id);
+                    let display = format!("{mlabel} · {}", prov.name);
+                    if raw_id == qualified || raw_id == display {
+                        return ActiveModelInfo {
+                            value: qualified,
+                            display_label: display,
+                            logo: Some(prov.logo),
+                            is_online: true,
+                            online_provider_id: Some(prov.id),
+                            cloud_speaker_supported: !is_live && prov.supports_diarization,
+                            language_mode: Some(LanguageMode::Selectable),
+                            languages: prov.languages.iter().map(|s| (*s).to_string()).collect(),
+                        };
+                    }
+                }
+            }
+
+            // Fallback matching `TranscriptionOptions.tsx`: strip `provider::` prefix if present.
+            let fallback_label = raw_id
+                .split_once("::")
+                .map(|(_, sub)| if sub.is_empty() { raw_id } else { sub })
+                .unwrap_or(raw_id)
+                .to_string();
+            return ActiveModelInfo {
+                value: raw_id.to_string(),
+                display_label: fallback_label,
+                logo: None,
+                is_online: false,
+                online_provider_id: None,
+                cloud_speaker_supported: false,
+                language_mode: None,
+                languages: Vec::new(),
+            };
+        }
+
+        ActiveModelInfo {
+            value: String::new(),
+            display_label: String::new(),
+            logo: None,
+            is_online: false,
+            online_provider_id: None,
+            cloud_speaker_supported: false,
+            language_mode: None,
+            languages: Vec::new(),
+        }
+    }
+
+    fn persist_scenario_language(&mut self, is_live: bool, lang: &str, cx: &App) {
+        if is_live {
+            self.params.live_language = lang.to_string();
+        } else {
+            self.params.batch_language = lang.to_string();
+        }
+        self.sync_options_snapshot();
+        if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
+            if is_live {
+                let _ = rt_global
+                    .runtime
+                    .set_app_setting("liveLanguage", &json!(lang));
+                let _ = rt_global.runtime.set_app_setting("language", &json!(lang));
+            } else {
+                let _ = rt_global
+                    .runtime
+                    .set_app_setting("batchLanguage", &json!(lang));
+            }
+        }
+    }
+
+    fn set_speaker_diarization(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let is_live = self.is_live();
+        let active_info = self.resolve_active_model_info(is_live);
+        if active_info.is_online {
+            let Some(pid) = active_info.online_provider_id else {
+                return;
+            };
+            if !active_info.cloud_speaker_supported {
+                return;
+            }
+            self.params
+                .cloud_speaker_flags
+                .insert(pid.to_string(), enabled);
+            if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
+                let mut asr = rt_global
+                    .runtime
+                    .load_app_config()
+                    .ok()
+                    .flatten()
+                    .and_then(|c| c.get("asr").cloned())
+                    .unwrap_or_else(|| json!({}));
+                if !asr.is_object() {
+                    asr = json!({});
+                }
+                let providers = asr
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("providers")
+                    .or_insert_with(|| json!({}));
+                if !providers.is_object() {
+                    *providers = json!({});
+                }
+                let online = providers
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("online")
+                    .or_insert_with(|| json!({}));
+                if !online.is_object() {
+                    *online = json!({});
+                }
+                let entry = online
+                    .as_object_mut()
+                    .unwrap()
+                    .entry(pid)
+                    .or_insert_with(|| json!({}));
+                if !entry.is_object() {
+                    *entry = json!({});
+                }
+                entry
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("speakerDiarization".to_string(), json!(enabled));
+                if pid == "volcengine-doubao" {
+                    let legacy = providers
+                        .as_object_mut()
+                        .unwrap()
+                        .entry("volcengineDoubao")
+                        .or_insert_with(|| json!({}));
+                    if let Some(obj) = legacy.as_object_mut() {
+                        obj.insert("speakerDiarization".to_string(), json!(enabled));
+                    }
+                }
+                let _ = rt_global.runtime.set_app_setting("asr", &asr);
+            }
+        } else {
+            if is_live {
+                self.params.live_speaker_diarization = enabled;
+            } else {
+                self.params.batch_speaker_diarization = enabled;
+            }
+            self.sync_options_snapshot();
+            if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
+                let key = if is_live {
+                    "liveSpeakerDiarizationEnabled"
+                } else {
+                    "batchSpeakerDiarizationEnabled"
+                };
+                let _ = rt_global.runtime.set_app_setting(key, &json!(enabled));
+            }
+        }
+        cx.notify();
     }
 
     pub fn active_section(&self) -> CreateSection {
@@ -133,6 +581,7 @@ impl CreateWorkspaceView {
         self.source_menu_open = false;
         self.param_model_menu_open = false;
         self.param_lang_menu_open = false;
+        self.sync_options_snapshot();
         cx.notify();
     }
 
@@ -161,6 +610,7 @@ impl CreateWorkspaceView {
         options_popover_open: bool,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_from_runtime(cx);
         self.active_section = section;
         self.capture_snapshot = capture_snapshot;
         self.queue_items = queue_items;
@@ -170,7 +620,16 @@ impl CreateWorkspaceView {
     }
 
     pub fn toggle_options_popover(&mut self, cx: &mut Context<Self>) {
-        self.options_popover_open = !self.options_popover_open;
+        if self.is_live() && self.capture_snapshot.is_recording {
+            self.options_popover_open = false;
+            cx.notify();
+            return;
+        }
+        let opening = !self.options_popover_open;
+        if opening {
+            self.refresh_from_runtime(cx);
+        }
+        self.options_popover_open = opening;
         self.source_menu_open = false;
         self.param_model_menu_open = false;
         self.param_lang_menu_open = false;
@@ -444,21 +903,36 @@ impl CreateWorkspaceView {
     }
 
     fn set_source_language(&mut self, lang: &str, cx: &mut Context<Self>) {
-        self.options.source_language = lang.to_string();
+        let is_live = self.is_live();
         self.param_lang_menu_open = false;
-        if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
-            let _ = rt_global.runtime.set_app_setting("language", &json!(lang));
-        }
+        self.persist_scenario_language(is_live, lang, cx);
         cx.notify();
     }
 
     fn set_selected_model(&mut self, model_id: &str, cx: &mut Context<Self>) {
-        self.options.model_id = model_id.to_string();
+        let is_live = self.is_live();
+        if is_live {
+            self.params.live_model_id = model_id.to_string();
+        } else {
+            self.params.batch_model_id = model_id.to_string();
+        }
         self.param_model_menu_open = false;
         if let Some(rt_global) = cx.try_global::<RuntimeGlobal>() {
-            let _ = rt_global
-                .runtime
-                .set_app_setting("selectedModelId", &json!(model_id));
+            let key = if is_live {
+                "selectedModelId"
+            } else {
+                "selectedBatchModelId"
+            };
+            let _ = rt_global.runtime.set_app_setting(key, &json!(model_id));
+        }
+        // Coerce stale language silently onto what the newly selected model accepts.
+        let info = self.resolve_active_model_info(is_live);
+        let cur_lang = self.active_language().to_string();
+        let coerced = coerce_language(info.language_mode, &info.languages, &cur_lang);
+        if coerced != cur_lang {
+            self.persist_scenario_language(is_live, &coerced, cx);
+        } else {
+            self.sync_options_snapshot();
         }
         cx.notify();
     }
@@ -563,13 +1037,11 @@ impl CreateWorkspaceView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_active_section(CreateSection::BatchImport, cx);
                             }))
-                            .child(Icon::new(IconName::Folder).small().text_color(
-                                if is_batch {
-                                    tokens.text_primary
-                                } else {
-                                    tokens.text_muted
-                                },
-                            ))
+                            .child(Icon::new(IconName::Folder).small().text_color(if is_batch {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_muted
+                            }))
                             .child(
                                 div()
                                     .text_sm()
@@ -751,12 +1223,11 @@ impl CreateWorkspaceView {
                                     this.start_recording(cx);
                                 }
                             }))
-                            .child(
-                                div()
-                                    .size(px(24.0))
-                                    .bg(white())
-                                    .rounded(if is_recording { px(6.0) } else { px(999.0) }),
-                            ),
+                            .child(div().size(px(24.0)).bg(white()).rounded(if is_recording {
+                                px(6.0)
+                            } else {
+                                px(999.0)
+                            })),
                     ),
             )
             .children((!is_recording).then(|| {
@@ -1014,7 +1485,11 @@ impl CreateWorkspaceView {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().flex_1().child(Progress::new("batch-overall").value(pct)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Progress::new("batch-overall").value(pct)),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -1058,7 +1533,9 @@ impl CreateWorkspaceView {
                         let id_run = item.id.clone();
                         let id_remove = item.id.clone();
                         let (status_text, status_color, progress) = match &item.status {
-                            BatchQueueStatus::Queued => ("Queued".to_string(), tokens.text_muted, None),
+                            BatchQueueStatus::Queued => {
+                                ("Queued".to_string(), tokens.text_muted, None)
+                            }
                             BatchQueueStatus::Running { progress_pct } => (
                                 format!("{progress_pct}%"),
                                 tokens.info,
@@ -1129,15 +1606,17 @@ impl CreateWorkspaceView {
                                         .ghost()
                                         .xsmall()
                                         .label(tr("common.open", "Open"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.workbench.update(cx, |wb, cx| {
-                                                wb.load_history_item(
-                                                    &hid,
-                                                    SharedString::from(title.clone()),
-                                                    cx,
-                                                );
-                                            });
-                                        }))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.workbench.update(cx, |wb, cx| {
+                                                    wb.load_history_item(
+                                                        &hid,
+                                                        SharedString::from(title.clone()),
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                        )
                                     }))
                                     .children(open_history_id.is_none().then(|| {
                                         Button::new(SharedString::from(format!(
@@ -1147,9 +1626,11 @@ impl CreateWorkspaceView {
                                         .outline()
                                         .xsmall()
                                         .label(tr("batch.process", "Process"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.import_queue_item_to_history(&id_run, cx);
-                                        }))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.import_queue_item_to_history(&id_run, cx);
+                                            }),
+                                        )
                                     }))
                                     .child(
                                         Button::new(SharedString::from(format!(
@@ -1159,12 +1640,14 @@ impl CreateWorkspaceView {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Close)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
-                                                rt.runtime.batch().remove(&id_remove);
-                                                this.sync_queue(cx);
-                                            }
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
+                                                    rt.runtime.batch().remove(&id_remove);
+                                                    this.sync_queue(cx);
+                                                }
+                                            }),
+                                        ),
                                     ),
                             )
                     })),
@@ -1178,22 +1661,31 @@ impl CreateWorkspaceView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
-        let model_label = if self.options.model_id.trim().is_empty()
-            || self.options.model_id.eq_ignore_ascii_case("auto")
-        {
-            match self.active_section {
-                CreateSection::LiveRecord => "sensevoice-small".to_string(),
-                CreateSection::BatchImport => "whisper-large-v3-turbo".to_string(),
-            }
+        let locale = current_locale(cx);
+        let is_live = self.is_live();
+        let disabled = is_live && self.capture_snapshot.is_recording;
+        let active_info = self.resolve_active_model_info(is_live);
+        let raw_model_id = self.active_model_id().trim();
+
+        let effective_language = coerce_language(
+            active_info.language_mode,
+            &active_info.languages,
+            self.active_language(),
+        );
+        let active_lang_capsule_label =
+            if effective_language.is_empty() || effective_language.eq_ignore_ascii_case("auto") {
+                auto_capsule_label(locale)
+            } else {
+                language_display_name(&effective_language, locale)
+            };
+
+        let capsule_model_label: SharedString = if active_info.display_label.is_empty() {
+            tr("batch.select_model", "Select model...")
         } else {
-            self.options.model_id.clone()
+            SharedString::from(active_info.display_label.clone())
         };
-        let lang_label = if self.options.source_language.eq_ignore_ascii_case("auto") {
-            "Auto".to_string()
-        } else {
-            self.options.source_language.to_uppercase()
-        };
-        let is_open = self.options_popover_open;
+
+        let is_open = self.options_popover_open && !disabled;
         let capsule_focus = window
             .use_keyed_state("param-capsule-focus", cx, |_, cx| cx.focus_handle())
             .read(cx)
@@ -1210,48 +1702,192 @@ impl CreateWorkspaceView {
             .children(is_open.then(|| {
                 let param_model_open = self.param_model_menu_open;
                 let param_lang_open = self.param_lang_menu_open;
-                let cur_model = model_label.clone();
-                let cur_lang = self.options.source_language.clone();
 
-                let model_options: Vec<SonaDropdownOption> = [
-                    ("sensevoice-small", "sona/models/sensevoice.png"),
-                    ("whisper-large-v3-turbo", "sona/models/whisper.png"),
-                    ("paraformer-zh-streaming", "sona/models/paraformer.png"),
-                    ("whisper-medium", "sona/models/whisper.png"),
-                ]
-                .into_iter()
-                .map(|(mid, logo)| {
-                    SonaDropdownOption::new(
-                        SharedString::from(format!("param-model-opt-{mid}")),
-                        mid,
-                        cur_model == mid,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_selected_model(mid, cx);
-                        }),
-                    )
-                    .logo(logo)
-                })
-                .collect();
+                // Build real ASR model options matching Tauri's `buildAsrModelDropdownOptions`:
+                // installed local ASR models for the active slot + configured online providers.
+                let mut model_options: Vec<SonaDropdownOption> = preset_models()
+                    .iter()
+                    .filter(|p| preset_supports_scenario(p, is_live))
+                    .filter(|p| {
+                        self.params.installed_model_ids.contains(&p.id)
+                            || raw_model_id == p.id
+                            || raw_model_id == preset_selection_label(p)
+                            || raw_model_id == p.name
+                    })
+                    .map(|p| {
+                        let sel_label = preset_selection_label(p);
+                        let is_sel = active_info.value == p.id && !active_info.is_online;
+                        let pid = p.id.clone();
+                        let mut opt = SonaDropdownOption::new(
+                            SharedString::from(format!("param-model-opt-{}", p.id)),
+                            sel_label,
+                            is_sel,
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_selected_model(&pid, cx);
+                            }),
+                        );
+                        if let Some(logo) = preset_model_brand_logo(p) {
+                            opt = opt.logo(logo);
+                        }
+                        opt
+                    })
+                    .collect();
 
-                let lang_options: Vec<SonaDropdownOption> = [
-                    ("auto", "Auto"),
-                    ("zh", "Chinese (ZH)"),
-                    ("en", "English (EN)"),
-                    ("ja", "Japanese (JA)"),
-                    ("ko", "Korean (KO)"),
-                ]
-                .into_iter()
-                .map(|(code, label)| {
-                    SonaDropdownOption::new(
-                        SharedString::from(format!("param-lang-opt-{code}")),
-                        label,
-                        cur_lang.eq_ignore_ascii_case(code),
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_source_language(code, cx);
-                        }),
-                    )
-                })
-                .collect();
+                for prov in CLOUD_ASR_PROVIDERS {
+                    let supports_slot = if is_live {
+                        prov.supports_live
+                    } else {
+                        prov.supports_batch
+                    };
+                    if !supports_slot {
+                        continue;
+                    }
+                    let is_configured = self
+                        .params
+                        .cloud_api_keys
+                        .get(prov.id)
+                        .is_some_and(|k| !k.trim().is_empty());
+                    let is_prov_selected = active_info.online_provider_id == Some(prov.id);
+                    if !is_configured && !is_prov_selected {
+                        continue;
+                    }
+                    for (mid, mlabel, _) in prov.models {
+                        let val = format!("{}::{mid}", prov.id);
+                        let label = format!("{mlabel} · {}", prov.name);
+                        let is_sel = active_info.is_online && active_info.display_label == label;
+                        let val_click = val.clone();
+                        model_options.push(
+                            SonaDropdownOption::new(
+                                SharedString::from(format!("param-model-opt-{}-{mid}", prov.id)),
+                                label,
+                                is_sel,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_selected_model(&val_click, cx);
+                                }),
+                            )
+                            .logo(prov.logo)
+                            .online(true),
+                        );
+                    }
+                }
+
+                let model_empty = model_options.is_empty();
+                let model_trigger_label: SharedString = if active_info.display_label.is_empty() {
+                    if model_empty {
+                        tr("batch.no_model_available", "No models available")
+                    } else {
+                        tr("batch.select_model", "Select model...")
+                    }
+                } else {
+                    SharedString::from(active_info.display_label.clone())
+                };
+                let model_is_placeholder = active_info.display_label.is_empty();
+
+                // Speaker diarization state matching `ParameterSettingsPopover.tsx`
+                let has_local_speaker_models = if is_live {
+                    self.params.live_speaker_configured
+                } else {
+                    self.params.batch_speaker_configured
+                };
+                let is_local_speaker_enabled = if is_live {
+                    self.params.live_speaker_diarization
+                } else {
+                    self.params.batch_speaker_diarization
+                };
+                let (speaker_disabled, speaker_checked, speaker_hint, speaker_warning) =
+                    if active_info.is_online {
+                        if !active_info.cloud_speaker_supported {
+                            (
+                                true,
+                                false,
+                                tr(
+                                    "batch.cloud_speaker_unsupported",
+                                    "Current cloud model does not support speaker diarization",
+                                ),
+                                false,
+                            )
+                        } else {
+                            let cloud_on = active_info
+                                .online_provider_id
+                                .and_then(|pid| self.params.cloud_speaker_flags.get(pid).copied())
+                                .unwrap_or(true);
+                            (
+                                disabled,
+                                cloud_on,
+                                tr(
+                                    "batch.speaker_diarization_hint",
+                                    "Distinguish speakers and identify voices",
+                                ),
+                                false,
+                            )
+                        }
+                    } else if is_local_speaker_enabled && !has_local_speaker_models {
+                        (
+                            disabled,
+                            true,
+                            tr(
+                                "batch.speaker_unconfigured_hint",
+                                "No model configured; feature not active",
+                            ),
+                            true,
+                        )
+                    } else {
+                        (
+                            disabled,
+                            is_local_speaker_enabled,
+                            tr(
+                                "batch.speaker_diarization_hint",
+                                "Distinguish speakers and identify voices",
+                            ),
+                            false,
+                        )
+                    };
+
+                // Language picker state matching `ParameterSettingsPopover.tsx` + `languages.ts`
+                let locks_language = matches!(
+                    active_info.language_mode,
+                    Some(LanguageMode::Auto | LanguageMode::Fixed)
+                );
+                let language_hint = match active_info.language_mode {
+                    Some(LanguageMode::Fixed) => tr(
+                        "batch.language_hint_fixed",
+                        "This model only recognizes its built-in language",
+                    ),
+                    Some(LanguageMode::Auto) => tr(
+                        "batch.language_hint_auto_detect",
+                        "This model detects the language automatically",
+                    ),
+                    _ => tr("batch.language_hint", "Select audio language"),
+                };
+                let lang_picker_options = build_language_picker_options(
+                    active_info.language_mode,
+                    &active_info.languages,
+                    locale,
+                );
+                let lang_trigger_label = lang_picker_options
+                    .iter()
+                    .find(|o| o.value.eq_ignore_ascii_case(&effective_language))
+                    .map(|o| o.label.clone())
+                    .unwrap_or_else(|| active_lang_capsule_label.clone());
+                let lang_options: Vec<SonaDropdownOption> = lang_picker_options
+                    .into_iter()
+                    .map(|opt| {
+                        let code = opt.value;
+                        let is_sel = code.eq_ignore_ascii_case(&effective_language);
+                        let mut row = SonaDropdownOption::new(
+                            SharedString::from(format!("param-lang-opt-{code}")),
+                            opt.label,
+                            is_sel,
+                            cx.listener(move |this, _, _, cx| {
+                                this.set_source_language(&code, cx);
+                            }),
+                        );
+                        if let Some(group) = opt.group {
+                            row = row.group(group);
+                        }
+                        row
+                    })
+                    .collect();
 
                 // Floating drop-up popover anchored above the capsule (`bottom: 100% + 8px`)
                 // matching Tauri's `.parameter-settings-popover` without pushing layout above!
@@ -1307,19 +1943,25 @@ impl CreateWorkspaceView {
                                         .child(
                                             SonaSelectTrigger::new(
                                                 "opt-model-select",
-                                                SharedString::from(cur_model),
+                                                model_trigger_label,
                                             )
+                                            .logo(active_info.logo)
+                                            .online(active_info.is_online)
+                                            .placeholder(model_is_placeholder)
                                             .width(150.0)
-                                            .open(param_model_open)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.param_lang_menu_open = false;
-                                                this.param_model_menu_open =
-                                                    !this.param_model_menu_open;
-                                                cx.notify();
-                                            })),
+                                            .open(param_model_open && !model_empty)
+                                            .disabled(disabled || model_empty)
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.param_lang_menu_open = false;
+                                                    this.param_model_menu_open =
+                                                        !this.param_model_menu_open;
+                                                    cx.notify();
+                                                }),
+                                            ),
                                         )
-                                        .children(param_model_open.then(|| {
-                                            SonaDropdownMenu::new("opt-model-select-menu", 220.0)
+                                        .children((param_model_open && !model_empty).then(|| {
+                                            SonaDropdownMenu::new("opt-model-select-menu", 240.0)
                                                 .align_right(true)
                                                 .drop_up(true)
                                                 .options(model_options)
@@ -1342,7 +1984,7 @@ impl CreateWorkspaceView {
                                                 .text_size(px(13.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(tokens.text_primary)
-                                                .child(tr("batch.timeline_mode", "Timeline Mode")),
+                                                .child(tr("batch.timeline_mode", "Subtitle Mode")),
                                         )
                                         .child(
                                             div()
@@ -1350,14 +1992,19 @@ impl CreateWorkspaceView {
                                                 .text_color(tokens.text_muted)
                                                 .child(tr(
                                                     "batch.timeline_hint",
-                                                    "Show timestamps and alignment",
+                                                    "Split into smaller units",
                                                 )),
                                         ),
                                 )
                                 .child(
-                                    SonaSwitch::new("opt-timeline-mode", self.enable_timeline)
-                                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                            this.enable_timeline = *checked;
+                                    SonaSwitch::new(
+                                        "opt-timeline-mode",
+                                        self.params.enable_timeline,
+                                    )
+                                    .disabled(disabled)
+                                    .on_change(cx.listener(
+                                        |this, checked: &bool, _, cx| {
+                                            this.params.enable_timeline = *checked;
                                             if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
                                                 let _ = rt.runtime.set_app_setting(
                                                     "enableTimeline",
@@ -1365,7 +2012,8 @@ impl CreateWorkspaceView {
                                                 );
                                             }
                                             cx.notify();
-                                        })),
+                                        },
+                                    )),
                                 ),
                         )
                         // 3. Speaker Diarization
@@ -1392,30 +2040,20 @@ impl CreateWorkspaceView {
                                         .child(
                                             div()
                                                 .text_size(px(11.5))
-                                                .text_color(tokens.text_muted)
-                                                .child(tr(
-                                                    "batch.speaker_diarization_hint",
-                                                    "Distinguish speakers and identify voices",
-                                                )),
+                                                .text_color(if speaker_warning {
+                                                    tokens.warning
+                                                } else {
+                                                    tokens.text_muted
+                                                })
+                                                .child(speaker_hint),
                                         ),
                                 )
                                 .child(
-                                    SonaSwitch::new(
-                                        "opt-diarization",
-                                        self.options.enable_diarization,
-                                    )
-                                    .on_change(cx.listener(
-                                        |this, checked: &bool, _, cx| {
-                                            this.options.enable_diarization = *checked;
-                                            if let Some(rt) = cx.try_global::<RuntimeGlobal>() {
-                                                let _ = rt.runtime.set_app_setting(
-                                                    "enableSpeakerDiarization",
-                                                    &json!(*checked),
-                                                );
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
+                                    SonaSwitch::new("opt-diarization", speaker_checked)
+                                        .disabled(speaker_disabled)
+                                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                            this.set_speaker_diarization(*checked, cx);
+                                        })),
                                 ),
                         )
                         // 4. Language
@@ -1440,7 +2078,7 @@ impl CreateWorkspaceView {
                                             div()
                                                 .text_size(px(11.5))
                                                 .text_color(tokens.text_muted)
-                                                .child("Source speech language"),
+                                                .child(language_hint),
                                         ),
                                 )
                                 .child(
@@ -1449,23 +2087,29 @@ impl CreateWorkspaceView {
                                         .child(
                                             SonaSelectTrigger::new(
                                                 "opt-source-lang",
-                                                lang_label.clone(),
+                                                lang_trigger_label,
                                             )
                                             .width(150.0)
-                                            .open(param_lang_open)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.param_model_menu_open = false;
-                                                this.param_lang_menu_open =
-                                                    !this.param_lang_menu_open;
-                                                cx.notify();
-                                            })),
+                                            .open(param_lang_open && !locks_language)
+                                            .disabled(disabled || locks_language)
+                                            .disabled_opacity(0.75)
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.param_model_menu_open = false;
+                                                    this.param_lang_menu_open =
+                                                        !this.param_lang_menu_open;
+                                                    cx.notify();
+                                                }),
+                                            ),
                                         )
-                                        .children(param_lang_open.then(|| {
-                                            SonaDropdownMenu::new("opt-source-lang-menu", 160.0)
-                                                .align_right(true)
-                                                .drop_up(true)
-                                                .options(lang_options)
-                                        })),
+                                        .children((param_lang_open && !locks_language).then(
+                                            || {
+                                                SonaDropdownMenu::new("opt-source-lang-menu", 180.0)
+                                                    .align_right(true)
+                                                    .drop_up(true)
+                                                    .options(lang_options)
+                                            },
+                                        )),
                                 ),
                         ),
                 )
@@ -1496,18 +2140,21 @@ impl CreateWorkspaceView {
                             tokens.border
                         })
                         .shadow(tokens.shadow_sm())
-                        .cursor_pointer()
-                        .track_focus(&capsule_focus)
-                        .tab_stop(true)
-                        .focus_visible(move |s| s.shadow(focus_ring.clone()))
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
+                        .when(disabled, |this| this.opacity(0.55).cursor_default())
+                        .when(!disabled, |this| {
+                            this.cursor_pointer()
+                                .track_focus(&capsule_focus)
+                                .tab_stop(true)
+                                .focus_visible(move |s| s.shadow(focus_ring.clone()))
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
+                                .hover(|s| s.bg(tokens.bg_hover).border_color(tokens.border_hover))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_options_popover(cx);
+                                }))
                         })
-                        .hover(|s| s.bg(tokens.bg_hover).border_color(tokens.border_hover))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_options_popover(cx);
-                        }))
                         .child(
                             div()
                                 .size(px(6.0))
@@ -1529,7 +2176,7 @@ impl CreateWorkspaceView {
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(tokens.text_primary)
-                                        .child(SharedString::from(model_label)),
+                                        .child(capsule_model_label),
                                 )
                                 .child(
                                     div()
@@ -1544,7 +2191,7 @@ impl CreateWorkspaceView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(tokens.text_secondary)
                                         .whitespace_nowrap()
-                                        .child(SharedString::from(lang_label)),
+                                        .child(active_lang_capsule_label),
                                 ),
                         )
                         .child(
@@ -1554,7 +2201,7 @@ impl CreateWorkspaceView {
                                 } else {
                                     IconName::ChevronUp
                                 })
-                                .size(px(13.0))
+                                .size(px(14.0))
                                 .text_color(if is_open {
                                     tokens.text_primary
                                 } else {
@@ -1622,4 +2269,73 @@ fn format_elapsed_ms(ms: u64) -> String {
     let mins = total_secs / 60;
     let secs = total_secs % 60;
     format!("{mins:02}:{secs:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_scenario_specific_keys_and_speaker_status() {
+        let cfg = json!({
+            "selectedModelId": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+            "selectedBatchModelId": "sherpa-onnx-whisper-turbo",
+            "language": "en",
+            "liveLanguage": "ja",
+            "batchLanguage": "zh",
+            "enableTimeline": true,
+            "liveSpeakerDiarizationEnabled": true,
+            "batchSpeakerDiarizationEnabled": false,
+            "speakerSegmentationModel": "pyannote",
+            "speakerEmbeddingModel": "Off",
+            "batchSpeakerEmbeddingModelPath": "/models/emb.onnx",
+            "asr": {
+                "providers": {
+                    "online": {
+                        "deepgram": {
+                            "apiKey": "dg-secret",
+                            "speakerDiarization": false
+                        }
+                    }
+                }
+            }
+        });
+        let st = CreateParamState::from_config_and_models(Some(&cfg), HashSet::new());
+        assert_eq!(
+            st.live_model_id,
+            "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
+        );
+        assert_eq!(st.batch_model_id, "sherpa-onnx-whisper-turbo");
+        assert_eq!(st.live_language, "ja");
+        assert_eq!(st.batch_language, "zh");
+        assert!(st.enable_timeline);
+        assert!(st.live_speaker_diarization);
+        assert!(!st.batch_speaker_diarization);
+        assert!(!st.live_speaker_configured);
+        assert!(st.batch_speaker_configured);
+        assert_eq!(
+            st.cloud_api_keys.get("deepgram").map(String::as_str),
+            Some("dg-secret")
+        );
+        assert_eq!(st.cloud_speaker_flags.get("deepgram"), Some(&false));
+    }
+
+    #[test]
+    fn respects_tauri_asr_selections_slot() {
+        let cfg = json!({
+            "selectedModelId": "legacy-local",
+            "asr": {
+                "selections": {
+                    "batch": {
+                        "engine": "online",
+                        "providerId": "deepgram",
+                        "modelId": "nova-3"
+                    }
+                }
+            }
+        });
+        let st = CreateParamState::from_config_and_models(Some(&cfg), HashSet::new());
+        assert_eq!(st.live_model_id, "legacy-local");
+        assert_eq!(st.batch_model_id, "deepgram::nova-3");
+    }
 }

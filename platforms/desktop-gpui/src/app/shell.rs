@@ -20,9 +20,7 @@ use crate::app::actions::{
 };
 use crate::components::sona::{SonaButton, SonaModalShell, SonaSelectTrigger};
 use crate::i18n::tr;
-use crate::overlays::{
-    OverlayManagerGlobal, close_caption_window, open_caption_window,
-};
+use crate::overlays::{OverlayManagerGlobal, close_caption_window, open_caption_window};
 use crate::platform::icon::restore_window_from_tray;
 use crate::platform::tray::{SystemTrayGlobal, TrayCommand};
 use crate::platform::updater::{
@@ -102,13 +100,16 @@ impl SonaShell {
             InputState::new(window, cx)
                 .placeholder(tr("projects.search_projects", "Search projects…"))
         });
-        let project_search_sub =
-            cx.subscribe_in(&project_search_input, window, |this, state, event, _, cx| {
+        let project_search_sub = cx.subscribe_in(
+            &project_search_input,
+            window,
+            |this, state, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.project_search_query = state.read(cx).value().to_string();
                     cx.notify();
                 }
-            });
+            },
+        );
 
         let state_observer = cx.observe(&app_state, |_this, _entity, cx| {
             cx.notify();
@@ -328,7 +329,10 @@ impl SonaShell {
         }));
     }
 
-    fn render_update_notification_card(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+    fn render_update_notification_card(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
         if matches!(self.updater_state, UpdaterUiState::Idle) {
             return None;
         }
@@ -390,12 +394,7 @@ impl SonaShell {
                             .sm()
                             .label(tr("release_notes.title", "Release Notes"))
                             .on_click(move |_, window, cx| {
-                                open_release_notes_dialog(
-                                    ver.clone(),
-                                    channel.clone(),
-                                    window,
-                                    cx,
-                                );
+                                open_release_notes_dialog(ver.clone(), channel.clone(), window, cx);
                             })
                             .into_any_element(),
                         SonaButton::new("update-later-btn")
@@ -602,6 +601,9 @@ impl SonaShell {
             v.set_on_close(move |_, cx| {
                 let _ = weak_shell.update(cx, |shell, cx| {
                     shell.settings_overlay = None;
+                    shell.create_workspace.update(cx, |ws, cx| {
+                        ws.refresh_from_runtime(cx);
+                    });
                     cx.notify();
                 });
             });
@@ -660,7 +662,11 @@ impl SonaShell {
             .count()
     }
 
-    fn render_project_selector(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_project_selector(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let state = self.app_state.read(cx);
         let active_id = state.active_project_id.clone();
@@ -800,11 +806,7 @@ impl SonaShell {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_active_project(Some(pid.clone()), cx);
                             }))
-                            .child(
-                                Icon::new(IconName::Folder)
-                                    .size(px(14.0))
-                                    .text_color(color),
-                            )
+                            .child(Icon::new(IconName::Folder).size(px(14.0)).text_color(color))
                             .child(
                                 div()
                                     .flex_1()
@@ -1106,7 +1108,11 @@ impl SonaShell {
             tokens.success
         };
         let is_maximized = window.is_maximized();
-        let left_inset = if cfg!(target_os = "macos") { 78.0 } else { 14.0 };
+        let left_inset = if cfg!(target_os = "macos") {
+            78.0
+        } else {
+            14.0
+        };
 
         // Three-zone seamless titlebar where ONLY the empty flex-1 spacers carry
         // `WindowControlArea::Drag`. Left controls, centered mode switcher, and
@@ -1184,13 +1190,15 @@ impl SonaShell {
                                             false,
                                             tokens,
                                         )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_settings_on_tab(
-                                                SettingsTab::Sync,
-                                                window,
-                                                cx,
-                                            );
-                                        })),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.open_settings_on_tab(
+                                                    SettingsTab::Sync,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         div()
@@ -1209,11 +1217,13 @@ impl SonaShell {
                                     self.notifications_open,
                                     tokens,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.project_menu_open = false;
-                                    this.notifications_open = !this.notifications_open;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.project_menu_open = false;
+                                        this.notifications_open = !this.notifications_open;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 Self::render_header_icon_btn(
@@ -1222,9 +1232,11 @@ impl SonaShell {
                                     false,
                                     tokens,
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_settings(window, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.open_settings(window, cx);
+                                    },
+                                )),
                             )
                             .when(!cfg!(target_os = "macos"), |this| {
                                 this.child(
@@ -1294,9 +1306,7 @@ impl SonaShell {
                                                 .justify_center()
                                                 .window_control_area(WindowControlArea::Close)
                                                 .text_color(tokens.text_secondary)
-                                                .hover(|s| {
-                                                    s.bg(rgb(0xe81123)).text_color(white())
-                                                })
+                                                .hover(|s| s.bg(rgb(0xe81123)).text_color(white()))
                                                 .child(Icon::new(IconName::Close).size(px(14.0))),
                                         ),
                                 )
@@ -1327,16 +1337,13 @@ impl SonaShell {
                     cx.stop_propagation();
                 })
                 .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            div()
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(tokens.text_primary)
-                                .child(tr("notifications.title", "Message Center")),
-                        ),
+                    h_flex().justify_between().items_center().child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.text_primary)
+                            .child(tr("notifications.title", "Message Center")),
+                    ),
                 )
                 .child(
                     div()
@@ -1347,10 +1354,7 @@ impl SonaShell {
                         .justify_center()
                         .text_size(px(FONT_SIZE_SM))
                         .text_color(tokens.text_secondary)
-                        .child(tr(
-                            "notifications.empty",
-                            "No active messages right now.",
-                        )),
+                        .child(tr("notifications.empty", "No active messages right now.")),
                 ),
         )
         .with_priority(15)
@@ -1752,6 +1756,9 @@ impl Render for SonaShell {
                         cx.notify();
                     } else if this.settings_overlay.is_some() {
                         this.settings_overlay = None;
+                        this.create_workspace.update(cx, |ws, cx| {
+                            ws.refresh_from_runtime(cx);
+                        });
                         cx.notify();
                     } else if this.project_menu_open || this.notifications_open {
                         this.dismiss_popovers();
@@ -1787,10 +1794,12 @@ impl Render for SonaShell {
                 this.trigger_update_check(cx);
             }))
             .on_action(cx.listener(|this, _: &FindInTranscript, _, cx| {
-                this.workbench.update(cx, |wb, cx| wb.toggle_search(false, cx));
+                this.workbench
+                    .update(cx, |wb, cx| wb.toggle_search(false, cx));
             }))
             .on_action(cx.listener(|this, _: &ReplaceInTranscript, _, cx| {
-                this.workbench.update(cx, |wb, cx| wb.toggle_search(true, cx));
+                this.workbench
+                    .update(cx, |wb, cx| wb.toggle_search(true, cx));
             }))
             .on_action(|_: &Quit, _window, cx| {
                 if let Some(flag) = cx.try_global::<ForceQuitFlag>() {
@@ -1799,7 +1808,14 @@ impl Render for SonaShell {
                 cx.quit();
             })
             .child(self.render_header(window, cx))
-            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(body),
+            )
             .children(
                 self.notifications_open
                     .then(|| self.render_notifications_popover(cx)),
@@ -1808,35 +1824,36 @@ impl Render for SonaShell {
                 self.first_run_open
                     .then(|| self.render_first_run_overlay(cx)),
             )
-            .children(
-                self.settings_overlay.clone().map(|view| {
-                    deferred(
-                        div()
-                            .id("sona-settings-modal-scrim")
-                            .occlude()
-                            .absolute()
-                            .inset_0()
-                            .bg(tokens.modal_backdrop)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.settings_overlay = None;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                SonaModalShell::new(1120.0)
-                                    .height(704.0)
-                                    .panel(true)
-                                    .child(view),
-                            ),
-                    )
-                    .with_priority(35)
-                }),
-            )
+            .children(self.settings_overlay.clone().map(|view| {
+                deferred(
+                    div()
+                        .id("sona-settings-modal-scrim")
+                        .occlude()
+                        .absolute()
+                        .inset_0()
+                        .bg(tokens.modal_backdrop)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.settings_overlay = None;
+                                this.create_workspace.update(cx, |ws, cx| {
+                                    ws.refresh_from_runtime(cx);
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            SonaModalShell::new(1120.0)
+                                .height(704.0)
+                                .panel(true)
+                                .child(view),
+                        ),
+                )
+                .with_priority(35)
+            }))
             .children(
                 self.error_dialog
                     .clone()

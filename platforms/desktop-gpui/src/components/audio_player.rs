@@ -3,8 +3,8 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px, relative,
-    transparent_black,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, px,
+    relative, transparent_black,
 };
 use sona_desktop_runtime::NativeAudioPlayer;
 
@@ -242,12 +242,7 @@ impl gpui_kit::RenderOnce for AudioPlayerBar {
                                             .bg(tokens.accent_primary),
                                     ),
                             )
-                            .child(
-                                h_flex()
-                                    .absolute()
-                                    .inset_0()
-                                    .children(seek_buckets),
-                            ),
+                            .child(h_flex().absolute().inset_0().children(seek_buckets)),
                     )
                     .child(
                         div()

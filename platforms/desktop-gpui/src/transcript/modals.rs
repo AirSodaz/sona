@@ -23,9 +23,9 @@ use sona_core::transcription::transcript::{SpeakerTag, TranscriptSegment};
 
 use crate::components::sona::{
     SonaBadgeTone, SonaButton, SonaDialogVariant, SonaDropdownMenu, SonaDropdownOption, SonaModal,
-    SonaModalSize, SonaPanelModal, SonaPanelModalSize, SonaPopoverSurface, SonaScrollableElement as _,
-    SonaSegmentedTabItem, SonaSegmentedTabs, SonaSelectTrigger, SonaSwitch, open_flush_dialog,
-    open_sona_alert, open_sona_confirm, sona_status_badge,
+    SonaModalSize, SonaPanelModal, SonaPanelModalSize, SonaPopoverSurface,
+    SonaScrollableElement as _, SonaSegmentedTabItem, SonaSegmentedTabs, SonaSelectTrigger,
+    SonaSwitch, open_flush_dialog, open_sona_alert, open_sona_confirm, sona_status_badge,
 };
 use crate::i18n::tr;
 use crate::runtime::{AppState, RuntimeGlobal};
@@ -96,16 +96,20 @@ impl RenameModalView {
             st.set_value(initial_clone, window, cx);
             st
         });
-        let sub = cx.subscribe_in(&title_input, window, |this, state, ev, window, cx| match ev {
-            InputEvent::Change => {
-                this.title_value = state.read(cx).value().to_string();
-                cx.notify();
-            }
-            InputEvent::PressEnter { .. } => {
-                this.submit(window, cx);
-            }
-            _ => {}
-        });
+        let sub = cx.subscribe_in(
+            &title_input,
+            window,
+            |this, state, ev, window, cx| match ev {
+                InputEvent::Change => {
+                    this.title_value = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.submit(window, cx);
+                }
+                _ => {}
+            },
+        );
         Self {
             title_input,
             title_value: initial_title,
@@ -186,23 +190,67 @@ impl Render for RenameModalView {
                     .left_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        SonaPopoverSurface::new(268.0)
-                            .padding(12.0)
-                            .child(
-                                v_flex()
-                                    .gap(px(10.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(tokens.text_secondary)
-                                            .child(tr("history.system_icons", "System Icons")),
-                                    )
-                                    .child(h_flex().gap(px(6.0)).children(system_icons.into_iter().map(
-                                        |(id, icon_name, label)| {
-                                            let active = self.icon.as_deref() == Some(id);
+                        SonaPopoverSurface::new(268.0).padding(12.0).child(
+                            v_flex()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tokens.text_secondary)
+                                        .child(tr("history.system_icons", "System Icons")),
+                                )
+                                .child(h_flex().gap(px(6.0)).children(
+                                    system_icons.into_iter().map(|(id, icon_name, label)| {
+                                        let active = self.icon.as_deref() == Some(id);
+                                        h_flex()
+                                            .id(SharedString::from(format!("icon-pick-{id}")))
+                                            .size(px(36.0))
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(RADIUS_SM))
+                                            .bg(if active {
+                                                tokens.bg_active
+                                            } else {
+                                                tokens.bg_secondary
+                                            })
+                                            .border_1()
+                                            .border_color(if active {
+                                                tokens.brand
+                                            } else {
+                                                tokens.border
+                                            })
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(tokens.bg_hover))
+                                            .tooltip(move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(label)
+                                                    .build(window, cx)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.icon = Some(id.to_string());
+                                                this.icon_picker_open = false;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                Icon::new(icon_name)
+                                                    .size(px(16.0))
+                                                    .text_color(tokens.text_primary),
+                                            )
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tokens.text_secondary)
+                                        .child(tr("history.emojis", "Emojis")),
+                                )
+                                .child(h_flex().flex_wrap().gap(px(6.0)).children(
+                                    RECOMMENDED_EMOJIS.into_iter().enumerate().map(
+                                        |(idx, emoji)| {
+                                            let active = self.icon.as_deref() == Some(emoji);
                                             h_flex()
-                                                .id(SharedString::from(format!("icon-pick-{id}")))
+                                                .id(SharedString::from(format!("emoji-pick-{idx}")))
                                                 .size(px(36.0))
                                                 .items_center()
                                                 .justify_center()
@@ -220,86 +268,34 @@ impl Render for RenameModalView {
                                                 })
                                                 .cursor_pointer()
                                                 .hover(move |s| s.bg(tokens.bg_hover))
-                                                .tooltip(move |window, cx| {
-                                                    gpui_kit::component::tooltip::Tooltip::new(label)
-                                                        .build(window, cx)
-                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.icon = Some(id.to_string());
+                                                    this.icon = Some(emoji.to_string());
                                                     this.icon_picker_open = false;
                                                     cx.notify();
                                                 }))
-                                                .child(
-                                                    Icon::new(icon_name)
-                                                        .size(px(16.0))
-                                                        .text_color(tokens.text_primary),
-                                                )
+                                                .child(div().text_size(px(16.0)).child(emoji))
                                         },
-                                    )))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(tokens.text_secondary)
-                                            .child(tr("history.emojis", "Emojis")),
-                                    )
-                                    .child(
-                                        h_flex().flex_wrap().gap(px(6.0)).children(
-                                            RECOMMENDED_EMOJIS.into_iter().enumerate().map(
-                                                |(idx, emoji)| {
-                                                    let active = self.icon.as_deref() == Some(emoji);
-                                                    h_flex()
-                                                        .id(SharedString::from(format!(
-                                                            "emoji-pick-{idx}"
-                                                        )))
-                                                        .size(px(36.0))
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .rounded(px(RADIUS_SM))
-                                                        .bg(if active {
-                                                            tokens.bg_active
-                                                        } else {
-                                                            tokens.bg_secondary
-                                                        })
-                                                        .border_1()
-                                                        .border_color(if active {
-                                                            tokens.brand
-                                                        } else {
-                                                            tokens.border
-                                                        })
-                                                        .cursor_pointer()
-                                                        .hover(move |s| s.bg(tokens.bg_hover))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.icon = Some(emoji.to_string());
-                                                                this.icon_picker_open = false;
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .child(div().text_size(px(16.0)).child(emoji))
-                                                },
-                                            ),
-                                        ),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .pt(px(6.0))
-                                            .border_t_1()
-                                            .border_color(tokens.border)
-                                            .justify_end()
-                                            .child(
-                                                SonaButton::new("rename-icon-reset")
-                                                    .ghost()
-                                                    .xs()
-                                                    .label(tr("common.reset", "Reset"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.icon = None;
-                                                        this.icon_picker_open = false;
-                                                        cx.notify();
-                                                    })),
-                                            ),
                                     ),
-                            ),
+                                ))
+                                .child(
+                                    h_flex()
+                                        .pt(px(6.0))
+                                        .border_t_1()
+                                        .border_color(tokens.border)
+                                        .justify_end()
+                                        .child(
+                                            SonaButton::new("rename-icon-reset")
+                                                .ghost()
+                                                .xs()
+                                                .label(tr("common.reset", "Reset"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.icon = None;
+                                                    this.icon_picker_open = false;
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                ),
+                        ),
                     ),
             )
             .with_priority(30)
@@ -495,9 +491,18 @@ impl RetranscribeModalView {
 
         if model_options.is_empty() {
             model_options = vec![
-                ("sensevoice-small".to_string(), "SenseVoice Small".to_string()),
-                ("whisper-large-v3-turbo".to_string(), "Whisper Large V3 Turbo".to_string()),
-                ("parakeet-tdt-0.6b-v2".to_string(), "Parakeet TDT 0.6B V2".to_string()),
+                (
+                    "sensevoice-small".to_string(),
+                    "SenseVoice Small".to_string(),
+                ),
+                (
+                    "whisper-large-v3-turbo".to_string(),
+                    "Whisper Large V3 Turbo".to_string(),
+                ),
+                (
+                    "parakeet-tdt-0.6b-v2".to_string(),
+                    "Parakeet TDT 0.6B V2".to_string(),
+                ),
                 ("qwen3-asr-1.7b".to_string(), "Qwen3-ASR 1.7B".to_string()),
             ];
         }
@@ -969,17 +974,20 @@ impl EnrollSpeakerSampleModalView {
         let selected_profile_id = existing_profiles
             .iter()
             .find(|(id, name, _)| {
-                segment.speaker.as_ref().is_some_and(|s| {
-                    s.id == *id || name.eq_ignore_ascii_case(&s.label)
-                })
+                segment
+                    .speaker
+                    .as_ref()
+                    .is_some_and(|s| s.id == *id || name.eq_ignore_ascii_case(&s.label))
             })
             .or_else(|| existing_profiles.first())
             .map(|(id, _, _)| id.clone())
             .unwrap_or_default();
 
         let new_name_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx)
-                .placeholder(tr("editor.enroll_speaker_new_name_placeholder", "Speaker name"));
+            let mut st = InputState::new(window, cx).placeholder(tr(
+                "editor.enroll_speaker_new_name_placeholder",
+                "Speaker name",
+            ));
             if !default_speaker.is_empty() {
                 st.set_value(default_speaker, window, cx);
             }
@@ -1459,7 +1467,13 @@ impl TranscriptSummaryModalView {
             .segments
             .iter()
             .take(5)
-            .map(|seg| format!("- **{}** — {}", format_mm_ss(seg.start), plain_segment_text(&seg.text)))
+            .map(|seg| {
+                format!(
+                    "- **{}** — {}",
+                    format_mm_ss(seg.start),
+                    plain_segment_text(&seg.text)
+                )
+            })
             .collect();
         let body = if points.is_empty() {
             "_No transcript content available to summarize._".to_string()
@@ -1855,9 +1869,8 @@ pub fn open_summary_modal(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let view = cx.new(|cx| {
-        TranscriptSummaryModalView::new(initial_markdown, segments, on_save, window, cx)
-    });
+    let view = cx
+        .new(|cx| TranscriptSummaryModalView::new(initial_markdown, segments, on_save, window, cx));
     open_flush_dialog(
         700.0,
         true,
@@ -2763,8 +2776,8 @@ impl TranscriptVersionModalView {
                 if snap_segs.len() > 2
                     && let Some(third) = snap_segs.get_mut(2)
                 {
-                    third.text = plain_segment_text(&third.text)
-                        .replace("borderless 860px", "860px");
+                    third.text =
+                        plain_segment_text(&third.text).replace("borderless 860px", "860px");
                 }
             }
             cache.insert(snap.id.clone(), snap_segs);
@@ -2871,7 +2884,11 @@ impl TranscriptVersionModalView {
             (self.history_id.as_ref(), cx.try_global::<RuntimeGlobal>())
         {
             rt.runtime
-                .create_transcript_snapshot(hid.clone(), label_opt.clone(), self.current_segments.clone())
+                .create_transcript_snapshot(
+                    hid.clone(),
+                    label_opt.clone(),
+                    self.current_segments.clone(),
+                )
                 .ok()
         } else {
             None
@@ -3024,7 +3041,10 @@ impl Render for TranscriptVersionModalView {
             .iter()
             .filter(|r| r.status == DiffStatus::Modified)
             .count();
-        let added_count = rows.iter().filter(|r| r.status == DiffStatus::Added).count();
+        let added_count = rows
+            .iter()
+            .filter(|r| r.status == DiffStatus::Added)
+            .count();
         let removed_count = rows
             .iter()
             .filter(|r| r.status == DiffStatus::Removed)
@@ -3745,11 +3765,13 @@ fn render_diff_row(
                     .min_w_0()
                     .p(px(8.0))
                     .rounded(px(RADIUS_SM))
-                    .bg(if row.status == DiffStatus::Removed || row.status == DiffStatus::Modified {
-                        tokens.danger_bg
-                    } else {
-                        tokens.bg_secondary
-                    })
+                    .bg(
+                        if row.status == DiffStatus::Removed || row.status == DiffStatus::Modified {
+                            tokens.danger_bg
+                        } else {
+                            tokens.bg_secondary
+                        },
+                    )
                     .child(
                         div()
                             .text_size(px(11.0))
@@ -3775,11 +3797,13 @@ fn render_diff_row(
                     .min_w_0()
                     .p(px(8.0))
                     .rounded(px(RADIUS_SM))
-                    .bg(if row.status == DiffStatus::Added || row.status == DiffStatus::Modified {
-                        tokens.success_bg
-                    } else {
-                        tokens.bg_secondary
-                    })
+                    .bg(
+                        if row.status == DiffStatus::Added || row.status == DiffStatus::Modified {
+                            tokens.success_bg
+                        } else {
+                            tokens.bg_secondary
+                        },
+                    )
                     .child(
                         div()
                             .text_size(px(11.0))

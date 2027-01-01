@@ -19,9 +19,9 @@ use std::sync::Arc;
 use gpui_kit::{AppContext as _, TaskExt as _};
 use sona_desktop_runtime::DesktopRuntime;
 
+use crate::app::SonaShell;
 use crate::app::actions::bind_global_keys;
 use crate::app::shell::ForceQuitFlag;
-use crate::app::SonaShell;
 use crate::assets::SonaAssets;
 use crate::i18n::set_locale;
 use crate::platform::autostart::should_start_silently_from_args_and_config;
@@ -462,8 +462,8 @@ mod tests {
         use sona_core::transcription::transcript::TranscriptSegment;
         use sona_desktop_runtime::{DesktopPaths, DesktopRuntime};
 
-        use crate::projects::{ProjectsView, ProjectsViewMode};
         use crate::projects::dashboard::{DashboardModalView, DashboardTab};
+        use crate::projects::{ProjectsView, ProjectsViewMode};
         use crate::runtime::{GpuiEventBus, RuntimeGlobal};
         use crate::transcript::TranscriptWorkbench;
 
@@ -770,6 +770,12 @@ mod tests {
                 .build()
                 .unwrap(),
         );
+        // Seed a real preset ASR model selection so the Parameter Settings capsule
+        // exposes real model + language dropdown options matching Tauri.
+        let seeded_model = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17";
+        runtime
+            .set_app_setting("selectedModelId", &serde_json::json!(seeded_model))
+            .unwrap();
 
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -853,9 +859,25 @@ mod tests {
 
         click_selector(&mut visual_cx, "parameter-settings-trigger");
         click_selector(&mut visual_cx, "opt-model-select");
-        click_selector(&mut visual_cx, "param-model-opt-whisper-large-v3-turbo");
+        click_selector(
+            &mut visual_cx,
+            "param-model-opt-sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+        );
         click_selector(&mut visual_cx, "opt-source-lang");
         click_selector(&mut visual_cx, "param-lang-opt-ja");
+        let saved_cfg = runtime.load_app_config().unwrap().unwrap();
+        assert_eq!(
+            saved_cfg.get("selectedModelId").and_then(|v| v.as_str()),
+            Some(seeded_model)
+        );
+        assert_eq!(
+            saved_cfg.get("liveLanguage").and_then(|v| v.as_str()),
+            Some("ja")
+        );
+        assert_eq!(
+            saved_cfg.get("language").and_then(|v| v.as_str()),
+            Some("ja")
+        );
 
         // 5. Settings modal + Language dropdown inside Settings
         click_selector(&mut visual_cx, "header-settings");
@@ -1040,7 +1062,14 @@ mod tests {
 
         visual_cx.update(|window, cx| {
             window.close_dialog(cx);
-            open_storage_migration_modal("Migrate Data", "C:\\Sona\\data", 65, "Copying…", window, cx);
+            open_storage_migration_modal(
+                "Migrate Data",
+                "C:\\Sona\\data",
+                65,
+                "Copying…",
+                window,
+                cx,
+            );
         });
         visual_cx.run_until_parked();
 
@@ -1067,7 +1096,13 @@ mod tests {
 
         visual_cx.update(|window, cx| {
             window.close_dialog(cx);
-            open_sona_alert("Done", "All checks passed.", SonaDialogVariant::Success, window, cx);
+            open_sona_alert(
+                "Done",
+                "All checks passed.",
+                SonaDialogVariant::Success,
+                window,
+                cx,
+            );
         });
         visual_cx.run_until_parked();
     }
@@ -1163,8 +1198,9 @@ mod tests {
             },
         ];
 
-        let wb_holder: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::Entity<TranscriptWorkbench>>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let wb_holder: std::rc::Rc<
+            std::cell::RefCell<Option<gpui_kit::Entity<TranscriptWorkbench>>>,
+        > = std::rc::Rc::new(std::cell::RefCell::new(None));
         let holder_init = wb_holder.clone();
         let root_window = cx.add_window(move |window, cx| {
             let wb = cx.new(|cx| TranscriptWorkbench::new(window, cx));
@@ -1185,7 +1221,15 @@ mod tests {
         visual_cx.run_until_parked();
 
         visual_cx.update(|window, cx| {
-            open_rename_modal("Weekly Sync", None, false, "GPUI Architecture Sync", |_, _, _, _| {}, window, cx);
+            open_rename_modal(
+                "Weekly Sync",
+                None,
+                false,
+                "GPUI Architecture Sync",
+                |_, _, _, _| {},
+                window,
+                cx,
+            );
         });
         visual_cx.run_until_parked();
 

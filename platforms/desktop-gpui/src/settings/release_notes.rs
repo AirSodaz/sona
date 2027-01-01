@@ -1,8 +1,13 @@
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
-use gpui_kit::{App, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui_kit::{
+    App, FontWeight, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+    px,
+};
 
-use crate::components::sona::{SonaBadgeTone, SonaButton, SonaModal, SonaModalSize, open_flush_dialog, sona_status_badge};
+use crate::components::sona::{
+    SonaBadgeTone, SonaButton, SonaModal, SonaModalSize, open_flush_dialog, sona_status_badge,
+};
 use crate::i18n::tr;
 use crate::theme::{RADIUS_SM, SonaTheme};
 

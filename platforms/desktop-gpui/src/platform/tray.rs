@@ -66,7 +66,11 @@ impl SystemTrayGlobal {
         );
         let status_item = MenuItem::with_id(
             MENU_ID_STATUS,
-            format!("{}: {}", tr("tray.status", "Status"), tr("tray.idle", "Idle")),
+            format!(
+                "{}: {}",
+                tr("tray.status", "Status"),
+                tr("tray.idle", "Idle")
+            ),
             false,
             None,
         );
@@ -136,21 +140,19 @@ impl SystemTrayGlobal {
         })));
 
         let tx_icon = tx;
-        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            match event {
-                TrayIconEvent::Click {
-                    button: TrayMouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-                | TrayIconEvent::DoubleClick {
-                    button: TrayMouseButton::Left,
-                    ..
-                } => {
-                    let _ = tx_icon.try_send(TrayCommand::ShowMainWindow);
-                }
-                _ => {}
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| match event {
+            TrayIconEvent::Click {
+                button: TrayMouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
             }
+            | TrayIconEvent::DoubleClick {
+                button: TrayMouseButton::Left,
+                ..
+            } => {
+                let _ = tx_icon.try_send(TrayCommand::ShowMainWindow);
+            }
+            _ => {}
         }));
 
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]

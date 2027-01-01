@@ -21,7 +21,9 @@ use crate::settings::diagnostics::open_diagnostics_dialog;
 use crate::settings::modals::{AboutDocumentKind, open_about_document_modal};
 use crate::settings::release_notes::open_release_notes_dialog;
 use crate::settings::view::SettingsView;
-use crate::theme::{RADIUS_LG, RADIUS_MD, SonaTheme, SonaThemeTokens, ThemePreference, apply_sona_theme};
+use crate::theme::{
+    RADIUS_LG, RADIUS_MD, SonaTheme, SonaThemeTokens, ThemePreference, apply_sona_theme,
+};
 
 impl SettingsView {
     pub(super) fn render_theme_preview_card(
@@ -297,7 +299,10 @@ impl SettingsView {
             .collect();
 
         let font_entries = [
-            ("System Default", tr("settings.font_system", "System Default")),
+            (
+                "System Default",
+                tr("settings.font_system", "System Default"),
+            ),
             ("Inter", tr("settings.font_sans", "Sans Serif")),
             ("Noto Sans", tr("settings.font_rounded", "Rounded Sans")),
             ("Source Han Sans", tr("settings.font_serif", "Serif")),
@@ -893,11 +898,7 @@ impl SettingsView {
                                     "Seek backward / forward 3s while editing",
                                 ),
                                 None,
-                                kbd_pair(
-                                    seek_edit_keys.0.into(),
-                                    seek_edit_keys.1.into(),
-                                    tokens,
-                                ),
+                                kbd_pair(seek_edit_keys.0.into(), seek_edit_keys.1.into(), tokens),
                                 false,
                                 tokens,
                             )),
@@ -917,10 +918,7 @@ impl SettingsView {
                     .child(
                         Self::section_card(tokens)
                             .child(Self::setting_row_h(
-                                tr(
-                                    "shortcuts.find_current_context",
-                                    "Find in current context",
-                                ),
+                                tr("shortcuts.find_current_context", "Find in current context"),
                                 None,
                                 kbd(SharedString::from(format!("{mod_key} + F")), tokens)
                                     .into_any_element(),
@@ -1015,10 +1013,7 @@ impl SettingsView {
                                 tokens,
                             ))
                             .child(Self::setting_row_h(
-                                tr(
-                                    "shortcuts.editor_split_segment",
-                                    "Split segment at cursor",
-                                ),
+                                tr("shortcuts.editor_split_segment", "Split segment at cursor"),
                                 None,
                                 kbd("Enter".into(), tokens).into_any_element(),
                                 true,

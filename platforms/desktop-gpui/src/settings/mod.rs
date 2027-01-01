@@ -20,6 +20,9 @@ pub use modals::{
 };
 pub use release_notes::open_release_notes_dialog;
 pub use search::SettingsTab;
+pub(crate) use tabs_audio::{
+    CLOUD_ASR_PROVIDERS, preset_model_brand_logo, preset_selection_label, preset_supports_scenario,
+};
 pub use view::SettingsView;
 
 /// Opens Sona's 4-group 10-tab Settings modal inside GPUI's `Root` dialog layer

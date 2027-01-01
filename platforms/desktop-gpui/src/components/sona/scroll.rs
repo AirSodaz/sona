@@ -12,8 +12,8 @@ use gpui_kit::component::{InteractiveElementExt as _, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, Overflow, ParentElement,
-    Pixels, PointRefinement, RenderOnce, ScrollDelta, ScrollEvent, ScrollHandle,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, Overflow, ParentElement, Pixels,
+    PointRefinement, RenderOnce, ScrollDelta, ScrollEvent, ScrollHandle,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point, px,
     transparent_black,
 };
@@ -378,39 +378,36 @@ where
 
         let is_inspector_picking = window.is_inspector_picking(cx);
         let scrollbar_layer = (!is_inspector_picking).then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .child(
-                    Scrollbar::vertical(&scroll_handle)
-                        .id((self.id.clone(), "scrollbar"))
-                        .mode(self.scrollbar_mode)
-                        .viewport_from_layout()
-                        .styles(|styles| {
-                            styles
-                                .track(|s| s.bg(transparent_black()).width(px(12.0)))
-                                .track_hover(|s| s.bg(transparent_black()).width(px(12.0)))
-                                .track_active(|s| s.bg(transparent_black()).width(px(12.0)))
-                                .thumb(|s| {
-                                    s.bg(tokens.text_disabled)
-                                        .width(px(6.0))
-                                        .inset(px(3.0))
-                                        .radius(px(RADIUS_FULL))
-                                })
-                                .thumb_hover(|s| {
-                                    s.bg(tokens.text_muted)
-                                        .width(px(6.0))
-                                        .inset(px(3.0))
-                                        .radius(px(RADIUS_FULL))
-                                })
-                                .thumb_active(|s| {
-                                    s.bg(tokens.text_muted)
-                                        .width(px(6.0))
-                                        .inset(px(3.0))
-                                        .radius(px(RADIUS_FULL))
-                                })
-                        }),
-                )
+            div().absolute().inset_0().child(
+                Scrollbar::vertical(&scroll_handle)
+                    .id((self.id.clone(), "scrollbar"))
+                    .mode(self.scrollbar_mode)
+                    .viewport_from_layout()
+                    .styles(|styles| {
+                        styles
+                            .track(|s| s.bg(transparent_black()).width(px(12.0)))
+                            .track_hover(|s| s.bg(transparent_black()).width(px(12.0)))
+                            .track_active(|s| s.bg(transparent_black()).width(px(12.0)))
+                            .thumb(|s| {
+                                s.bg(tokens.text_disabled)
+                                    .width(px(6.0))
+                                    .inset(px(3.0))
+                                    .radius(px(RADIUS_FULL))
+                            })
+                            .thumb_hover(|s| {
+                                s.bg(tokens.text_muted)
+                                    .width(px(6.0))
+                                    .inset(px(3.0))
+                                    .radius(px(RADIUS_FULL))
+                            })
+                            .thumb_active(|s| {
+                                s.bg(tokens.text_muted)
+                                    .width(px(6.0))
+                                    .inset(px(3.0))
+                                    .radius(px(RADIUS_FULL))
+                            })
+                    }),
+            )
         });
 
         div()
@@ -446,7 +443,10 @@ mod tests {
             }
         }
         assert_eq!(current, target);
-        assert!((3..=20).contains(&frames), "expected snappy convergence, got {frames} frames");
+        assert!(
+            (3..=20).contains(&frames),
+            "expected snappy convergence, got {frames} frames"
+        );
     }
 
     #[test]
@@ -489,18 +489,30 @@ mod tests {
 
         struct ScrollTestView;
         impl Render for ScrollTestView {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 v_flex()
                     .size_full()
                     .sona_overflow_y_scroll("test-outer-scroll")
-                    .children((0..30).map(|i| div().h(px(40.0)).flex_shrink_0().child(format!("row {i}"))))
+                    .children(
+                        (0..30)
+                            .map(|i| div().h(px(40.0)).flex_shrink_0().child(format!("row {i}"))),
+                    )
                     .child(
                         v_flex()
                             .h(px(120.0))
                             .max_h(px(120.0))
                             .flex_shrink_0()
                             .sona_overflow_y_scroll("test-inner-scroll")
-                            .children((0..15).map(|i| div().h(px(30.0)).flex_shrink_0().child(format!("inner {i}")))),
+                            .children((0..15).map(|i| {
+                                div()
+                                    .h(px(30.0))
+                                    .flex_shrink_0()
+                                    .child(format!("inner {i}"))
+                            })),
                     )
             }
         }

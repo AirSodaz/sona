@@ -65,7 +65,10 @@ impl Render for DiagnosticsModalView {
             }));
 
         let (meta_value, body) = if let Some(report) = self.report.as_ref() {
-            let meta = format!("Platform: {} · Checked: {}", report.platform, report.generated_at);
+            let meta = format!(
+                "Platform: {} · Checked: {}",
+                report.platform, report.generated_at
+            );
             let total = report.checks.len();
             let rows: Vec<_> = report
                 .checks
@@ -154,12 +157,7 @@ impl Render for DiagnosticsModalView {
                                 .label(tr("settings.title", "Settings"))
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
-                                    open_settings_dialog_on_tab(
-                                        app_state.clone(),
-                                        tab,
-                                        window,
-                                        cx,
-                                    );
+                                    open_settings_dialog_on_tab(app_state.clone(), tab, window, cx);
                                 })
                         }))
                 })

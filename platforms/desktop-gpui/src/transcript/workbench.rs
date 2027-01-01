@@ -154,8 +154,7 @@ pub struct TranscriptWorkbench {
 impl TranscriptWorkbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(tr("search.placeholder", "Find in transcript…"))
+            InputState::new(window, cx).placeholder(tr("search.placeholder", "Find in transcript…"))
         });
         let replace_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -170,33 +169,39 @@ impl TranscriptWorkbench {
                 .placeholder(tr("translation.search_placeholder", "Search languages…"))
         });
 
-        let search_sub = cx.subscribe_in(&search_input, window, |this, state, event, _, cx| {
-            match event {
-                InputEvent::Change => {
-                    this.search_query = state.read(cx).value().to_string();
-                    this.active_match_index = 0;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => {
-                    this.step_search_match(1);
-                    cx.notify();
-                }
-                _ => {}
-            }
-        });
+        let search_sub =
+            cx.subscribe_in(
+                &search_input,
+                window,
+                |this, state, event, _, cx| match event {
+                    InputEvent::Change => {
+                        this.search_query = state.read(cx).value().to_string();
+                        this.active_match_index = 0;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.step_search_match(1);
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
 
-        let replace_sub = cx.subscribe_in(&replace_input, window, |this, state, event, _, cx| {
-            match event {
-                InputEvent::Change => {
-                    this.replace_query = state.read(cx).value().to_string();
-                    cx.notify();
-                }
-                InputEvent::PressEnter { .. } => {
-                    this.replace_current_match(cx);
-                }
-                _ => {}
-            }
-        });
+        let replace_sub =
+            cx.subscribe_in(
+                &replace_input,
+                window,
+                |this, state, event, _, cx| match event {
+                    InputEvent::Change => {
+                        this.replace_query = state.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.replace_current_match(cx);
+                    }
+                    _ => {}
+                },
+            );
 
         let translation_sub =
             cx.subscribe_in(&translation_input, window, |this, _, event, _, cx| {
@@ -587,7 +592,11 @@ impl TranscriptWorkbench {
         cx: &mut Context<Self>,
     ) {
         for seg in &mut self.segments {
-            if seg.speaker.as_ref().is_some_and(|s| s.id == source_group_id) {
+            if seg
+                .speaker
+                .as_ref()
+                .is_some_and(|s| s.id == source_group_id)
+            {
                 seg.speaker = Some(SpeakerTag {
                     id: profile_id.to_string(),
                     label: profile_name.to_string(),
@@ -605,7 +614,11 @@ impl TranscriptWorkbench {
 
     fn reset_speaker_for_group(&mut self, source_group_id: &str, cx: &mut Context<Self>) {
         for seg in &mut self.segments {
-            if seg.speaker.as_ref().is_some_and(|s| s.id == source_group_id) {
+            if seg
+                .speaker
+                .as_ref()
+                .is_some_and(|s| s.id == source_group_id)
+            {
                 seg.speaker = Some(SpeakerTag {
                     id: "speaker-1".to_string(),
                     label: "Speaker 1".to_string(),
@@ -625,7 +638,10 @@ impl TranscriptWorkbench {
         self.polish_undo_segments = Some(self.segments.clone());
         self.polish_redo_segments = None;
         for seg in &mut self.segments {
-            let plain = parse_lexical_html(&seg.text).plain_text().trim().to_string();
+            let plain = parse_lexical_html(&seg.text)
+                .plain_text()
+                .trim()
+                .to_string();
             if !plain.is_empty() {
                 let mut chars = plain.chars();
                 let capitalized = match chars.next() {
@@ -876,9 +892,12 @@ impl TranscriptWorkbench {
             self.default_is_batch,
             self.ai_suggested_title(),
             move |new_title, new_icon, _, cx| {
-                if let (Some(hid), Some(rt)) = (history_id.as_ref(), cx.try_global::<RuntimeGlobal>())
+                if let (Some(hid), Some(rt)) =
+                    (history_id.as_ref(), cx.try_global::<RuntimeGlobal>())
                 {
-                    let _ = rt.runtime.rename_history_item(hid.clone(), new_title.clone());
+                    let _ = rt
+                        .runtime
+                        .rename_history_item(hid.clone(), new_title.clone());
                 }
                 entity.update(cx, |this, cx| {
                     this.title = SharedString::from(new_title);
@@ -1181,7 +1200,11 @@ impl TranscriptWorkbench {
             .child(Icon::new(icon).size(px(16.0)))
     }
 
-    fn render_polish_dropdown(&self, tokens: SonaThemeTokens, cx: &mut Context<Self>) -> AnyElement {
+    fn render_polish_dropdown(
+        &self,
+        tokens: SonaThemeTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let can_undo = self.polish_undo_segments.is_some();
         let can_redo = self.polish_redo_segments.is_some();
 
@@ -1332,10 +1355,11 @@ impl TranscriptWorkbench {
         tokens: SonaThemeTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let has_translation = self
-            .segments
-            .iter()
-            .any(|s| s.translation.as_deref().is_some_and(|t| !t.trim().is_empty()));
+        let has_translation = self.segments.iter().any(|s| {
+            s.translation
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty())
+        });
         let source_label = language_display_name(&self.source_language);
         let target_label = language_display_name(&self.target_language);
         let active_field = self.translate_picker_field;
@@ -1358,7 +1382,11 @@ impl TranscriptWorkbench {
             .collect();
 
         let common_opts: Vec<_> = if query_lower.is_empty() {
-            lang_options.iter().copied().filter(|(_, _, c)| *c).collect()
+            lang_options
+                .iter()
+                .copied()
+                .filter(|(_, _, c)| *c)
+                .collect()
         } else {
             Vec::new()
         };
@@ -1493,14 +1521,11 @@ impl TranscriptWorkbench {
                                 ),
                         )
                         .child(
-                            SonaSwitch::new(
-                                "translate-realtime-switch",
-                                self.realtime_translation,
-                            )
-                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                this.realtime_translation = *checked;
-                                cx.notify();
-                            })),
+                            SonaSwitch::new("translate-realtime-switch", self.realtime_translation)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.realtime_translation = *checked;
+                                    cx.notify();
+                                })),
                         ),
                 )
                 // Language Pair Selector (TranslationLanguagePairSelector.tsx)
@@ -1540,34 +1565,38 @@ impl TranscriptWorkbench {
                                                 .px(px(10.0))
                                                 .items_center()
                                                 .rounded(px(RADIUS_SM))
-                                                .bg(if active_field
-                                                    == Some(TranslatePickerField::Source)
-                                                {
-                                                    tokens.bg_active
-                                                } else {
-                                                    tokens.bg_secondary
-                                                })
+                                                .bg(
+                                                    if active_field
+                                                        == Some(TranslatePickerField::Source)
+                                                    {
+                                                        tokens.bg_active
+                                                    } else {
+                                                        tokens.bg_secondary
+                                                    },
+                                                )
                                                 .border_1()
-                                                .border_color(if active_field
-                                                    == Some(TranslatePickerField::Source)
-                                                {
-                                                    tokens.brand
-                                                } else {
-                                                    tokens.border
-                                                })
+                                                .border_color(
+                                                    if active_field
+                                                        == Some(TranslatePickerField::Source)
+                                                    {
+                                                        tokens.brand
+                                                    } else {
+                                                        tokens.border
+                                                    },
+                                                )
                                                 .text_size(px(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(tokens.text_primary)
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.translate_picker_field =
-                                                        if this.translate_picker_field
-                                                            == Some(TranslatePickerField::Source)
-                                                        {
-                                                            None
-                                                        } else {
-                                                            Some(TranslatePickerField::Source)
-                                                        };
+                                                    this.translate_picker_field = if this
+                                                        .translate_picker_field
+                                                        == Some(TranslatePickerField::Source)
+                                                    {
+                                                        None
+                                                    } else {
+                                                        Some(TranslatePickerField::Source)
+                                                    };
                                                     cx.notify();
                                                 }))
                                                 .child(source_label),
@@ -1615,34 +1644,38 @@ impl TranscriptWorkbench {
                                                 .px(px(10.0))
                                                 .items_center()
                                                 .rounded(px(RADIUS_SM))
-                                                .bg(if active_field
-                                                    == Some(TranslatePickerField::Target)
-                                                {
-                                                    tokens.bg_active
-                                                } else {
-                                                    tokens.bg_secondary
-                                                })
+                                                .bg(
+                                                    if active_field
+                                                        == Some(TranslatePickerField::Target)
+                                                    {
+                                                        tokens.bg_active
+                                                    } else {
+                                                        tokens.bg_secondary
+                                                    },
+                                                )
                                                 .border_1()
-                                                .border_color(if active_field
-                                                    == Some(TranslatePickerField::Target)
-                                                {
-                                                    tokens.brand
-                                                } else {
-                                                    tokens.border
-                                                })
+                                                .border_color(
+                                                    if active_field
+                                                        == Some(TranslatePickerField::Target)
+                                                    {
+                                                        tokens.brand
+                                                    } else {
+                                                        tokens.border
+                                                    },
+                                                )
                                                 .text_size(px(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(tokens.text_primary)
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.translate_picker_field =
-                                                        if this.translate_picker_field
-                                                            == Some(TranslatePickerField::Target)
-                                                        {
-                                                            None
-                                                        } else {
-                                                            Some(TranslatePickerField::Target)
-                                                        };
+                                                    this.translate_picker_field = if this
+                                                        .translate_picker_field
+                                                        == Some(TranslatePickerField::Target)
+                                                    {
+                                                        None
+                                                    } else {
+                                                        Some(TranslatePickerField::Target)
+                                                    };
                                                     cx.notify();
                                                 }))
                                                 .child(target_label),
@@ -1651,14 +1684,12 @@ impl TranscriptWorkbench {
                         )
                         .when_some(active_field, |this, field| {
                             this.child(
-                                div()
-                                    .px(px(5.0))
-                                    .child(
-                                        Input::new(&self.translate_lang_search_input)
-                                            .small()
-                                            .cleanable(true)
-                                            .prefix(Icon::new(IconName::Search).xsmall()),
-                                    ),
+                                div().px(px(5.0)).child(
+                                    Input::new(&self.translate_lang_search_input)
+                                        .small()
+                                        .cleanable(true)
+                                        .prefix(Icon::new(IconName::Search).xsmall()),
+                                ),
                             )
                             .child(
                                 v_flex()
@@ -1675,13 +1706,13 @@ impl TranscriptWorkbench {
                                                 .text_color(tokens.text_muted)
                                                 .child("COMMONLY USED"),
                                         )
-                                        .children(common_opts.into_iter().map(
-                                            |(code, name, _)| {
+                                        .children(
+                                            common_opts.into_iter().map(|(code, name, _)| {
                                                 self.render_lang_option_row(
                                                     field, code, name, tokens, cx,
                                                 )
-                                            },
-                                        ))
+                                            }),
+                                        )
                                     })
                                     .when(!other_opts.is_empty(), |list| {
                                         list.when(query_lower.is_empty(), |l| {
@@ -1696,13 +1727,13 @@ impl TranscriptWorkbench {
                                                     .child("ALL LANGUAGES"),
                                             )
                                         })
-                                        .children(other_opts.into_iter().map(
-                                            |(code, name, _)| {
+                                        .children(
+                                            other_opts.into_iter().map(|(code, name, _)| {
                                                 self.render_lang_option_row(
                                                     field, code, name, tokens, cx,
                                                 )
-                                            },
-                                        ))
+                                            }),
+                                        )
                                     }),
                             )
                         }),
@@ -2297,15 +2328,12 @@ impl TranscriptWorkbench {
                                 })),
                         )
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    Input::new(&self.search_input)
-                                        .small()
-                                        .cleanable(true)
-                                        .prefix(Icon::new(IconName::Search).xsmall()),
-                                ),
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.search_input)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(Icon::new(IconName::Search).xsmall()),
+                            ),
                         )
                         .child(
                             h_flex()
@@ -2479,7 +2507,11 @@ impl TranscriptWorkbench {
         let seg_id_merge = seg.id.clone();
         let seg_id_del = seg.id.clone();
         let seg_for_enroll = seg.clone();
-        let mod_key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let mod_key = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
 
         let mut ctx_menu = SonaContextMenu::new()
             .item(
@@ -2727,13 +2759,15 @@ impl TranscriptWorkbench {
                         .line_height(px(30.375))
                         .text_color(tokens.text_primary)
                         .cursor_text()
-                        .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
-                            if ev.click_count() >= 2 {
-                                this.start_editing(&seg_id_edit, window, cx);
-                            } else {
-                                this.seek_to_seconds(seg_start, Some(seg_id_seek.clone()), cx);
-                            }
-                        }))
+                        .on_click(cx.listener(
+                            move |this, ev: &gpui_kit::ClickEvent, window, cx| {
+                                if ev.click_count() >= 2 {
+                                    this.start_editing(&seg_id_edit, window, cx);
+                                } else {
+                                    this.seek_to_seconds(seg_start, Some(seg_id_seek.clone()), cx);
+                                }
+                            },
+                        ))
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -2772,15 +2806,13 @@ impl TranscriptWorkbench {
                                     .child(Input::new(&self.translation_input).small()),
                             )
                             .child(
-                                SonaButton::new(SharedString::from(format!(
-                                    "trans-save-{seg_id}"
-                                )))
-                                .ghost()
-                                .xs()
-                                .icon(IconName::Check)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.commit_translation_edit(cx);
-                                })),
+                                SonaButton::new(SharedString::from(format!("trans-save-{seg_id}")))
+                                    .ghost()
+                                    .xs()
+                                    .icon(IconName::Check)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.commit_translation_edit(cx);
+                                    })),
                             )
                             .child(
                                 SonaButton::new(SharedString::from(format!(
@@ -2789,9 +2821,11 @@ impl TranscriptWorkbench {
                                 .ghost()
                                 .xs()
                                 .icon(IconName::Close)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_translation_edit(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.cancel_translation_edit(cx);
+                                    },
+                                )),
                             )
                             .into_any_element(),
                     )
@@ -2811,7 +2845,11 @@ impl TranscriptWorkbench {
                             .on_click(cx.listener(
                                 move |this, ev: &gpui_kit::ClickEvent, window, cx| {
                                     if ev.click_count() >= 2 {
-                                        this.start_editing_translation(&seg_id_trans_dbl, window, cx);
+                                        this.start_editing_translation(
+                                            &seg_id_trans_dbl,
+                                            window,
+                                            cx,
+                                        );
                                     }
                                 },
                             ))
@@ -2859,49 +2897,50 @@ impl TranscriptWorkbench {
                     None
                 };
 
-                let delete_popover = is_delete_open.then(|| {
-                    deferred(
-                        h_flex()
-                            .id(SharedString::from(format!("seg-del-popover-{seg_id}")))
-                            .occlude()
-                            .absolute()
-                            .top(px(32.0))
-                            .right_0()
-                            .p(px(4.0))
-                            .gap(px(4.0))
-                            .items_center()
-                            .rounded(px(RADIUS_MD))
-                            .bg(tokens.bg_elevated)
-                            .border_1()
-                            .border_color(tokens.border)
-                            .shadow(box_shadows(SHADOW_LG))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                SonaButton::new(SharedString::from(format!(
-                                    "seg-del-confirm-{seg_id}"
-                                )))
-                                .danger()
-                                .xs()
-                                .label(tr("common.delete", "Delete"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete_segment(&seg_id_del_confirm, cx);
-                                })),
-                            )
-                            .child(
-                                SonaButton::new(SharedString::from(format!(
-                                    "seg-del-cancel-{seg_id}"
-                                )))
-                                .ghost()
-                                .xs()
-                                .label(tr("common.cancel", "Cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.delete_confirm_segment_id = None;
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .with_priority(35)
-                });
+                let delete_popover =
+                    is_delete_open.then(|| {
+                        deferred(
+                            h_flex()
+                                .id(SharedString::from(format!("seg-del-popover-{seg_id}")))
+                                .occlude()
+                                .absolute()
+                                .top(px(32.0))
+                                .right_0()
+                                .p(px(4.0))
+                                .gap(px(4.0))
+                                .items_center()
+                                .rounded(px(RADIUS_MD))
+                                .bg(tokens.bg_elevated)
+                                .border_1()
+                                .border_color(tokens.border)
+                                .shadow(box_shadows(SHADOW_LG))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    SonaButton::new(SharedString::from(format!(
+                                        "seg-del-confirm-{seg_id}"
+                                    )))
+                                    .danger()
+                                    .xs()
+                                    .label(tr("common.delete", "Delete"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_segment(&seg_id_del_confirm, cx);
+                                    })),
+                                )
+                                .child(
+                                    SonaButton::new(SharedString::from(format!(
+                                        "seg-del-cancel-{seg_id}"
+                                    )))
+                                    .ghost()
+                                    .xs()
+                                    .label(tr("common.cancel", "Cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.delete_confirm_segment_id = None;
+                                        cx.notify();
+                                    })),
+                                ),
+                        )
+                        .with_priority(35)
+                    });
 
                 let seg_enroll_btn = seg.speaker.as_ref().map(|_| {
                     let seg_clone = seg.clone();
@@ -2987,7 +3026,9 @@ impl TranscriptWorkbench {
                                     .group_hover(group_name, |s| s.opacity(1.0))
                                     .child(
                                         h_flex()
-                                            .id(SharedString::from(format!("seg-act-edit-{seg_id}")))
+                                            .id(SharedString::from(format!(
+                                                "seg-act-edit-{seg_id}"
+                                            )))
                                             .size(px(28.0))
                                             .items_center()
                                             .justify_center()
@@ -3064,16 +3105,15 @@ impl TranscriptWorkbench {
                                                         },
                                                     )
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.delete_confirm_segment_id =
-                                                            if this
-                                                                .delete_confirm_segment_id
-                                                                .as_deref()
-                                                                == Some(seg_id_del_toggle.as_str())
-                                                            {
-                                                                None
-                                                            } else {
-                                                                Some(seg_id_del_toggle.clone())
-                                                            };
+                                                        this.delete_confirm_segment_id = if this
+                                                            .delete_confirm_segment_id
+                                                            .as_deref()
+                                                            == Some(seg_id_del_toggle.as_str())
+                                                        {
+                                                            None
+                                                        } else {
+                                                            Some(seg_id_del_toggle.clone())
+                                                        };
                                                         cx.notify();
                                                     }))
                                                     .child(
@@ -3213,16 +3253,19 @@ impl Render for TranscriptWorkbench {
             .relative()
             .size_full()
             .bg(tokens.bg_primary)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.open_header_dropdown.is_some()
-                    || this.speaker_menu_segment_id.is_some()
-                    || this.delete_confirm_segment_id.is_some()
-                    || this.context_menu.is_some()
-                {
-                    this.dismiss_floating_menus();
-                    cx.notify();
-                }
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.open_header_dropdown.is_some()
+                        || this.speaker_menu_segment_id.is_some()
+                        || this.delete_confirm_segment_id.is_some()
+                        || this.context_menu.is_some()
+                    {
+                        this.dismiss_floating_menus();
+                        cx.notify();
+                    }
+                }),
+            )
             .children(has_content.then(|| self.render_header(cx)))
             .children(notice_banner)
             .child(

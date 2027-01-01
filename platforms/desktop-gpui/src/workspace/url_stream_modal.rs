@@ -79,7 +79,11 @@ impl Render for UrlStreamModalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
         let url_focused = self.url_input.read(cx).focus_handle(cx).is_focused(window);
-        let title_focused = self.title_input.read(cx).focus_handle(cx).is_focused(window);
+        let title_focused = self
+            .title_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
 
         SonaModal::new("url-stream-import-modal", SonaModalSize::Md)
             .title(tr("batch.import_url", "Import URL / Stream"))

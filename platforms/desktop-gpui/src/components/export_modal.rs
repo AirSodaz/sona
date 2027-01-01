@@ -152,65 +152,60 @@ impl Render for ExportModalView {
                                     .text_color(tokens.text_primary)
                                     .child(tr("export.format", "Format")),
                             )
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap(px(8.0))
-                                    .flex_wrap()
-                                    .children(formats.into_iter().map(|(fmt, id, ext, desc)| {
-                                        let active = self.format == fmt;
-                                        v_flex()
-                                            .id(id)
-                                            .w(px(80.0))
-                                            .py(px(10.0))
-                                            .px(px(8.0))
-                                            .gap(px(2.0))
-                                            .items_center()
-                                            .rounded(px(RADIUS_MD))
-                                            .bg(if active {
-                                                tokens.bg_elevated
-                                            } else {
-                                                tokens.bg_primary
-                                            })
-                                            .border_1()
-                                            .border_color(if active {
-                                                tokens.brand
-                                            } else {
-                                                tokens.border
-                                            })
-                                            .when(active, |s| s.shadow(tokens.shadow_xs()))
-                                            .cursor_pointer()
-                                            .hover(move |s| {
-                                                s.bg(tokens.bg_hover)
-                                                    .border_color(tokens.border_hover)
-                                            })
-                                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                                window.prevent_default();
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.format = fmt;
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(if active {
-                                                        tokens.brand
-                                                    } else {
-                                                        tokens.text_primary
-                                                    })
-                                                    .child(ext),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.0))
-                                                    .text_color(tokens.text_muted)
-                                                    .child(desc),
-                                            )
-                                    })),
-                            ),
+                            .child(h_flex().w_full().gap(px(8.0)).flex_wrap().children(
+                                formats.into_iter().map(|(fmt, id, ext, desc)| {
+                                    let active = self.format == fmt;
+                                    v_flex()
+                                        .id(id)
+                                        .w(px(80.0))
+                                        .py(px(10.0))
+                                        .px(px(8.0))
+                                        .gap(px(2.0))
+                                        .items_center()
+                                        .rounded(px(RADIUS_MD))
+                                        .bg(if active {
+                                            tokens.bg_elevated
+                                        } else {
+                                            tokens.bg_primary
+                                        })
+                                        .border_1()
+                                        .border_color(if active {
+                                            tokens.brand
+                                        } else {
+                                            tokens.border
+                                        })
+                                        .when(active, |s| s.shadow(tokens.shadow_xs()))
+                                        .cursor_pointer()
+                                        .hover(move |s| {
+                                            s.bg(tokens.bg_hover).border_color(tokens.border_hover)
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                            window.prevent_default();
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.format = fmt;
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(if active {
+                                                    tokens.brand
+                                                } else {
+                                                    tokens.text_primary
+                                                })
+                                                .child(ext),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(tokens.text_muted)
+                                                .child(desc),
+                                        )
+                                }),
+                            )),
                     )
                     .child(
                         v_flex()

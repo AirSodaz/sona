@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sona_core::automation::repository::AutomationRuleRecord;
 
-use crate::components::sona::{SonaButton, SonaScrollableElement as _, SonaSwitch};
 use crate::components::MainWorkspaceStage;
+use crate::components::sona::{SonaButton, SonaScrollableElement as _, SonaSwitch};
 use crate::i18n::tr;
 use crate::overlays::{
     OverlayManagerGlobal, close_caption_window, close_voice_typing_overlay, ensure_overlay_globals,
