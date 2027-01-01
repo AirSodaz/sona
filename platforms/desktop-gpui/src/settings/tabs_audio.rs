@@ -77,7 +77,7 @@ impl SettingsView {
                                     .py(px(20.0))
                                     .gap(px(12.0))
                                     .border_b_1()
-                                    .border_color(tokens.border_subtle)
+                                    .border_color(tokens.border)
                                     .child(
                                         v_flex()
                                             .gap(px(4.0))
@@ -382,7 +382,7 @@ impl SettingsView {
                                     .py(px(16.0))
                                     .gap(px(12.0))
                                     .border_b_1()
-                                    .border_color(tokens.border_subtle)
+                                    .border_color(tokens.border)
                                     .child(Self::scenario_tab_card(
                                         "models-scenario-live",
                                         IconName::Mic,
@@ -453,7 +453,7 @@ impl SettingsView {
                                     .justify_between()
                                     .items_center()
                                     .border_b_1()
-                                    .border_color(tokens.border_subtle)
+                                    .border_color(tokens.border)
                                     .child(
                                         v_flex()
                                             .flex_1()
@@ -753,7 +753,7 @@ impl SettingsView {
                                     .justify_between()
                                     .items_center()
                                     .border_b_1()
-                                    .border_color(tokens.border_subtle)
+                                    .border_color(tokens.border)
                                     .child(
                                         h_flex()
                                             .p(px(3.0))
@@ -853,7 +853,7 @@ impl SettingsView {
                                     .gap(px(10.0))
                                     .items_center()
                                     .border_b_1()
-                                    .border_color(tokens.border_subtle)
+                                    .border_color(tokens.border)
                                     .child(
                                         div()
                                             .text_xs()

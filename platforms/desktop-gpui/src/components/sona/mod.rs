@@ -687,9 +687,9 @@ impl RenderOnce for SonaSelectTrigger {
             .when_some(debug_name, |this, name| {
                 this.debug_selector(move || name.clone())
             })
-            .h(px(34.0))
+            .h(px(36.0))
             .when_some(self.width, |this, w| this.w(px(w)))
-            .px(px(12.0))
+            .px(px(14.0))
             .gap(px(8.0))
             .items_center()
             .justify_between()
@@ -701,8 +701,8 @@ impl RenderOnce for SonaSelectTrigger {
             } else {
                 tokens.border
             })
-            .shadow(tokens.apple_control_shadow_rest())
-            .text_size(px(FONT_SIZE_SM))
+            .shadow(tokens.shadow_xs())
+            .text_size(px(FONT_SIZE_MD))
             .text_color(tokens.text_primary)
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, cx| {

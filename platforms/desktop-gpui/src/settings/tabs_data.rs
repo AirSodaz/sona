@@ -86,7 +86,7 @@ impl SettingsView {
                                     .py(px(16.0))
                                     .gap(px(10.0))
                                     .border_b_1()
-                                    .border_color(tokens.border_subtle)
+                                    .border_color(tokens.border)
                                     .child(Self::scenario_tab_card(
                                         "llm-feat-polish",
                                         IconName::Sparkles,
@@ -239,7 +239,7 @@ impl SettingsView {
                                     .justify_between()
                                     .items_center()
                                     .when(ix > 0, |this| {
-                                        this.border_t_1().border_color(tokens.border_subtle)
+                                        this.border_t_1().border_color(tokens.border)
                                     })
                                     .child(
                                         h_flex()

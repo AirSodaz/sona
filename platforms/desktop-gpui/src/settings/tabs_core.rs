@@ -2,7 +2,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{
     Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, img, px, rgb,
 };
 use serde_json::json;
 
@@ -29,41 +29,96 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = SonaTheme::global(cx).tokens;
-        let light = SonaThemeTokens::light();
-        let dark = SonaThemeTokens::dark();
+        let inner_radius = px(RADIUS_MD - 1.5);
 
-        let render_full_window = |t: SonaThemeTokens| {
+        let render_light_window = || {
             v_flex()
                 .size_full()
-                .bg(t.bg_secondary)
-                .pt(px(14.0))
-                .px(px(16.0))
+                .rounded(inner_radius)
+                .bg(rgb(0xf5f5f5))
+                .pt(px(22.0))
+                .px(px(44.0))
                 .child(
                     h_flex()
                         .flex_1()
                         .w_full()
-                        .rounded_t(px(6.0))
-                        .bg(t.bg_elevated)
-                        .border_t_1()
-                        .border_l_1()
-                        .border_r_1()
-                        .border_color(t.border)
+                        .rounded_t(px(8.0))
+                        .bg(rgb(0xffffff))
                         .overflow_hidden()
                         .child(
                             v_flex()
                                 .flex_1()
-                                .p(px(10.0))
-                                .gap(px(6.0))
-                                .child(div().w(px(28.0)).h(px(4.0)).rounded_full().bg(t.bg_tertiary))
-                                .child(div().w(px(48.0)).h(px(4.0)).rounded_full().bg(t.bg_tertiary)),
+                                .p(px(14.0))
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w(px(34.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(rgb(0xe5e5e5)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(62.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(rgb(0xe5e5e5)),
+                                ),
                         )
                         .child(
                             div()
-                                .w(px(28.0))
+                                .w(px(40.0))
                                 .h_full()
-                                .bg(t.bg_secondary)
+                                .rounded_tr(px(8.0))
+                                .bg(rgb(0xf0f0f0))
                                 .border_l_1()
-                                .border_color(t.border),
+                                .border_color(rgb(0xe5e5e5)),
+                        ),
+                )
+        };
+
+        let render_dark_window = || {
+            v_flex()
+                .size_full()
+                .rounded(inner_radius)
+                .bg(rgb(0x191919))
+                .pt(px(22.0))
+                .px(px(44.0))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .w_full()
+                        .rounded_t(px(8.0))
+                        .bg(rgb(0x2a2a2a))
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .p(px(14.0))
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .w(px(34.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(rgb(0x3e3e3e)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(62.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(rgb(0x3e3e3e)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(40.0))
+                                .h_full()
+                                .rounded_tr(px(8.0))
+                                .bg(rgb(0x202020))
+                                .border_l_1()
+                                .border_color(rgb(0x333333)),
                         ),
                 )
         };
@@ -71,37 +126,36 @@ impl SettingsView {
         let render_split_auto = || {
             h_flex()
                 .size_full()
+                .rounded(inner_radius)
                 .child(
                     v_flex()
                         .flex_1()
                         .h_full()
-                        .bg(light.bg_secondary)
-                        .pt(px(14.0))
-                        .pl(px(16.0))
+                        .rounded_l(inner_radius)
+                        .bg(rgb(0xf5f5f5))
+                        .pt(px(22.0))
+                        .pl(px(44.0))
                         .child(
                             v_flex()
                                 .flex_1()
                                 .w_full()
-                                .rounded_tl(px(6.0))
-                                .bg(light.bg_elevated)
-                                .border_t_1()
-                                .border_l_1()
-                                .border_color(light.border)
-                                .p(px(10.0))
-                                .gap(px(6.0))
+                                .rounded_tl(px(8.0))
+                                .bg(rgb(0xffffff))
+                                .p(px(14.0))
+                                .gap(px(8.0))
                                 .child(
                                     div()
-                                        .w(px(28.0))
-                                        .h(px(4.0))
+                                        .w(px(34.0))
+                                        .h(px(6.0))
                                         .rounded_full()
-                                        .bg(light.bg_tertiary),
+                                        .bg(rgb(0xe5e5e5)),
                                 )
                                 .child(
                                     div()
-                                        .w(px(44.0))
-                                        .h(px(4.0))
+                                        .w(px(56.0))
+                                        .h(px(6.0))
                                         .rounded_full()
-                                        .bg(light.bg_tertiary),
+                                        .bg(rgb(0xe5e5e5)),
                                 ),
                         ),
                 )
@@ -109,36 +163,35 @@ impl SettingsView {
                     v_flex()
                         .flex_1()
                         .h_full()
-                        .bg(dark.bg_secondary)
-                        .pt(px(14.0))
-                        .pr(px(16.0))
+                        .rounded_r(inner_radius)
+                        .bg(rgb(0x191919))
+                        .pt(px(22.0))
+                        .pr(px(44.0))
                         .child(
                             h_flex()
                                 .flex_1()
                                 .w_full()
-                                .rounded_tr(px(6.0))
-                                .bg(dark.bg_elevated)
-                                .border_t_1()
-                                .border_r_1()
-                                .border_color(dark.border)
+                                .rounded_tr(px(8.0))
+                                .bg(rgb(0x2a2a2a))
                                 .overflow_hidden()
                                 .child(div().flex_1())
                                 .child(
                                     div()
-                                        .w(px(28.0))
+                                        .w(px(40.0))
                                         .h_full()
-                                        .bg(dark.bg_secondary)
+                                        .rounded_tr(px(8.0))
+                                        .bg(rgb(0x202020))
                                         .border_l_1()
-                                        .border_color(dark.border),
+                                        .border_color(rgb(0x333333)),
                                 ),
                         ),
                 )
         };
 
         let preview = match pref {
-            ThemePreference::Light => h_flex().size_full().child(render_full_window(light)),
-            ThemePreference::Dark => h_flex().size_full().child(render_full_window(dark)),
-            ThemePreference::Auto => render_split_auto(),
+            ThemePreference::Light => render_light_window().into_any_element(),
+            ThemePreference::Dark => render_dark_window().into_any_element(),
+            ThemePreference::Auto => render_split_auto().into_any_element(),
         };
 
         let id = SharedString::from(format!("settings-theme-{}", pref.as_str()));
@@ -146,7 +199,7 @@ impl SettingsView {
             .id(id)
             .flex_1()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(12.0))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -163,22 +216,17 @@ impl SettingsView {
             .child(
                 div()
                     .w_full()
-                    .h(px(142.0))
+                    .h(px(152.0))
                     .rounded(px(RADIUS_MD))
-                    .border_2()
-                    .border_color(if active {
-                        tokens.brand
-                    } else {
-                        tokens.border_hover
-                    })
-                    .overflow_hidden()
+                    .border(if active { px(2.0) } else { px(1.0) })
+                    .border_color(if active { tokens.brand } else { tokens.border })
                     .child(preview),
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(13.0))
                     .font_weight(if active {
-                        FontWeight::SEMIBOLD
+                        FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
                     })
@@ -270,7 +318,7 @@ impl SettingsView {
                                     "settings-locale-select",
                                     current_locale.native_name(),
                                 )
-                                .width(196.0)
+                                .width(200.0)
                                 .open(locale_menu_open)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let next = !this.locale_menu_open;
@@ -280,7 +328,7 @@ impl SettingsView {
                                 })),
                             )
                             .children(locale_menu_open.then(|| {
-                                SonaDropdownMenu::new("settings-locale-menu", 196.0)
+                                SonaDropdownMenu::new("settings-locale-menu", 200.0)
                                     .align_right(true)
                                     .options(locale_options)
                             }))
@@ -291,11 +339,11 @@ impl SettingsView {
                     .child(
                         v_flex()
                             .w_full()
-                            .px(px(22.0))
-                            .py(px(22.0))
-                            .gap(px(14.0))
+                            .px(px(24.0))
+                            .py(px(24.0))
+                            .gap(px(16.0))
                             .border_b_1()
-                            .border_color(tokens.border_subtle)
+                            .border_color(tokens.border)
                             .child(
                                 div()
                                     .text_size(px(14.5))
@@ -337,7 +385,7 @@ impl SettingsView {
                                     "settings-font-select",
                                     SharedString::from(selected_font),
                                 )
-                                .width(196.0)
+                                .width(240.0)
                                 .open(font_menu_open)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let next = !this.font_menu_open;
@@ -347,7 +395,7 @@ impl SettingsView {
                                 })),
                             )
                             .children(font_menu_open.then(|| {
-                                SonaDropdownMenu::new("settings-font-menu", 196.0)
+                                SonaDropdownMenu::new("settings-font-menu", 240.0)
                                     .align_right(true)
                                     .options(font_options)
                             }))

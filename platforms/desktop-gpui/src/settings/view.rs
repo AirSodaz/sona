@@ -19,7 +19,7 @@ use crate::i18n::tr;
 use crate::platform::autostart::is_autostart_enabled;
 use crate::runtime::{AppState, RuntimeGlobal};
 use crate::settings::search::{SETTINGS_TAB_GROUPS, SettingsTab, search_settings};
-use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, SonaTheme, SonaThemeTokens};
+use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, RADIUS_XL, SonaTheme, SonaThemeTokens};
 
 pub(super) type CloseSettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -423,7 +423,8 @@ impl SettingsView {
             .border_color(tokens.border)
     }
 
-    /// Reusable horizontal `.settings-item-container` row (`px(24) py(20)`).
+    /// Reusable horizontal `.settings-item-container` row (`px(24) py(24)` with
+    /// Tauri's `1px var(--color-border)` separator).
     pub(super) fn setting_row_h(
         title: impl Into<SharedString>,
         hint: Option<SharedString>,
@@ -433,13 +434,13 @@ impl SettingsView {
     ) -> gpui_kit::Div {
         h_flex()
             .w_full()
-            .px(px(22.0))
-            .py(px(20.0))
+            .px(px(24.0))
+            .py(px(24.0))
             .gap(px(24.0))
             .justify_between()
             .items_center()
             .when(border_bottom, |this| {
-                this.border_b_1().border_color(tokens.border_subtle)
+                this.border_b_1().border_color(tokens.border)
             })
             .child(
                 v_flex()
@@ -455,7 +456,7 @@ impl SettingsView {
                     )
                     .children(hint.map(|h| {
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .text_color(tokens.text_muted)
                             .child(h)
                     })),
@@ -554,13 +555,15 @@ impl SettingsView {
             .w(px(280.0))
             .flex_shrink_0()
             .h_full()
-            .py(px(14.0))
-            .gap(px(2.0))
+            .rounded_l(px(RADIUS_XL - 1.0))
+            .pt(px(18.0))
+            .pb(px(16.0))
+            .gap(px(4.0))
             .bg(tokens.bg_secondary)
             .border_r_1()
             .border_color(tokens.border)
             .child(
-                div().px(px(16.0)).pb(px(6.0)).child(
+                div().px(px(16.0)).pb(px(12.0)).child(
                     h_flex()
                         .w_full()
                         .h(px(36.0))
@@ -568,12 +571,10 @@ impl SettingsView {
                         .gap(px(8.0))
                         .items_center()
                         .rounded(px(RADIUS_SM))
-                        .bg(tokens.bg_elevated)
-                        .border_1()
-                        .border_color(tokens.border)
+                        .bg(tokens.bg_secondary_soft)
                         .child(
                             Icon::new(IconName::Search)
-                                .size(px(13.0))
+                                .size(px(14.0))
                                 .text_color(tokens.text_muted),
                         )
                         .child(
@@ -586,11 +587,14 @@ impl SettingsView {
                         .children(self.search_query.is_empty().then(|| {
                             div()
                                 .px(px(5.0))
-                                .py(px(1.0))
+                                .py(px(2.0))
                                 .rounded(px(4.0))
-                                .bg(tokens.bg_secondary)
+                                .bg(tokens.bg_tertiary)
+                                .border_1()
+                                .border_color(tokens.border)
                                 .text_size(px(10.5))
-                                .text_color(tokens.text_tertiary)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tokens.text_muted)
                                 .child("Ctrl F")
                         })),
                 ),
@@ -667,18 +671,18 @@ impl SettingsView {
                     .gap(px(4.0))
                     .children(SETTINGS_TAB_GROUPS.iter().enumerate().map(|(g_ix, group)| {
                         v_flex()
-                            .gap(px(2.0))
+                            .gap(px(4.0))
                             .when(g_ix > 0, |this| {
-                                this.mt(px(4.0))
-                                    .pt(px(8.0))
+                                this.mt(px(8.0))
+                                    .pt(px(12.0))
                                     .border_t_1()
                                     .border_color(tokens.border)
                             })
                             .child(
                                 div()
                                     .px(px(12.0))
-                                    .pt(px(2.0))
-                                    .pb(px(2.0))
+                                    .pt(px(4.0))
+                                    .pb(px(4.0))
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(tokens.text_tertiary)
@@ -689,7 +693,7 @@ impl SettingsView {
                                 h_flex()
                                     .id(tab.id())
                                     .w_full()
-                                    .h(px(38.0))
+                                    .h(px(40.0))
                                     .px(px(12.0))
                                     .gap(px(12.0))
                                     .items_center()
@@ -786,14 +790,15 @@ impl SettingsView {
             .flex_1()
             .min_w_0()
             .h_full()
+            .rounded_r(px(RADIUS_XL - 1.0))
             .bg(tokens.bg_primary)
             // Sticky top close button row matching `.settings-close-btn-container`
             .child(
                 h_flex()
                     .w_full()
-                    .pt(px(18.0))
+                    .pt(px(16.0))
                     .pr(px(24.0))
-                    .pb(px(14.0))
+                    .pb(px(12.0))
                     .justify_end()
                     .flex_shrink_0()
                     .children(on_close.map(|handler| {
@@ -812,27 +817,27 @@ impl SettingsView {
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
-                    .px(px(36.0))
+                    .px(px(32.0))
                     .pb(px(32.0))
                     .child(
                         v_flex()
                             .w_full()
-                            .max_w(px(800.0))
-                            .gap(px(42.0))
+                            .max_w(px(776.0))
+                            .gap(px(40.0))
                             .children(show_page_header.then(|| {
                                 v_flex()
                                     .w_full()
                                     .gap(px(6.0))
                                     .pb(px(28.0))
                                     .border_b_1()
-                                    .border_color(tokens.border_subtle)
+                                    .border_color(tokens.border)
                                     .child(
                                         h_flex()
                                             .items_center()
                                             .gap(px(10.0))
                                             .child(
                                                 Icon::new(header_icon)
-                                                    .size(px(22.0))
+                                                    .size(px(24.0))
                                                     .text_color(tokens.text_primary),
                                             )
                                             .child(
@@ -845,7 +850,7 @@ impl SettingsView {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(13.5))
+                                            .text_size(px(14.0))
                                             .text_color(tokens.text_secondary)
                                             .child(subtitle),
                                     )
